@@ -675,7 +675,10 @@ libxslt's time to where it is now:
   node and its slot slice; the slots now live in an array behind the node,
   sized by their count, so a copy, a new leaf and a split are one
   allocation each (xsl:iterate with a decimal map: 2.5 % fewer
-  instructions, 14 % fewer allocations; the JSON round trip 0.9 % and
+  instructions, 14 % fewer allocations, 1.0 % MORE bytes allocated — the
+  array behind a node is rounded up to the allocator's size class where
+  the separate slice was not, 923 to 933 MB over the run, against 18 %
+  fewer allocations and 14 % less CPU time; the JSON round trip 0.9 % and
   2.7 %; group-by with JSON output 0.4 % and 4.4 %). fn:round of a decimal
   quotient that does not terminate (a price divided by three, an exact
   big.Rat) went through a big.Int power per call, a Rat product and
