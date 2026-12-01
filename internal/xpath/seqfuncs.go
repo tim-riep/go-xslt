@@ -297,6 +297,18 @@ func fnSubsequence(c *Context, a []Object) (Object, error) {
 				return FromItems(Items(src)[int(first)-1 : int(last)]), nil
 			}
 		}
+		if 2*len(part) >= len(ns) {
+			// The kept part is handed out as a cut of the argument's own
+			// array, its capacity cut so that an append copies: a node set
+			// is never written in place once handed out (key()'s lookup
+			// shares its index list the same way), and the argument is
+			// never a scratch array (an argument passed as a set is
+			// detached first). A recursion that walks a list one node per
+			// call (subsequence($nodes, 2)) copied the rest of the list on
+			// every call, the bulk of what it allocated. A small cut of a
+			// large set is copied, so it does not keep the set alive.
+			return part[:len(part):len(part)], nil
+		}
 		out := make(NodeSet, len(part))
 		copy(out, part)
 		return out, nil
