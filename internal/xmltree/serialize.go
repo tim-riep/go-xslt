@@ -549,7 +549,7 @@ func (s *serializer) node(n *Node, depth int) {
 		// disable-output-escaping skips markup escaping, but the HTML/XHTML
 		// no-break-space mapping is a character encoding choice that still applies.
 		var v string
-		if !n.Raw() && n.Parent != nil && nameIn(s.opts.CDATAElements, n.Parent.Name) {
+		if len(s.opts.CDATAElements) > 0 && !n.Raw() && n.Parent != nil && nameIn(s.opts.CDATAElements, n.Parent.Name) {
 			// cdata-section-elements: the text goes out unescaped inside a
 			// CDATA section (never through the character map — output-0115c),
 			// split around any "]]>" it contains and, per @normalization-form
@@ -602,12 +602,11 @@ func (s *serializer) node(n *Node, depth int) {
 	case KindPI:
 		s.b.WriteString("<?" + n.Name.Local + " " + n.Value + "?>")
 	case KindDocument:
-		for i, c := range n.Children {
-			s.child = childPos{parentMayIndent: true}
-			if i > 0 {
-				s.child.prev = n.Children[i-1]
-			}
+		var prev *Node
+		for _, c := range n.Children {
+			s.child = childPos{parentMayIndent: true, prev: prev}
 			s.node(c, depth)
+			prev = c
 		}
 	}
 }
@@ -720,7 +719,8 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// the element that TRIGGERS suppression was, wrongly, still judged by
 	// its PARENT's (not-yet-suppressed) state (fn-transform-66: <my:b> has
 	// an element child and was still indenting its own </my:b>).
-	triggersSuppress := !s.suppress && nameIn(s.opts.SuppressIndentation, n.Name)
+	// (The list is empty for nearly every output: tested before the call.)
+	triggersSuppress := !s.suppress && len(s.opts.SuppressIndentation) > 0 && nameIn(s.opts.SuppressIndentation, n.Name)
 	// Indentation whitespace goes only where Serialization 3.1 lets it: in
 	// the immediate content of an element without non-whitespace text
 	// (§5.1.4: never next to a text node that has other characters), never
@@ -997,8 +997,19 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	}
 	s.attrBuf = attrs
 	// Filled in place: returned, the struct was built and copied into the
-	// caller's variable for every element.
-	o.qname, o.meta, o.saves, o.indent, o.suppress = qname, meta, saves, indent, suppressed
+	// caller's variable for every element. The caller's record is zero, so
+	// only what is set is stored (each pointer store goes through the write
+	// barrier; meta, saves and suppress are rare).
+	o.qname, o.indent = qname, indent
+	if meta != "" {
+		o.meta = meta
+	}
+	if saves != nil {
+		o.saves = saves
+	}
+	if suppressed {
+		o.suppress = true
+	}
 }
 
 // flushTag writes the start tag startTag left in the scratch buffer, with
@@ -1088,12 +1099,11 @@ func (s *serializer) element(n *Node, depth int) {
 		s.b.WriteString(o.meta)
 	}
 	may := s.opts.Indent && s.mayIndentIn(n)
-	for i, c := range n.Children {
-		s.child = childPos{parentMayIndent: may}
-		if i > 0 {
-			s.child.prev = n.Children[i-1]
-		}
+	var prev *Node
+	for _, c := range n.Children {
+		s.child = childPos{parentMayIndent: may, prev: prev}
 		s.node(c, depth+1)
+		prev = c
 	}
 	s.closeTag(&o, depth)
 }
