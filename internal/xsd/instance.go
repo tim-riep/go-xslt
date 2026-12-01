@@ -423,7 +423,7 @@ func (s *Schema) icNodeVisible(n *xmltree.Node) bool {
 		// content included), as validateChildren sees them — childModelOf
 		// keeps them for the call.
 		cm := s.childModelOf(pt)
-		if _, declared := cm.decl(nn); declared {
+		if _, declared := cm.declAgain(nn); declared {
 			continue
 		}
 		// Mirror validateChildren's attribution order: a skip wildcard absorbs
@@ -1219,9 +1219,15 @@ type childModel struct {
 	// content models declare a handful of names, which a comparison per
 	// entry finds faster than hashing the two strings of every child's name.
 	// It lives in the childModel itself, so a model costs no allocation
-	// beyond the one it already is.
+	// beyond the one it already is. The entries are in the order the
+	// particle declares the names, and the scan starts after the entry found
+	// last (next): the children of a sequence arrive in that order, so the
+	// first comparison finds the next child. A hint only, so a wrong one
+	// costs comparisons, never the answer.
 	declList                [smallDeclList]declEntry
 	nDecls                  int // entries of declList in use; 0 when decls is larger (or empty)
+	next                    int // the entry decl compares first
+	last                    int // the entry declAgain found last
 	fixedsByName            map[xname][]string
 	skipWc, laxWc, strictWc []*wildcard
 	asserts                 []*assertion // the type's effective assertions (1.1)
@@ -1237,16 +1243,68 @@ const smallDeclList = 8
 
 // decl is decls[nn] (see declList).
 func (cm *childModel) decl(nn xname) (*ElementDecl, bool) {
-	if cm.nDecls > 0 {
-		for i := range cm.declList[:cm.nDecls] {
+	if n := cm.nDecls; n > 0 {
+		i := cm.next
+		for k := 0; k < n; k++ {
 			if e := &cm.declList[i]; e.name == nn {
+				if i++; i == n {
+					i = 0
+				}
+				cm.next = i
 				return e.decl, true
+			}
+			if i++; i == n {
+				i = 0
 			}
 		}
 		return nil, false
 	}
 	d, ok := cm.decls[nn]
 	return d, ok
+}
+
+// declAgain is decl for a caller that asks for the same few names over and
+// over (the identity-constraint evaluation resolving the type of every
+// target's field): the scan starts at the entry found last, so a repeated
+// name is the first comparison, and leaves decl's rotation alone.
+func (cm *childModel) declAgain(nn xname) (*ElementDecl, bool) {
+	if n := cm.nDecls; n > 0 {
+		i := cm.last
+		for k := 0; k < n; k++ {
+			if e := &cm.declList[i]; e.name == nn {
+				cm.last = i
+				return e.decl, true
+			}
+			if i++; i == n {
+				i = 0
+			}
+		}
+		return nil, false
+	}
+	d, ok := cm.decls[nn]
+	return d, ok
+}
+
+// listDecls fills cm.declList with cm.decls' names in the order p declares
+// them (contentDecls' walk), each once.
+func (s *Schema) listDecls(p *particle, cm *childModel) {
+	if p == nil {
+		return
+	}
+	switch t := p.term.(type) {
+	case *ElementDecl:
+		for i := range cm.declList[:cm.nDecls] {
+			if cm.declList[i].name == t.name {
+				return
+			}
+		}
+		cm.declList[cm.nDecls] = declEntry{t.name, cm.decls[t.name]}
+		cm.nDecls++
+	case *modelGroup:
+		for _, sub := range t.particles {
+			s.listDecls(sub, cm)
+		}
+	}
 }
 
 // childModelOf returns ct's childModel, from the per-call cache when there is
@@ -1259,10 +1317,9 @@ func (s *Schema) childModelOf(ct *ComplexType) *childModel {
 	cm.decls = map[xname]*ElementDecl{}
 	s.contentDecls(cm.p, cm.decls)
 	if n := len(cm.decls); n > 0 && n <= smallDeclList {
-		for name, d := range cm.decls {
-			cm.declList[cm.nDecls] = declEntry{name, d}
-			cm.nDecls++
-		}
+		// In particle order (see declList), each name once, with the
+		// declaration the map holds for it.
+		s.listDecls(cm.p, cm)
 	}
 	cm.fixedsByName = map[xname][]string{}
 	collectFixedsByName(cm.p, cm.fixedsByName, map[*modelGroup]bool{})

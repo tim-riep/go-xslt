@@ -719,7 +719,7 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 	var decl *ElementDecl
 	if parent := el.Parent; parent != nil && parent.Kind == xmltree.KindElement {
 		if pt, ok := s.elementTypeOf(parent).(*ComplexType); ok {
-			decl, _ = s.childModelOf(pt).decl(nn)
+			decl, _ = s.childModelOf(pt).declAgain(nn)
 		}
 	}
 	if decl == nil {
