@@ -3121,9 +3121,11 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		eng.outSink.Tick()
 	}
 	// Registry-based instructions implement execer.
-	if e, ok := in.(execer); ok {
-		return e.exec(eng, r, out)
-	}
+	// The core instructions are dispatched by their concrete type; the
+	// registry-based ones (execer, instr_*.go) after the switch, since none of
+	// the types the switch names implements execer (checked when a type is
+	// added to either side). The interface assertion came first for every
+	// instruction and cost an itab lookup each.
 	switch n := in.(type) {
 	case *litText:
 		appendLiteralText(out, n.text, false)
@@ -3292,6 +3294,9 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		return emitSequenceValueRef(v, out)
 	case *analyzeString:
 		return eng.execAnalyzeString(n, r, out)
+	}
+	if e, ok := in.(execer); ok {
+		return e.exec(eng, r, out)
 	}
 	return fmt.Errorf("unknown instruction %T", in)
 }
