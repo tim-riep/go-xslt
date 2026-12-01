@@ -535,7 +535,14 @@ func matchesSeqType(st *SeqType, o Object, ctx *Context) bool {
 		// (Items) was an allocation of the sequence's size per typed
 		// binding of a node set. A carrier node is tested as the item it
 		// stands for, as Items would have handed it out.
+		pk, plain := plainKind(st.Item, ctx)
 		for _, nd := range ns {
+			if plain && nd != nil && nd.RealItem() == nil {
+				if !pk.matches(nd) {
+					return false
+				}
+				continue
+			}
 			var it Item = nd
 			if nd != nil && nd.RealItem() != nil {
 				it = nd.RealItem()
@@ -552,6 +559,71 @@ func matchesSeqType(st *SeqType, o Object, ctx *Context) bool {
 		}
 	}
 	return true
+}
+
+// plainKindTest is a kind test that reads nothing of a node but its kind
+// and name — node(), element(N), element(*), attribute(N), attribute(*),
+// with no type name and no schema component — settled once for a node set
+// (the name's namespace resolved, the default element namespace read), so
+// the nodes of a typed binding such as element(order)* are tested by kind
+// and expanded name alone, where matchesItemType took the test apart again
+// for every node: a 500-node parameter checked at every level of a
+// recursion that walks it was a fifth of that run.
+type plainKindTest struct {
+	kind    xmltree.Kind // KindElement or KindAttribute; 0 for node()
+	anyName bool
+	uri     string
+	local   string
+}
+
+// plainKind returns the plainKindTest of it, when it is one. Its answer for
+// every node is exactly matchesItemType's (matchTestC: kindTestNameOK with
+// nothing for kindTestTypeOK to check).
+func plainKind(it ItemType, ctx *Context) (plainKindTest, bool) {
+	if it.Kind != itNode || ctx == nil {
+		return plainKindTest{}, false
+	}
+	t := it.Node
+	var pk plainKindTest
+	switch t.Kind {
+	case testNode:
+		return pk, true
+	case testElement:
+		pk.kind = xmltree.KindElement
+	case testAttribute:
+		pk.kind = xmltree.KindAttribute
+	default:
+		return pk, false
+	}
+	if t.SchemaType != nil || t.TypeName != "" || t.TypedElem {
+		return pk, false
+	}
+	if t.AnyName || t.Local == "" {
+		pk.anyName = true
+		return pk, true
+	}
+	pk.local, pk.uri = t.Local, t.URI
+	if t.Prefix != "" {
+		u, err := resolvePrefix(ctx, t.Prefix)
+		if err != nil {
+			return pk, false // the general path answers for the error
+		}
+		pk.uri = u
+	} else if !t.Braced && t.Kind == testElement {
+		pk.uri = ctx.DefaultElemNS
+	}
+	return pk, true
+}
+
+// matches reports whether the ordinary node nd (no carrier) passes the test.
+func (pk *plainKindTest) matches(nd *xmltree.Node) bool {
+	if pk.kind == 0 {
+		return true
+	}
+	if nd.Kind != pk.kind {
+		return false
+	}
+	return pk.anyName || (nd.Name.Local == pk.local && nd.Name.Space == pk.uri)
 }
 
 func matchesItemType(it ItemType, item Item, ctx *Context) bool {
