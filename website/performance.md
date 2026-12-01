@@ -646,7 +646,64 @@ libxslt's time to where it is now:
   slabs by an index instead of reslicing them (0.5 % more copying the
   document, confirmed against an A/A pair).
 
-The sixth to fifteenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a sixteenth round, part B, on the validator, the readers and the
+  serializer (part A, in parallel, took the evaluator), under the same
+  harness and rule. The identity-constraint evaluation resolved the type of
+  every field of every target through a map with an entry per element of
+  the document that has element children, probing it for the leaves too,
+  which it never records: the two elements resolved last are kept in front
+  of it (a field's owner is asked for by every field of a target, a target's
+  parent by every target of a selector), a leaf is not looked for, and the
+  parent type's declared children are read by the validator's own small-list
+  scan instead of hashing the name; the assertion tree no longer looks text
+  nodes up in the annotation map, since only elements and attributes are
+  ever annotated (XSD 1.1 validation of the 200,000-order document: 1.9 %
+  fewer instructions). A small content model's declared names are listed in
+  the order the particle declares them and scanned from where the last child
+  was found, so the children of a sequence are each found by the first
+  comparison, with a separate hint for the identity-constraint evaluation,
+  which asks for the same field name over and over (XSD 1.0 validation
+  0.1 %, XSD 1.1 0.2 %). The serializer called four functions for every
+  attribute value and text node — the character map, the normalization
+  form, the encoding's repertoire and the XML version — each returning its
+  argument in the usual case of none of them; that is decided once per
+  serializer, and such a value is only escaped; and the start tag's record
+  is filled in place instead of returned and copied for every element
+  (copying the whole document: 3.3 % fewer instructions; HTML output 1.6 %;
+  template dispatch 1.5 %; streaming and the 200 small transforms 0.7 %).
+  The common case of carrying a node's type information over in a copy —
+  neither node has an extension — returns from an inlined test (copying the
+  whole document 0.8 %). The streaming reader built a start-element token
+  from the tokenizer's fields for every tag; it starts the element from the
+  name and the attributes themselves and reads the parent's frame once
+  (streaming 0.8 %). The assertion tree's two walks were closures sharing a
+  dozen captured variables and copied the whole 152-byte node before
+  overwriting its links; they are methods of one struct now, and a clone
+  copies only what identifies a node (XSD 1.1 validation 1 %). The typed
+  annotations the assertion tree reads were a map with an entry per
+  simple-typed node, written for every such node of the document and
+  emptied whenever no asserting element was open; they are a slice indexed
+  by the node's document order from the outermost asserting element, and
+  nothing is recorded while none is open, since nothing recorded then is
+  ever read (XSD 1.1 validation 2.4 %). Over the whole round, against the
+  version before it: XSD 1.1 validation executes 5.3 % fewer instructions,
+  copying the whole document 4.2 % fewer, the HTML output 1.6 %, template
+  dispatch 1.6 %, streaming 1.4 %, the 200 small transforms compiled once
+  0.6 % and XSD 1.0 validation 0.3 % fewer; no workload executes more
+  instructions than before beyond the counter's spread, none allocates
+  more, and every output is byte-identical. Tried and dropped: recording in the
+  parser whether a document carries schema location hints, to spare the
+  validator's walk for them (XSD 1.0 validation 1.2 % fewer instructions,
+  but every parse 0.2 to 0.7 % more: a test in the attribute loop of the
+  parser costs every document); two library searches of the instance text
+  for the hints instead (3.7 % more on XSD 1.0 validation under
+  cachegrind: a search for a frequent first byte over 3.6 MB costs more
+  instructions than the walk); and counting a span's line breaks with the
+  library's count and last-index for spans over eight bytes (0.4 to 0.9 %
+  more on every parse: the calls cost more than the byte loop over the 10
+  to 20 bytes between two tags).
+
+The sixth to sixteenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

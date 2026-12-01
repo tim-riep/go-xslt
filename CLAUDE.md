@@ -363,6 +363,35 @@ Desktop GUI (**run from `desktop/`**):
   tag) in ONE writer call before anything else is written; `closeTag`
   builds the end tag in the same buffer. Nothing may write to the output
   between `startTag` and that flush, and a new caller must flush.
+  `startTag` fills the caller's `elemOpen` (a pointer; `closeTag` takes
+  it by pointer too). `serializer.plain`, decided in `newSerializer` (no
+  character map, no normalization form, an unrestricted encoding, not
+  XML 1.1), lets an attribute value or text node be escaped and nothing
+  else: a new per-value step must go into BOTH the plain and the general
+  path (`mapChars` → `escapeRepertoire` → `xmlVersion11`) or clear
+  `plain`; a serializer built as a bare literal has it false and takes
+  the general path. `CopyTypeInfo` is an inlined test (neither node has
+  an extension) in front of `copyTypeInfoExt`; keep the test under the
+  inlining budget, like `normalizeIDAttr`.
+  In the validator, `Schema.typeMemo` (a VALUE field, so the per-call
+  copy starts empty) holds the two elements `elementTypeOf` resolved last
+  in front of `typeCache`, which records only elements WITH element
+  children — a leaf is never probed. A small content model's
+  `childModel.declList` is in particle order (`listDecls` mirrors
+  `contentDecls`' walk: change them together) with two scan hints, `next`
+  (`decl`, rotated by validateChildrenIn's children) and `last`
+  (`declAgain`, the identity-constraint callers' repeated names) — hints
+  only, never the answer. `assertTree`'s two walks must agree on which
+  nodes get an `annos` entry: elements other than the root, and
+  attributes, never text nodes; its clones are `Node.CopyIdentity` (kind,
+  order, tree, position, name, value, the shared extension — never the
+  links) onto the allocator's zero nodes. The annotations themselves live
+  in `Schema.assertList`, indexed by a node's order less `assertBase` (the
+  outermost open asserting element's order, in `assertBaseTree`), and in
+  `assertAnnos` for a node the list cannot hold; `assertAnnoIndex` is the
+  ONE decision both the writer (`setAssertAnno`) and the reader
+  (`assertCopier.note`) take, and `annotateAssertType` records nothing
+  while `assertOpen` is zero (nothing recorded then is ever read).
   In the tokenizer, `getcFast` is `mustgetc`'s inlined common case: a site
   that uses it falls back to `mustgetc` when it reports false, so every
   error and position stays encoding/xml's. Both readers share
