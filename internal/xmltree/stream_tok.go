@@ -60,7 +60,7 @@ func (w *streamTokenizer) next() (tokKind, error) {
 		// whole and cleared by the end tag it then yields, neither of which
 		// is ever scanned again, so a retried scan finds them as it left
 		// them.
-		start := w.tz.pos
+		start, nl, ls := w.tz.pos, w.tz.nl, w.tz.ls
 		kind, err := w.tz.next()
 		if err == nil && (kind != tokText || w.tz.pos < len(w.tz.s) || w.eof) {
 			return kind, nil
@@ -77,6 +77,7 @@ func (w *streamTokenizer) next() (tokKind, error) {
 		// The token may have run into the end of the window: read on and
 		// scan it again from its start, with the state it started from.
 		w.tz.pos, w.tz.err = start, nil
+		w.tz.nl, w.tz.ls = nl, ls
 		if err := w.fill(); err != nil {
 			return 0, err
 		}
@@ -106,5 +107,6 @@ func (w *streamTokenizer) fill() error {
 		return err
 	}
 	w.tz.s, w.tz.pos = string(buf[:len(rest)+got]), 0
+	w.tz.nl, w.tz.ls = 0, 0 // the count is per window; lineBase carries the rest
 	return nil
 }

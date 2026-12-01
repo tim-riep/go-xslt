@@ -81,6 +81,10 @@ func stdTokens(src string, ents map[string]string) tokRun {
 func ownTokens(src string, ents map[string]string) tokRun {
 	tz := newTokenizer(src, ents)
 	var run tokRun
+	// The reference line count, kept up with the tokenizer's position (a
+	// charset re-read replaces tz.s from the position on: the count so far
+	// stands).
+	refNL, refLS, refPos := 0, 0, 0
 	for len(run.Toks) < maxCompareTokens {
 		off := tz.pos
 		kind, err := tz.next()
@@ -91,6 +95,16 @@ func ownTokens(src string, ents map[string]string) tokRun {
 		if err != nil {
 			run.Err, run.ErrOff = err.Error(), tz.pos
 			return run
+		}
+		// The line count is kept with the position: nl is the number of
+		// line feeds consumed and ls the offset after the last one.
+		if span := tz.s[refPos:tz.pos]; strings.IndexByte(span, '\n') >= 0 {
+			refNL += strings.Count(span, "\n")
+			refLS = refPos + strings.LastIndexByte(span, '\n') + 1
+		}
+		refPos = tz.pos
+		if tz.nl != refNL || tz.ls != refLS {
+			panic(fmt.Sprintf("line count after token at %d: %d/%d, want %d/%d", off, tz.nl, tz.ls, refNL, refLS))
 		}
 		r := tokRec{Off: off}
 		switch kind {
