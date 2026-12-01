@@ -44,6 +44,15 @@ type num2Number struct {
 	ordinal  *avt
 	startAt  *avt // @start-at (XSLT 3.0)
 	lang     *avt // @lang (used only to select a word-spelling language for "w"/"W" tokens)
+
+	// fmtStatic is @format parsed once at compile time when it embeds no
+	// expression (nearly every xsl:number); nil when it is evaluated and
+	// parsed per execution. startStatic is a constant, valid @start-at
+	// parsed the same way, and startDefault says it shifts nothing (every
+	// value 1, the default), so the shift loop is skipped.
+	fmtStatic    *num2fmt
+	startStatic  []int64
+	startDefault bool
 }
 
 func (*num2Number) instr() {}
@@ -107,6 +116,13 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 		return nil, errAt(el, "bad format %q: %v", fmtStr, err)
 	}
 	n.format = a
+	if lit, ok := a.isConstant(); ok {
+		if lit == "" {
+			lit = "1"
+		}
+		f := num2parseFormat(lit)
+		n.fmtStatic = &f
+	}
 
 	if v, ok := el.AttrLocal("grouping-separator"); ok {
 		if n.groupSep, err = parseAVTFor(el, v); err != nil {
@@ -130,6 +146,18 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 	if n.startAt, err = parseAVTFor(el, startAtStr); err != nil {
 		return nil, errAt(el, "bad start-at %q: %v", startAtStr, err)
 	}
+	if lit, ok := n.startAt.isConstant(); ok {
+		// An invalid constant stays a runtime error, reported as before.
+		if starts, err := num2ParseStartAt(lit); err == nil {
+			n.startStatic = starts
+			n.startDefault = true
+			for _, v := range starts {
+				if v != 1 {
+					n.startDefault = false
+				}
+			}
+		}
+	}
 	if v, ok := el.AttrLocal("lang"); ok {
 		if n.lang, err = parseAVTFor(el, v); err != nil {
 			return nil, errAt(el, "bad lang: %v", err)
@@ -139,7 +167,9 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 }
 
 func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
-	nums, nan, err := n.compute(eng, r)
+	// The one to three numbers of the usual xsl:number live in this array.
+	var numBuf [4]num2Val
+	nums, nan, err := n.compute(eng, r, numBuf[:0])
 	if err != nil {
 		return err
 	}
@@ -153,14 +183,16 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 		return nil
 	}
 
-	if len(nums) > 0 {
-		startAtStr, err := eng.evalAVT(n.startAt, n.el, r)
-		if err != nil {
-			return err
-		}
-		starts, err := num2ParseStartAt(startAtStr)
-		if err != nil {
-			return errAt(n.el, "invalid start-at %q: %v", startAtStr, err)
+	if len(nums) > 0 && !n.startDefault {
+		starts := n.startStatic
+		if starts == nil {
+			startAtStr, err := eng.evalAVT(n.startAt, n.el, r)
+			if err != nil {
+				return err
+			}
+			if starts, err = num2ParseStartAt(startAtStr); err != nil {
+				return errAt(n.el, "invalid start-at %q: %v", startAtStr, err)
+			}
 		}
 		// Each computed number's (1-based, per-level or per-value) position i
 		// is shifted by (start-at value for that position - 1); when fewer
@@ -175,12 +207,17 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 	}
 
-	formatStr, err := eng.evalAVT(n.format, n.el, r)
-	if err != nil {
-		return err
-	}
-	if formatStr == "" {
-		formatStr = "1"
+	f := n.fmtStatic
+	if f == nil {
+		formatStr, err := eng.evalAVT(n.format, n.el, r)
+		if err != nil {
+			return err
+		}
+		if formatStr == "" {
+			formatStr = "1"
+		}
+		pf := num2parseFormat(formatStr)
+		f = &pf
 	}
 	sep := ""
 	if n.groupSep != nil {
@@ -214,7 +251,7 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 	}
 
-	text := num2Format(nums, formatStr, sep, size, lang, ordinal)
+	text := num2Format(nums, f, sep, size, lang, ordinal)
 	if text != "" {
 		out.Append(xmltree.NewText(text))
 	}
@@ -243,7 +280,9 @@ func num2ParseStartAt(s string) ([]int64, error) {
 // drives the output; otherwise the source-tree position(s) are counted. The
 // bool result is true only for the BC10 "render the literal string NaN
 // instead of formatting anything" case (see exec).
-func (n *num2Number) compute(eng *engine, r rt) ([]num2Val, bool, error) {
+//
+// buf is the caller's array for the result, appended to.
+func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool, error) {
 	if n.value != nil {
 		v, err := eng.eval(n.value, n.el, r)
 		if err != nil {
@@ -269,7 +308,7 @@ func (n *num2Number) compute(eng *engine, r rt) ([]num2Val, bool, error) {
 			if math.IsNaN(f) || f < 0 {
 				return nil, true, nil
 			}
-			return []num2Val{num2Round(f)}, false, nil
+			return append(buf, num2Round(f)), false, nil
 		}
 		// bigs[i] holds an item's EXACT value when it is already an
 		// integer-family atomic: routing such a value through float64 would
@@ -295,7 +334,7 @@ func (n *num2Number) compute(eng *engine, r rt) ([]num2Val, bool, error) {
 		if emptySelection {
 			fs = append(fs, xpath.ToNumber(v))
 		}
-		nums := make([]num2Val, 0, len(fs))
+		nums := buf
 		for i, f := range fs {
 			if i < len(bigs) && bigs[i] != nil && !bigs[i].IsInt64() {
 				// Only a value OUTSIDE int64 needs the arbitrary-precision
@@ -348,11 +387,12 @@ func (n *num2Number) compute(eng *engine, r rt) ([]num2Val, bool, error) {
 		// evalEnv/for-each), is XTTE0990 (number-0823/0824/1004).
 		return nil, false, errAt(n.el, "err:XTTE0990: xsl:number: the context item is absent or is not a node")
 	}
-	m := newNum2matcher(eng, n)
+	var m num2matcher
+	m.init(eng, n)
 
 	switch n.level {
 	case "any":
-		c, err := n.countAny(m, node)
+		c, err := n.countAny(&m, node)
 		if err != nil {
 			return nil, false, err
 		}
@@ -362,19 +402,19 @@ func (n *num2Number) compute(eng *engine, r rt) ([]num2Val, bool, error) {
 			// empty sequence, same as level="single" with no match.
 			return nil, false, nil
 		}
-		return []num2Val{{small: c}}, false, nil
+		return append(buf, num2Val{small: c}), false, nil
 	case "multiple":
-		nums, err := n.countMultiple(m, node)
+		nums, err := n.countMultiple(&m, node, buf)
 		return nums, false, err
 	default: // single
-		c, err := n.countSingle(m, node)
+		c, err := n.countSingle(&m, node)
 		if err != nil {
 			return nil, false, err
 		}
 		if c == 0 {
 			return nil, false, nil
 		}
-		return []num2Val{{small: c}}, false, nil
+		return append(buf, num2Val{small: c}), false, nil
 	}
 }
 
@@ -402,15 +442,15 @@ type num2matcher struct {
 	countStatic, fromStatic bool
 }
 
-func newNum2matcher(eng *engine, n *num2Number) *num2matcher {
-	m := &num2matcher{eng: eng, el: n.el, dns: xpathDefaultNS(n.el), st: schemaTypesFor(n.el)}
+// init readies m, a value on the caller's stack, for one evaluation of n.
+func (m *num2matcher) init(eng *engine, n *num2Number) {
+	*m = num2matcher{eng: eng, el: n.el, dns: xpathDefaultNS(n.el), st: schemaTypesFor(n.el)}
 	if n.count != nil {
 		m.countStatic = n.count.NeedsOnlyDefaultNS()
 	}
 	if n.from != nil {
 		m.fromStatic = n.from.NeedsOnlyDefaultNS()
 	}
-	return m
 }
 
 // match reports whether node matches p, which reads no more of a Context
@@ -603,8 +643,10 @@ func (eng *engine) numSibEntry(n *num2Number, parent, target *xmltree.Node) *num
 
 // countMultiple builds the ancestor-or-self chain (root-first) of nodes matching
 // @count, each numbered by its sibling index, stopping at any @from boundary.
-func (n *num2Number) countMultiple(m *num2matcher, node *xmltree.Node) ([]num2Val, error) {
-	var chain []*xmltree.Node
+func (n *num2Number) countMultiple(m *num2matcher, node *xmltree.Node, buf []num2Val) ([]num2Val, error) {
+	// The chain of a document of ordinary depth fits the array.
+	var chainBuf [16]*xmltree.Node
+	chain := chainBuf[:0]
 	// The walk includes the document node as a candidate (e.g. count="."
 	// matches it too — number-0110); num2SameName and any real name/kind
 	// test naturally never match a document node, so this only matters for
@@ -628,7 +670,7 @@ func (n *num2Number) countMultiple(m *num2matcher, node *xmltree.Node) ([]num2Va
 		}
 	}
 	// chain is leaf-first; reverse to root-first.
-	nums := make([]num2Val, 0, len(chain))
+	nums := buf
 	for i := len(chain) - 1; i >= 0; i-- {
 		idx, err := n.siblingIndex(m, chain[i], node)
 		if err != nil {
@@ -832,8 +874,7 @@ func num2isAlnum(r rune) bool {
 // xslt30-test suite (e.g. number-3205, format="A." with a zero-length
 // ancestor chain still emits the "." suffix). It only looks fully empty when
 // the format has no prefix/suffix to begin with (the common case).
-func num2Format(nums []num2Val, format, groupSep string, groupSize int, lang, ordinal string) string {
-	f := num2parseFormat(format)
+func num2Format(nums []num2Val, f *num2fmt, groupSep string, groupSize int, lang, ordinal string) string {
 	m := len(f.tokens)
 	var b strings.Builder
 	b.WriteString(f.prefix)
@@ -881,6 +922,12 @@ func num2FormatOne(v num2Val, token, groupSep string, groupSize int, lang, ordin
 		return num2FormatBigDecimal(v, token, groupSep, groupSize)
 	}
 	num := v.small
+	if token == "1" && num >= 0 && ordinal == "" && (groupSep == "" || groupSize <= 0) {
+		// The default token on an ordinary number: what the decimal path
+		// below gives (the Latin digit family, no padding to width one, no
+		// grouping, no suffix) without classifying the token.
+		return strconv.FormatInt(num, 10)
+	}
 	switch token {
 	case "a":
 		return num2Alpha(num, false)
