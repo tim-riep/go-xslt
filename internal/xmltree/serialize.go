@@ -377,6 +377,7 @@ func newSerializer(out outWriter, opts SerializeOptions) *serializer {
 		// (usually empty) version string allocated an error each time.
 		s.html5 = htmlVersion5(opts.HTMLVersion)
 	}
+	s.plain = len(opts.CharacterMap) == 0 && s.normNone && s.encLimit() == 0 && !s.xmlVersion11()
 	return s
 }
 
@@ -516,6 +517,12 @@ type serializer struct {
 	// three false, which only sends it down the general paths.
 	html, xhtml bool
 	normNone    bool
+	// plain: no character map, no normalization form, an unrestricted
+	// output encoding and not XML 1.1, decided in newSerializer — then an
+	// attribute value or a text node is only escaped, and startTag and
+	// node skip the four calls that each would return their argument. A
+	// bare literal has it false and takes the general path.
+	plain bool
 	// defURI mirrors prefixes[""] (defOK: the entry exists): the default
 	// namespace in scope, read for every no-namespace element without the
 	// map lookup. declare and undeclare keep it current.
@@ -557,16 +564,22 @@ func (s *serializer) node(n *Node, depth int) {
 		// responsibility (output-0154/0159).
 		rawScriptStyle := s.html && n.Parent != nil && n.Parent.Name.Space == "" &&
 			(strings.EqualFold(n.Parent.Name.Local, "script") || strings.EqualFold(n.Parent.Name.Local, "style"))
-		if n.Raw() || rawScriptStyle {
-			v = s.mapChars(n.Value, nil)
-		} else if s.html {
-			v = s.mapChars(n.Value, escapeText)
+		if s.plain && !s.html && !n.Raw() {
+			// The rule for the xml method: escaped and nothing else (see
+			// serializer.plain) — the general path below, without its calls.
+			v = escapeTextXML(n.Value)
 		} else {
-			v = s.mapChars(n.Value, escapeTextXML)
-		}
-		v = s.escapeRepertoire(v)
-		if s.xmlVersion11() {
-			v = escapeControls(v)
+			if n.Raw() || rawScriptStyle {
+				v = s.mapChars(n.Value, nil)
+			} else if s.html {
+				v = s.mapChars(n.Value, escapeText)
+			} else {
+				v = s.mapChars(n.Value, escapeTextXML)
+			}
+			v = s.escapeRepertoire(v)
+			if s.xmlVersion11() {
+				v = escapeControls(v)
+			}
 		}
 		// &nbsp; only for the html method: the xhtml method writes XML
 		// (Serialization 3.1 §6), where an undeclared &nbsp; is not
@@ -679,7 +692,7 @@ func (s *serializer) resolvePrefix(name Name, attr bool, saves *[]nsSave, decls 
 	return pfx
 }
 
-// elemOpen is what startTag hands back so the element can be closed later.
+// elemOpen is what startTag fills in so the element can be closed later.
 // serializer.element closes it immediately; ChunkWriter keeps it on a stack and
 // closes it once the element's last child has arrived, possibly many flushes
 // later — which is the whole reason the start tag is written by its own method.
@@ -698,7 +711,7 @@ type elemOpen struct {
 // (but not including) the ">" — namespace declarations and attributes
 // included. Everything after that depends on the children, which the caller
 // owns.
-func (s *serializer) startTag(n *Node, depth int) elemOpen {
+func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	html, xhtml := s.html, s.xhtml
 	htmlish := html || xhtml
 	// An element NAMED in suppress-indentation must itself lose its own
@@ -952,12 +965,16 @@ func (s *serializer) startTag(n *Node, depth int) elemOpen {
 			// going through the character map (character-map-009: a character
 			// map must not rewrite characters inside an already-escaped URI).
 			out = attrEsc(escapeHTMLURIAttr(val))
+		} else if s.plain {
+			out = attrEsc(val) // what the general path below comes to
 		} else {
 			out = s.mapChars(val, attrEsc)
 		}
-		out = s.escapeRepertoire(out)
-		if s.xmlVersion11() {
-			out = escapeControls(out)
+		if !s.plain {
+			out = s.escapeRepertoire(out)
+			if s.xmlVersion11() {
+				out = escapeControls(out)
+			}
 		}
 		if htmlish {
 			out = escapeC1(out)
@@ -979,7 +996,9 @@ func (s *serializer) startTag(n *Node, depth int) elemOpen {
 		copy(attrs[declsAt:], decls.String())
 	}
 	s.attrBuf = attrs
-	return elemOpen{qname: qname, meta: meta, saves: saves, indent: indent, suppress: suppressed}
+	// Filled in place: returned, the struct was built and copied into the
+	// caller's variable for every element.
+	o.qname, o.meta, o.saves, o.indent, o.suppress = qname, meta, saves, indent, suppressed
 }
 
 // flushTag writes the start tag startTag left in the scratch buffer, with
@@ -1017,7 +1036,7 @@ func appendIndent(buf []byte, depth int) []byte {
 
 // closeTag writes an element's end tag (with its indentation, in one call
 // to the writer) and unwinds the scope startTag opened.
-func (s *serializer) closeTag(o elemOpen, depth int) {
+func (s *serializer) closeTag(o *elemOpen, depth int) {
 	buf := s.attrBuf[:0]
 	if o.indent {
 		buf = appendIndent(buf, depth)
@@ -1034,7 +1053,8 @@ func (s *serializer) closeTag(o elemOpen, depth int) {
 }
 
 func (s *serializer) element(n *Node, depth int) {
-	o := s.startTag(n, depth)
+	var o elemOpen
+	s.startTag(n, depth, &o)
 
 	if len(n.Children) == 0 {
 		htmlish := s.html || s.xhtml
@@ -1075,7 +1095,7 @@ func (s *serializer) element(n *Node, depth int) {
 		}
 		s.node(c, depth+1)
 	}
-	s.closeTag(o, depth)
+	s.closeTag(&o, depth)
 }
 
 // isContentTypeMeta reports whether n is an html/xhtml <meta
@@ -1684,7 +1704,7 @@ func (c *ChunkWriter) commit(n *Node, depth int) bool {
 				return false
 			}
 		}
-		o = c.s.startTag(n, depth)
+		c.s.startTag(n, depth, &o)
 		c.s.flushTag(">" + o.meta)
 	}
 	c.open = append(c.open, chunkOpen{n: n, o: o, depth: depth})
@@ -1707,7 +1727,7 @@ func (c *ChunkWriter) closeFrom(i int) {
 		}
 		oe.n.Children = nil
 		if !c.text {
-			c.s.closeTag(oe.o, oe.depth)
+			c.s.closeTag(&oe.o, oe.depth)
 		}
 		detachChild(oe.n)
 	}
