@@ -2368,6 +2368,12 @@ type evalScratch struct {
 	named  func(ns, local string, arity int) (*xpath.Function, bool)
 	lookup func(ns, local string, arity int) (*xpath.Function, bool)
 	args   *xpath.ArgStack // the run's built-in call argument stack (engine.argStack)
+	// el is the stylesheet element the context's static part is built for
+	// (evalWithNodes: the fields that depend only on the element an
+	// expression is written on and the run), or nil when that part was
+	// built under an override or never. An evaluation on the same element
+	// reuses it and stores only the focus.
+	el *xmltree.Node
 }
 
 // checkoutEvalScratch takes a pair off the free list, or builds one.
@@ -2388,7 +2394,24 @@ func (eng *engine) checkoutEvalScratch() *evalScratch {
 		eng.argStack = xpath.NewArgStack()
 	}
 	sc.args = eng.argStack
+	sc.setConstants(eng)
 	return sc
+}
+
+// setConstants stores the fields of the scratch's context that are the same
+// for every evaluation of the run: the resolvers (the scratch's own env and
+// closures), the run's resource resolver, instant, interrupt hook and
+// argument stack, and the two flags every stylesheet evaluation sets.
+// RootlessTree: true — '/' is XPDY0050 whenever the CURRENT context node's
+// own tree root isn't a document node (sequence-0135/0136: a for-each over
+// an @as="element()" variable's value is a detached, parentless element —
+// fragAsSequence extracts it without its scratch document wrapper — so its
+// own Root() is itself, not KindDocument). This is unconditional (not gated
+// on the CALLER's tree), unlike XSD's own unrelated, always-true use of this
+// same flag for its detached assertion trees.
+func (sc *evalScratch) setConstants(eng *engine) {
+	sc.ctx = xpath.Context{Vars: &sc.env, NS: &sc.env, Funcs: &sc.env, ResolveNamedFunction: sc.named, ResolveLookupFunction: sc.lookup, Resolver: eng.resolver, Now: eng.now, RootlessTree: true, HostPrefixesOnly: true, Interrupt: eng.interrupt(), ArgStack: sc.args}
+	sc.el = nil
 }
 
 // releaseEvalScratch returns a pair to the free list, unless a function item
@@ -2400,6 +2423,11 @@ func (eng *engine) releaseEvalScratch(sc *evalScratch) {
 	}
 	sc.ctx.Node, sc.ctx.CtxItem = nil, nil
 	sc.env.current, sc.env.focusNode = nil, nil
+	if sc.el == nil {
+		// Built under an override (xsl:evaluate): its static part may
+		// point into a tree still being built, so it is dropped too.
+		sc.setConstants(eng)
+	}
 	eng.evalPool = append(eng.evalPool, sc)
 }
 
@@ -2440,6 +2468,57 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	}
 	env := &sc.env
 	*env = evalEnv{eng: eng, el: el, current: r.node, snapScopes: true}
+	ctx := &sc.ctx
+	if sc.el != el || !ov.none() {
+		eng.setStaticContext(sc, el, ov)
+	}
+	// The context item for "." may come from either non-node-item carrier:
+	// r.item (xsl:for-each directly over a map/array/function item, r.node
+	// left nil — see forEachItems) or Node.RealItem (a non-node item attached
+	// to a synthetic node wrapper elsewhere, e.g. for-each-group/xsl:map —
+	// see attachRealItem). The two are mutually exclusive in practice (r.item
+	// is only ever set together with r.node == nil, so realItemOf(r.node) is
+	// nil whenever r.item is), but check r.item first regardless.
+	ctxItem := r.item
+	if ctxItem == nil {
+		ctxItem = realItemOf(r.node)
+	}
+	ctx.Node, ctx.CtxItem, ctx.Pos, ctx.Size, ctx.NoFocus = r.node, ctxItem, r.pos, r.size, r.noFocus
+	ctx.ClearEvaluationState()
+	if scratch {
+		var inBuf bool
+		ns, v, isNodes, inBuf, err = p.EvalNodesInto(ctx, eng.pathBuf)
+		if inBuf && cap(ns) > cap(eng.pathBuf) {
+			eng.pathBuf = ns[:0]
+		}
+	} else if nodes {
+		ns, v, isNodes, err = p.EvalNodes(ctx)
+	} else {
+		v, err = p.Eval(ctx)
+	}
+	if err != nil && eng.errEl == nil {
+		eng.errEl = el
+	}
+	if eng.pendingErr != nil {
+		err, eng.pendingErr = eng.pendingErr, nil
+		return nil, nil, false, err
+	}
+	return ns, v, isNodes, err
+}
+
+// setStaticContext stores the fields of sc's context that depend on the
+// stylesheet element the expression is written on (and on the override of
+// an xsl:evaluate), and records the element the part is built for, so the
+// evaluations that follow on the same element skip this. The context used
+// to be rebuilt whole per evaluation — the 37-field literal, built on the
+// stack and copied, was about half of what an evaluation cost outside the
+// expression itself — and all of this part is a pure function of el and the
+// run: the stylesheet never changes, homeDoc is cached per module, bcScope
+// per element. Under an override nothing is recorded (sc.el stays nil), so
+// the next evaluation builds the part again; xsl:evaluate may pass a node of
+// a tree still being built.
+func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOverride) {
+	ctx := &sc.ctx
 	var dns, base string
 	var baseNode *xmltree.Node
 	if eng.sheet.hasXPathDefaultNS {
@@ -2468,25 +2547,6 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	if eng.sheet.hasDefaultCollation {
 		coll = eng.ambientDefaultCollation(el)
 	}
-	// RootlessTree: true — '/' is XPDY0050 whenever the CURRENT context
-	// node's own tree root isn't a document node (sequence-0135/0136: a
-	// for-each over an @as="element()" variable's value is a detached,
-	// parentless element — fragAsSequence extracts it without its scratch
-	// document wrapper — so its own Root() is itself, not KindDocument).
-	// This is unconditional (not gated on the CALLER's tree), unlike XSD's
-	// own unrelated, always-true use of this same flag for its detached
-	// assertion trees.
-	// The context item for "." may come from either non-node-item carrier:
-	// r.item (xsl:for-each directly over a map/array/function item, r.node
-	// left nil — see forEachItems) or Node.RealItem (a non-node item attached
-	// to a synthetic node wrapper elsewhere, e.g. for-each-group/xsl:map —
-	// see attachRealItem). The two are mutually exclusive in practice (r.item
-	// is only ever set together with r.node == nil, so realItemOf(r.node) is
-	// nil whenever r.item is), but check r.item first regardless.
-	ctxItem := r.item
-	if ctxItem == nil {
-		ctxItem = realItemOf(r.node)
-	}
 	schemaTypes := schemaTypesFor(el)
 	if ov.noSchema {
 		schemaTypes = nil
@@ -2499,27 +2559,18 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 			bc10 = inBackwardsCompatScope(el)
 		}
 	}
-	ctx := &sc.ctx
-	*ctx = xpath.Context{Node: r.node, CtxItem: ctxItem, Pos: r.pos, Size: r.size, NoFocus: r.noFocus, Vars: env, NS: env, Funcs: env, ResolveNamedFunction: sc.named, ResolveLookupFunction: sc.lookup, Resolver: eng.resolver, DecimalFormats: eng.sheet.decimalFormatsFor(el), DefaultElemNS: dns, BaseURI: base, BaseNode: baseNode, HomeDoc: eng.homeDoc(rootOfNode(el)), DefaultCollation: coll, Now: eng.now, RootlessTree: true, HostPrefixesOnly: true, SchemaTypes: schemaTypes, BC10: bc10, Interrupt: eng.interrupt(), ArgStack: sc.args}
-	if scratch {
-		var inBuf bool
-		ns, v, isNodes, inBuf, err = p.EvalNodesInto(ctx, eng.pathBuf)
-		if inBuf && cap(ns) > cap(eng.pathBuf) {
-			eng.pathBuf = ns[:0]
-		}
-	} else if nodes {
-		ns, v, isNodes, err = p.EvalNodes(ctx)
+	ctx.DecimalFormats = eng.sheet.decimalFormatsFor(el)
+	ctx.DefaultElemNS = dns
+	ctx.BaseURI, ctx.BaseNode = base, baseNode
+	ctx.HomeDoc = eng.homeDoc(rootOfNode(el))
+	ctx.DefaultCollation = coll
+	ctx.SchemaTypes = schemaTypes
+	ctx.BC10 = bc10
+	if ov.none() {
+		sc.el = el
 	} else {
-		v, err = p.Eval(ctx)
+		sc.el = nil
 	}
-	if err != nil && eng.errEl == nil {
-		eng.errEl = el
-	}
-	if eng.pendingErr != nil {
-		err, eng.pendingErr = eng.pendingErr, nil
-		return nil, nil, false, err
-	}
-	return ns, v, isNodes, err
 }
 
 // bcScope is inBackwardsCompatScope for the stylesheet element an ordinary

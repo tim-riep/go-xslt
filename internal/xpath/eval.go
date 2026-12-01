@@ -1320,6 +1320,17 @@ func evalArray(n *ArrayExpr, ctx *Context) (Object, error) {
 // take a fresh one once this is set.
 func (c *Context) Captured() bool { return c.captured }
 
+// ClearEvaluationState clears what an evaluation may leave on the context
+// it was given — the current-instant cache, the local bindings, the
+// evaluation and inline-call depths, ViaFunctionItem and the pattern top —
+// so a host that keeps a Context across evaluations can reuse it with the
+// same static part and a new focus. A context a function item retained
+// (Captured) is never reused; the host takes a fresh one.
+func (c *Context) ClearEvaluationState() {
+	c.nowCache, c.locals, c.calls, c.PatternTop = nil, nil, nil, nil
+	c.evalDepth, c.ViaFunctionItem = 0, false
+}
+
 // StaticBase returns the static base URI (BaseURI), computing it from
 // BaseNode first when the host left that to be done on demand.
 func (c *Context) StaticBase() string {
