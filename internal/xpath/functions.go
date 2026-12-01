@@ -129,7 +129,21 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		}
 		args[i] = v
 	}
-	v, err := dispatchFunc(n.Prefix, n.Local, args, ctx)
+	var v Object
+	var err error
+	if sig := n.sig.Load(); n.Prefix == "" && sig != nil && sig != &noFnSig {
+		// A call with no prefix of a catalogued fn: function: exactly what
+		// dispatchFunc does for it (callBuiltin — the check, then the
+		// implementation), without the prefix handling and the catalogue
+		// lookup repeated on every call. The signature was looked up when
+		// the call was planned (fnSig), and never changes.
+		args, err = checkSig(sig, nsFn, n.Local, args, ctx)
+		if err == nil {
+			v, err = sig.fn(ctx, args)
+		}
+	} else {
+		v, err = dispatchFunc(n.Prefix, n.Local, args, ctx)
+	}
 	if stack != nil {
 		stack.pop(len(n.Args))
 	}
