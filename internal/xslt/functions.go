@@ -144,7 +144,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		// still finds the key (key-013).
 		keyLex := xpath.ToString(arg0(args))
 		keyName := keyLex
-		if env.el != nil {
+		if env.el != nil && !plainKeyName(keyLex) {
 			if prefix, _, ok := strings.Cut(keyLex, ":"); ok && prefix != "" && !strings.HasPrefix(keyLex, "Q{") {
 				// A prefixed key name with no in-scope namespace declaration
 				// for its prefix is XTDE1260 (error-1260f), not silently
@@ -761,6 +761,20 @@ func arg0(args []xpath.Object) xpath.Object {
 		return args[0]
 	}
 	return ""
+}
+
+// plainKeyName reports a key name whose expanded form is itself: no prefix
+// (no colon), not a braced EQName (no "Q{" start) and nothing for
+// resolveQName's whitespace trim to remove — its first and last bytes are
+// ASCII and not space. clarkName(resolveQName(el, lex)) is then lex for any
+// el, so the resolution is skipped for it; anything else goes through the
+// resolution as before.
+func plainKeyName(lex string) bool {
+	if lex == "" || strings.IndexByte(lex, ':') >= 0 || strings.HasPrefix(lex, "Q{") {
+		return false
+	}
+	f, l := lex[0], lex[len(lex)-1]
+	return f > ' ' && f < 0x80 && l > ' ' && l < 0x80
 }
 
 func argN(args []xpath.Object, i int) xpath.Object {
