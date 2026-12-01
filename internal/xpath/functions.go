@@ -1329,12 +1329,29 @@ func fnSubstringAfter(c *Context, a []Object) (Object, error) {
 // fnSubstring implements substring() with 1-based rounding semantics, operating
 // on runes (Unicode code points).
 func fnSubstring(c *Context, a []Object) (Object, error) {
-	s := []rune(ToString(arg(a, 0)))
+	str := ToString(arg(a, 0))
 	start := roundHalfUp(ToNumber(arg(a, 1)))
 	end := math.Inf(1)
 	if len(a) >= 3 {
 		end = start + roundHalfUp(ToNumber(arg(a, 2)))
 	}
+	if isASCII(str) {
+		// Every character is one byte: the positions are byte offsets and
+		// the result is a substring, not a rune slice decoded and encoded
+		// again (the clamping below, unchanged).
+		if math.IsNaN(start) || math.IsNaN(end) {
+			return "", nil
+		}
+		n := float64(len(str))
+		lo := math.Min(math.Max(start, 1), n+1)
+		hi := math.Min(math.Max(end, 1), n+1)
+		from, to := int(lo)-1, int(hi)-1
+		if from >= to {
+			return "", nil
+		}
+		return str[from:to], nil
+	}
+	s := []rune(str)
 	// F&O 3.1 §5.4.3: the characters at the 1-based positions p with
 	// start <= p < end. A NaN bound (and -INF + INF) compares false with
 	// every p, so nothing is selected. The bounds are clamped to the string
@@ -1359,7 +1376,9 @@ func fnStringLength(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewInteger(int64(len([]rune(s)))), nil
+	// (RuneCountInString counts an invalid byte as one character, as the
+	// rune conversion decodes it to one U+FFFD.)
+	return NewInteger(int64(utf8.RuneCountInString(s))), nil
 }
 
 func fnNormalizeSpace(c *Context, a []Object) (Object, error) {
@@ -1454,6 +1473,26 @@ func fnTranslate(c *Context, a []Object) (Object, error) {
 	toS, err := stringArgStrict("translate", a, 2, false)
 	if err != nil {
 		return nil, err
+	}
+	if isASCII(s) && isASCII(fromS) && isASCII(toS) {
+		// Every character of the three strings is one byte: the map is
+		// searched by byte, and the result built in one allocation, where
+		// the general path below decodes the two map strings into rune
+		// slices and grows a builder rune by rune. The result is the same:
+		// the FIRST occurrence in the map string counts, a character with
+		// no replacement is dropped.
+		var b strings.Builder
+		b.Grow(len(s))
+		for i := 0; i < len(s); i++ {
+			ch := s[i]
+			idx := strings.IndexByte(fromS, ch)
+			if idx < 0 {
+				b.WriteByte(ch)
+			} else if idx < len(toS) {
+				b.WriteByte(toS[idx])
+			}
+		}
+		return b.String(), nil
 	}
 	from, to := []rune(fromS), []rune(toS)
 	lookup := func(r rune) int { return indexRune(from, r) }
