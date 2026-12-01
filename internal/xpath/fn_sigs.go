@@ -19,10 +19,12 @@ import (
 
 // sigParseSeqType parses one SequenceType from its lexical form.
 func sigParseSeqType(s string) (*SeqType, bool) {
-	toks, err := lex(strings.TrimSpace(s))
+	tp, err := lex(strings.TrimSpace(s))
 	if err != nil {
 		return nil, false
 	}
+	defer releaseTokens(tp)
+	toks := *tp
 	pr := &parser{toks: toks}
 	st, err := pr.parseSequenceType()
 	if err != nil || pr.cur().kind != tEOF {

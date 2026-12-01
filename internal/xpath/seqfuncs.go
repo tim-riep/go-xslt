@@ -2,10 +2,12 @@ package xpath
 
 import (
 	"fmt"
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"math"
 	"math/big"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // stringsToSeq wraps a []string as a Sequence Object.
@@ -14,7 +16,75 @@ func stringsToSeq(ss []string) Object {
 	for i, s := range ss {
 		items[i] = s
 	}
-	return FromItems(items)
+	return stringItems(items)
+}
+
+// stringItems is FromItems for items that are all plain strings: no node
+// among them, so the only question is the count.
+func stringItems(items []Item) Object {
+	switch len(items) {
+	case 0:
+		return Sequence{}
+	case 1:
+		return items[0]
+	}
+	return Sequence(items)
+}
+
+// splitToSeq is stringsToSeq(strings.Split(s, sep)) for a non-empty sep,
+// the tokens written straight into the item slice instead of into a string
+// slice copied once more.
+func splitToSeq(s, sep string) Object {
+	n := strings.Count(s, sep) + 1
+	items := make([]Item, n)
+	for i := 0; i < n-1; i++ {
+		j := strings.Index(s, sep)
+		items[i] = s[:j]
+		s = s[j+len(sep):]
+	}
+	items[n-1] = s
+	return stringItems(items)
+}
+
+// fieldsToSeq is stringsToSeq(strings.FieldsFunc(s, isXMLSpaceRune)): the
+// maximal runs of characters other than the four XML white-space
+// characters, written straight into the item slice.
+func fieldsToSeq(s string) Object {
+	n := 0
+	inField := false
+	for i := 0; i < len(s); i++ {
+		if isXMLSpaceByte(s[i]) {
+			inField = false
+		} else if !inField {
+			inField = true
+			n++
+		}
+	}
+	if n == 0 {
+		return Sequence{}
+	}
+	items := make([]Item, 0, n)
+	start := -1
+	for i := 0; i < len(s); i++ {
+		if isXMLSpaceByte(s[i]) {
+			if start >= 0 {
+				items = append(items, s[start:i])
+				start = -1
+			}
+		} else if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		items = append(items, s[start:])
+	}
+	return stringItems(items)
+}
+
+// isXMLSpaceByte is isXMLSpaceRune on a byte of UTF-8 text: the four
+// characters are ASCII, so no byte of a multi-byte sequence is one.
+func isXMLSpaceByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
 // fnDistinctValues implements fn:distinct-values under eq semantics: values
@@ -402,6 +472,71 @@ func uniformDurationType(atoms []*Atomic) (AtomType, bool) {
 }
 
 func aggregate(o Object, op string, zero Object, coll func(a, b string) int) (Object, error) {
+	switch v := o.(type) {
+	case NodeSet:
+		if r, ok := aggregatePlainNodes(v, op); ok {
+			return r, nil
+		}
+	case *xmltree.Node:
+		if r, ok := aggregatePlainNodes(NodeSet{v}, op); ok {
+			return r, nil
+		}
+	}
+	return aggregateGeneral(o, op, zero, coll)
+}
+
+// aggregatePlainNodes is aggregate over a set of plain nodes (each atomizes
+// to the xs:untypedAtomic of its string value, which rule 1 casts to
+// xs:double): the doubles are read from the strings and summed, averaged or
+// compared as aggregateGeneral's double branch does, without an untyped
+// atom and a double atom per node — a sum over a group of records built
+// two atoms per record only to add two doubles. ok is false, and the
+// general path answers (with its errors), for an empty set, a node that is
+// not plain or a string that is not a double.
+func aggregatePlainNodes(ns NodeSet, op string) (Object, bool) {
+	if len(ns) == 0 {
+		return nil, false
+	}
+	var s, best float64
+	hasNaN := false
+	for i, nd := range ns {
+		if !NodeAtomizesUntyped(nd) {
+			return nil, false
+		}
+		f, ok := doubleOfLexical(nd.StringValue())
+		if !ok {
+			return nil, false
+		}
+		s += f
+		if math.IsNaN(f) {
+			hasNaN = true
+		}
+		switch {
+		case i == 0:
+			best = f
+		case op == "min" && f < best, op == "max" && f > best:
+			best = f
+		}
+	}
+	switch op {
+	case "sum":
+		if len(ns) == 1 {
+			return NewDouble(best), true // a single value is its own sum: -0 stays -0
+		}
+		return NewDouble(s), true
+	case "avg":
+		return NewDouble(s / float64(len(ns))), true
+	case "min", "max":
+		if hasNaN {
+			return NewDouble(math.NaN()), true
+		}
+		return NewDouble(best), true
+	}
+	return nil, false
+}
+
+// aggregateGeneral is aggregate on atomized items.
+func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) int) (Object, error) {
 	var atoms []*Atomic
 	for _, it := range Items(o) {
 		as, err := Atomize(it)

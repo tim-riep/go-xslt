@@ -52,10 +52,12 @@ func ParseStaticTyping(src string) (*Parsed, error) {
 }
 
 func parseCommon(src string, staticTyping bool) (*Parsed, error) {
-	toks, err := lex(src)
+	tp, err := lex(src)
 	if err != nil {
 		return nil, fmt.Errorf("xpath %q: %w", src, err)
 	}
+	defer releaseTokens(tp)
+	toks := *tp
 	p := &parser{toks: toks}
 	e, err := p.parseExpr()
 	if err != nil {
@@ -76,10 +78,12 @@ func parseCommon(src string, staticTyping bool) (*Parsed, error) {
 // see schema_names.go for why resolution happens here, at parse time, rather
 // than when a node test is matched.
 func parseWithSchema(src string, sn SchemaNameLookup) (*Parsed, error) {
-	toks, err := lex(src)
+	tp, err := lex(src)
 	if err != nil {
 		return nil, fmt.Errorf("xpath %q: %w", src, err)
 	}
+	defer releaseTokens(tp)
+	toks := *tp
 	p := &parser{toks: toks, schema: sn}
 	e, err := p.parseExpr()
 	if err != nil {

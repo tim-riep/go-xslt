@@ -646,7 +646,155 @@ libxslt's time to where it is now:
   slabs by an index instead of reslicing them (0.5 % more copying the
   document, confirmed against an A/A pair).
 
-The sixth to fifteenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a sixteenth round, part A, on the XPath parser, the value model, the
+  functions and the XSLT instructions (part B, in parallel, took the
+  readers, the validator and the compiler), under the same harness and
+  rule. Every parse of an expression, pattern alternative or sequence type
+  grew its token slice from one token — four allocations for the five
+  tokens of an average DocBook expression, a sixth of all allocations of
+  compiling that stylesheet; a parse keeps none of its tokens, so the slice
+  now comes from a pool and goes back when the parse is done (compiling the
+  DocBook stylesheets: 5.8 % fewer instructions, 21 % fewer allocations;
+  200 transforms in one process compiling each time 0.4 %; number
+  formatting 0.75 %). A typed binding of a node set — a parameter declared
+  element(order)* — had every node taken through the general item-type
+  test: the type's switch, the node assertion, the kind test's switch, the
+  name's prefix resolution and default-namespace reading, for every node,
+  every time; a kind test that reads nothing but a node's kind and name is
+  now settled once per set and the nodes compared with it in place (deep
+  recursion, whose 500-node parameter is checked at every level: 39 % fewer
+  instructions). xsl:number evaluated and parsed its format string into
+  prefix, tokens and separators on every execution, parsed an absent
+  start-at through strings.Fields, and allocated its matcher, its number
+  and, under level="multiple", the ancestor chain; a constant format or
+  start-at is parsed once at compile time, the matcher and the numbers live
+  on the stack, and the default token on an ordinary number is
+  strconv.FormatInt (xsl:number with position()/last(): 3.5 % fewer
+  instructions, 59 % fewer allocations). map:put on a frozen map copied
+  every node on the key's path for the new version as two allocations, the
+  node and its slot slice; the slots now live in an array behind the node,
+  sized by their count, so a copy, a new leaf and a split are one
+  allocation each (xsl:iterate with a decimal map: 2.5 % fewer
+  instructions, 14 % fewer allocations, 1.0 % MORE bytes allocated — the
+  array behind a node is rounded up to the allocator's size class where
+  the separate slice was not, 923 to 933 MB over the run, against 18 %
+  fewer allocations and 14 % less CPU time; the JSON round trip 0.9 % and
+  2.7 %; group-by with JSON output 0.4 % and 4.4 %). fn:round of a decimal
+  quotient that does not terminate (a price divided by three, an exact
+  big.Rat) went through a big.Int power per call, a Rat product and
+  quotient each normalized by a GCD and the search for the compact form;
+  the same half-up rounding is four big.Int operations and a table of
+  powers, and the compact decimal is built from the int64 result (number
+  formatting: 6.2 % fewer instructions, 19.5 % fewer allocations). An
+  aggregate over a node set — sum(key('k', $c)/price) over a group,
+  sum(items/item/@qty) in every record — atomized every node to an untyped
+  atom and cast that to a double atom, two allocations per node, to add
+  two float64s; when every node is plain and every string is a double, the
+  doubles are read from the strings and summed, averaged or compared as the
+  general branch does, and anything else leaves the call to that branch
+  with its errors (Muenchian grouping: 4 % fewer instructions, 22 % fewer
+  allocations; the XPath 1.0 predicates 2.5 % and 86 %). parse-json built
+  every object as two lists grown from nothing, eight allocations for five
+  members and a fifth of the JSON round trip's; the members are one list
+  whose first four live in the object itself (the JSON round trip: 10 %
+  fewer instructions, 18 % fewer allocations; group-by with JSON output
+  1.7 % and 8.5 %). key()'s common lookup copied the index's entry list on
+  every call, a fifth of the allocations of the key and grouping
+  workloads; it now hands out the list itself with its capacity cut, which
+  round 11A had tried and seen corrupt the index — this time every index
+  list was shadow-copied as it was built and compared, node by node, at the
+  end of every case of the XSLT30 suite in both modes, 8,647 and 12,317
+  cases with the usual fail lists and no list changed, so the lists are
+  read-only and documented as such (key lookups: 1.1 % fewer instructions,
+  8.7 % fewer allocations; Muenchian grouping 1.6 % and 12 %; 200
+  transforms in one process 0.4 % and 2 %). And fn:tokenize on a literal
+  pattern split the input
+  into a string slice and copied it into an item slice; the tokens are
+  written into the item slice directly (typed functions over the record:
+  0.6 % fewer instructions, 2.5 % fewer allocations). Over the whole round,
+  against the version before it: deep recursion executes 39 % fewer
+  instructions, the JSON round trip 11 %, number formatting 6.7 %, Muenchian
+  grouping 6 %, compiling the DocBook stylesheets 5.7 %, xsl:number with
+  position()/last() 3.5 %, xsl:iterate with a decimal map 2.9 %, the XPath
+  1.0 predicates 2.6 %, group-by with JSON output 2.3 %, key lookups 1.5 %,
+  typed functions and xsl:iterate with an array 1.3 %, 200 transforms in
+  one process 0.7 % and 0.5 %, and the rest between 0 and 0.4 %;
+  allocations fall by 86 % on the XPath 1.0 predicates, 61 % on xsl:number,
+  32 % on Muenchian grouping, by a fifth on number formatting, the JSON
+  round trip and compiling, by 12 to 14 % on the map and array iterations
+  and group-by with JSON output, and by 9 % on key lookups. No workload
+  executes more instructions than
+  before beyond the counter's spread (0.25 % tonight between two runs of
+  one binary; the allocation count of the map workloads moves by up to
+  1.4 % between identical binaries, with the random seed of the map hash),
+  none allocates more, and every output is byte-identical. Tried and
+  dropped: lexing into a token array on the parser's stack — the compiler
+  moves the array to the heap, since the parser's methods store token text
+  through a pointer and escape analysis is not field-sensitive — which is
+  why the pool; and scanning the result tree for illegal XML 1.0
+  characters a word at a time instead of a byte at a time (0.8 % MORE
+  instructions copying the document, 0.3 % on template dispatch: the
+  values are short, and the word loop's setup and tail cost more than it
+  saves).
+
+- a sixteenth round, part B, on the validator, the readers and the
+  serializer (part A, in parallel, took the evaluator), under the same
+  harness and rule. The identity-constraint evaluation resolved the type of
+  every field of every target through a map with an entry per element of
+  the document that has element children, probing it for the leaves too,
+  which it never records: the two elements resolved last are kept in front
+  of it (a field's owner is asked for by every field of a target, a target's
+  parent by every target of a selector), a leaf is not looked for, and the
+  parent type's declared children are read by the validator's own small-list
+  scan instead of hashing the name; the assertion tree no longer looks text
+  nodes up in the annotation map, since only elements and attributes are
+  ever annotated (XSD 1.1 validation of the 200,000-order document: 1.9 %
+  fewer instructions). A small content model's declared names are listed in
+  the order the particle declares them and scanned from where the last child
+  was found, so the children of a sequence are each found by the first
+  comparison, with a separate hint for the identity-constraint evaluation,
+  which asks for the same field name over and over (XSD 1.0 validation
+  0.1 %, XSD 1.1 0.2 %). The serializer called four functions for every
+  attribute value and text node — the character map, the normalization
+  form, the encoding's repertoire and the XML version — each returning its
+  argument in the usual case of none of them; that is decided once per
+  serializer, and such a value is only escaped; and the start tag's record
+  is filled in place instead of returned and copied for every element
+  (copying the whole document: 3.3 % fewer instructions; HTML output 1.6 %;
+  template dispatch 1.5 %; streaming and the 200 small transforms 0.7 %).
+  The common case of carrying a node's type information over in a copy —
+  neither node has an extension — returns from an inlined test (copying the
+  whole document 0.8 %). The streaming reader built a start-element token
+  from the tokenizer's fields for every tag; it starts the element from the
+  name and the attributes themselves and reads the parent's frame once
+  (streaming 0.8 %). The assertion tree's two walks were closures sharing a
+  dozen captured variables and copied the whole 152-byte node before
+  overwriting its links; they are methods of one struct now, and a clone
+  copies only what identifies a node (XSD 1.1 validation 1 %). The typed
+  annotations the assertion tree reads were a map with an entry per
+  simple-typed node, written for every such node of the document and
+  emptied whenever no asserting element was open; they are a slice indexed
+  by the node's document order from the outermost asserting element, and
+  nothing is recorded while none is open, since nothing recorded then is
+  ever read (XSD 1.1 validation 2.4 %). Over the whole round, against the
+  version before it: XSD 1.1 validation executes 5.3 % fewer instructions,
+  copying the whole document 4.2 % fewer, the HTML output 1.6 %, template
+  dispatch 1.6 %, streaming 1.4 %, the 200 small transforms compiled once
+  0.6 % and XSD 1.0 validation 0.3 % fewer; no workload executes more
+  instructions than before beyond the counter's spread, none allocates
+  more, and every output is byte-identical. Tried and dropped: recording in the
+  parser whether a document carries schema location hints, to spare the
+  validator's walk for them (XSD 1.0 validation 1.2 % fewer instructions,
+  but every parse 0.2 to 0.7 % more: a test in the attribute loop of the
+  parser costs every document); two library searches of the instance text
+  for the hints instead (3.7 % more on XSD 1.0 validation under
+  cachegrind: a search for a frequent first byte over 3.6 MB costs more
+  instructions than the walk); and counting a span's line breaks with the
+  library's count and last-index for spans over eight bytes (0.4 to 0.9 %
+  more on every parse: the calls cost more than the byte loop over the 10
+  to 20 bytes between two tags).
+
+The sixth to sixteenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

@@ -403,8 +403,11 @@ func (s *Schema) icFilter(nodes []*xmltree.Node) []*xmltree.Node {
 }
 
 func (s *Schema) icNodeVisible(n *xmltree.Node) bool {
+	// unassessed is empty for a document without a skip wildcard's child:
+	// then the lookup is spared (a call, for every ancestor of every node).
+	skipped := len(s.unassessed) > 0
 	for cur := n; cur != nil && cur.Kind == xmltree.KindElement; cur = cur.Parent {
-		if s.unassessed[cur] {
+		if skipped && s.unassessed[cur] {
 			return false
 		}
 		par := cur.Parent
@@ -420,7 +423,7 @@ func (s *Schema) icNodeVisible(n *xmltree.Node) bool {
 		// content included), as validateChildren sees them — childModelOf
 		// keeps them for the call.
 		cm := s.childModelOf(pt)
-		if _, declared := cm.decls[nn]; declared {
+		if _, declared := cm.declAgain(nn); declared {
 			continue
 		}
 		// Mirror validateChildren's attribution order: a skip wildcard absorbs
@@ -450,8 +453,9 @@ func (s *Schema) annotateAssertType(el *xmltree.Node, st *SimpleType) {
 	if st == nil || el == nil {
 		return
 	}
-	if s.assertAnnos == nil {
-		// Nothing records annotations on this path, so the union resolution
+	if s.assertAnnos == nil || s.assertOpen == 0 {
+		// Nothing records annotations on this path, or nothing recorded now
+		// would ever be read (see setAssertAnno), so the union resolution
 		// below — which re-validates against each member — would be pure cost.
 		return
 	}
@@ -481,7 +485,7 @@ func (s *Schema) annotateAssertType(el *xmltree.Node, st *SimpleType) {
 		if p == 0 {
 			return
 		}
-		s.assertAnnos[el] = assertAnno{prim: int32(p), list: true}
+		s.setAssertAnno(el, assertAnno{prim: int32(p), list: true})
 		if item := s.listItemTypeName(st); item != nil {
 			if s.assertListItems == nil {
 				s.assertListItems = map[*xmltree.Node]*xmltree.SchemaTypeName{}
@@ -494,7 +498,7 @@ func (s *Schema) annotateAssertType(el *xmltree.Node, st *SimpleType) {
 		return
 	}
 	if p := st.resolvePrim(); p != 0 {
-		s.assertAnnos[el] = assertAnno{prim: int32(p)}
+		s.setAssertAnno(el, assertAnno{prim: int32(p)})
 	}
 }
 
@@ -905,17 +909,60 @@ func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[x
 	cm := s.childModelOf(ct)
 	open := len(cm.asserts) > 0
 	if open {
+		if s.assertOpen == 0 {
+			// The outermost asserting element: its descendants' annotations
+			// are filed by order from here (see Schema.assertList).
+			s.assertBase, s.assertBaseTree = el.Order(), el.Tree()
+		}
 		s.assertOpen++
 	}
 	err := s.validateComplexContent(ct, el, scopes, decl, cm)
 	if open {
 		s.assertOpen--
 	}
-	if s.assertOpen == 0 && len(s.assertAnnos) > 0 {
+	if s.assertOpen == 0 && (len(s.assertAnnos) > 0 || len(s.assertList) > 0) {
 		clear(s.assertAnnos)
 		clear(s.assertListItems)
+		clear(s.assertList)
+		s.assertList = s.assertList[:0]
 	}
 	return err
+}
+
+// assertAnnoIndex is n's index in Schema.assertList, or -1 for a node the
+// list cannot hold (no asserting element is open, n is not of its tree, or
+// not numbered after it): its annotation then goes to assertAnnos. The
+// writer (setAssertAnno) and the reader (assertCopier.note) both ask here,
+// so they agree on where an annotation is.
+func (s *Schema) assertAnnoIndex(n *xmltree.Node) int {
+	if s.assertBaseTree == 0 || n.Tree() != s.assertBaseTree {
+		return -1
+	}
+	if i := n.Order() - s.assertBase; i > 0 {
+		return i
+	}
+	return -1
+}
+
+// setAssertAnno records el's typed-XDM annotation for assertTree. While no
+// element with assertions is open, nothing recorded would ever be read (see
+// validateComplex), and annotateAssertType records nothing.
+func (s *Schema) setAssertAnno(el *xmltree.Node, a assertAnno) {
+	i := s.assertAnnoIndex(el)
+	if i < 0 {
+		s.assertAnnos[el] = a
+		return
+	}
+	if i >= len(s.assertList) {
+		if i >= cap(s.assertList) {
+			grown := make([]assertAnno, i+1, max(2*cap(s.assertList), i+1, 64))
+			copy(grown, s.assertList)
+			s.assertList = grown
+		} else {
+			s.assertList = s.assertList[:i+1] // the tail is zero: cleared with the rest
+		}
+	}
+	s.assertList[i] = a
 }
 
 // validateComplexContent is validateComplex proper; see there for the
@@ -1216,9 +1263,15 @@ type childModel struct {
 	// content models declare a handful of names, which a comparison per
 	// entry finds faster than hashing the two strings of every child's name.
 	// It lives in the childModel itself, so a model costs no allocation
-	// beyond the one it already is.
+	// beyond the one it already is. The entries are in the order the
+	// particle declares the names, and the scan starts after the entry found
+	// last (next): the children of a sequence arrive in that order, so the
+	// first comparison finds the next child. A hint only, so a wrong one
+	// costs comparisons, never the answer.
 	declList                [smallDeclList]declEntry
 	nDecls                  int // entries of declList in use; 0 when decls is larger (or empty)
+	next                    int // the entry decl compares first
+	last                    int // the entry declAgain found last
 	fixedsByName            map[xname][]string
 	skipWc, laxWc, strictWc []*wildcard
 	asserts                 []*assertion // the type's effective assertions (1.1)
@@ -1234,16 +1287,68 @@ const smallDeclList = 8
 
 // decl is decls[nn] (see declList).
 func (cm *childModel) decl(nn xname) (*ElementDecl, bool) {
-	if cm.nDecls > 0 {
-		for i := range cm.declList[:cm.nDecls] {
+	if n := cm.nDecls; n > 0 {
+		i := cm.next
+		for k := 0; k < n; k++ {
 			if e := &cm.declList[i]; e.name == nn {
+				if i++; i == n {
+					i = 0
+				}
+				cm.next = i
 				return e.decl, true
+			}
+			if i++; i == n {
+				i = 0
 			}
 		}
 		return nil, false
 	}
 	d, ok := cm.decls[nn]
 	return d, ok
+}
+
+// declAgain is decl for a caller that asks for the same few names over and
+// over (the identity-constraint evaluation resolving the type of every
+// target's field): the scan starts at the entry found last, so a repeated
+// name is the first comparison, and leaves decl's rotation alone.
+func (cm *childModel) declAgain(nn xname) (*ElementDecl, bool) {
+	if n := cm.nDecls; n > 0 {
+		i := cm.last
+		for k := 0; k < n; k++ {
+			if e := &cm.declList[i]; e.name == nn {
+				cm.last = i
+				return e.decl, true
+			}
+			if i++; i == n {
+				i = 0
+			}
+		}
+		return nil, false
+	}
+	d, ok := cm.decls[nn]
+	return d, ok
+}
+
+// listDecls fills cm.declList with cm.decls' names in the order p declares
+// them (contentDecls' walk), each once.
+func (s *Schema) listDecls(p *particle, cm *childModel) {
+	if p == nil {
+		return
+	}
+	switch t := p.term.(type) {
+	case *ElementDecl:
+		for i := range cm.declList[:cm.nDecls] {
+			if cm.declList[i].name == t.name {
+				return
+			}
+		}
+		cm.declList[cm.nDecls] = declEntry{t.name, cm.decls[t.name]}
+		cm.nDecls++
+	case *modelGroup:
+		for _, sub := range t.particles {
+			s.listDecls(sub, cm)
+		}
+	}
 }
 
 // childModelOf returns ct's childModel, from the per-call cache when there is
@@ -1256,10 +1361,9 @@ func (s *Schema) childModelOf(ct *ComplexType) *childModel {
 	cm.decls = map[xname]*ElementDecl{}
 	s.contentDecls(cm.p, cm.decls)
 	if n := len(cm.decls); n > 0 && n <= smallDeclList {
-		for name, d := range cm.decls {
-			cm.declList[cm.nDecls] = declEntry{name, d}
-			cm.nDecls++
-		}
+		// In particle order (see declList), each name once, with the
+		// declaration the map holds for it.
+		s.listDecls(cm.p, cm)
 	}
 	cm.fixedsByName = map[xname][]string{}
 	collectFixedsByName(cm.p, cm.fixedsByName, map[*modelGroup]bool{})

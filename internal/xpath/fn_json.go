@@ -28,17 +28,30 @@ const jsXFNS = "http://www.w3.org/2005/xpath-functions"
 // jsObj is an order-preserving JSON object. fn:xml-to-json and the json output
 // method must emit map entries in document order, which Go's map type loses.
 type jsObj struct {
-	keys []string
-	vals []any
+	// entries are the members in order; the first four live in the
+	// object's own array (inline), so an object of up to four members is
+	// one allocation with its members, where two lists grown from nothing
+	// were eight (parse-json over 20,000 records: a fifth of the run's
+	// allocations). A jsObj is only ever used through its pointer.
+	entries []jsEntry
 	// raw marks the keys that are already JSON-escaped, to emit verbatim.
 	// It is nil until putRaw marks one (nearly always: a parsed JSON text
-	// has none), so an ordinary object grows two lists, not three.
-	raw []bool
+	// has none), so an ordinary object grows one list, not two.
+	raw    []bool
+	inline [4]jsEntry
+}
+
+// jsEntry is one member of a jsObj: its key and value.
+type jsEntry struct {
+	k string
+	v any
 }
 
 func (o *jsObj) put(k string, v any) {
-	o.keys = append(o.keys, k)
-	o.vals = append(o.vals, v)
+	if o.entries == nil {
+		o.entries = o.inline[:0]
+	}
+	o.entries = append(o.entries, jsEntry{k, v})
 	if o.raw != nil {
 		o.raw = append(o.raw, false)
 	}
@@ -48,10 +61,12 @@ func (o *jsObj) put(k string, v any) {
 // must be emitted verbatim.
 func (o *jsObj) putRaw(k string, v any) {
 	if o.raw == nil {
-		o.raw = make([]bool, len(o.keys), cap(o.keys)+1)
+		o.raw = make([]bool, len(o.entries), cap(o.entries)+1)
 	}
-	o.keys = append(o.keys, k)
-	o.vals = append(o.vals, v)
+	if o.entries == nil {
+		o.entries = o.inline[:0]
+	}
+	o.entries = append(o.entries, jsEntry{k, v})
 	o.raw = append(o.raw, true)
 }
 
@@ -124,7 +139,8 @@ func jsEmit(b *strings.Builder, v any, o jsEmitOpts) error {
 		inner := o
 		inner.depth = o.depth + 1
 		b.WriteByte('{')
-		for i, k := range t.keys {
+		for i := range t.entries {
+			k := t.entries[i].k
 			if i > 0 {
 				b.WriteByte(',')
 			}
@@ -140,11 +156,11 @@ func jsEmit(b *strings.Builder, v any, o jsEmitOpts) error {
 			if o.indent {
 				b.WriteByte(' ')
 			}
-			if err := jsEmit(b, t.vals[i], inner); err != nil {
+			if err := jsEmit(b, t.entries[i].v, inner); err != nil {
 				return err
 			}
 		}
-		if len(t.keys) > 0 {
+		if len(t.entries) > 0 {
 			jsEmitNewline(b, o)
 		}
 		b.WriteByte('}')
@@ -558,12 +574,13 @@ func jsDedupFirst(v any) any {
 	case *jsObj:
 		out := &jsObj{}
 		seen := map[string]bool{}
-		for i, k := range t.keys {
+		for i := range t.entries {
+			k := t.entries[i].k
 			if seen[k] {
 				continue
 			}
 			seen[k] = true
-			out.put(k, jsDedupFirst(t.vals[i]))
+			out.put(k, jsDedupFirst(t.entries[i].v))
 		}
 		return out
 	case []any:
@@ -2100,8 +2117,8 @@ func jsNodeCount(v any, key *string, escape bool) int {
 			n++
 		}
 	case *jsObj:
-		for i := range t.keys {
-			n += jsNodeCount(t.vals[i], &t.keys[i], escape)
+		for i := range t.entries {
+			n += jsNodeCount(t.entries[i].v, &t.entries[i].k, escape)
 		}
 	case []any:
 		for _, mv := range t {
@@ -2159,11 +2176,12 @@ func jsBuildXMLNodeEsc(a *xmltree.NodeAlloc, v any, key *string, escape bool) *x
 		text(el, strconv.FormatFloat(t, 'g', -1, 64))
 	case *jsObj:
 		el = element("map")
-		if len(t.keys) > 0 {
-			el.Children = make([]*xmltree.Node, 0, len(t.keys))
+		if len(t.entries) > 0 {
+			el.Children = make([]*xmltree.Node, 0, len(t.entries))
 		}
-		for i, k := range t.keys {
-			el.Append(jsBuildXMLNodeEsc(a, t.vals[i], &k, escape))
+		for i := range t.entries {
+			k := t.entries[i].k
+			el.Append(jsBuildXMLNodeEsc(a, t.entries[i].v, &k, escape))
 		}
 	case []any:
 		el = element("array")
@@ -2331,12 +2349,13 @@ func jsCheckNoDupKeys(v any) error {
 	switch t := v.(type) {
 	case *jsObj:
 		seen := map[string]bool{}
-		for i, k := range t.keys {
+		for i := range t.entries {
+			k := t.entries[i].k
 			if seen[k] {
 				return fmt.Errorf("err:FOJS0003: duplicate key %q in JSON object", k)
 			}
 			seen[k] = true
-			if err := jsCheckNoDupKeys(t.vals[i]); err != nil {
+			if err := jsCheckNoDupKeys(t.entries[i].v); err != nil {
 				return err
 			}
 		}

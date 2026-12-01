@@ -697,14 +697,29 @@ func nodeStringValue(n *xmltree.Node) string {
 // ancestor chain down from the document element. Results are memoised on
 // the per-call Schema copy (typeCache).
 func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
-	if t, ok := s.typeCache[el]; ok {
-		return t
+	// The two elements resolved last first (see Schema.typeMemo); a hit
+	// moves to the front, so the parent every sibling asks for stays.
+	if m := &s.typeMemo; el == m[0].el {
+		return m[0].t
+	} else if el == m[1].el {
+		m[0], m[1] = m[1], m[0]
+		return m[0].t
+	}
+	// Only an element with element children is ever recorded (below), so a
+	// leaf — a simple-typed field, mostly — is not looked for.
+	cached := hasElementChild(el)
+	if cached {
+		if t, ok := s.typeCache[el]; ok {
+			s.typeMemo[1] = s.typeMemo[0]
+			s.typeMemo[0] = typeMemoEntry{el, t}
+			return t
+		}
 	}
 	nn := nameOf(el)
 	var decl *ElementDecl
 	if parent := el.Parent; parent != nil && parent.Kind == xmltree.KindElement {
 		if pt, ok := s.elementTypeOf(parent).(*ComplexType); ok {
-			decl = s.childModelOf(pt).decls[nn]
+			decl, _ = s.childModelOf(pt).declAgain(nn)
 		}
 	}
 	if decl == nil {
@@ -728,9 +743,11 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 	// with element children. A leaf (a simple-typed field of a key, mostly)
 	// is asked for once or twice; recording it would cost a map entry per
 	// leaf of the instance for a lookup its parent's entry answers anyway.
-	if s.typeCache != nil && hasElementChild(el) {
+	if s.typeCache != nil && cached {
 		s.typeCache[el] = typ
 	}
+	s.typeMemo[1] = s.typeMemo[0]
+	s.typeMemo[0] = typeMemoEntry{el, typ}
 	return typ
 }
 

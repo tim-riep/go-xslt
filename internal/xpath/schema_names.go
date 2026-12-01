@@ -522,10 +522,12 @@ func lexicalNameOf(t NodeTest) string {
 // user type name it cannot resolve is XTDE3160 rather than the usual lenient
 // "treat an unknown prefixed name as xs:anyAtomicType".
 func ParseWithheldSchema(src string) (*Parsed, error) {
-	toks, err := lex(src)
+	tp, err := lex(src)
 	if err != nil {
 		return nil, fmt.Errorf("xpath %q: %w", src, err)
 	}
+	defer releaseTokens(tp)
+	toks := *tp
 	p := &parser{toks: toks, schemaWithheld: true}
 	e, err := p.parseExpr()
 	if err != nil {

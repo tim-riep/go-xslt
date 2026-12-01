@@ -339,6 +339,13 @@ type Schema struct {
 	// typeCache memoises the type governing each element of the instance being
 	// validated (see declaredTypeOf); per-call, like ids.
 	typeCache map[*xmltree.Node]Type
+	// typeMemo holds the two elements elementTypeOf resolved last, most
+	// recent first: a field's owner is asked for by every field of a target
+	// and a target's parent by every target of a selector, so most asks are
+	// answered here, without a probe of typeCache, which holds an entry per
+	// element of the document with element children. Per call, like ids (a
+	// value, so the copy made for a call starts empty).
+	typeMemo [2]typeMemoEntry
 	// childModels memoises the static part of validateChildren per complex
 	// type (effective particle, open content, declared names, fixed values,
 	// wildcards by processContents) — per-call, like ids; nil means "do not
@@ -386,6 +393,16 @@ type Schema struct {
 	// assertions: while it is zero, assertAnnos holds nothing that will be
 	// read, and validateComplex empties it. Per call, like assertAnnos.
 	assertOpen int
+	// assertList holds the annotations of the nodes under the element that
+	// took assertOpen from zero (assertBase: its document order, in the tree
+	// assertBaseTree), indexed by a node's order less assertBase: every node
+	// an assertion tree can read is a descendant of that element, numbered
+	// after it, so the map above is left to the nodes of another tree or an
+	// unnumbered one (assertAnnoIndex decides, for the writer and the reader
+	// alike). Emptied with assertAnnos. Per call, like assertAnnos.
+	assertList     []assertAnno
+	assertBase     int
+	assertBaseTree uint64
 	// coll collects every error of a Validate call (nil on ValidateNode).
 	coll *collector
 	// interrupt, set for one ValidateOptsCtx call, is polled for every
@@ -451,6 +468,12 @@ type validateScratch struct {
 	// call's arguments need no slice of their own. Evaluations nest, so
 	// one stack serves both contexts.
 	args *xpath.ArgStack
+}
+
+// typeMemoEntry is one entry of Schema.typeMemo.
+type typeMemoEntry struct {
+	el *xmltree.Node
+	t  Type
 }
 
 // argStack returns the per-call argument stack, or nil for a Schema not

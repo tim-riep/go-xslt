@@ -294,6 +294,18 @@ func (a *TreeAlloc) Ext(n *Node) {
 	n.extPtr = e
 }
 
+// CopyIdentity copies into n, a zero node, what identifies src — its kind,
+// document order, position, name, value and extension (shared until
+// CloneExt) — and not its links: Parent, Children and Attrs stay zero for
+// the caller to set. A tree copied node by node (the XSD assertion tree)
+// takes this over a whole-struct copy whose links it overwrites anyway.
+func (n *Node) CopyIdentity(src *Node) {
+	n.Kind, n.order, n.tree = src.Kind, src.order, src.tree
+	n.Line, n.Col = src.Line, src.Col
+	n.extPtr = src.extPtr
+	n.Name, n.Value = src.Name, src.Value
+}
+
 // SetAttrFrom is SetAttr with a new attribute node taken from a.
 func (n *Node) SetAttrFrom(a *NodeAlloc, name Name, value string) *Node {
 	for _, at := range n.Attrs {
@@ -348,17 +360,22 @@ func (n *Node) SetAttr(name Name, value string) *Node {
 // under validation="preserve", while xsl:copy-of keeps annotations verbatim).
 // Those need real annotations to act on, and a caller that must strip clears
 // the field after copying.
+// The overwhelming majority of nodes are schema-unaware (src.extPtr ==
+// nil) and copied onto a fresh node (dst.extPtr == nil): that case returns
+// from this small function, inlined at the copy sites, and the rest is
+// copyTypeInfoExt.
 func CopyTypeInfo(dst, src *Node) {
-	if dst == nil || src == nil {
+	if dst == nil || src == nil || src.extPtr == nil && dst.extPtr == nil {
 		return
 	}
-	// The overwhelming majority of nodes are schema-unaware (src.extPtr ==
-	// nil), so skip allocating dst's ext entirely in that case rather than
-	// unconditionally round-tripping seven zero values through it — the
-	// exact per-copy allocation this Node layout exists to avoid. Falling
-	// through to per-field zeroing (not clearing dst.extPtr wholesale) keeps
-	// this function's effect scoped to only its own seven fields, exactly as
-	// before.
+	copyTypeInfoExt(dst, src)
+}
+
+func copyTypeInfoExt(dst, src *Node) {
+	// A schema-unaware source clears dst's seven fields, without allocating
+	// dst's ext (the exact per-copy allocation this Node layout exists to
+	// avoid) — per field, not by clearing dst.extPtr wholesale, which keeps
+	// this function's effect scoped to its own fields, exactly as before.
 	if src.extPtr == nil {
 		if dst.extPtr != nil {
 			dst.extPtr.TypeAnno = 0

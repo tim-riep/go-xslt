@@ -318,6 +318,53 @@ func formatDecFast(m int64, s int) string {
 	return string(out)
 }
 
+// pow10big is 10^0 … 10^decMaxScale as big.Ints, never changed.
+var pow10big = func() (t [decMaxScale + 1]*big.Int) {
+	for i := range t {
+		t[i] = big.NewInt(pow10i64[i])
+	}
+	return t
+}()
+
+// ratRoundScaledDec is NewDecimal(ratRoundScaled(r, p)) for an exact decimal
+// r (a quotient that does not terminate, such as a price divided by three)
+// in integers: with r = n/d in lowest terms, the half-up rounding
+// floor(r·10^p + 1/2) is floor((2·n·10^p + d) / 2d) for p ≥ 0 and
+// floor((2n + d·10^-p) / 2d·10^-p) below zero, computed as big.Ints, and
+// the result is the compact decimal k / 10^p (or k·10^-p) when k fits an
+// int64. No Rat is built or normalized. ok is false, and the caller takes
+// the Rat path, for a precision outside the table or a result outside int64.
+func ratRoundScaledDec(r *big.Rat, p int) (*Atomic, bool) {
+	if p < -decMaxScale || p > decMaxScale {
+		return nil, false
+	}
+	n, d := r.Num(), r.Denom()
+	var t, den big.Int
+	if p >= 0 {
+		t.Mul(n, pow10big[p])
+		den.Set(d)
+	} else {
+		t.Set(n)
+		den.Mul(d, pow10big[-p])
+	}
+	t.Lsh(&t, 1)
+	t.Add(&t, &den)
+	den.Lsh(&den, 1)
+	t.Div(&t, &den) // Euclidean: floor, since den > 0
+	if !t.IsInt64() {
+		return nil, false
+	}
+	k := t.Int64()
+	if p < 0 {
+		v, ok := decScale(k, -p)
+		if !ok {
+			return nil, false
+		}
+		return newDecFast(v, 0), true
+	}
+	return newDecFast(k, p), true
+}
+
 // decRoundScaled rounds a compact decimal half-up (toward +INF) to p places,
 // as ratRoundScaled does; ok is false where it leaves int64. p may be
 // negative (places before the point).

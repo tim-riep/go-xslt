@@ -127,21 +127,72 @@ func (n *hnode) find(h uint64, k mkey) *hentry {
 	return nil
 }
 
+// A branch node and its slots are ONE allocation: the slots live in an
+// array behind the node (hnode2 … hnode32, by the slot count the node is
+// made with), so copying a node for a new map version, which happens at
+// every level of the key's path, allocates once instead of twice. A slice
+// that outgrows its array moves to the heap as any slice would.
+type (
+	hnode2 struct {
+		hnode
+		arr [2]hkid
+	}
+	hnode4 struct {
+		hnode
+		arr [4]hkid
+	}
+	hnode8 struct {
+		hnode
+		arr [8]hkid
+	}
+	hnode16 struct {
+		hnode
+		arr [16]hkid
+	}
+	hnode32 struct {
+		hnode
+		arr [32]hkid
+	}
+)
+
+// newHnode returns a node owned by own with bitmap, whose slots are a copy
+// of kids with room for extra more: the next insertion usually follows.
+func newHnode(own *Map, bitmap uint32, kids []hkid, extra int) *hnode {
+	var c *hnode
+	var arr []hkid
+	switch want := len(kids) + extra; {
+	case want <= 2:
+		x := &hnode2{}
+		c, arr = &x.hnode, x.arr[:]
+	case want <= 4:
+		x := &hnode4{}
+		c, arr = &x.hnode, x.arr[:]
+	case want <= 8:
+		x := &hnode8{}
+		c, arr = &x.hnode, x.arr[:]
+	case want <= 16:
+		x := &hnode16{}
+		c, arr = &x.hnode, x.arr[:]
+	default:
+		x := &hnode32{}
+		c, arr = &x.hnode, x.arr[:]
+	}
+	c.owner, c.bitmap = own, bitmap
+	c.kids = arr[:len(kids)]
+	copy(c.kids, kids)
+	return c
+}
+
 // editable returns n itself when own may change it in place, else a copy
 // owned by own (nil: by nobody).
 func (n *hnode) editable(own *Map) *hnode {
 	if own != nil && n.owner == own {
 		return n
 	}
-	c := &hnode{owner: own, bitmap: n.bitmap}
-	if n.kids != nil {
-		c.kids = make([]hkid, len(n.kids), len(n.kids)+1)
-		copy(c.kids, n.kids)
+	if n.kids == nil {
+		return &hnode{owner: own, bitmap: n.bitmap, coll: slices.Clone(n.coll)}
 	}
-	if n.coll != nil {
-		c.coll = slices.Clone(n.coll)
-	}
-	return c
+	return newHnode(own, n.bitmap, n.kids, 1)
 }
 
 // assoc returns the node with e in place of any entry of the same key, and
@@ -150,7 +201,7 @@ func (n *hnode) editable(own *Map) *hnode {
 // collision list ends it.
 func (n *hnode) assoc(own *Map, shift uint, e *hentry) (*hnode, *hentry) {
 	if n == nil {
-		return &hnode{owner: own, bitmap: 1 << ((e.h >> shift) & 31), kids: []hkid{{e: e}}}, nil
+		return newHnode(own, 1<<((e.h>>shift)&31), []hkid{{e: e}}, 1), nil
 	}
 	if n.coll != nil {
 		for i, c := range n.coll {
@@ -204,13 +255,13 @@ func (n *hnode) assoc(own *Map, shift uint, e *hentry) (*hnode, *hentry) {
 func splitEntries(own *Map, shift uint, a, b *hentry) *hnode {
 	ia, ib := (a.h>>shift)&31, (b.h>>shift)&31
 	if ia == ib {
-		return &hnode{owner: own, bitmap: 1 << ia, kids: []hkid{{sub: splitEntries(own, shift+5, a, b)}}}
+		return newHnode(own, 1<<ia, []hkid{{sub: splitEntries(own, shift+5, a, b)}}, 1)
 	}
 	if ia > ib {
 		a, b = b, a
 		ia, ib = ib, ia
 	}
-	return &hnode{owner: own, bitmap: 1<<ia | 1<<ib, kids: []hkid{{e: a}, {e: b}}}
+	return newHnode(own, 1<<ia|1<<ib, []hkid{{e: a}, {e: b}}, 0)
 }
 
 // Put sets a key/value entry in m itself. Replacing an entry replaces its

@@ -297,9 +297,9 @@ func (s *StreamReader) advance() (StreamEvent, error) {
 		case tokStart:
 			// Read from the tokenizer's own fields (they hold until its
 			// next call), not a copy made for every tag; startElement
-			// takes the token by pointer for the same reason.
-			t := xml.StartElement{Name: tz.name, Attr: tz.attrs}
-			if err := s.countAttrs(t.Attr); err != nil {
+			// takes the name and the attributes as they are, not a token
+			// built from them.
+			if err := s.countAttrs(tz.attrs); err != nil {
 				return StreamEvent{}, err
 			}
 			// The element's first child is a text node when character data
@@ -308,7 +308,7 @@ func (s *StreamReader) advance() (StreamEvent, error) {
 			// shows unless the tag ended exactly at its end — then, as for
 			// any other first child, the text node is its own allocation.
 			textNext := !tz.needClose && tz.pos < len(tz.s) && tz.s[tz.pos] != '<'
-			el, err := s.startElement(&t, textNext)
+			el, err := s.startElement(tz.name, tz.attrs, textNext)
 			if err != nil {
 				return StreamEvent{}, err
 			}
@@ -466,18 +466,22 @@ func streamHasExternalEntity(sub string) bool {
 	}
 }
 
-func (s *StreamReader) startElement(t *xml.StartElement, textNext bool) (*Node, error) {
+func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext bool) (*Node, error) {
 	// Intern the tag's own name before anything retains it: one string per
 	// distinct name, copied out of the tokenizer's window (see
 	// streamTokenizer), where the element and rawNames would otherwise keep
 	// the window alive.
+	t := xml.StartElement{Name: name, Attr: rawAttrs}
 	t.Name.Local = s.internName(t.Name.Local)
 	t.Name.Space = s.internName(t.Name.Space)
 	// Lazy-clone, same reasoning as the buffered parser's identical gate in
 	// parse.go: most elements declare no namespace of their own, so reuse the
 	// parent's frame reference until a decl actually forces a copy.
-	frame := s.open[len(s.open)-1].frame
-	def := s.open[len(s.open)-1].def
+	// The parent's frame is read once, for the element's namespace scope
+	// and as the node the element is appended to.
+	parent := &s.open[len(s.open)-1]
+	frame := parent.frame
+	def := parent.def
 	cloned := false
 	var decls []*Node
 	// The DTD tables exist only after a DOCTYPE declared something; a
@@ -599,7 +603,7 @@ func (s *StreamReader) startElement(t *xml.StartElement, textNext bool) (*Node, 
 			el.Attrs = append(el.Attrs, an)
 		}
 	}
-	s.appendChild(s.top(), el)
+	s.appendChild(parent.node, el)
 	// The frame is filled in place (the popped slot is zero, see pop):
 	// appending the literal built it on the stack and copied it over.
 	if len(s.open) < cap(s.open) {
