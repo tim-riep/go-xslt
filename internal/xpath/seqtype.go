@@ -536,13 +536,29 @@ func matchesSeqType(st *SeqType, o Object, ctx *Context) bool {
 		// binding of a node set. A carrier node is tested as the item it
 		// stands for, as Items would have handed it out.
 		pk, plain := plainKind(st.Item, ctx)
-		for _, nd := range ns {
-			if plain && nd != nil && nd.RealItem() == nil {
+		if plain {
+			// The common loop, with nothing decided per node but the node:
+			// a carrier node is always a text node (the two sites that
+			// make one), so an element or attribute is tested without
+			// reading its extension record.
+			for _, nd := range ns {
+				if nd == nil || (nd.Kind == xmltree.KindText && nd.RealItem() != nil) {
+					var it Item = nd
+					if nd != nil {
+						it = nd.RealItem()
+					}
+					if !matchesItemType(st.Item, it, ctx) {
+						return false
+					}
+					continue
+				}
 				if !pk.matches(nd) {
 					return false
 				}
-				continue
 			}
+			return true
+		}
+		for _, nd := range ns {
 			var it Item = nd
 			if nd != nil && nd.RealItem() != nil {
 				it = nd.RealItem()
