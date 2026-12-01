@@ -450,28 +450,64 @@ type matchScratch struct {
 func (sc *matchScratch) captured() bool { return sc.ctx.Captured() || sc.env.captured }
 
 func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Template {
+	// A pattern that reads no more of a context than its default element
+	// namespace (Template.ctxFree) — node(), @*, text(), order, … — is
+	// matched against the engine's one minimal Context (staticMatchCtx). The
+	// first pattern that reads more hands the rest of the walk to
+	// matchingTemplatesCtx, which checks out the evalEnv + Context pair such
+	// patterns need; a call that meets only context-free patterns, the usual
+	// one, so never touches the pool or the regex groups and sets up no
+	// deferred restoration (which was a measurable share of every call).
 	var cands []*Template
-	// One evalEnv and one Context serve every candidate of this call: they were
-	// rebuilt per template, i.e. two allocations x every template x every
-	// matched node. Match returns only a bool and keeps no reference to either
-	// (a nested matchingTemplates builds its own), so resetting them in place
-	// per template is equivalent. The Context is overwritten wholesale rather
-	// than patched so nothing a previous Match set can leak into the next.
-	// The pair itself comes from a per-engine free list: a matchingTemplates
-	// call checks one out and returns it on exit, so a nested call (a pattern
-	// predicate that applies templates) gets its own and never sees ours.
-	//
-	// The pair is only checked out for the first pattern that reads more of
-	// a context than its default element namespace (Template.ctxFree): one
-	// that does not — node(), @*, text(), order, … — is matched against the
-	// engine's one minimal Context (staticMatchCtx), and a call that meets
-	// only such patterns never touches the pool or the regex groups.
-	var sc *matchScratch
-	var savedGroups [][]string
-	defer func() {
-		if sc == nil {
-			return
+	var first *Template // the only match so far (cands stays nil until a second)
+	for i, t := range eng.sheet.templates {
+		if t.pattern == nil || !t.matchesMode(mode) {
+			continue
 		}
+		if !t.ctxFree {
+			return eng.matchingTemplatesCtx(node, mode, i, first, cands)
+		}
+		if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
+			continue
+		}
+		if first == nil {
+			first = t
+			continue
+		}
+		if cands == nil {
+			cands = append(cands, first)
+		}
+		cands = append(cands, t)
+	}
+	return rankTemplates(first, cands)
+}
+
+// matchingTemplatesCtx is matchingTemplates from the template at index from
+// on, the first whose pattern needs a context; first and cands are the
+// matches so far.
+//
+// One evalEnv and one Context serve every candidate of this call: they were
+// rebuilt per template, i.e. two allocations x every template x every
+// matched node. Match returns only a bool and keeps no reference to either
+// (a nested matchingTemplates builds its own), so resetting them in place
+// per template is equivalent. The Context is overwritten wholesale rather
+// than patched so nothing a previous Match set can leak into the next.
+// The pair itself comes from a per-engine free list: a matchingTemplates
+// call checks one out and returns it on exit, so a nested call (a pattern
+// predicate that applies templates) gets its own and never sees ours.
+func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, mode string, from int, first *Template, cands []*Template) []*Template {
+	// XSLT §5.5: a pattern is evaluated with an empty "current captured
+	// substrings" (see fegMatches).
+	savedGroups := eng.regexGroups
+	eng.regexGroups = nil
+	var sc *matchScratch
+	if n := len(eng.matchPool); n > 0 {
+		sc = eng.matchPool[n-1]
+		eng.matchPool = eng.matchPool[:n-1]
+	} else {
+		sc = new(matchScratch)
+	}
+	defer func() {
 		eng.regexGroups = savedGroups
 		if sc.captured() {
 			return // a function item kept the pair: never reuse it
@@ -479,11 +515,9 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 		*sc = matchScratch{} // drop node/stylesheet references while pooled
 		eng.matchPool = append(eng.matchPool, sc)
 	}()
-	var env *evalEnv
-	var ctx *xpath.Context
-	var item xpath.Item
-	var first *Template // the only match so far (cands stays nil until a second)
-	for _, t := range eng.sheet.templates {
+	env, ctx := &sc.env, &sc.ctx
+	item := realItemOf(node)
+	for _, t := range eng.sheet.templates[from:] {
 		if t.pattern == nil || !t.matchesMode(mode) {
 			continue
 		}
@@ -501,20 +535,7 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 			cands = append(cands, t)
 			continue
 		}
-		if sc == nil {
-			// XSLT §5.5: a pattern is evaluated with an empty "current
-			// captured substrings" (see fegMatches).
-			savedGroups = eng.regexGroups
-			eng.regexGroups = nil
-			if n := len(eng.matchPool); n > 0 {
-				sc = eng.matchPool[n-1]
-				eng.matchPool = eng.matchPool[:n-1]
-			} else {
-				sc = new(matchScratch)
-			}
-			env, ctx = &sc.env, &sc.ctx
-			item = realItemOf(node)
-		} else if sc.captured() {
+		if sc.captured() {
 			// A function item created while matching the previous template
 			// kept the pair (or the env, through a derived context): the
 			// rest of this call works on a fresh one.
@@ -538,6 +559,12 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 		}
 		cands = append(cands, t)
 	}
+	return rankTemplates(first, cands)
+}
+
+// rankTemplates orders the matches of a matchingTemplates call best-first
+// by (import precedence desc, priority desc, document order desc).
+func rankTemplates(first *Template, cands []*Template) []*Template {
 	if cands == nil {
 		// Zero or one match: nothing to order (and no sort closure to
 		// allocate). A single match is the template's own shared one-element

@@ -3755,22 +3755,21 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 	// (XTTE3110). Both are about what xsl:apply-templates SELECTS, which is
 	// exactly this list.
 	typedKind := modeTypedKind(eng.sheet.modeDef(mode))
+	// Which check the declaration asks for is decided once, not by a string
+	// switch per node (most modes declare nothing).
+	wantTyped := typedKind == "yes" || typedKind == "strict" || typedKind == "lax"
+	wantUntyped := typedKind == "no"
 	for i, node := range nodes {
-		switch node.Kind {
-		case xmltree.KindElement, xmltree.KindAttribute:
-			switch typedKind {
-			case "yes", "strict", "lax":
-				if !nodeIsTyped(node) {
-					// Reached unconditionally in a non-schema-aware run, where
-					// nothing can ever annotate a node (mode-1439).
-					return errAt(nil, "err:XTTE3100: mode %q is declared typed=%q but %s is untyped",
-						mode, typedKind, node.Name.Local)
-				}
-			case "no":
-				if nodeIsTyped(node) {
-					return errAt(nil, "err:XTTE3110: mode %q is declared typed=\"no\" but %s carries a type annotation",
-						mode, node.Name.Local)
-				}
+		if (wantTyped || wantUntyped) && (node.Kind == xmltree.KindElement || node.Kind == xmltree.KindAttribute) {
+			if wantTyped && !nodeIsTyped(node) {
+				// Reached unconditionally in a non-schema-aware run, where
+				// nothing can ever annotate a node (mode-1439).
+				return errAt(nil, "err:XTTE3100: mode %q is declared typed=%q but %s is untyped",
+					mode, typedKind, node.Name.Local)
+			}
+			if wantUntyped && nodeIsTyped(node) {
+				return errAt(nil, "err:XTTE3110: mode %q is declared typed=\"no\" but %s carries a type annotation",
+					mode, node.Name.Local)
 			}
 		}
 		r := rt{node: node, pos: i + 1, size: size}
