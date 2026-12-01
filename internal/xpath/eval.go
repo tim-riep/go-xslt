@@ -2236,6 +2236,58 @@ func appendMatches(dst, candidates NodeSet, step *Step, ctx *Context, pc *prefix
 	t := &step.Test
 	broad := t.Kind == testNode ||
 		(t.Kind == testName && t.AnyName && !t.WildNS && t.Prefix == "" && !t.Braced)
+	if t.Kind == testName && !t.TypedElem && len(candidates) > 0 {
+		// A plain name test (matchNameTestC with nothing for the typed-mode
+		// rewrite to check), decided once for the step instead of per
+		// candidate: the principal node kind of the axis, and which of the
+		// expanded name's parts are compared with what — in the order
+		// matchNameTestC decides them, so the answer is its answer for
+		// every candidate; a prefix that does not resolve is its error.
+		kind := xmltree.KindElement
+		switch step.Axis {
+		case "attribute":
+			kind = xmltree.KindAttribute
+		case "namespace":
+			kind = xmltree.KindNamespace
+		}
+		var uri string
+		cmpURI, cmpLocal := true, !t.AnyName
+		switch {
+		case t.AnyName && t.Prefix == "" && !t.Braced:
+			cmpURI = false
+		case t.WildNS:
+			cmpURI, cmpLocal = false, true
+		case t.Braced:
+			uri = t.URI
+		default:
+			var err error
+			if pc != nil {
+				if !pc.done {
+					pc.uri, pc.err = resolvePrefix(ctx, t.Prefix)
+					pc.done = true
+				}
+				uri, err = pc.uri, pc.err
+			} else {
+				uri, err = resolvePrefix(ctx, t.Prefix)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if t.Prefix == "" && uri == "" && kind == xmltree.KindElement {
+				uri = ctx.DefaultElemNS
+			}
+		}
+		for i, c := range candidates {
+			if c.Kind != kind || (cmpURI && c.Name.Space != uri) || (cmpLocal && c.Name.Local != t.Local) {
+				continue
+			}
+			if dst == nil && broad {
+				dst = make(NodeSet, 0, min(len(candidates)-i, 16))
+			}
+			dst = append(dst, c)
+		}
+		return dst, nil
+	}
 	for i, c := range candidates {
 		ok, err := matchTestC(&step.Test, step.Axis, c, ctx, pc)
 		if err != nil {
