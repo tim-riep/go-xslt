@@ -6634,22 +6634,36 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 	for i := range order {
 		order[i] = i
 	}
+	// The comparator reads each column's way of comparing from a record
+	// decided once here (sortColumn): deciding it per comparison took a
+	// string switch on the data type, a string comparison of the order and
+	// compareKey's own re-reading of the data type and case order, for every
+	// column of every one of the n log n comparisons.
+	cols := make([]sortColumn, nk)
+	for ki := range sorts {
+		cols[ki] = newSortColumn(dataTypes[ki], orders[ki], caseOrders[ki], colls[ki])
+	}
 	cmpItems := func(ai, bi int) int {
 		a, b := &items[ai], &items[bi]
-		for ki := range sorts {
+		for ki := range cols {
+			col := &cols[ki]
 			var cmp int
-			switch dataTypes[ki] {
-			case sortValueDataType:
+			switch col.kind {
+			case sortColValue:
 				cmp = compareAtomicKey(a.vals[ki], b.vals[ki])
-			case "number":
+			case sortColNumber:
 				cmp = compareNumberKey(a.nums[ki], b.nums[ki])
+			case sortColText:
+				cmp = strings.Compare(a.keys[ki], b.keys[ki])
+			case sortColCase:
+				cmp = compareCaseOrderKey(a.keys[ki], b.keys[ki], col.lowerFirst)
 			default:
-				cmp = compareKey(a.keys[ki], b.keys[ki], dataTypes[ki], caseOrders[ki], colls[ki])
+				cmp = col.coll(a.keys[ki], b.keys[ki])
 			}
 			if cmp == 0 {
 				continue
 			}
-			if orders[ki] == "descending" {
+			if col.desc {
 				return -cmp
 			}
 			return cmp
@@ -6725,21 +6739,65 @@ func compareKey(a, b, dataType, caseOrder string, coll func(a, b string) int) in
 		return compareNumberKey(xpath.ToNumber(a), xpath.ToNumber(b))
 	}
 	if caseOrder == "upper-first" || caseOrder == "lower-first" {
-		// Case-insensitive alphabetic order is primary; case-order only
-		// breaks a tie between strings that differ solely in case.
-		if cmp := strings.Compare(strings.ToLower(a), strings.ToLower(b)); cmp != 0 {
-			return cmp
-		}
-		cmp := strings.Compare(a, b)
-		if caseOrder == "lower-first" {
-			return -cmp
-		}
-		return cmp
+		return compareCaseOrderKey(a, b, caseOrder == "lower-first")
 	}
 	if coll != nil {
 		return coll(a, b)
 	}
 	return strings.Compare(a, b)
+}
+
+// compareCaseOrderKey is compareKey's text comparison under an explicit
+// @case-order: case-insensitive alphabetic order is primary, and the case
+// order only breaks a tie between strings that differ solely in case.
+func compareCaseOrderKey(a, b string, lowerFirst bool) int {
+	if cmp := strings.Compare(strings.ToLower(a), strings.ToLower(b)); cmp != 0 {
+		return cmp
+	}
+	cmp := strings.Compare(a, b)
+	if lowerFirst {
+		return -cmp
+	}
+	return cmp
+}
+
+// sortColumn is how sortNodes compares one sort key column, decided once per
+// sort from the resolved @data-type, @order, @case-order and collation: its
+// answer for two keys is compareKey's (or compareAtomicKey's/
+// compareNumberKey's for the value and number data types), negated for a
+// descending column.
+type sortColumn struct {
+	kind       uint8 // sortColValue, sortColNumber, sortColText, sortColCase or sortColColl
+	desc       bool
+	lowerFirst bool                  // sortColCase: @case-order="lower-first"
+	coll       func(a, b string) int // sortColColl: the collation
+}
+
+const (
+	sortColValue  = iota // typed values (sortValueDataType), compareAtomicKey
+	sortColNumber        // data-type="number", compareNumberKey over the converted keys
+	sortColText          // text, codepoint order
+	sortColCase          // text under an explicit @case-order (compareCaseOrderKey)
+	sortColColl          // text under a collation
+)
+
+// newSortColumn decides the column's comparison in compareKey's order of
+// tests: an explicit case order comes before the collation, as there.
+func newSortColumn(dataType, order, caseOrder string, coll func(a, b string) int) sortColumn {
+	col := sortColumn{desc: order == "descending"}
+	switch {
+	case dataType == sortValueDataType:
+		col.kind = sortColValue
+	case dataType == "number":
+		col.kind = sortColNumber
+	case caseOrder == "upper-first" || caseOrder == "lower-first":
+		col.kind, col.lowerFirst = sortColCase, caseOrder == "lower-first"
+	case coll != nil:
+		col.kind, col.coll = sortColColl, coll
+	default:
+		col.kind = sortColText
+	}
+	return col
 }
 
 func childrenOf(n *xmltree.Node) xpath.NodeSet {
