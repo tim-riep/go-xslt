@@ -1038,6 +1038,23 @@ func (s *serializer) flushTag(tail string) {
 	}
 }
 
+// flushTagOpen is flushTag(">") and flushTagEmpty flushTag("/>"), each
+// appending its bytes in place: appending the string was a memmove call
+// for one or two bytes, through a call of its own.
+func (s *serializer) flushTagOpen() {
+	s.out = append(s.out, '>')
+	if len(s.out) >= outFlushSize {
+		s.flush()
+	}
+}
+
+func (s *serializer) flushTagEmpty() {
+	s.out = append(s.out, '/', '>')
+	if len(s.out) >= outFlushSize {
+		s.flush()
+	}
+}
+
 // flushTagClosed is flushTag(">" + "</" + qname + ">") without the
 // concatenation: an empty element written as a start and an end tag.
 func (s *serializer) flushTagClosed(qname string) {
@@ -1121,13 +1138,13 @@ func (s *serializer) element(n *Node, depth int) {
 			if s.xhtml {
 				s.flushTag(" />")
 			} else {
-				s.flushTag(">")
+				s.flushTagOpen()
 			}
 		case htmlish:
 			// Non-void empty element must use a separate end tag (<p></p>).
 			s.flushTagClosed(o.qname)
 		default:
-			s.flushTag("/>")
+			s.flushTagEmpty()
 		}
 		s.undeclare(o.saves)
 		if o.suppress {
@@ -1136,7 +1153,7 @@ func (s *serializer) element(n *Node, depth int) {
 		return
 	}
 
-	s.flushTag(">")
+	s.flushTagOpen()
 	if o.meta != "" {
 		s.writeString(o.meta)
 	}
