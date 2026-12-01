@@ -282,9 +282,14 @@ type assertCopier struct {
 	k                 int // the next entry of annos: clone visits in count's order
 }
 
-// note looks n's annotation up for clone.
+// note looks n's annotation up for clone (where setAssertAnno put it).
 func (c *assertCopier) note(n *xmltree.Node) {
-	a := c.s.assertAnnos[n]
+	var a assertAnno
+	if i := c.s.assertAnnoIndex(n); i < 0 {
+		a = c.s.assertAnnos[n]
+	} else if i < len(c.s.assertList) {
+		a = c.s.assertList[i]
+	}
 	c.annos = append(c.annos, a)
 	if a.prim != 0 {
 		c.exts++

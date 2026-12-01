@@ -453,8 +453,9 @@ func (s *Schema) annotateAssertType(el *xmltree.Node, st *SimpleType) {
 	if st == nil || el == nil {
 		return
 	}
-	if s.assertAnnos == nil {
-		// Nothing records annotations on this path, so the union resolution
+	if s.assertAnnos == nil || s.assertOpen == 0 {
+		// Nothing records annotations on this path, or nothing recorded now
+		// would ever be read (see setAssertAnno), so the union resolution
 		// below — which re-validates against each member — would be pure cost.
 		return
 	}
@@ -484,7 +485,7 @@ func (s *Schema) annotateAssertType(el *xmltree.Node, st *SimpleType) {
 		if p == 0 {
 			return
 		}
-		s.assertAnnos[el] = assertAnno{prim: int32(p), list: true}
+		s.setAssertAnno(el, assertAnno{prim: int32(p), list: true})
 		if item := s.listItemTypeName(st); item != nil {
 			if s.assertListItems == nil {
 				s.assertListItems = map[*xmltree.Node]*xmltree.SchemaTypeName{}
@@ -497,7 +498,7 @@ func (s *Schema) annotateAssertType(el *xmltree.Node, st *SimpleType) {
 		return
 	}
 	if p := st.resolvePrim(); p != 0 {
-		s.assertAnnos[el] = assertAnno{prim: int32(p)}
+		s.setAssertAnno(el, assertAnno{prim: int32(p)})
 	}
 }
 
@@ -908,17 +909,60 @@ func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[x
 	cm := s.childModelOf(ct)
 	open := len(cm.asserts) > 0
 	if open {
+		if s.assertOpen == 0 {
+			// The outermost asserting element: its descendants' annotations
+			// are filed by order from here (see Schema.assertList).
+			s.assertBase, s.assertBaseTree = el.Order(), el.Tree()
+		}
 		s.assertOpen++
 	}
 	err := s.validateComplexContent(ct, el, scopes, decl, cm)
 	if open {
 		s.assertOpen--
 	}
-	if s.assertOpen == 0 && len(s.assertAnnos) > 0 {
+	if s.assertOpen == 0 && (len(s.assertAnnos) > 0 || len(s.assertList) > 0) {
 		clear(s.assertAnnos)
 		clear(s.assertListItems)
+		clear(s.assertList)
+		s.assertList = s.assertList[:0]
 	}
 	return err
+}
+
+// assertAnnoIndex is n's index in Schema.assertList, or -1 for a node the
+// list cannot hold (no asserting element is open, n is not of its tree, or
+// not numbered after it): its annotation then goes to assertAnnos. The
+// writer (setAssertAnno) and the reader (assertCopier.note) both ask here,
+// so they agree on where an annotation is.
+func (s *Schema) assertAnnoIndex(n *xmltree.Node) int {
+	if s.assertBaseTree == 0 || n.Tree() != s.assertBaseTree {
+		return -1
+	}
+	if i := n.Order() - s.assertBase; i > 0 {
+		return i
+	}
+	return -1
+}
+
+// setAssertAnno records el's typed-XDM annotation for assertTree. While no
+// element with assertions is open, nothing recorded would ever be read (see
+// validateComplex), and annotateAssertType records nothing.
+func (s *Schema) setAssertAnno(el *xmltree.Node, a assertAnno) {
+	i := s.assertAnnoIndex(el)
+	if i < 0 {
+		s.assertAnnos[el] = a
+		return
+	}
+	if i >= len(s.assertList) {
+		if i >= cap(s.assertList) {
+			grown := make([]assertAnno, i+1, max(2*cap(s.assertList), i+1, 64))
+			copy(grown, s.assertList)
+			s.assertList = grown
+		} else {
+			s.assertList = s.assertList[:i+1] // the tail is zero: cleared with the rest
+		}
+	}
+	s.assertList[i] = a
 }
 
 // validateComplexContent is validateComplex proper; see there for the
