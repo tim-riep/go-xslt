@@ -108,61 +108,71 @@ func parsePatternWithSchema(src string, sn SchemaNameLookup) (*Pattern, error) {
 		}
 	}
 	for _, alt := range alts {
-		toks, err := lex(alt)
-		if err != nil {
+		if err := parsePatternAlt(pat, alt, sn); err != nil {
 			return nil, err
 		}
-		pr := &parser{toks: toks, schema: sn}
-		e, err := pr.parsePath()
-		if err != nil || pr.cur().kind != tEOF {
-			// Not a plain path pattern: try the XSLT 3.0 expression-pattern
-			// forms ((a|b)[p], doc(...)/..., id(...), key(...), $var, union/
-			// except/intersect) as a full expression.
-			if ex, exErr := parseExprPattern(alt, sn); exErr == nil {
-				pat.exprAlts = append(pat.exprAlts, ex)
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			return nil, fmt.Errorf("unexpected token %q in pattern", pr.cur().text)
-		}
-		pe, ok := e.(*PathExpr)
-		if !ok {
-			// "." (optionally with predicates) is a valid pattern matching the
-			// context node, i.e. any node satisfying the predicates. Represent it
-			// as a self::node() step.
-			if cpe, okc := contextItemPattern(e); okc {
-				pe, ok = cpe, true
-			}
-		}
-		if !ok {
-			if ex, exErr := parseExprPattern(alt, sn); exErr == nil {
-				pat.exprAlts = append(pat.exprAlts, ex)
-				continue
-			}
-			// A bare name parses to PathExpr already; anything else is unsupported.
-			return nil, fmt.Errorf("unsupported pattern %q", alt)
-		}
-		if err := checkPatternSteps(pe, alt); err != nil {
-			return nil, err
-		}
-		if hasInnerPostfixStep(pe) || hasExplicitDescendantStep(pe) {
-			// A parenthesized sub-pattern after "/" (e.g. "x/(a|b)" or
-			// "x[@id='1']/(descendant::a except child::a)") is not something
-			// the step-by-step path matcher can walk backwards; evaluate the
-			// whole alternative as an expression pattern instead.
-			if ex, exErr := parseExprPattern(alt, sn); exErr == nil {
-				pat.exprAlts = append(pat.exprAlts, ex)
-				continue
-			}
-		}
-		pat.alts = append(pat.alts, pe)
 	}
 	if len(pat.alts) == 0 && len(pat.exprAlts) == 0 {
 		return nil, fmt.Errorf("empty pattern")
 	}
 	return pat, nil
+}
+
+// parsePatternAlt parses one alternative of a union pattern into pat: a path
+// pattern the step matcher walks, else an expression pattern.
+func parsePatternAlt(pat *Pattern, alt string, sn SchemaNameLookup) error {
+	tp, err := lex(alt)
+	if err != nil {
+		return err
+	}
+	defer releaseTokens(tp)
+	pr := &parser{toks: *tp, schema: sn}
+	e, err := pr.parsePath()
+	if err != nil || pr.cur().kind != tEOF {
+		// Not a plain path pattern: try the XSLT 3.0 expression-pattern
+		// forms ((a|b)[p], doc(...)/..., id(...), key(...), $var, union/
+		// except/intersect) as a full expression.
+		if ex, exErr := parseExprPattern(alt, sn); exErr == nil {
+			pat.exprAlts = append(pat.exprAlts, ex)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("unexpected token %q in pattern", pr.cur().text)
+	}
+	pe, ok := e.(*PathExpr)
+	if !ok {
+		// "." (optionally with predicates) is a valid pattern matching the
+		// context node, i.e. any node satisfying the predicates. Represent it
+		// as a self::node() step.
+		if cpe, okc := contextItemPattern(e); okc {
+			pe, ok = cpe, true
+		}
+	}
+	if !ok {
+		if ex, exErr := parseExprPattern(alt, sn); exErr == nil {
+			pat.exprAlts = append(pat.exprAlts, ex)
+			return nil
+		}
+		// A bare name parses to PathExpr already; anything else is unsupported.
+		return fmt.Errorf("unsupported pattern %q", alt)
+	}
+	if err := checkPatternSteps(pe, alt); err != nil {
+		return err
+	}
+	if hasInnerPostfixStep(pe) || hasExplicitDescendantStep(pe) {
+		// A parenthesized sub-pattern after "/" (e.g. "x/(a|b)" or
+		// "x[@id='1']/(descendant::a except child::a)") is not something
+		// the step-by-step path matcher can walk backwards; evaluate the
+		// whole alternative as an expression pattern instead.
+		if ex, exErr := parseExprPattern(alt, sn); exErr == nil {
+			pat.exprAlts = append(pat.exprAlts, ex)
+			return nil
+		}
+	}
+	pat.alts = append(pat.alts, pe)
+	return nil
 }
 
 // patternStartsWithParen reports whether the alternative's first SIGNIFICANT
@@ -199,10 +209,12 @@ func patternStartsWithParen(s string) bool {
 // predicates. Parentheses are transparent in this AST, so "(.[p])" answers
 // true here too — which is exactly what the caller's parenthesis check needs.
 func altIsPredicatePattern(alt string) bool {
-	toks, err := lex(alt)
+	tp, err := lex(alt)
 	if err != nil {
 		return false
 	}
+	defer releaseTokens(tp)
+	toks := *tp
 	pr := &parser{toks: toks}
 	e, err := pr.parseExpr()
 	if err != nil || pr.cur().kind != tEOF {
@@ -224,10 +236,12 @@ func altIsPredicatePattern(alt string) bool {
 // parseExprPattern parses a pattern alternative as a full XPath expression
 // (the XSLT 3.0 expression-based pattern forms).
 func parseExprPattern(alt string, sn SchemaNameLookup) (Expr, error) {
-	toks, err := lex(alt)
+	tp, err := lex(alt)
 	if err != nil {
 		return nil, err
 	}
+	defer releaseTokens(tp)
+	toks := *tp
 	pr := &parser{toks: toks, schema: sn}
 	e, err := pr.parseExpr()
 	if err != nil {

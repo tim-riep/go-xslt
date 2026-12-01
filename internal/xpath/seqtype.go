@@ -926,10 +926,12 @@ func CoerceToDeclaredType(asType string, value Object) (Object, bool) {
 // real nodes; function-1001/math-3311 declare xs:integer and as-0146/
 // seqtor-024 declare an atomic type / item()+, both fine collapsed).
 func SeqTypeWantsNodes(asType string) bool {
-	toks, err := lex(asType)
+	tp, err := lex(asType)
 	if err != nil {
 		return false
 	}
+	defer releaseTokens(tp)
+	toks := *tp
 	p := &parser{toks: toks}
 	st, err := p.parseSequenceType()
 	if err != nil || p.cur().kind != tEOF || st.Empty {
@@ -981,10 +983,12 @@ func declaredType(asType string, ctx *Context) *SeqType {
 			return v.(*SeqType)
 		}
 	}
-	toks, err := lex(asType)
+	tp, err := lex(asType)
 	if err != nil {
 		return nil
 	}
+	defer releaseTokens(tp)
+	toks := *tp
 	p := &parser{toks: toks, schema: sn}
 	st, err := p.parseSequenceType()
 	if err != nil || p.cur().kind != tEOF {
@@ -1300,10 +1304,12 @@ func lastColon(s string) int {
 // trailing junk, an unbound type prefix, and a prefixed atomic type name that
 // names no built-in (there are no in-scope schema components to define one).
 func ParseItemTypeStrict(s string, ctx *Context) (*SeqType, error) {
-	toks, err := lex(s)
+	tp, err := lex(s)
 	if err != nil {
 		return nil, err
 	}
+	defer releaseTokens(tp)
+	toks := *tp
 	p := &parser{toks: toks, schema: schemaLookupOf(ctx)}
 	st, err := p.parseSequenceType()
 	if err != nil {
@@ -1381,10 +1387,12 @@ func parseSeqTypeStringWithSchema(s string, sn SchemaNameLookup) (*SeqType, erro
 	if strings.TrimSpace(s) == "" {
 		return nil, nil
 	}
-	toks, err := lex(s)
+	tp, err := lex(s)
 	if err != nil {
 		return nil, err
 	}
+	defer releaseTokens(tp)
+	toks := *tp
 	p := &parser{toks: toks, schema: sn}
 	st, err := p.parseSequenceType()
 	if err != nil {

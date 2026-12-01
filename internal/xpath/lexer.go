@@ -3,6 +3,7 @@ package xpath
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -62,21 +63,58 @@ type lexer struct {
 	tokens []token
 }
 
+// tokPool holds the token slices of finished parses. A parse keeps none of
+// its tokens — the tree it builds holds substrings of the source — so the
+// slice (grown once to the longest expression seen, up to maxPooledTokens)
+// serves the next parse instead of being grown from one token again: that
+// growth was a sixth of the allocations of compiling a large stylesheet.
+var tokPool = sync.Pool{New: func() any {
+	s := make([]token, 0, tokBufLen)
+	return &s
+}}
+
+const (
+	tokBufLen       = 32   // a new pooled slice's capacity (the DocBook stylesheets average five tokens)
+	maxPooledTokens = 4096 // a slice grown past this is not kept
+)
+
+// releaseTokens gives a lexed token slice back to the pool. Nothing may read
+// the tokens afterwards.
+func releaseTokens(tp *[]token) {
+	if cap(*tp) <= maxPooledTokens {
+		tokPool.Put(tp)
+	}
+}
+
 // lex tokenizes an XPath expression applying the special disambiguation rules
 // for '*' and the operator names (and, or, div, mod) and function names.
-func lex(src string) ([]token, error) {
-	l := &lexer{src: src}
+// The tokens are in a slice from tokPool, which the caller returns with
+// releaseTokens once the parse is done (on an error it is returned here).
+func lex(src string) (*[]token, error) {
+	tp := tokPool.Get().(*[]token)
+	l := &lexer{src: src, tokens: (*tp)[:0]}
+	err := l.run()
+	*tp = l.tokens
+	if err != nil {
+		releaseTokens(tp)
+		return nil, err
+	}
+	return tp, nil
+}
+
+// run lexes l.src into l.tokens, ending with tEOF.
+func (l *lexer) run() error {
 	for {
 		l.skipSpace()
 		if l.pos >= len(l.src) {
 			l.tokens = append(l.tokens, token{kind: tEOF})
-			return l.tokens, nil
+			return nil
 		}
 		c := l.src[l.pos]
 		switch {
 		case c == '(' && l.peek(1) == ':':
 			if err := l.skipComment(); err != nil {
-				return nil, err
+				return err
 			}
 		case c == '(':
 			l.emit(tLParen, "(")
@@ -168,7 +206,7 @@ func lex(src string) ([]token, error) {
 				l.push(tDotDot, "..")
 			} else if isDigit(l.peek(1)) {
 				if err := l.number(); err != nil {
-					return nil, err
+					return err
 				}
 			} else {
 				l.emit(tDot, ".")
@@ -177,11 +215,11 @@ func lex(src string) ([]token, error) {
 			l.emitStarOrName()
 		case c == '\'' || c == '"':
 			if err := l.literal(c); err != nil {
-				return nil, err
+				return err
 			}
 		case isDigit(c):
 			if err := l.number(); err != nil {
-				return nil, err
+				return err
 			}
 		case c == 'Q' && l.peek(1) == '{':
 			l.bracedName()
@@ -192,7 +230,7 @@ func lex(src string) ([]token, error) {
 			// than the start of a QName (error-XPST0003o).
 			r, _ := utf8.DecodeRuneInString(l.src[l.pos:])
 			if !isNameStart(r) {
-				return nil, fmt.Errorf("err:XPST0003: unexpected character %q", string(r))
+				return fmt.Errorf("err:XPST0003: unexpected character %q", string(r))
 			}
 			l.name()
 		}
