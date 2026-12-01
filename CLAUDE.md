@@ -557,10 +557,15 @@ Desktop GUI (**run from `desktop/`**):
 - **A node set handed out may be reused as a buffer.** `execApplyTemplates`
   keeps its static-select result slices in `eng.selBufs` and refills them
   (`static[:0]`), and `normalize`/`dedupByIdentity` rewrite a set in place,
-  so a node set the engine stores for later (an `xsl:key` index entry list,
-  `key()`'s result) must be a COPY, as `callFunc`'s key() lookup makes —
-  returning the index list itself, even capacity-cut, corrupted the index
-  (round 11A, dropped; the writer was not pinned down).
+  so a node set the engine stores for later (an `xsl:key` index entry
+  list) must never reach a writer. `key()`'s common lookup (one value, no
+  scope) hands out the index's entry list ITSELF with its capacity cut
+  (`xpath.NodeSet(lst[:n:n])`: an append copies), since round 16A: every
+  index list was shadow-copied and compared at the end of every run of
+  the XSLT30 suite, default and combined modes, and nothing wrote one
+  (round 11A's corruption came from a writer since removed) — so a NEW
+  in-place writer of a node set it did not build (a sort, an `ns[:0]`
+  filter) is forbidden; copy first. The other lookups copy as before.
 - **A path's node set travels unboxed where only its nodes are read.**
   `evalPathNodes` (eval.go) is the path evaluator; `evalPathCounted` adds
   evalExpr's nesting count, `evalNodes(e)` the type test, and
@@ -748,6 +753,12 @@ Desktop GUI (**run from `desktop/`**):
   the compact form, so any new fast path must give the same result as the
   Rat path to the bit (`TestCompactDecimalMatchesRat`); `Float()` of a
   compact value is one IEEE division, correctly rounded like `Rat.Float64`.
+  `fn:round` of an exact decimal (a non-terminating quotient) rounds in
+  big.Int (`ratRoundScaledDec`, `pow10big`) and builds the compact result
+  directly; `TestRatRoundScaledDecMatchesRat` checks it against
+  `ratRoundScaled` at every precision, and a refusal (`ok` false) always
+  falls back to the Rat path, so a new shape handled there must keep the
+  two equal.
 - **Maps and arrays share structure** (`xpath/map.go`, `Array.Append` in
   `xpath/types.go`): a `*Map` is a persistent hash trie and `map:put` is
   `Map.With`, which freezes its source; `Map.Put` changes a map IN PLACE
@@ -757,13 +768,50 @@ Desktop GUI (**run from `desktop/`**):
   `Append` share one backing array, so `Members()` is capped at its length
   and nothing may write into a member slice. Iterate with `Map.Range`
   (`Keys()` builds a new slice); iteration order is the insertion-order
-  slot list, never the hash. A key's canonical form is `mkey{cat, s}`
+  slot list, never the hash. A branch node and its slots are ONE
+  allocation (`newHnode`: `hnode2`…`hnode32`, the slots in an array behind
+  the node, sized by their count plus the insertion that usually follows);
+  `editable`, a new leaf and a split all go through it, and a `kids` slice
+  that outgrows its array moves to the heap as any slice would — never
+  write a slot past `len(kids)` except through append/`slices.Insert`.
+  A key's canonical form is `mkey{cat, s}`
   (`types.go`'s `mapKey`: category byte plus value string, hashed
   together), not a prefixed string — `KeyString` (xsl:key) is a separate,
   deliberately different canonical form. A parsed `SeqType` is shared too
   (`declaredType` caches @as parses for every goroutine; xslt's `coerceAs`
   skips the context for types that need none): never modify one after
   parsing.
+- **The XPath lexer's token slice is pooled** (`tokPool`, lexer.go): `lex`
+  returns a `*[]token` that the caller gives back with `releaseTokens`
+  once its parse is done (a `defer` at every lex site; the pattern
+  parser's per-alternative body is `parsePatternAlt` so that defer is
+  open-coded, not one per loop iteration). Nothing may read a token after
+  the release, and nothing the parser builds may point into the token
+  slice — AST texts are substrings of the source. Lexing into an array on
+  the parser's stack was tried and does not work: the parser's methods
+  store token text through `p`, and escape analysis is not
+  field-sensitive, so the array moved to the heap.
+- **`matchesSeqType` tests a node set against a kind-and-name test by kind
+  and expanded name alone** (`plainKind`/`plainKindTest`, seqtype.go:
+  node(), element(N|*), attribute(N|*) with no type name, schema component
+  or `TypedElem`, the prefix resolved and the default element namespace
+  read once per set); its answer must stay `matchesItemType`'s for every
+  node (`TestPlainKindMatchesGeneral`), so a `NodeTest` field that changes
+  what those tests match must be added to `plainKind`'s conditions, or
+  make it decline. `aggregate` (sum/avg/min/max) answers a set of plain
+  nodes from their strings (`aggregatePlainNodes`, `doubleOfLexical`) and
+  declines — the general `aggregateGeneral` then answers, errors included —
+  for an empty set, any non-plain node or any string that is not a double;
+  `TestAggregatePlainNodesMatchesGeneral` checks the two agree, result and
+  error, so a change to the double branch of `aggregateGeneral` (order of
+  addition, NaN, min/max ties) must be mirrored. A `jsObj` (fn_json.go)
+  holds its members in `entries` whose first four live in the object's own
+  array and is only ever used through its pointer (a copy by value would
+  alias the array); readers walk `entries`, never a keys/values pair.
+  xsl:number's `fmtStatic`/`startStatic` hold a constant
+  `@format`/`@start-at` parsed at compile time (an AVT with an expression
+  is parsed per execution as before), its matcher is a stack value
+  (`num2matcher.init`) and `compute` appends into the caller's array.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
