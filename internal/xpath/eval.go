@@ -2236,6 +2236,59 @@ func (p *Parsed) EvalStaticStepUnionInto(n *xmltree.Node, scratch *Context, buf 
 	return ns, true
 }
 
+// plainNameTest is a name test with nothing for the typed-mode rewrite to
+// check (matchNameTestC's whole test), decided once for a step instead of
+// per candidate: the principal node kind of the axis, and which of the
+// expanded name's parts are compared with what. A candidate matches when
+// its kind is kind and each part that is compared equals the test's.
+type plainNameTest struct {
+	kind             xmltree.Kind
+	uri, local       string
+	cmpURI, cmpLocal bool
+}
+
+// decidePlainName decides a plain name test for the step's axis, in the
+// order matchNameTestC decides them, so the answer is its answer for every
+// candidate; a prefix that does not resolve is its error. A NodeTest field
+// that changes what a name test matches must be added here, or make the
+// callers fall through to matchTestC.
+func decidePlainName(t *NodeTest, axis string, ctx *Context, pc *prefixCache) (pn plainNameTest, err error) {
+	pn.kind = xmltree.KindElement
+	switch axis {
+	case "attribute":
+		pn.kind = xmltree.KindAttribute
+	case "namespace":
+		pn.kind = xmltree.KindNamespace
+	}
+	pn.local = t.Local
+	pn.cmpURI, pn.cmpLocal = true, !t.AnyName
+	switch {
+	case t.AnyName && t.Prefix == "" && !t.Braced:
+		pn.cmpURI = false
+	case t.WildNS:
+		pn.cmpURI, pn.cmpLocal = false, true
+	case t.Braced:
+		pn.uri = t.URI
+	default:
+		if pc != nil {
+			if !pc.done {
+				pc.uri, pc.err = resolvePrefix(ctx, t.Prefix)
+				pc.done = true
+			}
+			pn.uri, err = pc.uri, pc.err
+		} else {
+			pn.uri, err = resolvePrefix(ctx, t.Prefix)
+		}
+		if err != nil {
+			return pn, err
+		}
+		if t.Prefix == "" && pn.uri == "" && pn.kind == xmltree.KindElement {
+			pn.uri = ctx.DefaultElemNS
+		}
+	}
+	return pn, nil
+}
+
 // appendMatches appends the candidates that satisfy step's node test to dst.
 // For a test that selects most of what it sees (node(), * or @*), a nil dst
 // is allocated at the first match, sized for what can still follow (capped,
@@ -2248,48 +2301,15 @@ func appendMatches(dst, candidates NodeSet, step *Step, ctx *Context, pc *prefix
 	broad := t.Kind == testNode ||
 		(t.Kind == testName && t.AnyName && !t.WildNS && t.Prefix == "" && !t.Braced)
 	if t.Kind == testName && !t.TypedElem && len(candidates) > 0 {
-		// A plain name test (matchNameTestC with nothing for the typed-mode
-		// rewrite to check), decided once for the step instead of per
-		// candidate: the principal node kind of the axis, and which of the
-		// expanded name's parts are compared with what — in the order
-		// matchNameTestC decides them, so the answer is its answer for
-		// every candidate; a prefix that does not resolve is its error.
-		kind := xmltree.KindElement
-		switch step.Axis {
-		case "attribute":
-			kind = xmltree.KindAttribute
-		case "namespace":
-			kind = xmltree.KindNamespace
-		}
-		var uri string
-		cmpURI, cmpLocal := true, !t.AnyName
-		switch {
-		case t.AnyName && t.Prefix == "" && !t.Braced:
-			cmpURI = false
-		case t.WildNS:
-			cmpURI, cmpLocal = false, true
-		case t.Braced:
-			uri = t.URI
-		default:
-			var err error
-			if pc != nil {
-				if !pc.done {
-					pc.uri, pc.err = resolvePrefix(ctx, t.Prefix)
-					pc.done = true
-				}
-				uri, err = pc.uri, pc.err
-			} else {
-				uri, err = resolvePrefix(ctx, t.Prefix)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if t.Prefix == "" && uri == "" && kind == xmltree.KindElement {
-				uri = ctx.DefaultElemNS
-			}
+		// A plain name test, decided once for the step instead of per
+		// candidate (plainNameTest); a prefix that does not resolve is its
+		// error.
+		pn, err := decidePlainName(t, step.Axis, ctx, pc)
+		if err != nil {
+			return nil, err
 		}
 		for i, c := range candidates {
-			if c.Kind != kind || (cmpURI && c.Name.Space != uri) || (cmpLocal && c.Name.Local != t.Local) {
+			if c.Kind != pn.kind || (pn.cmpURI && c.Name.Space != pn.uri) || (pn.cmpLocal && c.Name.Local != pn.local) {
 				continue
 			}
 			if dst == nil && broad {
