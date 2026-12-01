@@ -519,6 +519,12 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	// tree lives and dies as a whole, so individual collectability buys
 	// nothing, while one allocation per node was ~a third of the parser's
 	// malloc count. 215 nodes (152 bytes each) all but fill the 32 KB size class.
+	// The document is flagged as holding nothing in the XML Schema instance
+	// namespace until a declaration binds that namespace (nodeFlagNoXSI).
+	// The bit is kept on the node, not in a local of this function: one
+	// more value live across the token loop cost 0.4 % of a parse in
+	// spills.
+	doc.flags |= nodeFlagNoXSI
 	var slab []Node
 	newNode := func() *Node {
 		if len(slab) == 0 {
@@ -745,6 +751,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				frame[local] = a.Value
 				if local == "" {
 					def = a.Value
+				}
+				if a.Value == XSINS {
+					doc.flags &^= nodeFlagNoXSI
 				}
 				decls = append(decls, &Node{Kind: KindNamespace, Name: Name{Local: local}, Value: a.Value})
 			}

@@ -156,7 +156,7 @@ func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, max
 // suite's verdicts saying otherwise are all "queried"). XSD 1.1 dropped the
 // rule, so it is a no-op there.
 func (s *Schema) checkLateHints(root *xmltree.Node) *Error {
-	if s.version != Version10 || !hintBelow(root) {
+	if s.version != Version10 || noXSIBelow(root) || !hintBelow(root) {
 		// A hint on the validation root itself is always the first thing
 		// of its namespaces seen (nothing precedes it), so only a hint on
 		// an element below the root can break the rule — and the walk that
@@ -230,6 +230,15 @@ func (s *Schema) checkLateHints(root *xmltree.Node) *Error {
 		return nil
 	}
 	return walk(root)
+}
+
+// noXSIBelow reports whether root is the document element of a parsed
+// document that binds nothing to the xsi namespace (xmltree.Node.BindsNoXSI),
+// so that no element below it can carry an attribute in it: hintBelow's
+// answer without its walk. False whenever that is not known.
+func noXSIBelow(root *xmltree.Node) bool {
+	d := root.Parent
+	return d != nil && d.Kind == xmltree.KindDocument && d.BindsNoXSI()
 }
 
 // hintBelow reports whether an element below el (not el itself) carries an
