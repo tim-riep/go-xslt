@@ -371,25 +371,36 @@ func (t *tokenizer) next() (tokKind, error) {
 			}
 			return 0, t.err
 		}
-		t.space()
-		if b, ok = t.getcFast(); !ok {
-			if b, ok = t.mustgetc(); !ok {
+		// Nearly every attribute's name is followed by '=' and the quote
+		// directly: both are read in one look (the input is in its
+		// ordinary state here, nsname having just succeeded). Anything else
+		// — white space around the '=', the end of the input, an error —
+		// takes the general path, which skips space and reads through
+		// mustgetc as before.
+		if p := t.pos; p+1 < len(t.s) && t.s[p] == '=' && (t.s[p+1] == '"' || t.s[p+1] == '\'') {
+			b = t.s[p+1]
+			t.pos = p + 2
+		} else {
+			t.space()
+			if b, ok = t.getcFast(); !ok {
+				if b, ok = t.mustgetc(); !ok {
+					return 0, t.err
+				}
+			}
+			if b != '=' {
+				t.err = t.syntaxError("attribute name without = in element")
 				return 0, t.err
 			}
-		}
-		if b != '=' {
-			t.err = t.syntaxError("attribute name without = in element")
-			return 0, t.err
-		}
-		t.space()
-		if b, ok = t.getcFast(); !ok {
-			if b, ok = t.mustgetc(); !ok {
+			t.space()
+			if b, ok = t.getcFast(); !ok {
+				if b, ok = t.mustgetc(); !ok {
+					return 0, t.err
+				}
+			}
+			if b != '"' && b != '\'' {
+				t.err = t.syntaxError("unquoted or missing attribute value in element")
 				return 0, t.err
 			}
-		}
-		if b != '"' && b != '\'' {
-			t.err = t.syntaxError("unquoted or missing attribute value in element")
-			return 0, t.err
 		}
 		class := &dqClass
 		if b == '\'' {
