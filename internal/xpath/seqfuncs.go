@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // stringsToSeq wraps a []string as a Sequence Object.
@@ -14,7 +15,75 @@ func stringsToSeq(ss []string) Object {
 	for i, s := range ss {
 		items[i] = s
 	}
-	return FromItems(items)
+	return stringItems(items)
+}
+
+// stringItems is FromItems for items that are all plain strings: no node
+// among them, so the only question is the count.
+func stringItems(items []Item) Object {
+	switch len(items) {
+	case 0:
+		return Sequence{}
+	case 1:
+		return items[0]
+	}
+	return Sequence(items)
+}
+
+// splitToSeq is stringsToSeq(strings.Split(s, sep)) for a non-empty sep,
+// the tokens written straight into the item slice instead of into a string
+// slice copied once more.
+func splitToSeq(s, sep string) Object {
+	n := strings.Count(s, sep) + 1
+	items := make([]Item, n)
+	for i := 0; i < n-1; i++ {
+		j := strings.Index(s, sep)
+		items[i] = s[:j]
+		s = s[j+len(sep):]
+	}
+	items[n-1] = s
+	return stringItems(items)
+}
+
+// fieldsToSeq is stringsToSeq(strings.FieldsFunc(s, isXMLSpaceRune)): the
+// maximal runs of characters other than the four XML white-space
+// characters, written straight into the item slice.
+func fieldsToSeq(s string) Object {
+	n := 0
+	inField := false
+	for i := 0; i < len(s); i++ {
+		if isXMLSpaceByte(s[i]) {
+			inField = false
+		} else if !inField {
+			inField = true
+			n++
+		}
+	}
+	if n == 0 {
+		return Sequence{}
+	}
+	items := make([]Item, 0, n)
+	start := -1
+	for i := 0; i < len(s); i++ {
+		if isXMLSpaceByte(s[i]) {
+			if start >= 0 {
+				items = append(items, s[start:i])
+				start = -1
+			}
+		} else if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		items = append(items, s[start:])
+	}
+	return stringItems(items)
+}
+
+// isXMLSpaceByte is isXMLSpaceRune on a byte of UTF-8 text: the four
+// characters are ASCII, so no byte of a multi-byte sequence is one.
+func isXMLSpaceByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
 // fnDistinctValues implements fn:distinct-values under eq semantics: values

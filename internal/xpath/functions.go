@@ -843,7 +843,7 @@ var coreFuncs = func() map[string]coreFunc {
 			if len(a) < 2 {
 				// tokenize#1 splits on the four XML whitespace characters only
 				// — a no-break space is content (fn-tokenize-51).
-				return stringsToSeq(strings.FieldsFunc(input, isXMLSpaceRune)), nil
+				return fieldsToSeq(input), nil
 			}
 			// fn:tokenize on a zero-length input returns the empty sequence
 			// (not a single empty token, which is what re.Split would yield).
@@ -858,7 +858,7 @@ var coreFuncs = func() map[string]coreFunc {
 				// A pattern of plain characters (",", "; ") matches only
 				// itself, so splitting on the string is splitting on the
 				// regular expression, without compiling or matching one.
-				return stringsToSeq(strings.Split(input, pat)), nil
+				return splitToSeq(input, pat), nil
 			}
 			re, matchesEmpty, err := compileRegexEmpty(ToString(a[1]), flags)
 			if err != nil {
