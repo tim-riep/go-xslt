@@ -302,8 +302,12 @@ func (s *StreamReader) advance() (StreamEvent, error) {
 			// next call), not a copy made for every tag; startElement
 			// takes the name and the attributes as they are, not a token
 			// built from them.
-			if err := s.countAttrs(tz.attrs); err != nil {
-				return StreamEvent{}, err
+			// The expansion count matters only once the DOCTYPE declared
+			// entities (the test is made here, not in a call per tag).
+			if tz.entity != nil {
+				if err := s.countAttrs(tz.attrs); err != nil {
+					return StreamEvent{}, err
+				}
 			}
 			// The element's first child is a text node when character data
 			// follows the start tag (not '<': a child element, comment, PI
@@ -326,8 +330,10 @@ func (s *StreamReader) advance() (StreamEvent, error) {
 
 		case tokText:
 			text := s.text()
-			if err := s.countText(len(text)); err != nil {
-				return StreamEvent{}, err
+			if tz.entity != nil {
+				if err := s.countText(len(text)); err != nil {
+					return StreamEvent{}, err
+				}
 			}
 			if n := s.charData(text); n != nil {
 				return StreamEvent{Kind: StreamLeaf, Node: n, Depth: len(s.open) - 1}, nil
@@ -476,7 +482,9 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	// the window alive.
 	t := xml.StartElement{Name: name, Attr: rawAttrs}
 	t.Name.Local = s.internName(t.Name.Local)
-	t.Name.Space = s.internName(t.Name.Space)
+	if t.Name.Space != "" { // the empty prefix is nothing to intern
+		t.Name.Space = s.internName(t.Name.Space)
+	}
 	// Lazy-clone, same reasoning as the buffered parser's identical gate in
 	// parse.go: most elements declare no namespace of their own, so reuse the
 	// parent's frame reference until a decl actually forces a copy.
@@ -496,7 +504,10 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 			t.Attr = withNSDefaults(t.Attr, d) // DTD-defaulted xmlns[:p] declarations
 		}
 	}
-	for _, a := range t.Attr {
+	// The attributes are read in place, as in parseDecoded (a range over
+	// the values copied every 48-byte xml.Attr into its variable).
+	for i := range t.Attr {
+		a := &t.Attr[i]
 		local, isNS := "", false
 		switch {
 		case a.Name.Space == "xmlns":
@@ -539,7 +550,9 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	el := &slab[0]
 	el.Kind, el.Children = KindElement, kids
 	if t.Name.Space == "" {
-		el.Name = Name{Local: t.Name.Local, Space: def} // resolveRawName, without the lookup
+		// resolveRawName, without the lookup; the node is zeroed, so the
+		// prefix is left as it is rather than stored again.
+		el.Name.Local, el.Name.Space = t.Name.Local, def
 	} else {
 		el.Name = resolveRawName(frame, t.Name, false)
 	}
@@ -557,8 +570,9 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	// CR (attrWS); without one — and without DTD-supplied attributes, which
 	// it never saw — no value changes under normalization.
 	norm := s.tok.tz.attrWS || hasDTD
-	for _, a := range t.Attr {
-		if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
+	for i := range t.Attr {
+		a := &t.Attr[i]
+		if decls != nil && (a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns")) {
 			continue
 		}
 		slab = slab[1:]
