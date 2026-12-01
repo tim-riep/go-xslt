@@ -78,6 +78,14 @@ func stdTokens(src string, ents map[string]string) tokRun {
 	return run
 }
 
+// rawQName spells a RawToken name back out as written.
+func rawQName(n xml.Name) string {
+	if n.Space != "" {
+		return n.Space + ":" + n.Local
+	}
+	return n.Local
+}
+
 func ownTokens(src string, ents map[string]string) tokRun {
 	tz := newTokenizer(src, ents)
 	var run tokRun
@@ -107,6 +115,12 @@ func ownTokens(src string, ents map[string]string) tokRun {
 			panic(fmt.Sprintf("line count after token at %d: %d/%d, want %d/%d", off, tz.nl, tz.ls, refNL, refLS))
 		}
 		r := tokRec{Off: off}
+		if kind == tokStart || kind == tokEnd {
+			// The name as written is the split name spelled back out.
+			if tz.rawName != rawQName(tz.name) {
+				panic(fmt.Sprintf("raw name of the tag at %d: %q, want %q", off, tz.rawName, rawQName(tz.name)))
+			}
+		}
 		switch kind {
 		case tokStart:
 			r.Kind, r.Name = "start", tz.name

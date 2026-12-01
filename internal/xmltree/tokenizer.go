@@ -48,12 +48,21 @@ type tokenizer struct {
 
 	// The current token. Which fields are set depends on the kind; data and
 	// attrs are reused by the next call.
-	name   xml.Name   // tokStart, tokEnd
-	attrs  []xml.Attr // tokStart
-	str    string     // tokText when raw, tokComment, tokPI (instruction)
-	data   []byte     // tokText when !raw, tokDirective
-	raw    bool       // tokText: the text is str, not data
-	target string     // tokPI
+	name xml.Name // tokStart, tokEnd
+	// rawName is the start or end tag's name as written (prefix, colon and
+	// local part in one substring), for the readers' end-tag check: one
+	// string compares in one call where the two parts took two, and a
+	// frame keeps two words of it instead of four. nsname stores every
+	// name it reads here (the substring it has in hand anyway; cutting it
+	// again in next cost a bounds check per tag), and next puts the
+	// element's back after the attribute names. The end tag of <x/> keeps
+	// the start tag's.
+	rawName string
+	attrs   []xml.Attr // tokStart
+	str     string     // tokText when raw, tokComment, tokPI (instruction)
+	data    []byte     // tokText when !raw, tokDirective
+	raw     bool       // tokText: the text is str, not data
+	target  string     // tokPI
 
 	buf []byte
 	// nameASCII: the name the last successful readName took is all ASCII.
@@ -326,6 +335,7 @@ func (t *tokenizer) next() (tokKind, error) {
 		}
 		return 0, t.err
 	}
+	rawName := t.rawName // the attribute names pass through the same field
 	t.attrs = t.attrs[:0]
 	t.attrWS = false
 	empty := false
@@ -398,7 +408,7 @@ func (t *tokenizer) next() (tokKind, error) {
 		t.needClose = true
 		t.toClose = name
 	}
-	t.name = name
+	t.name, t.rawName = name, rawName
 	return tokStart, nil
 }
 
@@ -898,6 +908,7 @@ func (t *tokenizer) nsname() (xml.Name, bool) {
 		return xml.Name{}, false
 	}
 	s := t.s[start:t.pos]
+	t.rawName = s
 	if t.nameASCII {
 		if c := s[0]; c == '-' || c == '.' || '0' <= c && c <= '9' {
 			t.err = t.syntaxError("invalid XML name: " + s)

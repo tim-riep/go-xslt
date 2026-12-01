@@ -487,9 +487,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	// field: the node, its namespace scope and that scope's default
 	// namespace (so an unprefixed element name — nearly every name in most
 	// documents — is resolved without hashing "" into the frame's map), the
-	// name AS WRITTEN (prefix in Space) for the end-tag check the tokenizer
-	// leaves to its caller, where its children start in childBuf, and its
-	// xml:space scope.
+	// name AS WRITTEN (the tokenizer's rawName, one substring) for the
+	// end-tag check the tokenizer leaves to its caller, where its children
+	// start in childBuf, and its xml:space scope.
 	// preserve: xml:space="preserve" on an element forces true for it and
 	// every descendant until overridden; any other explicit xml:space value
 	// (including "default") resets to false; absent, it's inherited
@@ -506,7 +506,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 		node     *Node
 		frame    map[string]string // prefix -> uri (default prefix "")
 		def      string            // frame[""]
-		raw      xml.Name
+		raw      string            // the name as written (tokenizer.rawName)
 		mark     int
 		preserve bool
 	}
@@ -768,9 +768,11 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// el.Attr would find it: a DTD-defaulted attribute, added after
 			// these, is never in a namespace) instead of by a second pass
 			// over the attributes of every element below.
+			// A tag that declared no namespace (the first pass found none)
+			// has no declaration to pass over here.
 			spaceAttr, hasSpace := "", false
 			for _, a := range attrs {
-				if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
+				if decls != nil && (a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns")) {
 					continue
 				}
 				an := newNode() // zeroed: see flushPending
@@ -845,7 +847,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				open = append(open, openFrame{})
 			}
 			fr := &open[len(open)-1]
-			fr.node, fr.frame, fr.def, fr.raw, fr.mark, fr.preserve = el, frame, def, tz.name, len(childBuf), preserve
+			fr.node, fr.frame, fr.def, fr.raw, fr.mark, fr.preserve = el, frame, def, tz.rawName, len(childBuf), preserve
 			if len(open) > MaxDepth+1 { // open[0] is the document node
 				return nil, errTooDeep
 			}
@@ -859,11 +861,13 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			}
 			if len(open) == 1 {
 				line, col := 1+nl, startOff-ls+1
-				return nil, &ParseError{Line: line, Col: col, Msg: "unexpected end element </" + rawQName(tz.name) + ">"}
+				return nil, &ParseError{Line: line, Col: col, Msg: "unexpected end element </" + tz.rawName + ">"}
 			}
-			if o := open[len(open)-1].raw; o != tz.name {
+			// The names as written are equal exactly when their (prefix,
+			// local) splits are: one comparison in place of two.
+			if o := open[len(open)-1].raw; o != tz.rawName {
 				line, col := 1+nl, startOff-ls+1
-				return nil, &ParseError{Line: line, Col: col, Msg: "element <" + rawQName(o) + "> closed by </" + rawQName(tz.name) + ">"}
+				return nil, &ParseError{Line: line, Col: col, Msg: "element <" + o + "> closed by </" + tz.rawName + ">"}
 			}
 			closeChildren(open[len(open)-1].node, open[len(open)-1].mark)
 			open = open[:len(open)-1]
@@ -1110,14 +1114,6 @@ func resolveRawName(frame map[string]string, raw xml.Name, attr bool) Name {
 		return Name{Local: raw.Local, Space: uri, Prefix: raw.Space}
 	}
 	return Name{Local: raw.Local, Space: raw.Space}
-}
-
-// rawQName spells a RawToken name back out as written.
-func rawQName(n xml.Name) string {
-	if n.Space != "" {
-		return n.Space + ":" + n.Local
-	}
-	return n.Local
 }
 
 // AssignOrder (re)numbers every node in root's subtree in document order, the

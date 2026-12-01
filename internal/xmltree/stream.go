@@ -90,8 +90,9 @@ type StreamReader struct {
 	textBytes int
 	doc       *Node
 	// open has one frame per open element under one for the document node:
-	// the node, its namespace scope and its name AS WRITTEN (prefix in
-	// Space) for the end-tag check the tokenizer leaves to its caller.
+	// the node, its namespace scope and its name AS WRITTEN (the
+	// tokenizer's rawName) for the end-tag check the tokenizer leaves to
+	// its caller.
 	open []streamFrame
 
 	// order/tree stamp nodes as they are created, in the same sequence
@@ -142,7 +143,9 @@ type streamFrame struct {
 	node  *Node
 	frame map[string]string // prefix -> uri (default prefix "")
 	def   string            // frame[""], read without the lookup for every unprefixed name
-	raw   xml.Name
+	// raw is the name as written, interned (never a window substring): the
+	// interned local part itself for an unprefixed name.
+	raw string
 	// text is the node the element's first text child is built in, when its
 	// allocation carries one (streamElementSlab, the input said a text run
 	// follows the start tag); charData takes it.
@@ -315,7 +318,7 @@ func (s *StreamReader) advance() (StreamEvent, error) {
 			return StreamEvent{Kind: StreamEnter, Node: el, Depth: len(s.open) - 1}, nil
 
 		case tokEnd:
-			el, err := s.endElement(xml.EndElement{Name: tz.name})
+			el, err := s.endElement(tz.rawName)
 			if err != nil {
 				return StreamEvent{}, err
 			}
@@ -611,8 +614,12 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	} else {
 		s.open = append(s.open, streamFrame{})
 	}
+	raw := t.Name.Local
+	if t.Name.Space != "" {
+		raw = s.internName(s.tok.tz.rawName)
+	}
 	fr := &s.open[len(s.open)-1]
-	fr.node, fr.frame, fr.def, fr.raw, fr.text = el, frame, def, t.Name, text
+	fr.node, fr.frame, fr.def, fr.raw, fr.text = el, frame, def, raw, text
 	return el, nil
 }
 
@@ -711,12 +718,14 @@ func streamElementSlab(nAttrs int, text bool) (nodes []Node, attrs, kids []*Node
 	return make([]Node, 1+nAttrs), make([]*Node, 0, nAttrs), nil, nil
 }
 
-func (s *StreamReader) endElement(t xml.EndElement) (*Node, error) {
+// endElement closes the open element for an end tag of the name written
+// as raw (tokenizer.rawName).
+func (s *StreamReader) endElement(raw string) (*Node, error) {
 	if len(s.open) == 1 {
-		return nil, errors.New("unexpected end element </" + rawQName(t.Name) + ">")
+		return nil, errors.New("unexpected end element </" + raw + ">")
 	}
-	if open := s.open[len(s.open)-1].raw; open != t.Name {
-		return nil, errors.New("element <" + rawQName(open) + "> closed by </" + rawQName(t.Name) + ">")
+	if open := s.open[len(s.open)-1].raw; open != raw {
+		return nil, errors.New("element <" + open + "> closed by </" + raw + ">")
 	}
 	el := s.top()
 	s.pop()
@@ -931,8 +940,8 @@ func (s *StreamReader) SkipSubtree() error {
 				nested--
 				continue
 			}
-			if open := s.open[len(s.open)-1].raw; open != tz.name {
-				return errors.New("element <" + rawQName(open) + "> closed by </" + rawQName(tz.name) + ">")
+			if open := s.open[len(s.open)-1].raw; open != tz.rawName {
+				return errors.New("element <" + open + "> closed by </" + tz.rawName + ">")
 			}
 			s.pop()
 			s.Drop(el)
