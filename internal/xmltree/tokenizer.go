@@ -57,7 +57,10 @@ type tokenizer struct {
 
 	buf []byte
 	// nameASCII: the name the last successful readName took is all ASCII.
+	// colon: the offset of its one colon, -1 for none, -2 for several
+	// (nsname's split, found while the name is read).
 	nameASCII bool
+	colon     int
 	// check: the last scanText met a byte its fast path does not clear (a
 	// non-ASCII or control byte, in an attribute value a tab or line feed
 	// too) and ran the character check. attrWS: an attribute value of the
@@ -904,13 +907,15 @@ func (t *tokenizer) nsname() (xml.Name, bool) {
 		t.err = t.syntaxError("invalid XML name: " + s)
 		return xml.Name{}, false
 	}
-	i := strings.IndexByte(s, ':')
-	if i < 0 {
+	// The colon was found as the name was read (a search call per name
+	// cost more than the name's bytes).
+	if t.colon == -1 {
 		return xml.Name{Local: s}, true
 	}
-	if strings.IndexByte(s[i+1:], ':') >= 0 {
+	if t.colon == -2 { // several colons
 		return xml.Name{}, false
 	}
+	i := t.colon - start
 	if i == 0 || i == len(s)-1 {
 		return xml.Name{Local: s}, true
 	}
@@ -954,37 +959,66 @@ func (t *tokenizer) readName() bool {
 		t.ungetc()
 		return false
 	}
-	// One table look per byte, over all 256 values (a non-ASCII byte is
-	// taken like a name byte), and the high bits gathered by an OR instead
-	// of a second comparison per byte; isXMLName judges the non-ASCII ones.
-	hi := b
-	p := t.pos
-	for ; p < len(t.s); p++ {
-		c := t.s[p]
-		if !nameByteAny[c] {
-			break
-		}
-		hi |= c
+	// One table look per byte, over all 256 values: an ordinary ASCII name
+	// byte is cleared by one test, and only the rare classes — a colon,
+	// whose offset nsname wants, and a non-ASCII byte, taken like a name
+	// byte for isXMLName to judge — are told apart behind it.
+	colon := -1
+	if b == ':' {
+		colon = t.pos - 1
 	}
-	if p == len(t.s) {
+	ascii := b < utf8.RuneSelf
+	s := t.s
+	p := t.pos
+	for ; p < len(s); p++ {
+		if c := nameClass[s[p]]; c != nameOrdinary {
+			if c == nameNot {
+				break
+			}
+			if c == nameColon {
+				if colon < 0 {
+					colon = p
+				} else {
+					colon = -2
+				}
+			} else {
+				ascii = false
+			}
+		}
+	}
+	if p == len(s) {
 		t.runOut()
 		return false
 	}
 	t.pos = p
-	t.nameASCII = hi < utf8.RuneSelf
+	t.nameASCII, t.colon = ascii, colon
 	return true
 }
 
-// nameByte holds the ASCII bytes a name may contain; nameByteAny is the
-// same over all byte values, every non-ASCII byte included.
-var nameByte, nameByteAny = func() (tab [utf8.RuneSelf]bool, any [256]bool) {
+// nameByte holds the ASCII bytes a name may contain. nameClass classes
+// every byte value for readName: not a name byte, an ordinary ASCII name
+// byte, the colon, a non-ASCII byte.
+const (
+	nameNot uint8 = iota
+	nameOrdinary
+	nameColon
+	nameHigh
+)
+
+var nameByte, nameClass = func() (tab [utf8.RuneSelf]bool, class [256]uint8) {
 	for c := 0; c < 256; c++ {
 		ok := 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' ||
 			c == '_' || c == ':' || c == '.' || c == '-'
-		if c < utf8.RuneSelf {
-			tab[c] = ok
+		switch {
+		case c >= utf8.RuneSelf:
+			class[c] = nameHigh
+		case c == ':':
+			class[c] = nameColon
+			tab[c] = true
+		case ok:
+			class[c] = nameOrdinary
+			tab[c] = true
 		}
-		any[c] = ok || c >= utf8.RuneSelf
 	}
 	return
 }()
