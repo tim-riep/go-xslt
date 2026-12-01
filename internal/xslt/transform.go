@@ -2340,6 +2340,14 @@ type evalOverride struct {
 	noSchema bool
 }
 
+// none reports an override that overrides nothing (the ordinary evaluation).
+// Written out, because comparing the struct with its zero value went through
+// the generated equality function, two string comparisons included, twice
+// per evaluation.
+func (ov *evalOverride) none() bool {
+	return !ov.hasBase && !ov.hasDNS && !ov.noSchema && ov.base == "" && ov.dns == ""
+}
+
 // evalScratch is the xpath.Context + evalEnv pair one evalWith call evaluates
 // with, together with the two function-resolver closures over that env (built
 // once per pair, since they close over the env's ADDRESS). The pairs live on
@@ -2438,7 +2446,7 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 		dns = xpathDefaultNSWalk(el)
 	}
 	if eng.sheet.hasXMLBase {
-		if ov == (evalOverride{}) {
+		if ov.none() {
 			// The stylesheet never changes, so the static base of an
 			// expression written on el is the same whenever it is read:
 			// the context computes it when (and only if) a function asks
@@ -2485,7 +2493,7 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	}
 	var bc10 bool
 	if eng.sheet.hasBackwardsCompat && eng.sheet.feat.BackwardsCompatible {
-		if ov == (evalOverride{}) {
+		if ov.none() {
 			bc10 = eng.bcScope(el)
 		} else {
 			bc10 = inBackwardsCompatScope(el)
