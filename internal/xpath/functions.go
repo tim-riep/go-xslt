@@ -1184,6 +1184,26 @@ func fnConcat(c *Context, a []Object) (Object, error) {
 		total += len(s)
 	}
 	for _, x := range a {
+		// The usual arguments — a string, one plain node (as evalFunc hands
+		// a string parameter its path argument), one atomic value — take
+		// their string directly: itemCount is 1, itemAt is the value, which
+		// is none of the kinds below, and ToString of it is this.
+		switch v := x.(type) {
+		case string:
+			add(v)
+			continue
+		case *xmltree.Node:
+			add(nodeStringValue(v))
+			continue
+		case *Atomic:
+			add(v.Lexical())
+			continue
+		case NodeSet:
+			if len(v) == 1 && v[0] != nil && v[0].RealItem() == nil {
+				add(nodeStringValue(v[0]))
+				continue
+			}
+		}
 		// Each argument is xs:anyAtomicType?: a plural sequence is XPTY0004
 		// (K2-ConcatFunc-1..3), a map or function item cannot be atomized
 		// (fn-concat-18: FOTY0013), and an array atomizes to its members.
