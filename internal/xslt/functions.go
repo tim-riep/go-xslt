@@ -258,11 +258,15 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		}
 		if len(values) == 1 && scope == nil {
 			// The common lookup — one search value, no scoping: the index's
-			// entry list, copied once. keyIndexOn stored it normalized
-			// already, so the copy is what Unique would return. The general
-			// path below copies it into out and then once more in
-			// dedupNodes, for the same result.
-			return append(xpath.NodeSet{}, idx[values[0]]...), true, nil
+			// entry list itself, with its capacity cut so an append copies
+			// (EXPERIMENT: shared read-only; the guard below checks nothing
+			// writes it). keyIndexOn stored it normalized already, so this
+			// is what Unique would return.
+			lst := idx[values[0]]
+			if len(lst) == 0 {
+				return xpath.NodeSet{}, true, nil
+			}
+			return xpath.NodeSet(lst[:len(lst):len(lst)]), true, nil
 		}
 		var out xpath.NodeSet
 		for _, v := range values {
