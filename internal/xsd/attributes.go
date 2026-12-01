@@ -171,6 +171,7 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 // built for every element it validated; more fall back to the maps.
 type attrUseIndex struct {
 	uses    []*attrUse
+	next    int    // the use lookup compares first (the one after its last find)
 	seen    uint64 // bit i: an attribute named like uses[i] was present
 	byName  map[xname]*attrUse
 	seenMap map[xname]bool
@@ -189,16 +190,28 @@ func newAttrUseIndex(uses []*attrUse) attrUseIndex {
 }
 
 // lookup finds the use named n, with its position in uses (for
-// markPresent; meaningless when the index is a map).
+// markPresent; meaningless when the index is a map). The uses of a type
+// have distinct names (ct-props-correct.4 is checked as they are gathered
+// and mergeAttrs overlays by name), so the scan may start anywhere: it
+// starts after the use found last, since an instance mostly writes its
+// attributes in the order the type declares them, and the first comparison
+// then answers.
 func (ix *attrUseIndex) lookup(n xname) (*attrUse, int, bool) {
 	if ix.byName != nil {
 		u, ok := ix.byName[n]
 		return u, -1, ok
 	}
-	for i := len(ix.uses) - 1; i >= 0; i-- {
-		if ix.uses[i].decl.name == n {
-			return ix.uses[i], i, true
+	uses := ix.uses
+	i := ix.next
+	for k := 0; k < len(uses); k++ {
+		if i == len(uses) {
+			i = 0
 		}
+		if u := uses[i]; u.decl.name == n {
+			ix.next = i + 1
+			return u, i, true
+		}
+		i++
 	}
 	return nil, -1, false
 }
