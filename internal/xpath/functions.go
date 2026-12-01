@@ -26,13 +26,7 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		}
 	}
 	// Partial application?
-	holes := 0
-	for _, a := range n.Args {
-		if _, ok := a.(*Placeholder); ok {
-			holes++
-		}
-	}
-	if holes > 0 {
+	if holes := n.Holes; holes > 0 {
 		template := make([]Object, len(n.Args))
 		isHole := make([]bool, len(n.Args))
 		for i, a := range n.Args {

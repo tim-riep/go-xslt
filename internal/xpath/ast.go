@@ -23,6 +23,10 @@ type FuncCall struct {
 	Prefix string
 	Local  string
 	Args   []Expr
+	// Holes counts the Placeholder arguments (a partial application), so
+	// evalFunc need not look for one on every call. Set by newFuncCall; a
+	// FuncCall is only ever built through it.
+	Holes int
 	// sig remembers the catalogued fn: signature of a call written with no
 	// prefix or the fn prefix (fnSig), once looked up; noFnSig when there is
 	// none. The catalogue never changes, so the answer is the same for every
@@ -35,6 +39,18 @@ type FuncCall struct {
 	// scratch, decided with plan: bit i is set when fused argument i is a
 	// one-step path evalStepScratch builds in the ArgStack's scratch array.
 	scratch atomic.Uint32
+}
+
+// newFuncCall builds a function call node over its arguments, counting the
+// placeholders among them (Holes).
+func newFuncCall(prefix, local string, args []Expr) *FuncCall {
+	n := &FuncCall{Prefix: prefix, Local: local, Args: args}
+	for _, a := range args {
+		if _, ok := a.(*Placeholder); ok {
+			n.Holes++
+		}
+	}
+	return n
 }
 
 // BinaryExpr is an infix operation: and, or, =, !=, <, <=, >, >=, +, -, *, div, mod.
