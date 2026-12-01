@@ -339,6 +339,13 @@ type Schema struct {
 	// typeCache memoises the type governing each element of the instance being
 	// validated (see declaredTypeOf); per-call, like ids.
 	typeCache map[*xmltree.Node]Type
+	// typeMemo holds the two elements elementTypeOf resolved last, most
+	// recent first: a field's owner is asked for by every field of a target
+	// and a target's parent by every target of a selector, so most asks are
+	// answered here, without a probe of typeCache, which holds an entry per
+	// element of the document with element children. Per call, like ids (a
+	// value, so the copy made for a call starts empty).
+	typeMemo [2]typeMemoEntry
 	// childModels memoises the static part of validateChildren per complex
 	// type (effective particle, open content, declared names, fixed values,
 	// wildcards by processContents) — per-call, like ids; nil means "do not
@@ -451,6 +458,12 @@ type validateScratch struct {
 	// call's arguments need no slice of their own. Evaluations nest, so
 	// one stack serves both contexts.
 	args *xpath.ArgStack
+}
+
+// typeMemoEntry is one entry of Schema.typeMemo.
+type typeMemoEntry struct {
+	el *xmltree.Node
+	t  Type
 }
 
 // argStack returns the per-call argument stack, or nil for a Schema not

@@ -403,8 +403,11 @@ func (s *Schema) icFilter(nodes []*xmltree.Node) []*xmltree.Node {
 }
 
 func (s *Schema) icNodeVisible(n *xmltree.Node) bool {
+	// unassessed is empty for a document without a skip wildcard's child:
+	// then the lookup is spared (a call, for every ancestor of every node).
+	skipped := len(s.unassessed) > 0
 	for cur := n; cur != nil && cur.Kind == xmltree.KindElement; cur = cur.Parent {
-		if s.unassessed[cur] {
+		if skipped && s.unassessed[cur] {
 			return false
 		}
 		par := cur.Parent
@@ -420,7 +423,7 @@ func (s *Schema) icNodeVisible(n *xmltree.Node) bool {
 		// content included), as validateChildren sees them — childModelOf
 		// keeps them for the call.
 		cm := s.childModelOf(pt)
-		if _, declared := cm.decls[nn]; declared {
+		if _, declared := cm.decl(nn); declared {
 			continue
 		}
 		// Mirror validateChildren's attribution order: a skip wildcard absorbs

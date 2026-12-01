@@ -253,7 +253,10 @@ func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node
 	}
 	var count func(n *xmltree.Node)
 	count = func(n *xmltree.Node) {
-		if n != el {
+		// Only elements and attributes are ever annotated
+		// (annotateAssertType), so a text node is not looked up — and
+		// clone below reads annos for the same nodes, in the same order.
+		if n != el && n.Kind == xmltree.KindElement {
 			note(n)
 		}
 		attrs := len(n.Attrs)
@@ -288,7 +291,7 @@ func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node
 		*cp = *n
 		cp.Parent = nil
 		var own assertAnno
-		if n != el {
+		if n != el && n.Kind == xmltree.KindElement {
 			own = annos[k]
 			k++
 		}
