@@ -786,13 +786,37 @@ func (eng *engine) callUserFunc(fd *FuncDef, args []xpath.Object, env *evalEnv) 
 		// only a direct xsl:call-template reference in the SAME module).
 		return nil, true, errAt(fd.el, "err:XTDE3052: function %s#%d is abstract and has no implementation", clarkName(fd.name), len(fd.params))
 	}
+	// Everything the call changes on the engine is undone by ONE deferred
+	// function: with four (the depths, the scope stack, the tunnel
+	// parameters) over this many returns the compiler cannot open-code them,
+	// and every call went through the runtime's defer chain. The scope and
+	// tunnel state is undone only once it has been set (entered).
 	eng.depth++
-	defer func() { eng.depth-- }()
+	eng.funcDepth++
+	var (
+		entered      bool
+		callerScopes []*scopeFrame
+		own          bool
+		gen          uint64
+		prevTunnel   map[string]xpath.Object
+	)
+	defer func() {
+		eng.depth--
+		eng.funcDepth--
+		if !entered {
+			return
+		}
+		eng.tunnel = prevTunnel
+		// The body's frame (its parameters and locals) is kept for the next
+		// call when no function item can be holding it.
+		if len(eng.scopes) > 0 {
+			eng.recycleFrame(eng.scopes[0], gen)
+		}
+		eng.leaveScopes(callerScopes, own)
+	}()
 	if eng.tooDeep() {
 		return nil, true, errAt(fd.el, "err:XPDY0130: function recursion too deep (possible non-terminating stylesheet)")
 	}
-	eng.funcDepth++
-	defer func() { eng.funcDepth-- }()
 	// A function declared new-each-time="no" / cache="yes" is a pure function
 	// of its arguments, so each distinct argument tuple is evaluated once and
 	// the RESULT ITSELF is reused — which is what makes repeated calls deliver
@@ -810,19 +834,10 @@ func (eng *engine) callUserFunc(fd *FuncDef, args []xpath.Object, env *evalEnv) 
 	// variables, its own parameters and its own locals — NOT the local
 	// variables of whatever happens to be calling it. The scope stack is the
 	// dynamic call chain, so run the body on a stack of its own.
-	callerScopes := eng.scopes
-	var own bool
+	callerScopes = eng.scopes
 	eng.scopes, own = eng.calleeScopes(callerScopes)
 	eng.pushScope()
-	gen := eng.captureGen
-	defer func() {
-		// The body's frame (its parameters and locals) is kept for the next
-		// call when no function item can be holding it.
-		if len(eng.scopes) > 0 {
-			eng.recycleFrame(eng.scopes[0], gen)
-		}
-		eng.leaveScopes(callerScopes, own)
-	}()
+	gen = eng.captureGen
 	// Calling a stylesheet function establishes a fresh, EMPTY tunnel
 	// parameter set: unlike xsl:call-template/apply-templates (which forward
 	// the ambient tunnel set unless a NEW one is supplied), a function
@@ -831,9 +846,9 @@ func (eng *engine) callUserFunc(fd *FuncDef, args []xpath.Object, env *evalEnv) 
 	// out supplies tunnel param "par"="abc", but a nested xsl:call-template
 	// inside a function body — with no with-param of its own — must see the
 	// CALLED template's own default "123", not "abc" leaking through).
-	prevTunnel := eng.tunnel
+	prevTunnel = eng.tunnel
 	eng.tunnel = nil
-	defer func() { eng.tunnel = prevTunnel }()
+	entered = true
 	for i, p := range fd.params {
 		var v xpath.Object = ""
 		if i < len(args) {
