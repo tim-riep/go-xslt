@@ -1490,7 +1490,14 @@ func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*x
 				elemUsed[nn]++
 			}
 			snap := s.collected()
-			err := s.validateElementAgainst(d, kid, scopes, fixedsByName[nn]...)
+			// The fixed values by name are an empty map for most models:
+			// looked up only when there are any (a lookup in an empty map
+			// is still a call).
+			var fixeds []string
+			if len(fixedsByName) > 0 {
+				fixeds = fixedsByName[nn]
+			}
+			err := s.validateElementAgainst(d, kid, scopes, fixeds...)
 			if err != nil || s.collected() > snap {
 				// Attribution is by name, but the model may also offer a
 				// processContents="skip" wildcard absorbing this child at this
