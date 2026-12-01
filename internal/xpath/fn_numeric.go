@@ -1079,6 +1079,8 @@ func fnRoundT(c *Context, a []Object) (Object, error) {
 			if r, ok := decRoundScaled(m, s, p); ok {
 				return r, nil
 			}
+		} else if r, ok := ratRoundScaledDec(x.d, p); ok {
+			return r, nil
 		}
 		return NewDecimal(ratRoundScaled(x.rat(), p)), nil
 	case x.T == XSfloat:

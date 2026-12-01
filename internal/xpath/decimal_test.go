@@ -171,3 +171,50 @@ func TestCompactDecimalMatchesRat(t *testing.T) {
 }
 
 func evalUnaryNeg(a *Atomic) (Object, error) { return unaryArith(nil, a, true) }
+
+// ratRoundScaledDec rounds an exact decimal in integers; this checks it
+// against NewDecimal(ratRoundScaled(r, p)), the Rat path it replaces, over
+// the decimal lexicals as exact values, quotients that do not terminate
+// and values around the int64 boundaries, for every precision it accepts
+// and the ones it refuses.
+func TestRatRoundScaledDecMatchesRat(t *testing.T) {
+	var rats []*big.Rat
+	for _, l := range decimalLexicals() {
+		if r, ok := new(big.Rat).SetString(l); ok {
+			rats = append(rats, r)
+		}
+	}
+	for _, n := range []int64{1, -1, 2, -2, 5, 7, 10, 1234567, -9876543210, 9223372036854775807, -9223372036854775808} {
+		for _, d := range []int64{3, 7, 9, 11, 13, 300, 1000003, 999999999999999989} {
+			rats = append(rats, big.NewRat(n, d))
+		}
+	}
+	big1 := new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(25), nil))
+	rats = append(rats, big1, new(big.Rat).Quo(big1, big.NewRat(3, 1)), new(big.Rat).Inv(big1))
+	for _, r := range rats {
+		for p := -decMaxScale - 1; p <= decMaxScale+1; p++ {
+			want := NewDecimal(ratRoundScaled(r, p))
+			got, ok := ratRoundScaledDec(r, p)
+			if !ok {
+				continue // the Rat path answers; a refusal is never wrong
+			}
+			if got.T != want.T || got.Lexical() != want.Lexical() || got.rat().Cmp(want.rat()) != 0 {
+				t.Errorf("round(%s, %d): %s vs %s", r.RatString(), p, got.Lexical(), want.Lexical())
+			}
+			if (got.d == nil) != (want.d == nil) {
+				t.Errorf("round(%s, %d): form differs", r.RatString(), p)
+			}
+		}
+	}
+	// The shapes it is for are answered, not refused.
+	for _, c := range []struct {
+		n, d int64
+		p    int
+		want string
+	}{{1, 3, 2, "0.33"}, {2, 3, 2, "0.67"}, {-1, 3, 2, "-0.33"}, {1234567, 3, 4, "411522.3333"}, {5, 2, 0, "3"}, {-5, 2, 0, "-2"}, {1, 7, 18, "0.142857142857142857"}, {100, 3, -1, "30"}} {
+		got, ok := ratRoundScaledDec(big.NewRat(c.n, c.d), c.p)
+		if !ok || got.Lexical() != c.want {
+			t.Errorf("round(%d/%d, %d): %v %v, want %s", c.n, c.d, c.p, ok, got, c.want)
+		}
+	}
+}
