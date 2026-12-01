@@ -388,6 +388,7 @@ func newSerializer(out outWriter, opts SerializeOptions) *serializer {
 		s.html5 = htmlVersion5(opts.HTMLVersion)
 	}
 	s.plain = len(opts.CharacterMap) == 0 && s.normNone && s.encLimit() == 0 && !s.xmlVersion11()
+	s.plainText = s.plain && !s.html && !s.xhtml && len(opts.CDATAElements) == 0
 	return s
 }
 
@@ -540,6 +541,12 @@ type serializer struct {
 	// node skip the four calls that each would return their argument. A
 	// bare literal has it false and takes the general path.
 	plain bool
+	// plainText: plain, the xml method (neither html nor xhtml) and no
+	// cdata-section-elements — a text node is escaped (escapeTextXML) or,
+	// disable-output-escaping, written as it is, and nothing else; the
+	// attribute values of such a serializer are escaped by escapeAttrXML
+	// alone, which startTag's loop for the xml method relies on.
+	plainText bool
 	// defURI mirrors prefixes[""] (defOK: the entry exists): the default
 	// namespace in scope, read for every no-namespace element without the
 	// map lookup. declare and undeclare keep it current.
@@ -563,6 +570,21 @@ func (s *serializer) node(n *Node, depth int) {
 	case KindElement:
 		s.element(n, depth)
 	case KindText:
+		if s.plainText {
+			// The rule for the xml method without cdata-section-elements:
+			// escaped, or as it is under disable-output-escaping, and
+			// nothing else (see serializer.plainText) — what the general
+			// path below comes to, without its tests and calls.
+			v := n.Value
+			if !n.Raw() {
+				v = escapeTextXML(v)
+			}
+			s.out = append(s.out, v...)
+			if len(s.out) >= outFlushSize {
+				s.flush()
+			}
+			return
+		}
 		// disable-output-escaping skips markup escaping, but the HTML/XHTML
 		// no-break-space mapping is a character encoding choice that still applies.
 		var v string
@@ -945,62 +967,81 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	buf = append(buf, qname...)
 	declsAt := len(buf)
 	attrs := buf
-	for _, a := range n.Attrs {
-		if fixContentTypeAttr && a.Name.Space == "" && strings.EqualFold(a.Name.Local, "content") {
-			// Dropped so the correct value can be appended once below, instead
-			// of keeping whatever (possibly stale/bogus) value was there.
-			continue
+	if s.plainText {
+		// The xml method's plain case: every test of the loop below is
+		// decided (no content-type attribute to fix, no URI attributes, no
+		// HTML tables, no C1 escaping), and a value is escaped by
+		// escapeAttrXML alone (see serializer.plainText).
+		for _, a := range n.Attrs {
+			aq := a.Name.Local
+			if a.Name.Space != "" {
+				pfx := s.resolvePrefix(a.Name, true, &saves, &decls)
+				aq = pfx + ":" + a.Name.Local
+			}
+			attrs = append(attrs, ' ')
+			attrs = append(attrs, aq...)
+			attrs = append(attrs, '=', '"')
+			attrs = append(attrs, escapeAttrXML(a.Value)...)
+			attrs = append(attrs, '"')
 		}
-		aq := a.Name.Local
-		if a.Name.Space != "" {
-			pfx := s.resolvePrefix(a.Name, true, &saves, &decls)
-			aq = pfx + ":" + a.Name.Local
-		}
-		// The HTML tables, by the attribute's name lower-cased once for
-		// both; the xml method takes the same two tests as before and
-		// nothing more.
-		isURIAttr := false
-		if html && a.Name.Space == "" {
-			lower := lowerName(a.Name.Local)
-			if isHTMLBooleanAttr(lower) && strings.EqualFold(a.Value, a.Name.Local) {
-				// HTML boolean attribute (attribute-0701): serialize as a
-				// bare name, not name="value".
-				attrs = append(attrs, ' ')
-				attrs = append(attrs, aq...)
+	} else {
+		for _, a := range n.Attrs {
+			if fixContentTypeAttr && a.Name.Space == "" && strings.EqualFold(a.Name.Local, "content") {
+				// Dropped so the correct value can be appended once below, instead
+				// of keeping whatever (possibly stale/bogus) value was there.
 				continue
 			}
-			if uriAttrs != 0 {
-				isURIAttr = uriAttrs&htmlURIAttrBit(lower) != 0
+			aq := a.Name.Local
+			if a.Name.Space != "" {
+				pfx := s.resolvePrefix(a.Name, true, &saves, &decls)
+				aq = pfx + ":" + a.Name.Local
 			}
-		} else if uriAttrs != 0 && a.Name.Space == "" {
-			isURIAttr = uriAttrs&htmlURIAttrBit(lowerName(a.Name.Local)) != 0
-		}
-		val := a.Value
-		var out string
-		if isURIAttr {
-			// A URI-valued HTML/XHTML attribute is percent-escaped instead of
-			// going through the character map (character-map-009: a character
-			// map must not rewrite characters inside an already-escaped URI).
-			out = attrEsc(escapeHTMLURIAttr(val))
-		} else if s.plain {
-			out = attrEsc(val) // what the general path below comes to
-		} else {
-			out = s.mapChars(val, attrEsc)
-		}
-		if !s.plain {
-			out = s.escapeRepertoire(out)
-			if s.xmlVersion11() {
-				out = escapeControls(out)
+			// The HTML tables, by the attribute's name lower-cased once for
+			// both; the xml method takes the same two tests as before and
+			// nothing more.
+			isURIAttr := false
+			if html && a.Name.Space == "" {
+				lower := lowerName(a.Name.Local)
+				if isHTMLBooleanAttr(lower) && strings.EqualFold(a.Value, a.Name.Local) {
+					// HTML boolean attribute (attribute-0701): serialize as a
+					// bare name, not name="value".
+					attrs = append(attrs, ' ')
+					attrs = append(attrs, aq...)
+					continue
+				}
+				if uriAttrs != 0 {
+					isURIAttr = uriAttrs&htmlURIAttrBit(lower) != 0
+				}
+			} else if uriAttrs != 0 && a.Name.Space == "" {
+				isURIAttr = uriAttrs&htmlURIAttrBit(lowerName(a.Name.Local)) != 0
 			}
+			val := a.Value
+			var out string
+			if isURIAttr {
+				// A URI-valued HTML/XHTML attribute is percent-escaped instead of
+				// going through the character map (character-map-009: a character
+				// map must not rewrite characters inside an already-escaped URI).
+				out = attrEsc(escapeHTMLURIAttr(val))
+			} else if s.plain {
+				out = attrEsc(val) // what the general path below comes to
+			} else {
+				out = s.mapChars(val, attrEsc)
+			}
+			if !s.plain {
+				out = s.escapeRepertoire(out)
+				if s.xmlVersion11() {
+					out = escapeControls(out)
+				}
+			}
+			if htmlish {
+				out = escapeC1(out)
+			}
+			attrs = append(attrs, ' ')
+			attrs = append(attrs, aq...)
+			attrs = append(attrs, '=', '"')
+			attrs = append(attrs, out...)
+			attrs = append(attrs, '"')
 		}
-		if htmlish {
-			out = escapeC1(out)
-		}
-		attrs = append(attrs, ' ')
-		attrs = append(attrs, aq...)
-		attrs = append(attrs, '=', '"')
-		attrs = append(attrs, out...)
-		attrs = append(attrs, '"')
 	}
 	if fixContentTypeAttr {
 		attrs = append(attrs, ` content="`...)
