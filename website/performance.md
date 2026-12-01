@@ -869,6 +869,73 @@ libxslt's time to where it is now:
   byte-identical. One repeat was needed: typed functions read 0.37 % more
   under the word-at-a-time ASCII scan in its first run and 0.04 % less in
   a second, against an A/A pair of 0.02 %.
+  A continuation of part A, on the same tree: the context an evaluation
+  runs in was rebuilt whole per evaluation — a 37-field literal built on the
+  stack and copied into the scratch, with the module's root, its home
+  document, schema and decimal formats looked up each time, about half of
+  what an evaluation cost outside the expression itself; it is now built in
+  three parts, the run's constants once per scratch, the fields that depend
+  on the stylesheet element the expression is written on once per element
+  (the next evaluation on the same element reuses them), and per evaluation
+  only the focus and a clearing of what an evaluation may leave behind
+  (sorting 4.2 % fewer instructions, HTML output 4 %, key lookups 3.4 %,
+  200 transforms in one process 3.3 % twice, streaming 2.5 %, group-by with
+  JSON output 1.8 %, typed functions 1.6 %, Muenchian grouping 1.4 %,
+  xsl:iterate with a map 1.1 %). A descendant step with a plain name test
+  (//order) handed every node of the subtree to the node-test matcher,
+  which decided the axis's kind, the test's shape and its namespace again
+  for each; the decision made once per step for the other axes is shared
+  now and the walk compares kind and name in place, not descending into a
+  node without children (the XPath 1.0 predicates 7.2 %, 200 transforms
+  1.1 and 1 %, the JSON round trip 0.6 %). A sort's comparator decided how
+  to compare a column on each of the n log n comparisons — a string switch
+  on the data type, a string comparison of the order, and the key
+  comparison's own re-reading of both — and decides it once per column now
+  (sorting 3.2 %). A template rule applied to a node went through three
+  functions, each with a deferred restoration and two of them called with
+  ten words of arguments; the usual case (no parameters supplied, no
+  context item, not in a merge or a streamed construct) runs in one
+  function with one (recursive apply-templates 3.6 %), and matching the
+  templates against a node set up a deferred function and a scratch pair's
+  return even when every pattern was context-free, as node(), @* and a name
+  are — the context-free walk is the plain loop now, and the typed-mode
+  check a mode asks for is decided once per apply-templates, not by a
+  string switch per node (recursive apply-templates 1.8 %); every
+  instruction was first tested against the registry's interface, an itab
+  lookup, before its concrete type was switched on, and the order is
+  reversed (recursive apply-templates 0.7 %, HTML output 0.5 %, copy-of
+  0.2 %). A stylesheet function call had four deferred functions over seven
+  returns, more than the compiler open-codes, so each went through the
+  runtime's defer chain; one undoes all of it (typed functions 1.5 %, 200
+  transforms 1.1 and 1 %). concat sent every argument through three type
+  switches and a carrier check before taking its string; a string, a bare
+  node, an atomic value or a one-node set takes it in one (string functions
+  2 %, sorting 1.4 %, key lookups 1 %, number formatting 0.7 %, Muenchian
+  grouping 0.6 %). key() resolved the key's name on every call — cut at the
+  colon, prefix looked up, QName resolved and spelled in Clark form — to
+  arrive at the name it was given; a name with no colon, no braces and no
+  whitespace at its ends is taken as it is (Muenchian grouping 0.8 %, key
+  lookups 0.6 %). And a call's placeholder arguments were counted on every
+  evaluation; they are counted when it is parsed (string functions 0.7 %,
+  xsl:iterate with an array 0.5 %, typed functions and number formatting
+  0.4 %). One candidate was measured and dropped: reading the result tree's
+  illegal-character scan eight bytes a word cost 0.6 % more on copy-of and
+  0.3 % on templates, since the strings scanned are a few bytes each.
+  Over the continuation, against the version before it (the end of part
+  A): sorting executes 8.8 % fewer instructions, the XPath 1.0 predicates
+  7.5 %, 200 transforms in one process 6 % and 6.1 %, recursive
+  apply-templates 5.8 %, key lookups 5.7 %, HTML output 4.9 %, string
+  functions 3.2 %, typed functions 3.2 %, Muenchian grouping 3 %,
+  streaming 2.4 %, group-by with JSON output 2.1 %, xsl:iterate with an
+  array 1.9 %, with a map 1.6 %, number formatting 1.2 %, the JSON round
+  trip 1 %, deep recursion 0.7 %, regular expressions 0.6 %, xsl:number
+  0.6 %, and the rest between -0.1 and +0.1 %; allocations are unchanged
+  (a few mallocs fewer on several), and every output is byte-identical.
+  Three rows needed a repeat: group-by with JSON output read 0.8 % more
+  with 1.6 % more allocations under the sort change and the JSON round trip
+  1 % more allocations under the descendant walk, both one-off outliers of
+  the counting — the repeats and an A/A pair of the base agreed to within
+  the usual spread — and typed functions never moved beyond it.
 
 - a seventeenth round, part B, on the readers, the validator and the
   serializer (part A, in parallel, took the evaluator), under the same

@@ -887,6 +887,53 @@ Desktop GUI (**run from `desktop/`**):
   reports a one-child-step plain element name for a walker to compare
   itself (the key index build); its answer must stay `Match`'s.
   `evalOverride.none()` is the zero test, not `==` with the zero value.
+- **An evaluation's context is built in three parts** (`evalScratch`,
+  transform.go): `setConstants` stores what is the same for the whole run
+  (resolvers, Now, Interrupt, ArgStack, the two flags) when a scratch is
+  made; `setStaticContext` stores what depends on the stylesheet element the
+  expression is written on (DecimalFormats, DefaultElemNS, BaseURI/BaseNode,
+  HomeDoc, DefaultCollation, SchemaTypes, BC10) and records that element in
+  `sc.el`, so an evaluation on the same element skips it (under an
+  xsl:evaluate override nothing is recorded and the release rebuilds the
+  constants); `evalWithNodes` itself stores only the focus and calls
+  `xpath.Context.ClearEvaluationState`, which clears what an evaluation may
+  leave on the context it was given (nowCache, locals, calls, evalDepth,
+  ViaFunctionItem, PatternTop). A new Context field goes into exactly one of
+  the three: one xpath writes on a root context into ClearEvaluationState,
+  one a function of the element into setStaticContext (never read anything
+  but `el` and the run there), the rest into setConstants. The 37-field
+  literal is never built whole again. `decidePlainName` (eval.go) is the ONE
+  decision of a plain name test, shared by `appendMatches`' loop and
+  `collectDescendantsPlain` (axes.go); a `NodeTest` field that changes what a
+  name test matches is added there (`TestPlainNameMatchesGeneral`,
+  `TestCollectDescendantsPlainMatchesGeneral` check both against
+  `matchNameTestC`), and a prefix that does not resolve makes the descendant
+  walk fall back to the general one, so the error is still reported where it
+  was. `invokeRuleFast` is `invokeRule` + `invokeTemplate` +
+  `invokeTemplateBody` for a template rule applied to a node without supplied
+  parameters, context item, merge or streaming state: a change to any of the
+  three is made there too, in the same order. `callUserFunc` undoes all it
+  changed in ONE deferred function (`entered` says whether the scope and
+  tunnel state was set); a new piece of state joins that function, never a
+  defer of its own (more than one would put the call back on the runtime's
+  defer chain). `matchingTemplates` matches context-free patterns without a
+  scratch pair or a defer and hands the walk to `matchingTemplatesCtx` at the
+  first pattern that needs a context; `rankTemplates` orders the matches for
+  both. `execInstrRaw` dispatches by concrete type first and tries the
+  `execer` interface after the switch, which is equivalent only while no type
+  the switch names implements execer (`TestSwitchedInstructionsAreNotExecers`
+  lists them; a case added to the switch is added there). A `FuncCall` is
+  built only through `newFuncCall`, which counts its placeholders
+  (`Holes`) for evalFunc. `sortColumn`/`newSortColumn` decide a sort key
+  column's comparison in `compareKey`'s order of tests (case order before
+  collation); keep the two the same. `plainKeyName` names the key names that
+  are their own expanded form (`TestPlainKeyNameIsItsExpandedName` checks
+  it against `clarkName(resolveQName(...))`). `fnConcat`'s per-argument fast
+  path (a string, a bare node, an atomic, a one-node set without a carrier)
+  must give what the general branch gives for the same argument. The
+  result tree's illegal-character scan stays byte by byte: a word-at-a-time
+  version read 0.6 % MORE on copy-of and 0.3 % more on templates (the
+  strings are short), round 17A-2, dropped.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
