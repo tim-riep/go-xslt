@@ -936,27 +936,38 @@ func castToDouble(a *Atomic, target AtomType) (*Atomic, error) {
 // doubleFromLexical casts a string or xs:untypedAtomic source's lexical
 // form to xs:double or xs:float.
 func doubleFromLexical(lex string, target AtomType) (*Atomic, error) {
+	f, ok := doubleOfLexical(lex)
+	if !ok {
+		return nil, fmt.Errorf("err:FORG0001: invalid %s %q", target, strings.TrimSpace(lex))
+	}
+	return newFloating(target, f), nil
+}
+
+// doubleOfLexical is doubleFromLexical's value: the double a string or
+// xs:untypedAtomic lexical form denotes, or ok false where the cast is
+// FORG0001.
+func doubleOfLexical(lex string) (f float64, ok bool) {
 	s := strings.TrimSpace(lex)
 	switch s {
 	case "NaN":
-		return &Atomic{T: target, f: math.NaN()}, nil
+		return math.NaN(), true
 	case "INF", "+INF":
-		return &Atomic{T: target, f: math.Inf(1)}, nil
+		return math.Inf(1), true
 	case "-INF":
-		return &Atomic{T: target, f: math.Inf(-1)}, nil
+		return math.Inf(-1), true
 	}
-	f := parseNumber(s)
+	f = parseNumber(s)
 	if math.IsNaN(f) && s != "NaN" {
-		return nil, fmt.Errorf("err:FORG0001: invalid %s %q", target, s)
+		return 0, false
 	}
 	// Only the canonical INF forms are valid — Go's parser also accepts
 	// "Inf"/"Infinity", which XSD rejects (K2-SeqExprCast-215..218). "+INF"
 	// is valid in XSD 1.1 / XPath 3.1, so it is accepted (K2-SeqExprCast-231
 	// wants the 1.0 rejection, but the engine is 3.1 — net loser to strip).
 	if math.IsInf(f, 0) && s != "INF" && s != "+INF" && s != "-INF" {
-		return nil, fmt.Errorf("err:FORG0001: invalid %s %q", target, s)
+		return 0, false
 	}
-	return newFloating(target, f), nil
+	return f, true
 }
 
 // anyURIWellFormed applies the XPath-level xs:anyURI lexical check (F&O 19.2
