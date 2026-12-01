@@ -179,15 +179,22 @@ var htmlFamilyNS = map[string]bool{
 	"http://www.w3.org/1998/Math/MathML": true,
 }
 
-var htmlVoidElements = map[string]bool{
-	"area": true, "base": true, "br": true, "col": true, "embed": true,
-	"hr": true, "img": true, "input": true, "link": true, "meta": true,
-	"param": true, "source": true, "track": true, "wbr": true,
-	// HTML4-only void elements, dropped from HTML5's own void list but still
-	// void-empty under this serializer's (HTML5-agnostic, html-version
-	// unset) default treatment (output-0116/0116a/0116b, result-document-
-	// 0278/0280/0282/0283).
-	"basefont": true, "frame": true, "isindex": true,
+// isHTMLVoidElement reports whether a lower-cased element name is an HTML
+// void element (written as a bare start tag by the html method). A switch,
+// asked for every empty element the html method writes, where a map hashes.
+func isHTMLVoidElement(lower string) bool {
+	switch lower {
+	case "area", "base", "br", "col", "embed",
+		"hr", "img", "input", "link", "meta",
+		"param", "source", "track", "wbr",
+		// HTML4-only void elements, dropped from HTML5's own void list but
+		// still void-empty under this serializer's (HTML5-agnostic,
+		// html-version unset) default treatment (output-0116/0116a/0116b,
+		// result-document-0278/0280/0282/0283).
+		"basefont", "frame", "isindex":
+		return true
+	}
+	return false
 }
 
 // isHTMLBooleanAttr reports whether a lower-cased attribute name is one of
@@ -1072,7 +1079,7 @@ func (s *serializer) element(n *Node, depth int) {
 		switch {
 		case o.meta != "":
 			s.flushTag(">" + o.meta + "</" + o.qname + ">")
-		case htmlish && htmlVoidElements[strings.ToLower(n.Name.Local)]:
+		case htmlish && isHTMLVoidElement(lowerName(n.Name.Local)):
 			// HTML void element: <br>; XHTML keeps the XML self-close, with the
 			// HTML4-compatibility space before the slash: <br />
 			// (output-0107/0116/0132..0135).
@@ -1403,13 +1410,24 @@ func (s *serializer) escapeRepertoire(v string) string {
 // lower-case ASCII, nearly every HTML name, is returned as it is after one
 // look at its bytes, without the call.
 func lowerName(s string) string {
+	// One table look per byte (three comparisons before), for a name that
+	// is nearly always lower-case ASCII already.
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; 'A' <= c && c <= 'Z' || c >= 0x80 {
+		if notLowerASCII[s[i]] {
 			return strings.ToLower(s)
 		}
 	}
 	return s
 }
+
+// notLowerASCII marks the bytes lowerName has to lower-case or look at: the
+// ASCII capitals and every non-ASCII byte.
+var notLowerASCII = func() (t [256]bool) {
+	for c := 0; c < 256; c++ {
+		t[c] = 'A' <= c && c <= 'Z' || c >= 0x80
+	}
+	return
+}()
 
 // escapeC1 replaces each C1 control character (U+0080-U+009F) with its
 // decimal numeric character reference. The html/xhtml output methods must
