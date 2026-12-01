@@ -82,6 +82,33 @@ func (p *Pattern) ElementsOnly() bool {
 	return true
 }
 
+// ElementName reports a pattern that is one plain element name — one
+// alternative of one child step with no predicate, written as an unprefixed
+// name (then it matches an element of that local name in the default
+// element namespace, defaultNS true) or as Q{uri}name (uri explicit) — so
+// that a caller walking a tree can compare the name itself instead of
+// matching. The answer must stay Match's for every node: an element whose
+// expanded name is the one named, nothing else.
+func (p *Pattern) ElementName() (uri, local string, defaultNS, ok bool) {
+	if len(p.exprAlts) > 0 || len(p.alts) != 1 {
+		return "", "", false, false
+	}
+	alt := p.alts[0]
+	if alt.Start != nil || alt.Absolute || len(alt.Steps) != 1 {
+		return "", "", false, false
+	}
+	st := alt.Steps[0]
+	t := &st.Test
+	if st.Axis != "child" || len(st.Preds) > 0 || st.Postfix != nil || t.Kind != testName ||
+		t.AnyName || t.WildNS || t.TypedElem || t.SchemaType != nil || t.Prefix != "" || t.Local == "" {
+		return "", "", false, false
+	}
+	if t.Braced {
+		return t.URI, t.Local, false, true
+	}
+	return "", t.Local, true, true
+}
+
 // ParsePattern compiles an XSLT match pattern.
 func ParsePattern(src string) (*Pattern, error) { return parsePatternWithSchema(src, nil) }
 

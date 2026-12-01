@@ -5892,13 +5892,23 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 		// namespace is matched against just that (see staticMatchCtx), not a
 		// Context rebuilt for every node of the tree.
 		static := kd.match.NeedsOnlyDefaultNS()
+		// A pattern that is one element name (match="order") is compared
+		// as a name, not matched: the index walk visits every element of
+		// the tree, and the match took five calls per element to compare
+		// one name.
+		nameURI, nameLocal, nameDefNS, byName := kd.match.ElementName()
+		if nameDefNS {
+			nameURI = dns
+		}
 		visit := func(node *xmltree.Node) {
 			if walkErr != nil {
 				return
 			}
 			var ok bool
 			var err error
-			if static {
+			if byName {
+				ok = node.Kind == xmltree.KindElement && node.Name.Local == nameLocal && node.Name.Space == nameURI
+			} else if static {
 				ok, err = kd.match.Match(node, eng.staticMatchCtx(dns))
 			} else {
 				if mctx.Captured() || env.captured {
