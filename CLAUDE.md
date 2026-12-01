@@ -850,6 +850,43 @@ Desktop GUI (**run from `desktop/`**):
   `@format`/`@start-at` parsed at compile time (an AVT with an expression
   is parsed per execution as before), its matcher is a stack value
   (`num2matcher.init`) and `compute` appends into the caller's array.
+- **An @as-typed template body may be evaluated as a value** (`bodyValue`,
+  transform.go): a body that is one `xsl:sequence` with a select, one
+  `xsl:if`/`xsl:choose` whose chosen branch is such a body, or one
+  `xsl:call-template` of a typed template (`invokeTemplate` with `out`
+  nil returns the callee's coerced result instead of writing it) never
+  builds the temporary tree; anything else goes through `bodyValueTree`,
+  the old frag + `fragAsSequence`. An instruction evaluated this way must
+  be counted like an executed one — `eng.depth`, `enterInstr` (the step
+  budget, the sink's quiescent point; execInstrRaw has the same checks
+  written out, keep the two the same) and the error site — so a new shape
+  added to `instrValue` does all three. `runTemplate`'s `supplied` is a
+  slice aligned with `tmpl.params` (`def` nil = not supplied), in an
+  array on `invokeTemplateSupplied`'s frame.
+  `fn:subsequence` hands out a capacity-cut slice of its node-set argument
+  when the part kept is at least half of it (the key() rule: a node set
+  handed out is never written in place; a function's set argument is never
+  a scratch array), so a built-in may return a cut of an argument it did
+  not build, but never a cut that could be the ArgStack's scratch.
+  A call with no prefix of a catalogued fn: function runs `checkSig` and
+  `sig.fn` from `evalFunc` directly when `n.sig` is set (the `fnSig` the
+  plan looked up); `dispatchFunc` stays the path for every prefixed,
+  dynamic or host-resolved call, and the two must agree — a check added
+  to `callBuiltin` for fn: functions belongs in `checkSig`.
+  `appendMatches` compares a plain name test's candidates in its own loop
+  (kind, namespace, local, decided once per step in `matchNameTestC`'s
+  order); a `NodeTest` field that changes what a name test matches must be
+  added to that loop's conditions or make it fall through to `matchTestC`.
+  A carrier node (`SetRealItem`) is always a `KindText` node: the
+  plain-kind loop of `matchesSeqType` tests only text nodes for one. The
+  JSON emitter's `jsPlainByte`/`xmlPlainByte` tables and `jsEmitEscaped`
+  must keep answering what the switch answers (`TestZZ`-style
+  differential checks were run over every byte; `jsEmitStringOpts` writes
+  runs). `asciiPrefix` (fn_casemap.go) is the one ASCII scan: eight bytes
+  a word while that many are left, bytes after. `Pattern.ElementName`
+  reports a one-child-step plain element name for a walker to compare
+  itself (the key index build); its answer must stay `Match`'s.
+  `evalOverride.none()` is the zero test, not `==` with the zero value.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

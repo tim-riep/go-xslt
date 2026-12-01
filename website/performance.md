@@ -736,7 +736,6 @@ libxslt's time to where it is now:
   instructions copying the document, 0.3 % on template dispatch: the
   values are short, and the word loop's setup and tail cost more than it
   saves).
-
 - a sixteenth round, part B, on the validator, the readers and the
   serializer (part A, in parallel, took the evaluator), under the same
   harness and rule. The identity-constraint evaluation resolved the type of
@@ -793,6 +792,83 @@ libxslt's time to where it is now:
   library's count and last-index for spans over eight bytes (0.4 to 0.9 %
   more on every parse: the calls cost more than the byte loop over the 10
   to 20 bytes between two tags).
+
+- a seventeenth round, part A, on the XPath evaluator, the functions and
+  the XSLT runtime (part B, in parallel, took the readers, the validator
+  and the compiler), under the same harness and rule. An @as-typed
+  xsl:template whose body was anything but one xsl:sequence — a recursive
+  template with an xsl:choose — ran its body into a temporary document,
+  wrote its decimal result as a text node holding the value's string, read
+  the tree back as a sequence and atomized and cast the text to the
+  declared type, per call; such a body is now evaluated as the value it
+  returns when its shape allows (one xsl:sequence, one xsl:if or xsl:choose
+  whose chosen branch is such a body, one xsl:call-template of a typed
+  template, whose result is returned instead of written), counted as if
+  executed, and the values an xsl:call-template supplies are filed by the
+  parameter's position in an array on the stack instead of a map keyed by
+  name (deep recursion: 14 % fewer instructions, 68 % fewer allocations).
+  subsequence over a node set copied the kept nodes on every call, and a
+  recursion that walks a list one node per call copied the rest of the list
+  every time; a part that keeps at least half of the set is a cut of its
+  argument's array now, the capacity cut so an append copies (deep
+  recursion 1.9 % and 11 %). Every built-in call went through the prefix
+  handling and a catalogue lookup to reach a signature the call node had
+  cached when it was planned; a call with no prefix runs the check and the
+  implementation directly (string functions 4.7 % fewer instructions, typed
+  functions 2.8 %, number formatting 1.8 %, key lookups 1.3 %, the XPath
+  1.0 predicates 1.2 %, XSD 1.1 with assertions 1 %, regular expressions
+  1 %, 200 transforms in one process 0.7 %). The JSON serializer wrote
+  every character of every string through a WriteRune after a switch over
+  the escapes, and json-to-xml decoded every string character by character
+  to find one that is not an XML character; a run of characters needing no
+  escape is written in one piece and the scan checks bytes below 0x80 as
+  bytes, each decision a table lookup (the JSON round trip 5.2 % fewer
+  instructions, group-by with JSON output 1.2 %). substring decoded its
+  string into runes and encoded the kept ones back, string-length decoded
+  the whole string to count it, translate decoded both map strings and grew
+  a builder rune by rune; when every character is one byte, substring is a
+  substring, string-length a count and translate a byte search into a
+  builder grown once (the XPath 1.0 predicates 2.7 % fewer instructions,
+  string functions 2.7 % and 5.7 % fewer allocations). A child or attribute
+  step handed every candidate node to the node-test matcher, which decided
+  the axis's principal kind, the shape of the name test and its namespace
+  again for every node; for a plain name test the decisions are made once
+  per step and the candidates compared in place (string functions 3.5 %,
+  sorting 3.3 %, Muenchian grouping 3 %, xsl:iterate with a map 2.1 %, XSD
+  1.1 1.9 %, group-by with JSON output 1.8 %, HTML output 1.7 %, regular
+  expressions 1.7 %, 200 transforms in one process 1.6 %, the XPath 1.0
+  predicates 1.5 %, key lookups and typed functions 1.3 %). The emitter's
+  and the scan's byte decisions became one table lookup each (the JSON
+  round trip 0.6 %). Every evaluation compared its override record with
+  the zero value through the generated equality function, two string
+  comparisons included, twice; a written-out test of three booleans and
+  two strings replaces it (sorting 1.1 %, 200 transforms in one process
+  0.8 and 0.7 %, Muenchian grouping 0.6 %, key lookups 0.5 %). Building a
+  key's index visits every element of the tree and matched each against
+  the key's pattern — for match="order" five calls to compare one name;
+  a pattern that is one plain element name is now recognized as such and
+  the walk compares the kind and the expanded name itself (key lookups
+  7.3 % fewer instructions, Muenchian grouping 5.7 %, 200 transforms in
+  one process 1.9 and 2 %). And the loop that tests a node set against a
+  kind-and-name type tested, for every node, whether the type was plain
+  and whether the node carries an item, reading the node's extension
+  record; the plain case is its own loop and a carrier is recognized by
+  its kind first (deep recursion 3.9 %). Over the whole round, against
+  the version before it: deep recursion executes 20 % fewer instructions,
+  string functions 11 %, key lookups 10.5 %, Muenchian grouping 9.8 %, the
+  JSON round trip 7.3 %, the XPath 1.0 predicates 6.2 %, 200 transforms in
+  one process 5.1 and 4.9 %, sorting 5 %, typed functions 4.1 %, HTML
+  output and group-by with JSON output 3.5 %, number formatting 3.3 %, XSD
+  1.1 with assertions 2.8 %, regular expressions 2.5 %, xsl:iterate with a
+  map 2.4 %, with an array 1.5 %, streaming 1.2 %, xsl:number 0.7 %, and
+  the rest between 0 and 0.2 %; allocations fall by 71 % on deep recursion
+  and 5.7 % on string functions and are otherwise unchanged. No workload
+  executes more instructions than before beyond the counter's spread
+  (0.62 % tonight between two runs of one binary, with the other rounds'
+  suites loading the machine), none allocates more, and every output is
+  byte-identical. One repeat was needed: typed functions read 0.37 % more
+  under the word-at-a-time ASCII scan in its first run and 0.04 % less in
+  a second, against an A/A pair of 0.02 %.
 
 - a seventeenth round, part B, on the readers, the validator and the
   serializer (part A, in parallel, took the evaluator), under the same
