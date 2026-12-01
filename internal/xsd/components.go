@@ -350,6 +350,11 @@ type Schema struct {
 	// element of the document with element children. Per call, like ids (a
 	// value, so the copy made for a call starts empty).
 	typeMemo [2]typeMemoEntry
+	// noXSI: the instance being validated is a parsed document in which
+	// nothing is in the xsi namespace (xmltree.Node.BindsNoXSI), so no
+	// element carries xsi:type or xsi:nil and the per-element scan for them
+	// is spared. Set per call (Validate's copy); false says nothing.
+	noXSI bool
 	// childModels memoises the static part of validateChildren per complex
 	// type (effective particle, open content, declared names, fixed values,
 	// wildcards by processContents) — per-call, like ids; nil means "do not

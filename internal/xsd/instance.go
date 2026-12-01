@@ -68,6 +68,7 @@ func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, max
 	local.childModels = map[*ComplexType]*childModel{}
 	local.ids = &idTable{bound: map[string]idBinding{}}
 	local.typeCache = map[*xmltree.Node]Type{}
+	local.noXSI = doc.BindsNoXSI()
 	local.unparsed = xmltree.UnparsedEntities(xmltree.DecodeBOM(instance))
 	local.unassessed = map[*xmltree.Node]bool{}
 	if local.version == Version11 && local.hasAsserts {
@@ -682,17 +683,19 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	// the element's attributes (each the first of its name, as el.Attr finds
 	// it) instead of a pass per attribute for every element.
 	xt, hasType, hasNil := "", false, false
-	for _, a := range el.Attrs {
-		if a.Name.Space != xsiNS {
-			continue
-		}
-		switch a.Name.Local {
-		case "type":
-			if !hasType {
-				xt, hasType = a.Value, true
+	if !s.noXSI { // a document with nothing in the xsi namespace has neither
+		for _, a := range el.Attrs {
+			if a.Name.Space != xsiNS {
+				continue
 			}
-		case "nil":
-			hasNil = true
+			switch a.Name.Local {
+			case "type":
+				if !hasType {
+					xt, hasType = a.Value, true
+				}
+			case "nil":
+				hasNil = true
+			}
 		}
 	}
 	if hasType {
