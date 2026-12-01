@@ -1376,9 +1376,11 @@ func fnStringLength(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	// (RuneCountInString counts an invalid byte as one character, as the
-	// rune conversion decodes it to one U+FFFD.)
-	return NewInteger(int64(utf8.RuneCountInString(s))), nil
+	// The ASCII prefix is counted a word at a time (asciiPrefix) and the
+	// rest by RuneCountInString, which counts an invalid byte as one
+	// character, as the rune conversion decoded it to one U+FFFD.
+	n := asciiPrefix(s)
+	return NewInteger(int64(n + utf8.RuneCountInString(s[n:]))), nil
 }
 
 func fnNormalizeSpace(c *Context, a []Object) (Object, error) {
