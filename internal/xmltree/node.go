@@ -294,6 +294,18 @@ func (a *TreeAlloc) Ext(n *Node) {
 	n.extPtr = e
 }
 
+// CopyIdentity copies into n, a zero node, what identifies src — its kind,
+// document order, position, name, value and extension (shared until
+// CloneExt) — and not its links: Parent, Children and Attrs stay zero for
+// the caller to set. A tree copied node by node (the XSD assertion tree)
+// takes this over a whole-struct copy whose links it overwrites anyway.
+func (n *Node) CopyIdentity(src *Node) {
+	n.Kind, n.order, n.tree = src.Kind, src.order, src.tree
+	n.Line, n.Col = src.Line, src.Col
+	n.extPtr = src.extPtr
+	n.Name, n.Value = src.Name, src.Value
+}
+
 // SetAttrFrom is SetAttr with a new attribute node taken from a.
 func (n *Node) SetAttrFrom(a *NodeAlloc, name Name, value string) *Node {
 	for _, at := range n.Attrs {

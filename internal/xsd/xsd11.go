@@ -242,141 +242,12 @@ func (s *Schema) effectiveAsserts(ct *ComplexType) []*assertion {
 // also looks up each node's typed-XDM annotation and leaves it in sc.annos
 // for the second, in the same order, so a node is looked up once.
 func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node {
-	nodes, ptrs, exts := 0, 0, 0
-	annos := sc.annos[:0]
-	note := func(n *xmltree.Node) {
-		a := s.assertAnnos[n]
-		annos = append(annos, a)
-		if a.prim != 0 {
-			exts++
-		}
-	}
-	var count func(n *xmltree.Node)
-	count = func(n *xmltree.Node) {
-		// Only elements and attributes are ever annotated
-		// (annotateAssertType), so a text node is not looked up — and
-		// clone below reads annos for the same nodes, in the same order.
-		if n != el && n.Kind == xmltree.KindElement {
-			note(n)
-		}
-		attrs := len(n.Attrs)
-		for _, at := range n.Attrs {
-			note(at)
-		}
-		if len(s.nodeDefaults) > 0 {
-			d := len(s.nodeDefaults[n])
-			attrs += d
-			exts += d
-		}
-		nodes += 1 + attrs
-		ptrs += attrs
-		kids := 0
-		for _, ch := range n.Children {
-			if ch.Kind == xmltree.KindComment || ch.Kind == xmltree.KindPI {
-				continue
-			}
-			kids++
-			count(ch)
-		}
-		ptrs += kids
-	}
-	count(el)
-	sc.annos = annos
-	alloc := &sc.tree
-	alloc.Reset(nodes, ptrs, exts)
-	k := 0 // the next entry of annos: the walk below visits in count's order
-	var clone func(n *xmltree.Node) *xmltree.Node
-	clone = func(n *xmltree.Node) *xmltree.Node {
-		cp := alloc.Node()
-		*cp = *n
-		cp.Parent = nil
-		var own assertAnno
-		if n != el && n.Kind == xmltree.KindElement {
-			own = annos[k]
-			k++
-		}
-		if own.prim == 0 {
-			cp.CloneExt() // annotateAssertNode below gives an annotated clone its own
-		}
-		// Attributes the element OMITTED but whose use carries a default or
-		// fixed value constraint (cvc-complex-type.4) are part of the
-		// post-schema-validation element the assertion is evaluated against —
-		// validateAttributes has already recorded them for this element, and
-		// it runs before checkAsserts.
-		//
-		// The W3C's own schema-for-xslt30.xsd settles that reading for this
-		// engine: xsl:number declares level with default="single" and then
-		// asserts `normalize-space(@level)='single'` whenever @value is
-		// present, which is its way of spelling "@level was not written". A
-		// plain <xsl:number value="$x"/> — legal XSLT, and used three times in
-		// the Recommendation's OWN examples — can satisfy that assertion only
-		// if the default is visible to it.
-		var defaults []defaultAttr
-		if len(s.nodeDefaults) > 0 {
-			defaults = s.nodeDefaults[n]
-		}
-		// Attributes are VALUE-cloned so their typed-XDM annotation lives
-		// only on the assertion tree (assert_002/018, d4_3_15v02/v11: a
-		// validated @length atomizes as its declared type, not untyped).
-		cp.Attrs = alloc.Ptrs(len(n.Attrs) + len(defaults))
-		for _, at := range n.Attrs {
-			ac := alloc.Node()
-			*ac = *at
-			ac.Parent = cp
-			if annos[k].prim == 0 {
-				ac.CloneExt()
-			} else {
-				s.annotateAssertNode(ac, at, annos[k], alloc)
-			}
-			k++
-			cp.Attrs = append(cp.Attrs, ac)
-		}
-		for _, d := range defaults {
-			if _, exists := n.Attr(d.name.Space, d.name.Local); exists {
-				continue
-			}
-			ac := alloc.Node()
-			ac.Kind = xmltree.KindAttribute
-			ac.Name = xmltree.Name{Space: d.name.Space, Local: d.name.Local}
-			ac.Value = d.value
-			ac.Parent = cp
-			alloc.Ext(ac)
-			ac.SetTypeAnno(int32(typeAnnoForNode(d.typ, ac)))
-			ac.SetListTyped(listTypedFor(d.typ))
-			ac.SetListItemType(s.listItemTypeName(d.typ))
-			cp.Attrs = append(cp.Attrs, ac)
-		}
-		cp.Children = nil
-		// Typed-XDM view (§3.13.4.1): an already-validated simple-typed
-		// DESCENDANT atomizes to its typed value (assert018 data(d),
-		// assert022 data(event/d)); the assertion ROOT itself stays untyped —
-		// its own type is exactly what is being validated (assert022's base
-		// assert demands xs:untypedAtomic there). Only elements and
-		// attributes are ever annotated (annotateAssertType), so a text
-		// node's lookup is skipped.
-		if n != el && n.Kind == xmltree.KindElement {
-			s.annotateAssertNode(cp, n, own, alloc)
-		}
-		kids := 0
-		for _, ch := range n.Children {
-			if ch.Kind != xmltree.KindComment && ch.Kind != xmltree.KindPI {
-				kids++
-			}
-		}
-		if kids > 0 {
-			cp.Children = alloc.Ptrs(kids)
-			for _, ch := range n.Children {
-				if ch.Kind == xmltree.KindComment || ch.Kind == xmltree.KindPI {
-					continue
-				}
-				c2 := clone(ch)
-				c2.Parent = cp
-				cp.Children = append(cp.Children, c2)
-			}
-		}
-		return cp
-	}
-	root := clone(el)
+	c := assertCopier{s: s, el: el, annos: sc.annos[:0], defaults: len(s.nodeDefaults) > 0}
+	c.count(el)
+	sc.annos = c.annos
+	c.alloc = &sc.tree
+	c.alloc.Reset(c.nodes, c.ptrs, c.exts)
+	root := c.clone(el)
 	// The tree is DETACHED, so namespace bindings declared on ANCESTORS of
 	// the assertion root would be lost: materialize the root's in-scope
 	// bindings (QName-typed content — assert024's @name — resolves against
@@ -395,6 +266,150 @@ func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node
 		}
 	}
 	return root
+}
+
+// assertCopier is the state of assertTree's two walks: count sizes the
+// allocator and leaves each annotated node's annotation in annos, clone
+// reads them back in the same order (k). A struct with methods, not a pair
+// of closures: the walks run for every element with assertions.
+type assertCopier struct {
+	s                 *Schema
+	el                *xmltree.Node
+	annos             []assertAnno
+	nodes, ptrs, exts int
+	defaults          bool // s.nodeDefaults has entries
+	alloc             *xmltree.TreeAlloc
+	k                 int // the next entry of annos: clone visits in count's order
+}
+
+// note looks n's annotation up for clone.
+func (c *assertCopier) note(n *xmltree.Node) {
+	a := c.s.assertAnnos[n]
+	c.annos = append(c.annos, a)
+	if a.prim != 0 {
+		c.exts++
+	}
+}
+
+func (c *assertCopier) count(n *xmltree.Node) {
+	// Only elements and attributes are ever annotated (annotateAssertType),
+	// so a text node is not looked up — and clone reads annos for the same
+	// nodes, in the same order.
+	if n != c.el && n.Kind == xmltree.KindElement {
+		c.note(n)
+	}
+	attrs := len(n.Attrs)
+	for _, at := range n.Attrs {
+		c.note(at)
+	}
+	if c.defaults {
+		d := len(c.s.nodeDefaults[n])
+		attrs += d
+		c.exts += d
+	}
+	c.nodes += 1 + attrs
+	c.ptrs += attrs
+	kids := 0
+	for _, ch := range n.Children {
+		if ch.Kind == xmltree.KindComment || ch.Kind == xmltree.KindPI {
+			continue
+		}
+		kids++
+		c.count(ch)
+	}
+	c.ptrs += kids
+}
+
+func (c *assertCopier) clone(n *xmltree.Node) *xmltree.Node {
+	s, alloc := c.s, c.alloc
+	cp := alloc.Node()
+	// The fields that identify the node; Parent, Children and Attrs are
+	// the copy's own (the allocator's node is zero).
+	cp.CopyIdentity(n)
+	var own assertAnno
+	if n != c.el && n.Kind == xmltree.KindElement {
+		own = c.annos[c.k]
+		c.k++
+	}
+	if own.prim == 0 {
+		cp.CloneExt() // annotateAssertNode below gives an annotated clone its own
+	}
+	// Attributes the element OMITTED but whose use carries a default or
+	// fixed value constraint (cvc-complex-type.4) are part of the
+	// post-schema-validation element the assertion is evaluated against —
+	// validateAttributes has already recorded them for this element, and
+	// it runs before checkAsserts.
+	//
+	// The W3C's own schema-for-xslt30.xsd settles that reading for this
+	// engine: xsl:number declares level with default="single" and then
+	// asserts `normalize-space(@level)='single'` whenever @value is
+	// present, which is its way of spelling "@level was not written". A
+	// plain <xsl:number value="$x"/> — legal XSLT, and used three times in
+	// the Recommendation's OWN examples — can satisfy that assertion only
+	// if the default is visible to it.
+	var defaults []defaultAttr
+	if c.defaults {
+		defaults = s.nodeDefaults[n]
+	}
+	// Attributes are VALUE-cloned so their typed-XDM annotation lives
+	// only on the assertion tree (assert_002/018, d4_3_15v02/v11: a
+	// validated @length atomizes as its declared type, not untyped).
+	cp.Attrs = alloc.Ptrs(len(n.Attrs) + len(defaults))
+	for _, at := range n.Attrs {
+		ac := alloc.Node()
+		ac.CopyIdentity(at)
+		ac.Parent = cp
+		if a := c.annos[c.k]; a.prim == 0 {
+			ac.CloneExt()
+		} else {
+			s.annotateAssertNode(ac, at, a, alloc)
+		}
+		c.k++
+		cp.Attrs = append(cp.Attrs, ac)
+	}
+	for _, d := range defaults {
+		if _, exists := n.Attr(d.name.Space, d.name.Local); exists {
+			continue
+		}
+		ac := alloc.Node()
+		ac.Kind = xmltree.KindAttribute
+		ac.Name = xmltree.Name{Space: d.name.Space, Local: d.name.Local}
+		ac.Value = d.value
+		ac.Parent = cp
+		alloc.Ext(ac)
+		ac.SetTypeAnno(int32(typeAnnoForNode(d.typ, ac)))
+		ac.SetListTyped(listTypedFor(d.typ))
+		ac.SetListItemType(s.listItemTypeName(d.typ))
+		cp.Attrs = append(cp.Attrs, ac)
+	}
+	// Typed-XDM view (§3.13.4.1): an already-validated simple-typed
+	// DESCENDANT atomizes to its typed value (assert018 data(d),
+	// assert022 data(event/d)); the assertion ROOT itself stays untyped —
+	// its own type is exactly what is being validated (assert022's base
+	// assert demands xs:untypedAtomic there). Only elements and
+	// attributes are ever annotated (annotateAssertType), so a text
+	// node's lookup is skipped.
+	if n != c.el && n.Kind == xmltree.KindElement {
+		s.annotateAssertNode(cp, n, own, alloc)
+	}
+	kids := 0
+	for _, ch := range n.Children {
+		if ch.Kind != xmltree.KindComment && ch.Kind != xmltree.KindPI {
+			kids++
+		}
+	}
+	if kids > 0 {
+		cp.Children = alloc.Ptrs(kids)
+		for _, ch := range n.Children {
+			if ch.Kind == xmltree.KindComment || ch.Kind == xmltree.KindPI {
+				continue
+			}
+			c2 := c.clone(ch)
+			c2.Parent = cp
+			cp.Children = append(cp.Children, c2)
+		}
+	}
+	return cp
 }
 
 // ancestorsDeclareNS reports whether an ancestor of el within the scope
