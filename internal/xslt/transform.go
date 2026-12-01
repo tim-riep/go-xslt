@@ -3800,11 +3800,56 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 			}
 			continue
 		}
-		if err := eng.invokeRule(cands, 0, node, mode, r, out, params, tunnelIn, callerR); err != nil {
+		if err := eng.invokeRuleFast(cands, 0, node, mode, r, out, params, tunnelIn, callerR); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// invokeRuleFast is invokeRule, invokeTemplate and invokeTemplateBody in one
+// function for the usual template rule applied to a node: no parameters
+// supplied, no xsl:context-item, not inside an xsl:merge-action or a
+// declared-streamable construct, the version checked already. One deferred
+// function undoes what the three did each with its own — the frame for
+// next-match/apply-imports, the current mode, the depth, the scope stack and
+// the tunnel parameters — and the two calls carrying ten words of arguments
+// each are gone; the three defers and two calls were a tenth of what a
+// template-heavy run spent per node. Every other case takes the three
+// functions as before. The work and its order are exactly theirs: a change to
+// any of them is made here too.
+func (eng *engine) invokeRuleFast(cands []*Template, idx int, node *xmltree.Node, mode string, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) error {
+	tmpl := cands[idx]
+	if len(callerParams) > 0 || tmpl.ctxItem != nil || eng.inMerge || eng.inStreamable || !tmpl.versionOK {
+		return eng.invokeRule(cands, idx, node, mode, r, out, callerParams, tunnelIn, callerR)
+	}
+	// invokeTemplate's depth check, before anything else changes (its own
+	// deferred restorations would have undone the frame and the mode).
+	eng.depth++
+	if eng.tooDeep() {
+		eng.depth--
+		return errAt(tmpl.el, "err:XPDY0130: template recursion too deep (possible non-terminating stylesheet)")
+	}
+	prevMode := eng.curMode
+	eng.curMode = mode
+	eng.applyStack = append(eng.applyStack, applyFrame{node: node, mode: mode, cands: cands, idx: idx})
+	callerScopes := eng.scopes
+	var own bool
+	eng.scopes, own = eng.calleeScopes(callerScopes)
+	prevTunnel := eng.tunnel
+	if tunnelIn != nil {
+		eng.tunnel = tunnelIn
+	}
+	defer func() {
+		// In the order the three functions' deferred restorations ran.
+		eng.leaveScopes(callerScopes, own)
+		eng.tunnel = prevTunnel
+		eng.depth--
+		eng.applyStack = eng.applyStack[:len(eng.applyStack)-1]
+		eng.curMode = prevMode
+	}()
+	_, err := eng.runTemplate(tmpl, r, out, nil)
+	return err
 }
 
 // invokeRule executes candidate template cands[idx] for node, recording the
