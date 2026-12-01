@@ -70,8 +70,12 @@ type SimpleType struct {
 	// year-zero / +INF rule looks at (yearZeroOK).
 	noFacets bool
 	yearZero bool
-	facets   facetSet
-	docs     []Documentation // CompileWithDocs only
+	// idLike: noteIDValues has something to record for a value of this type
+	// (an atomic ID, IDREF or ENTITY, or a list or union, which it resolves
+	// itself); valid when cacheOK.
+	idLike bool
+	facets facetSet
+	docs   []Documentation // CompileWithDocs only
 
 	item    *SimpleType   // list
 	members []*SimpleType // union; never leads back to this type (closeUnion)

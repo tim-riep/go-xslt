@@ -313,10 +313,18 @@ func (t *idTable) check() error {
 // has been assessed. bind is the element the ID binds to: the element carrying
 // the attribute, or — for an ID in element content — that element's parent, so
 // that several ID children of one element may share a value.
+//
+// The common answer — an atomic type that is none of these — is given by an
+// inlined test (idLike, recorded with the type's cache); every other value
+// goes through noteIDValuesSlow.
 func (s *Schema) noteIDValues(st *SimpleType, value string, bind, src *xmltree.Node) error {
-	if s.ids == nil || st == nil {
+	if s.ids == nil || st == nil || st.cacheOK && !st.idLike {
 		return nil
 	}
+	return s.noteIDValuesSlow(st, value, bind, src)
+}
+
+func (s *Schema) noteIDValuesSlow(st *SimpleType, value string, bind, src *xmltree.Node) error {
 	switch st.variety {
 	case vAtomic:
 		prim := st.resolvePrim()
@@ -450,15 +458,18 @@ func (s *Schema) icNodeVisible(n *xmltree.Node) bool {
 // atomizing to the single string "xs csv" no conformant stylesheet using two
 // prefixes could ever satisfy it.
 func (s *Schema) annotateAssertType(el *xmltree.Node, st *SimpleType) {
-	if st == nil || el == nil {
-		return
-	}
-	if s.assertAnnos == nil || s.assertOpen == 0 {
+	if st == nil || el == nil || s.assertAnnos == nil || s.assertOpen == 0 {
 		// Nothing records annotations on this path, or nothing recorded now
 		// would ever be read (see setAssertAnno), so the union resolution
-		// below — which re-validates against each member — would be pure cost.
+		// below — which re-validates against each member — would be pure
+		// cost. This test is inlined at the call sites; the recording is
+		// annotateAssertTypeSlow.
 		return
 	}
+	s.annotateAssertTypeSlow(el, st)
+}
+
+func (s *Schema) annotateAssertTypeSlow(el *xmltree.Node, st *SimpleType) {
 	// A UNION's typed value is an instance of whichever MEMBER actually
 	// accepted the lexical form (XDM 3.1 §3.3.1.2), so it is the member — not
 	// the union — that decides between one atomic value and a list's sequence.
@@ -1110,8 +1121,12 @@ func yearZeroPrim(prim xpath.AtomType) bool {
 // compile pass cached answers without resolving its primitive.
 func (s *Schema) yearZeroOKSimple(st *SimpleType, raw string) error {
 	if s.version != Version10 || st.cacheOK && !st.yearZero {
-		return nil
+		return nil // inlined at the call sites; the rule itself is below
 	}
+	return s.yearZeroOKSlow(st, raw)
+}
+
+func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
 	switch st.resolvePrim() {
 	case xpath.XSdate, xpath.XSdateTime, xpath.XSgYear, xpath.XSgYearMonth:
 		v := strings.TrimSpace(raw)

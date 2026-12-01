@@ -937,6 +937,7 @@ func (sch *Schema) cacheSimpleTypes() {
 			}
 			prim, ws := tt.resolvePrim(), tt.effectiveWhiteSpace()
 			tt.noFacets, tt.yearZero = tt.facets.none(), yearZeroPrim(prim)
+			tt.idLike = tt.variety != vAtomic || prim == xpath.XSid || prim == xpath.XSidref || prim == xpath.XSentity
 			tt.primCache, tt.wsCache, tt.wsKind, tt.cacheOK = prim, ws, wsKindOf(ws), true
 		case *ComplexType:
 			visit(tt.baseType)
