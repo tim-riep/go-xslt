@@ -245,7 +245,7 @@ func jsEmitStringOpts(b *strings.Builder, s string, o jsEmitOpts) {
 		for i := 0; i < len(s); {
 			c := s[i]
 			if c < utf8.RuneSelf {
-				if c >= 0x20 && c != '"' && c != '\\' && c != '/' && c != 0x7F {
+				if jsPlainByte[c] {
 					i++
 					continue
 				}
@@ -275,6 +275,26 @@ func jsEmitStringOpts(b *strings.Builder, s string, o jsEmitOpts) {
 	}
 	b.WriteByte('"')
 }
+
+// jsPlainByte marks the bytes below 0x80 that a JSON string literal holds as
+// they are: everything from 0x20 up to 0x7E but the quote, the backslash and
+// the solidus (jsEmitEscaped escapes the rest).
+var jsPlainByte = func() (t [utf8.RuneSelf]bool) {
+	for c := 0x20; c < 0x7F; c++ {
+		t[c] = c != '"' && c != '\\' && c != '/'
+	}
+	return
+}()
+
+// xmlPlainByte marks the bytes below 0x80 that are XML characters: 0x20 and
+// up, tab, line feed and carriage return (isValidXMLChar for the rest).
+var xmlPlainByte = func() (t [utf8.RuneSelf]bool) {
+	for c := 0x20; c < utf8.RuneSelf; c++ {
+		t[c] = true
+	}
+	t[0x9], t[0xA], t[0xD] = true, true, true
+	return
+}()
 
 // jsEmitEscaped writes one character of a JSON string literal, escaped as
 // jsEmitStringOpts says.
@@ -968,7 +988,7 @@ func jsReplaceInvalidXML(s string) string {
 	// document goes through here, most of them ASCII); the first other
 	// byte hands the rest to the rune loop.
 	i := 0
-	for i < len(s) && s[i] < utf8.RuneSelf && (s[i] >= 0x20 || s[i] == 0x9 || s[i] == 0xA || s[i] == 0xD) {
+	for i < len(s) && s[i] < utf8.RuneSelf && xmlPlainByte[s[i]] {
 		i++
 	}
 	if i == len(s) {
