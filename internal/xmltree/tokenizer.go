@@ -207,7 +207,7 @@ func (t *tokenizer) next() (tokKind, error) {
 	}
 	if b != '<' {
 		t.ungetc()
-		if !t.scanText(-1, false) {
+		if !t.scanTextFast() && !t.scanText(-1, false) {
 			return 0, t.err
 		}
 		return tokText, nil
@@ -375,7 +375,11 @@ func (t *tokenizer) next() (tokKind, error) {
 			t.err = t.syntaxError("unquoted or missing attribute value in element")
 			return 0, t.err
 		}
-		if !t.scanText(int(b), false) {
+		class := &dqClass
+		if b == '\'' {
+			class = &sqClass
+		}
+		if !t.scanQuotedFast(class, b) && !t.scanText(int(b), false) {
 			return 0, t.err
 		}
 		v := t.str
@@ -565,6 +569,48 @@ func hasTabOrNewline(v string) bool {
 		}
 	}
 	return false
+}
+
+// scanTextFast is scanText(-1, false) for the common run of character data:
+// ordinary bytes (class 0: no markup, reference, CR, control or non-ASCII
+// byte, no line feed) up to a '<'. The run is a substring, needs no
+// character check and moves no line count, so the token is complete here;
+// anything else (a reference, a CR, the end of the input, a ']' or '>',
+// which scanText has to look at for "]]>") is left to scanText, with
+// nothing consumed. scanText's frame and its state for the general case
+// cost more than a short run itself.
+func (t *tokenizer) scanTextFast() bool {
+	s, start := t.s, t.pos
+	p := start
+	for p < len(s) && textClass[s[p]] == 0 {
+		p++
+	}
+	if p == len(s) || s[p] != '<' {
+		return false
+	}
+	t.str, t.pos = s[start:p], p
+	t.raw, t.check = true, false
+	t.buf = t.buf[:0]
+	return true
+}
+
+// scanQuotedFast is scanText(quote, false) for the common attribute value:
+// ordinary bytes (as for scanTextFast; a tab or line feed is not one) up to
+// the closing quote, by the quote's class table. Anything else is left to
+// scanText, with nothing consumed. Both fast paths are inlined into next.
+func (t *tokenizer) scanQuotedFast(class *[256]uint8, quote byte) bool {
+	s, start := t.s, t.pos
+	p := start
+	for p < len(s) && class[s[p]] == 0 {
+		p++
+	}
+	if p == len(s) || s[p] != quote {
+		return false
+	}
+	t.str, t.pos = s[start:p], p+1
+	t.raw, t.check = true, false
+	t.buf = t.buf[:0]
+	return true
 }
 
 // scanText reads character data: text up to the next '<' (quote < 0, !cdata),
