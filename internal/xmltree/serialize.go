@@ -370,6 +370,9 @@ const xmlNS = "http://www.w3.org/XML/1998/namespace"
 
 func newSerializer(out outWriter, opts SerializeOptions) *serializer {
 	s := &serializer{b: out, opts: opts,
+		// Allocated once at its flush size: grown by appending, the buffer
+		// cost a dozen allocations on its way there.
+		out:      make([]byte, 0, outFlushSize),
 		declared: map[string]string{xmlNS: "xml"},
 		prefixes: map[string]string{"xml": xmlNS},
 		html:     opts.Method == "html",
@@ -468,22 +471,23 @@ func writeDoc(out outWriter, n *Node, opts SerializeOptions) {
 	needHTML5Doctype := !needDoctype && (opts.Method == "html" || opts.Method == "xhtml") && s.html5
 	for ci, c := range children {
 		if opts.SeparateItems && ci > 0 {
-			out.WriteString(opts.ItemSeparator)
+			s.writeString(opts.ItemSeparator)
 		}
 		if needDoctype && c.Kind == KindElement {
-			out.WriteString(doctypeDecl(c.Name.Local, opts.DoctypePublic, opts.DoctypeSystem))
+			s.writeString(doctypeDecl(c.Name.Local, opts.DoctypePublic, opts.DoctypeSystem))
 			needDoctype = false
 		}
 		if needHTML5Doctype && c.Kind == KindElement {
 			isHTMLRoot := strings.EqualFold(c.Name.Local, "html") &&
 				(opts.Method == "html" || c.Name.Space == "http://www.w3.org/1999/xhtml")
 			if isHTMLRoot {
-				out.WriteString("<!DOCTYPE " + c.Name.Local + ">")
+				s.writeString("<!DOCTYPE " + c.Name.Local + ">")
 			}
 			needHTML5Doctype = false
 		}
 		s.node(c, 0)
 	}
+	s.flush()
 }
 
 // topLevel returns the nodes to serialize: children of a document/result root,
@@ -505,7 +509,13 @@ type serializer struct {
 	declared map[string]string // uri -> prefix currently in scope
 	prefixes map[string]string // prefix -> uri currently in scope
 	suppress bool              // inside a suppress-indentation element
-	attrBuf  []byte            // startTag's scratch buffer for an element's attributes
+	// out gathers the output — every tag, built in place by startTag and
+	// closeTag, and every text node — and reaches the writer in pieces of
+	// outFlushSize (flush), where every tag and text node was a call to the
+	// writer of its own: an element cost two or three calls through the
+	// interface and bufio's bookkeeping each. Whatever writes to b directly
+	// must flush first, and the walk ends with a flush.
+	out []byte
 	// limit caches encodingLimit(opts.Encoding) once limitOK is set: opts
 	// never change after construction, and the lookup (a case-folded copy of
 	// the encoding name) was repeated for every text node and attribute.
@@ -603,11 +613,11 @@ func (s *serializer) node(n *Node, depth int) {
 				v = escapeC1(v)
 			}
 		}
-		s.b.WriteString(v)
+		s.writeString(v)
 	case KindComment:
-		s.b.WriteString("<!--" + n.Value + "-->")
+		s.writeString("<!--" + n.Value + "-->")
 	case KindPI:
-		s.b.WriteString("<?" + n.Name.Local + " " + n.Value + "?>")
+		s.writeString("<?" + n.Name.Local + " " + n.Value + "?>")
 	case KindDocument:
 		var prev *Node
 		for _, c := range n.Children {
@@ -744,7 +754,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// together with whatever the caller puts after it (">", "/>", an end
 	// tag): every piece was a call to the writer of its own, and those
 	// calls were 9 % of a copy of a large document.
-	buf := s.attrBuf[:0]
+	buf := s.out
 	if s.opts.Indent && !s.suppress && depth > 0 && pos.parentMayIndent &&
 		!s.inlineElement(n) && !s.inlineElement(pos.prev) {
 		buf = appendIndent(buf, depth)
@@ -1002,7 +1012,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		copy(attrs[declsAt+d:], attrs[declsAt:len(attrs)-d])
 		copy(attrs[declsAt:], decls.String())
 	}
-	s.attrBuf = attrs
+	s.out = attrs
 	// Filled in place: returned, the struct was built and copied into the
 	// caller's variable for every element. The caller's record is zero, so
 	// only what is set is stored (each pointer store goes through the write
@@ -1019,22 +1029,46 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	}
 }
 
-// flushTag writes the start tag startTag left in the scratch buffer, with
-// tail after it, in one call to the writer.
+// flushTag completes the start tag startTag left in the output buffer with
+// tail after it.
 func (s *serializer) flushTag(tail string) {
-	buf := append(s.attrBuf, tail...)
-	s.b.Write(buf)
-	s.attrBuf = buf[:0]
+	s.out = append(s.out, tail...)
+	if len(s.out) >= outFlushSize {
+		s.flush()
+	}
 }
 
 // flushTagClosed is flushTag(">" + "</" + qname + ">") without the
 // concatenation: an empty element written as a start and an end tag.
 func (s *serializer) flushTagClosed(qname string) {
-	buf := append(s.attrBuf, "></"...)
+	buf := append(s.out, "></"...)
 	buf = append(buf, qname...)
-	buf = append(buf, '>')
-	s.b.Write(buf)
-	s.attrBuf = buf[:0]
+	s.out = append(buf, '>')
+	if len(s.out) >= outFlushSize {
+		s.flush()
+	}
+}
+
+// outFlushSize is the output gathered before it goes to the writer: large
+// enough that the calls amortize away (some forty tags), small enough that
+// a serializer costs little to make (one is made per result document and
+// per fn:serialize call).
+const outFlushSize = 2 << 10
+
+// flush hands the gathered output to the writer.
+func (s *serializer) flush() {
+	if len(s.out) > 0 {
+		s.b.Write(s.out)
+		s.out = s.out[:0]
+	}
+}
+
+// writeString appends v to the output.
+func (s *serializer) writeString(v string) {
+	s.out = append(s.out, v...)
+	if len(s.out) >= outFlushSize {
+		s.flush()
+	}
 }
 
 // indentSpaces is the longest run of indentation written in one piece.
@@ -1055,15 +1089,16 @@ func appendIndent(buf []byte, depth int) []byte {
 // closeTag writes an element's end tag (with its indentation, in one call
 // to the writer) and unwinds the scope startTag opened.
 func (s *serializer) closeTag(o *elemOpen, depth int) {
-	buf := s.attrBuf[:0]
+	buf := s.out
 	if o.indent {
 		buf = appendIndent(buf, depth)
 	}
 	buf = append(buf, "</"...)
 	buf = append(buf, o.qname...)
-	buf = append(buf, '>')
-	s.b.Write(buf)
-	s.attrBuf = buf[:0]
+	s.out = append(buf, '>')
+	if len(s.out) >= outFlushSize {
+		s.flush()
+	}
 	s.undeclare(o.saves)
 	if o.suppress {
 		s.suppress = false
@@ -1103,7 +1138,7 @@ func (s *serializer) element(n *Node, depth int) {
 
 	s.flushTag(">")
 	if o.meta != "" {
-		s.b.WriteString(o.meta)
+		s.writeString(o.meta)
 	}
 	may := s.opts.Indent && s.mayIndentIn(n)
 	var prev *Node
@@ -1321,20 +1356,22 @@ func (s *serializer) writeCDATA(v string) {
 	v = s.normalize(v)
 	limit := s.encLimit()
 	if limit == 0 {
-		s.b.WriteString("<![CDATA[" + strings.ReplaceAll(v, "]]>", "]]]]><![CDATA[>") + "]]>")
+		s.writeString("<![CDATA[" + strings.ReplaceAll(v, "]]>", "]]]]><![CDATA[>") + "]]>")
 		return
 	}
 	var run strings.Builder
 	flush := func() {
 		if run.Len() > 0 {
-			s.b.WriteString("<![CDATA[" + strings.ReplaceAll(run.String(), "]]>", "]]]]><![CDATA[>") + "]]>")
+			s.writeString("<![CDATA[" + strings.ReplaceAll(run.String(), "]]>", "]]]]><![CDATA[>") + "]]>")
 			run.Reset()
 		}
 	}
 	for _, r := range v {
 		if r > limit {
 			flush()
-			fmt.Fprintf(s.b, "&#%d;", r)
+			s.out = append(s.out, "&#"...)
+			s.out = strconv.AppendInt(s.out, int64(r), 10)
+			s.writeString(";")
 		} else {
 			run.WriteRune(r)
 		}
@@ -1838,6 +1875,9 @@ func (c *ChunkWriter) Finish() error {
 			}
 			c.root.Children = nil
 		}
+	}
+	if c.s != nil { // nil under the text method, which writes no markup
+		c.s.flush()
 	}
 	if err := c.w.Flush(); err != nil && c.err == nil {
 		c.err = err
