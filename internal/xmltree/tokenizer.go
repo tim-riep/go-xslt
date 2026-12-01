@@ -66,9 +66,12 @@ type tokenizer struct {
 
 	buf []byte
 	// nameASCII: the name the last successful readName took is all ASCII.
+	// nameBad: its first byte is an ASCII name byte that cannot start a
+	// name (a digit, '-' or '.'), which makes an all-ASCII name invalid.
 	// colon: the offset of its one colon, -1 for none, -2 for several
 	// (nsname's split, found while the name is read).
 	nameASCII bool
+	nameBad   bool
 	colon     int
 	// check: the last scanText met a byte its fast path does not clear (a
 	// non-ASCII or control byte, in an attribute value a tab or line feed
@@ -909,8 +912,10 @@ func (t *tokenizer) nsname() (xml.Name, bool) {
 	}
 	s := t.s[start:t.pos]
 	t.rawName = s
+	// readName took only name bytes; when they were all ASCII, isXMLName's
+	// verdict comes down to the first one, which readName classed.
 	if t.nameASCII {
-		if c := s[0]; c == '-' || c == '.' || '0' <= c && c <= '9' {
+		if t.nameBad {
 			t.err = t.syntaxError("invalid XML name: " + s)
 			return xml.Name{}, false
 		}
@@ -942,9 +947,9 @@ func (t *tokenizer) nameStr() (string, bool) {
 	}
 	s := t.s[start:t.pos]
 	// readName took only name bytes; when they were all ASCII, isXMLName's
-	// verdict comes down to the first one.
+	// verdict comes down to the first one, which readName classed.
 	if t.nameASCII {
-		if c := s[0]; c == '-' || c == '.' || '0' <= c && c <= '9' {
+		if t.nameBad {
 			t.err = t.syntaxError("invalid XML name: " + s)
 			return "", false
 		}
@@ -966,23 +971,26 @@ func (t *tokenizer) readName() bool {
 			return false
 		}
 	}
-	if b < utf8.RuneSelf && !nameByte[b] {
-		t.ungetc()
-		return false
-	}
 	// One table look per byte, over all 256 values: an ordinary ASCII name
 	// byte is cleared by one test, and only the rare classes — a colon,
 	// whose offset nsname wants, and a non-ASCII byte, taken like a name
-	// byte for isXMLName to judge — are told apart behind it.
+	// byte for isXMLName to judge — are told apart behind it. The first
+	// byte's class also says whether it may start a name (nameBad, for
+	// nsname's verdict on an all-ASCII name).
+	c0 := nameClass[b]
+	if c0 == nameNot {
+		t.ungetc()
+		return false
+	}
 	colon := -1
-	if b == ':' {
+	if c0 == nameColon {
 		colon = t.pos - 1
 	}
-	ascii := b < utf8.RuneSelf
+	ascii := c0 != nameHigh
 	s := t.s
 	p := t.pos
 	for ; p < len(s); p++ {
-		if c := nameClass[s[p]]; c != nameOrdinary {
+		if c := nameClass[s[p]]; c > nameNoStart {
 			if c == nameNot {
 				break
 			}
@@ -1002,16 +1010,19 @@ func (t *tokenizer) readName() bool {
 		return false
 	}
 	t.pos = p
-	t.nameASCII, t.colon = ascii, colon
+	t.nameASCII, t.nameBad, t.colon = ascii, c0 == nameNoStart, colon
 	return true
 }
 
 // nameByte holds the ASCII bytes a name may contain. nameClass classes
-// every byte value for readName: not a name byte, an ordinary ASCII name
-// byte, the colon, a non-ASCII byte.
+// every byte value for readName: an ordinary ASCII name byte, an ASCII
+// name byte that cannot start a name (a digit, '-' or '.'), not a name
+// byte, the colon, a non-ASCII byte. The two classes a name byte in the
+// middle of a name may have come first, so one comparison clears both.
 const (
-	nameNot uint8 = iota
-	nameOrdinary
+	nameOrdinary uint8 = iota
+	nameNoStart
+	nameNot
 	nameColon
 	nameHigh
 )
@@ -1026,9 +1037,14 @@ var nameByte, nameClass = func() (tab [utf8.RuneSelf]bool, class [256]uint8) {
 		case c == ':':
 			class[c] = nameColon
 			tab[c] = true
+		case c == '-' || c == '.' || '0' <= c && c <= '9':
+			class[c] = nameNoStart
+			tab[c] = true
 		case ok:
 			class[c] = nameOrdinary
 			tab[c] = true
+		default:
+			class[c] = nameNot
 		}
 	}
 	return
