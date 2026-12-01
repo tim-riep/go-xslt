@@ -794,7 +794,92 @@ libxslt's time to where it is now:
   more on every parse: the calls cost more than the byte loop over the 10
   to 20 bytes between two tags).
 
-The sixth to sixteenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a seventeenth round, part B, on the readers, the validator and the
+  serializer (part A, in parallel, took the evaluator), under the same
+  harness and rule. The parser found every token's line and column by
+  scanning the source from the previous token for line feeds: a second
+  pass over every byte of the document, 3 % of a parse. The tokenizer
+  touches every byte anyway, so it counts them as it scans — a line feed
+  is a byte class of its own, the fast loop clears an ordinary byte with
+  one test and tells the rare classes apart behind it, 7 instructions per
+  byte where there were 10 — and the parser reads the count before each
+  token (copying the whole document: 3.7 % fewer instructions; XSD 1.0
+  validation 3.5 %; compiling the DocBook stylesheets 2.6 %; the string
+  functions 2.1 %; key lookups 1.8 %; template dispatch 1.6 %; XSD 1.1
+  validation 1.2 %; the 200 small transforms 0.9 %). scanText carries the
+  state for every case of character data — references, CR normalization,
+  CDATA, the character check, the buffer — and its frame cost more than a
+  short run itself; two inlined fast paths read the common run of ordinary
+  bytes up to the '<' or the closing quote as the substring it is, leaving
+  anything else to scanText with nothing consumed (copying the whole
+  document: 4.4 % fewer instructions; streaming 4.2 %; XSD 1.0 validation
+  4.0 %; the string functions 2.4 %; key lookups 2.2 %; template dispatch
+  1.8 %; XSD 1.1 validation 1.3 %; the 200 small transforms 1 %; HTML
+  output and compiling the stylesheets 0.9 %). Every element and attribute
+  name was searched for its colon with a library call, the prefixed ones
+  twice; readName finds it with the table look it already makes per byte,
+  and nsname splits the name from the recorded offset (copying the whole
+  document: 2.9 % fewer instructions; XSD 1.0 validation 2.7 %; streaming
+  2.7 %; the string functions 1.6 %; compiling the stylesheets 1.5 %; key
+  lookups 1.3 %; template dispatch 1.2 %; the 200 small transforms
+  compiled once 1 %; XSD 1.1 validation 0.9 %). Every start tag, end tag
+  and text node was a call to the output writer, two or three per element
+  through the interface and bufio's bookkeeping; the serializer builds the
+  tags in place at the end of one 2 KB buffer it owns, appends text to it
+  and hands it to the writer when it is full and at the end of the walk
+  (copying the whole document: 3.2 % fewer instructions; template dispatch
+  1.3 %; HTML output 0.9 %; the 200 small transforms 0.3 %; streaming 0.2
+  %; and 200 fewer allocations on the 200 small transforms, whose tag
+  buffer no longer grows per run). The serializer called nameIn for
+  suppress-indentation and cdata-section-elements for every element and
+  text node although both lists are empty for nearly every output, and
+  filled every field of the start tag's record, three of them pointer
+  stores through the write barrier that mostly stored nothing; the lists
+  are tested for their length first and only what is set is stored
+  (copying the whole document: 1.3 %; template dispatch 0.45 %; HTML
+  output 0.4 %). The html method hashed its void-element table for every
+  empty element and lower-cased every attribute name with three
+  comparisons per byte; the table is a switch like the other HTML tables
+  and the lower-casing a table look (HTML output: 0.7 %). In the
+  validator, the three per-value checks that mostly decide nothing — the
+  XSD 1.0 year-zero rule, the assertion-type annotation and the ID/IDREF
+  recording — return from inlined tests, with whether a type's values can
+  carry an ID recorded with the type's other cache flags (XSD 1.0
+  validation: 1.1 % fewer instructions); an attribute use is looked up
+  from the one found last instead of a backwards scan of every use for
+  every attribute (0.4 %); and a child's fixed values are looked up only
+  in a model that has any, since a lookup in an empty map is still a call
+  (0.7 %). Over the whole round, against the version before it: copying
+  the whole document executes 14.5 % fewer instructions, XSD 1.0
+  validation 11.7 %, regular expressions 10.1 %, the XPath 1.0 predicates
+  9 %, sorting 8.9 %, xsl:iterate with an array 8.5 %, group-by with JSON
+  output 8.4 %, Muenchian grouping 7.9 %, streaming 7.1 %, xsl:iterate
+  with a decimal map 7 %, template dispatch 6.5 %, the string functions
+  6.1 %, key lookups 5.4 %, compiling the DocBook stylesheets 4.8 %, HTML
+  output 4.5 %, typed functions 4.3 %, XSD 1.1 validation 3.9 %, number
+  formatting 3.2 %, the 200 small transforms 2.9 %, deep recursion 2.6 %,
+  xsl:number with position()/last() 0.7 %, and the JSON round trip, which
+  parses no XML of note, is unchanged — nearly all of it from the three
+  tokenizer changes, since every workload but one parses the 20,000-order
+  document. No workload executes more instructions than before beyond the
+  counter's spread, none allocates more (the 200 small transforms allocate
+  200 times fewer), and every output is byte-identical. Tried and dropped:
+  the first version of the line count set the character-check flag under a
+  branch inside the fast loop and loaded and stored the counters per call,
+  so the compiler spilled the flag to the stack and the loop kept its 10
+  instructions per byte: the streaming reader, which never used the
+  positions, executed 1.4 % more; the first version of the gathered output
+  grew its buffer by appending, a dozen allocations on the way to 16 KB,
+  fifteen allocations more on every workload; walking NodeAlloc's slab by
+  an index instead of reslicing it (copying the whole document 0.2 % more,
+  the shape the fifteenth round had already dropped for the parser's
+  slab); a table per escaper for the serializer's needs-escaping scan
+  instead of one table of class bits and a mask (no measurable change: the
+  AND was free next to the loads); and passing the streaming reader's end
+  tag by pointer and dropping the start element's token copy (0.1 %,
+  within the counter's spread).
+
+The sixth to seventeenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

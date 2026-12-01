@@ -357,14 +357,20 @@ Desktop GUI (**run from `desktop/`**):
   way `applyStatic` does again anyway (shadow attributes are idempotent).
   In the serializer, `defURI`/`defOK` mirror `prefixes[""]`: `declare` and
   `undeclare` are the only writers of `prefixes` and keep the mirror.
-  `startTag` writes nothing: it leaves the whole start tag (indentation,
-  `<`, name, declarations, attributes) in `attrBuf`, and its caller's
-  `flushTag`/`flushTagClosed` writes it with the tail (`>`, `/>`, an end
-  tag) in ONE writer call before anything else is written; `closeTag`
-  builds the end tag in the same buffer. Nothing may write to the output
-  between `startTag` and that flush, and a new caller must flush.
-  `startTag` fills the caller's `elemOpen` (a pointer; `closeTag` takes
-  it by pointer too). `serializer.plain`, decided in `newSerializer` (no
+  The serializer's output is gathered in `s.out` and reaches the writer
+  `s.b` only through `flush` (at `outFlushSize`, 16 KB, and at the end of
+  `writeDoc`; the ChunkWriter flushes before its own `bufio` flush):
+  `startTag` builds the whole start tag (indentation, `<`, name,
+  declarations, attributes) in place at the END of `s.out`, its caller's
+  `flushTag`/`flushTagClosed` completes it with the tail (`>`, `/>`, an
+  end tag), `closeTag` appends the end tag, and text goes through
+  `writeString`. Nothing may write to `s.b` directly once the walk has
+  begun (a new direct write must `flush` first), and nothing may append
+  to `s.out` between `startTag` and its flushTag, which completes the tag
+  startTag left open. `startTag` fills the caller's `elemOpen` (a pointer;
+  `closeTag` takes it by pointer too), and stores ONLY the fields it sets
+  (qname, indent; meta, saves and suppress when non-zero): the record
+  handed to it must be zero. `serializer.plain`, decided in `newSerializer` (no
   character map, no normalization form, an unrestricted encoding, not
   XML 1.1), lets an attribute value or text node be escaped and nothing
   else: a new per-value step must go into BOTH the plain and the general
@@ -392,9 +398,41 @@ Desktop GUI (**run from `desktop/`**):
   ONE decision both the writer (`setAssertAnno`) and the reader
   (`assertCopier.note`) take, and `annotateAssertType` records nothing
   while `assertOpen` is zero (nothing recorded then is ever read).
+  `yearZeroOKSimple`, `annotateAssertType` and `noteIDValues` are
+  inlined tests in front of `yearZeroOKSlow`/`annotateAssertTypeSlow`/
+  `noteIDValuesSlow`, where new work goes; `SimpleType.idLike` (the type
+  can carry an ID, IDREF or ENTITY, or is a list or union) is recorded by
+  `cacheSimpleTypes` like the other cache flags and read only with
+  `cacheOK`. `attrUseIndex.lookup` scans forward from the use found last:
+  a type's uses have distinct names (ct-props-correct.4 as they are
+  gathered, `mergeAttrs` overlaying by name), which it relies on.
   In the tokenizer, `getcFast` is `mustgetc`'s inlined common case: a site
   that uses it falls back to `mustgetc` when it reports false, so every
-  error and position stays encoding/xml's. Both readers share
+  error and position stays encoding/xml's. The tokenizer keeps the
+  document's line count as it scans: `nl` is the number of line feeds in
+  `s[:pos]` and `ls` the offset after the last one, and the parser reads
+  both BEFORE `next` for a token's line and column (there is no second
+  pass over the source; an error's position is `lineColAt`, from
+  scratch). Every path that consumes a byte keeps them: in scanText's
+  byte classes a line feed is 4 (6 in a quoted value, where it also needs
+  the character check; 2 = needs the check, 1 = stops the fast path), the
+  fast loop clears an ordinary byte with one test and OR-gathers the rare
+  classes into `seen` (`check` is read from it after the loop, never set
+  under a branch inside it — that spilled it to the stack), `space()`
+  counts what it skips, and a comment, PI or directive is counted whole
+  (`countLines`). Whatever seeks the tokenizer back must restore them
+  with the position (the lazy attribute-normalization restart in
+  parseDecoded, the stream reader's retry; `fill` starts them afresh per
+  window, `lineBase` carries the rest). `scanTextFast`/`scanQuotedFast`,
+  inlined in `next`, take a run of class-0 bytes up to the `<` or the
+  closing quote as the complete token (raw, no check, no line feed) and
+  leave EVERYTHING else to `scanText` with nothing consumed; a new byte
+  class or a new side effect of scanText must be mirrored there or stay
+  out of class 0. `readName` classes a byte with `nameClass` (not a name
+  byte, ordinary, colon, non-ASCII) and records the one colon's offset in
+  `colon` (-1 none, -2 several) for `nsname`'s split; `nameASCII` comes
+  from the same look. `ownTokens` checks the line count against a
+  from-scratch count after every token of the suites. Both readers share
   whitespace-only text runs through a table plus the run last seen of each
   length (`wsIntern` in the parser, `wsRuns`/`wsByLen` in the stream
   reader); the per-length entry holds only a string the table holds (or,
