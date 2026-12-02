@@ -105,7 +105,11 @@ type StreamReader struct {
 	// references can never outrun them).
 	idKinds      map[string]map[string]uint8
 	attrDefaults map[string]map[string]attlistDefault
-	elemOnly     map[string]bool
+	// hasDTD: a DOCTYPE declared an ID attribute or an attribute default
+	// (idKinds or attrDefaults is non-nil), decided when the directive is
+	// read; startElement tested the two maps per element.
+	hasDTD   bool
+	elemOnly map[string]bool
 
 	// nameIntern dedupes element Local/Prefix strings across the stream, the
 	// same reasoning as parseRaw's identical table in parse.go. nameCache
@@ -444,6 +448,7 @@ func (s *StreamReader) directive(t xml.Directive) error {
 	}
 	s.idKinds = idAttrKinds(src)
 	s.attrDefaults = attlistDefaults(src)
+	s.hasDTD = s.idKinds != nil || s.attrDefaults != nil
 	s.elemOnly = elementOnlyDecls(src, "", nil)
 	if u := unparsedEntityDecls(src, "", nil); len(u) > 0 {
 		s.doc.SetUnparsed(u)
@@ -498,7 +503,7 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	// The DTD tables exist only after a DOCTYPE declared something; a
 	// lookup in a nil map is a call all the same, so the common document
 	// skips them (the buffered parser does the same).
-	hasDTD := s.attrDefaults != nil || s.idKinds != nil
+	hasDTD := s.hasDTD
 	if hasDTD {
 		if d := s.attrDefaults[t.Name.Local]; len(d) > 0 {
 			t.Attr = withNSDefaults(t.Attr, d) // DTD-defaulted xmlns[:p] declarations
