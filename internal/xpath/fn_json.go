@@ -825,7 +825,11 @@ type jsTokenizer struct {
 	// fast is set when src is known to be valid JSON (newJSTokenizer): the
 	// tokens then come from fastToken, scanning src at pos, not from dec.
 	fast bool
-	pos  int
+	// plain, in fast mode, says the options neither escape nor call a
+	// fallback, so a string without escapes and of bytes below 0x80 is its
+	// own decoded value (fastToken).
+	plain bool
+	pos   int
 }
 
 func (t *jsTokenizer) token() (json.Token, error) {

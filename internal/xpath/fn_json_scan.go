@@ -17,7 +17,7 @@ import (
 // it reports is unchanged.
 func newJSTokenizer(src string, opts jsOptions) *jsTokenizer {
 	if json.Valid(unsafe.Slice(unsafe.StringData(src), len(src))) {
-		return &jsTokenizer{src: src, opts: opts, fast: true}
+		return &jsTokenizer{src: src, opts: opts, fast: true, plain: !opts.escape && opts.fallback == nil}
 	}
 	dec := json.NewDecoder(strings.NewReader(src))
 	dec.UseNumber()
@@ -84,15 +84,32 @@ func (t *jsTokenizer) fastToken() (json.Token, error) {
 		t.pos++
 		return json.Delim(c), nil
 	case '"':
+		// The scan to the closing quote also learns whether the string is
+		// plain: no escape and every byte below 0x80. Such a string is its
+		// own decoding (jsUnquote returns it as it is) and, when the options
+		// neither escape nor call a fallback, jsDecodeString returns it too
+		// (every byte of a valid JSON string below 0x80 is 0x20 or above,
+		// an XML character), so it is handed out without the three calls.
 		i := t.pos + 1
-		for t.src[i] != '"' {
-			if t.src[i] == '\\' {
+		plain := true
+		for {
+			c := t.src[i]
+			if c == '"' {
+				break
+			}
+			if c == '\\' {
 				i++
+				plain = false
+			} else if c >= utf8.RuneSelf {
+				plain = false
 			}
 			i++
 		}
 		raw := t.src[t.pos+1 : i]
 		t.pos = i + 1
+		if plain && t.plain {
+			return raw, nil
+		}
 		s, err := jsDecodeString(raw, jsUnquote(raw), t.opts)
 		if err != nil {
 			return nil, err
