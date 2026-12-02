@@ -1055,7 +1055,6 @@ func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
 		switch t {
 		case '{':
 			m := NewMap()
-			seen := map[string]bool{}
 			for dec.more() {
 				kt, err := dec.token()
 				if err != nil {
@@ -1066,19 +1065,21 @@ func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
 				if err != nil {
 					return nil, err
 				}
-				if seen[key] {
-					switch opts.duplicates {
-					case "reject":
+				// A key is a duplicate when the map holds it: m is keyed by
+				// exactly the strings put so far (a set of seen keys beside
+				// it cost a map per object and a probe per key). use-last,
+				// the default branch, needs no test: Put replaces.
+				switch opts.duplicates {
+				case "reject":
+					if m.hasStringKey(key) {
 						return nil, fmt.Errorf("err:FOJS0003: duplicate key %q in JSON object", key)
-					case "use-first", "use-any":
-						continue // keep the first occurrence
-					default: // use-last
-						m.Put(NewString(key), val)
 					}
-				} else {
-					seen[key] = true
-					m.Put(NewString(key), val)
+				case "use-first", "use-any":
+					if m.hasStringKey(key) {
+						continue // keep the first occurrence
+					}
 				}
+				m.Put(NewString(key), val)
 			}
 			if _, err := dec.token(); err != nil { // consume '}'
 				return nil, jsParseErr(err)
