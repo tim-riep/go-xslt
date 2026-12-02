@@ -181,3 +181,76 @@ func jsToPlain(o Object) any {
 	}
 	return o
 }
+
+// TestJSValidMatchesEncodingJSON checks that jsValid accepts exactly the
+// texts json.Valid accepts: the corpus of the scanner test, every prefix of
+// each text, each text with bytes changed at random, texts of random JSON
+// bytes, and the edge cases of the grammar (number forms, escapes, control
+// characters, the nesting depth at its limit and one past it).
+func TestJSValidMatchesEncodingJSON(t *testing.T) {
+	corpus := []string{
+		``, ` `, `{}`, `[]`, ` [ ] `, `"a"`, `""`, `1`, `-0`, `null`, `true`, `false`,
+		`{"a":1,"b":[1,2,{"c":"d"}],"e":null,"f":true}`,
+		`"😀 \uDC00 \uD800 \u0000 \/ \" \\ \b\f\n\r\t"`,
+		"\"\xff\xfe\"", "\"\xed\xa0\x80\"", `"é日本😀"`, `{"":""}`, `[1e400,-1e-400,1.0,0.1]`,
+		`{"a":{"a":{"a":{"a":[[[[1]]]]}}}}`, `{"a" : 1 , "b" : 2 }`, `["a","b"]`,
+		`01`, `-`, `1.`, `.5`, `1e`, `1e+`, `1E-5`, `+1`, `0x1`, `1 2`, `[1,]`, `{"a":1,}`, `{,}`, `[,1]`,
+		`{"a" 1}`, `{"a":}`, `{a:1}`, `['a']`, `tru`, `truex`, `nul`, `nulll`, `[true false]`, `"\u12"`, `"\u12G4"`,
+		"\"a\tb\"", "\"a\nb\"", "\"\x7f\"", "\"\x1f\"", `"\x"`, `"\'"`, "\"abc", `"abc"x`, `{"a":1}}`, `[[]]]`,
+		"\xef\xbb\xbf{}", "{}\x00", " \t\r\n{}\n", "\f{}", "\v{}", `{"a":1,"a":2}`, `[1,[2,[3,[4]]]]`,
+		`1e0`, `1E+0`, `-0.0e-0`, `123456789012345678901234567890`, `0.`, `0e`, `00`, `-01`, `-a`,
+		strings.Repeat("[", jsMaxDepth) + strings.Repeat("]", jsMaxDepth),
+		strings.Repeat("[", jsMaxDepth+1) + strings.Repeat("]", jsMaxDepth+1),
+		strings.Repeat(`{"a":`, jsMaxDepth) + "1" + strings.Repeat("}", jsMaxDepth),
+		strings.Repeat(`{"a":`, jsMaxDepth+1) + "1" + strings.Repeat("}", jsMaxDepth+1),
+	}
+	r := rand.New(rand.NewSource(7))
+	for i := 0; i < 2000; i++ {
+		corpus = append(corpus, jsRandom(r, 1+r.Intn(4)))
+	}
+	for _, f := range []string{"../../test/conformance/qt3tests/fn/json-to-xml", "../../test/conformance/qt3tests/fn/parse-json", "../../test/conformance/qt3tests/fn/json-doc"} {
+		files, _ := filepath.Glob(filepath.Join(f, "*.json"))
+		for _, name := range files {
+			if b, err := os.ReadFile(name); err == nil {
+				corpus = append(corpus, string(b))
+			}
+		}
+	}
+	alphabet := []byte(` {}[]",:\/-+.eE0123456789tfalsnru` + "\t\n\r\x00\x1f\x7f\x80\xff")
+	n := len(corpus)
+	for _, src := range corpus[:n] {
+		if len(src) > 400 {
+			continue
+		}
+		for i := 0; i <= len(src); i++ {
+			corpus = append(corpus, src[:i])
+		}
+		for k := 0; k < 8 && len(src) > 0; k++ {
+			b := []byte(src)
+			b[r.Intn(len(b))] = alphabet[r.Intn(len(alphabet))]
+			corpus = append(corpus, string(b))
+		}
+	}
+	for i := 0; i < 20000; i++ {
+		b := make([]byte, r.Intn(12))
+		for j := range b {
+			b[j] = alphabet[r.Intn(len(alphabet))]
+		}
+		corpus = append(corpus, string(b))
+	}
+	valid, checked := 0, 0
+	for _, src := range corpus {
+		want := json.Valid([]byte(src))
+		if got := jsValid(src); got != want {
+			t.Fatalf("%q: jsValid %v, json.Valid %v", src, got, want)
+		}
+		checked++
+		if want {
+			valid++
+		}
+	}
+	t.Logf("%d texts, %d valid", checked, valid)
+	if valid < 3000 || checked-valid < 3000 {
+		t.Fatalf("corpus too thin: %d valid, %d invalid", valid, checked-valid)
+	}
+}
