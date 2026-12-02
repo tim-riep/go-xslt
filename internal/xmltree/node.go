@@ -344,6 +344,21 @@ func (n *Node) SetAttrFrom(a *NodeAlloc, name Name, value string) *Node {
 	return at
 }
 
+// AppendAttrFrom adds a new attribute node taken from a without looking for
+// an attribute of the same name: for a copy of an element whose attributes
+// are known to have distinct names (a parsed element's — the parser rejects
+// a duplicate — or one built through SetAttr, which replaces by name), where
+// SetAttrFrom's scan of the attributes copied so far finds nothing. The
+// caller answers for the names being distinct. The node it fills is
+// SetAttrFrom's (TestAppendAttrFrom).
+func (n *Node) AppendAttrFrom(a *NodeAlloc, name Name, value string) *Node {
+	at := a.New()
+	at.Kind, at.Name, at.Value = KindAttribute, name, value
+	at.Parent = n
+	n.Attrs = append(n.Attrs, at)
+	return at
+}
+
 // Append adds child to n, setting the parent link.
 func (n *Node) Append(child *Node) {
 	child.Parent = n
