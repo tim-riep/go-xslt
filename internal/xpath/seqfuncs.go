@@ -293,7 +293,9 @@ func fnSubsequence(c *Context, a []Object) (Object, error) {
 		// for, which is what the general path below does.
 		part := ns[int(first)-1 : int(last)]
 		for _, nd := range part {
-			if nd != nil && nd.RealItem() != nil {
+			// A carrier is always a text node (SetRealItem's two sites), so
+			// an element is passed without reading its extension record.
+			if nd != nil && nd.Kind == xmltree.KindText && nd.RealItem() != nil {
 				return FromItems(Items(src)[int(first)-1 : int(last)]), nil
 			}
 		}
