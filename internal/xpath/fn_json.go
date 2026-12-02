@@ -637,7 +637,7 @@ func jsDecodeOrderedFast(t *jsTokenizer) (any, error) {
 	case '{':
 		o := &jsObj{}
 		for t.more() {
-			_, key, err := t.scan()
+			kk, key, err := t.scan()
 			if err != nil {
 				return nil, fmt.Errorf("err:FOJS0001: invalid JSON: %v", err)
 			}
@@ -645,7 +645,11 @@ func jsDecodeOrderedFast(t *jsTokenizer) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			o.put(jsReplaceInvalidXML(key), val)
+			if kk != jsTokPlain {
+				// A key handed out as written holds nothing to replace.
+				key = jsReplaceInvalidXML(key)
+			}
+			o.put(key, val)
 		}
 		t.skipClose() // consume '}'
 		return o, nil
@@ -662,7 +666,7 @@ func jsDecodeOrderedFast(t *jsTokenizer) (any, error) {
 		return arr, nil
 	case jsTokNumber:
 		return json.RawMessage(s), nil
-	case jsTokString:
+	case jsTokString, jsTokPlain:
 		return s, nil
 	case jsTokTrue:
 		return true, nil
@@ -1255,7 +1259,7 @@ func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
 		}
 		dec.skipClose() // consume ']'
 		return NewArray(members), nil
-	case jsTokString:
+	case jsTokString, jsTokPlain:
 		return NewString(s), nil
 	case jsTokNumber:
 		return jsNumberValue(s), nil

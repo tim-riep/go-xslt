@@ -74,7 +74,7 @@ func (t *jsTokenizer) trailing() error {
 func (t *jsTokenizer) fastToken() (json.Token, error) {
 	kind, s, err := t.scan()
 	switch kind {
-	case jsTokString:
+	case jsTokString, jsTokPlain:
 		return s, err
 	case jsTokNumber:
 		return json.Number(s), err
@@ -91,6 +91,7 @@ func (t *jsTokenizer) fastToken() (json.Token, error) {
 // The kinds scan reports, beside the four delimiters '{' '[' '}' ']'.
 const (
 	jsTokString = '"' // s is the decoded string
+	jsTokPlain  = 'p' // a string too, one of bytes below 0x80 without an escape, as written
 	jsTokNumber = '0' // s is the number's text
 	jsTokTrue   = 't'
 	jsTokFalse  = 'f'
@@ -100,9 +101,11 @@ const (
 // scan is fastToken's token unboxed: its kind (a delimiter byte or one of
 // the jsTok constants, 0 at the end of the input) and, for a string or a
 // number, its text — a string decoded by jsUnquote and then jsDecodeString
-// from its raw text. The fast decoders (jsParseFast, jsDecodeOrderedFast)
-// read tokens this way, since boxing every string and number into a
-// json.Token was an allocation per token.
+// from its raw text, or jsTokPlain for a string handed out as written (every
+// byte below 0x80, no escape, under options that neither escape nor call a
+// fallback), which holds no character to replace. The fast decoders
+// (jsParseFast, jsDecodeOrderedFast) read tokens this way, since boxing
+// every string and number into a json.Token was an allocation per token.
 func (t *jsTokenizer) scan() (kind byte, s string, err error) {
 	t.skipSpace(true)
 	if t.pos >= len(t.src) {
@@ -138,7 +141,7 @@ func (t *jsTokenizer) scan() (kind byte, s string, err error) {
 		raw := t.src[t.pos+1 : i]
 		t.pos = i + 1
 		if plain && t.plain {
-			return jsTokString, raw, nil
+			return jsTokPlain, raw, nil
 		}
 		s, err := jsDecodeString(raw, jsUnquote(raw), t.opts)
 		if err != nil {
