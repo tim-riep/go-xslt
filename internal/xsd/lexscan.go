@@ -8,19 +8,36 @@ package xsd
 
 // isIntegerLex reports whether v matches reInteger, ^[+-]?[0-9]+$.
 func isIntegerLex(v string) bool {
+	_, ok, _ := integerLex(v)
+	return ok
+}
+
+// integerLex is isIntegerLex (ok) plus, for a value of at most 18 digits
+// (short), the value itself as strconv.ParseInt would parse it — such a
+// value always fits int64, so the range check needs no call. n is
+// meaningless when short is false.
+func integerLex(v string) (n int64, ok, short bool) {
 	i := 0
+	neg := false
 	if i < len(v) && (v[i] == '+' || v[i] == '-') {
+		neg = v[i] == '-'
 		i++
 	}
 	if i == len(v) {
-		return false
+		return 0, false, false
 	}
+	short = len(v)-i <= 18
 	for ; i < len(v); i++ {
-		if v[i] < '0' || v[i] > '9' {
-			return false
+		c := v[i] - '0'
+		if c > 9 {
+			return 0, false, false
 		}
+		n = n*10 + int64(c)
 	}
-	return true
+	if neg {
+		n = -n
+	}
+	return n, true, short
 }
 
 // isDecimalLex reports whether v matches reDecimal,

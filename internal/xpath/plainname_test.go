@@ -134,3 +134,35 @@ func TestCollectDescendantsPlainMatchesGeneral(t *testing.T) {
 		}
 	}
 }
+
+// TestStepPlainNameCacheFollowsTheDefaultNamespace checks that a step's
+// cached plain name test (stepPlainName) answers for the default element
+// namespace it was decided under and is decided afresh under another: the
+// same step evaluated under two namespaces selects what each one selects.
+func TestStepPlainNameCacheFollowsTheDefaultNamespace(t *testing.T) {
+	doc, err := xmltree.Parse(`<r><a/><a xmlns="urn:d"/><a xmlns="urn:e"/></r>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Parse("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := doc.Children[0]
+	for round := 0; round < 3; round++ {
+		for _, dns := range []string{"", "urn:d", "urn:e", ""} {
+			v, err := p.Eval(&Context{Node: root, DefaultElemNS: dns})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ns := v.(NodeSet)
+			if len(ns) != 1 || ns[0].Name.Space != dns {
+				t.Fatalf("round %d, default namespace %q: selected %d nodes, first in %q", round, dns, len(ns), ns[0].Name.Space)
+			}
+		}
+	}
+	st := p.root.(*PathExpr).Steps[0]
+	if st.pnState.Load() != 1 || st.pnDNS != "" {
+		t.Fatalf("cache state %d for namespace %q, want the first decision kept", st.pnState.Load(), st.pnDNS)
+	}
+}

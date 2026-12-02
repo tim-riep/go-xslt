@@ -12,9 +12,10 @@ bin
 #   git clone --depth 1 https://github.com/w3c/qt3tests.git    test/conformance/qt3tests
 #   git clone --depth 1 https://github.com/w3c/xslt30-test.git test/conformance/xslt30-test
 #   git clone --depth 1 https://github.com/w3c/xsdtests.git    test/conformance/xsdtests
-/test/conformance/qt3tests/
-/test/conformance/xslt30-test/
-/test/conformance/xsdtests/
+#   (no trailing slash: a symlink to a clone elsewhere is ignored too)
+/test/conformance/qt3tests
+/test/conformance/xslt30-test
+/test/conformance/xsdtests
 # W3C XML Conformance Test Suite (xmlconf), see test/conformance/xmlconf_test.go:
 #   curl -L https://www.w3.org/XML/Test/xmlts20130923.tar.gz | tar xz -C test/conformance
 /test/conformance/xmlconf/

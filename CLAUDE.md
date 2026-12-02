@@ -349,6 +349,15 @@ Desktop GUI (**run from `desktop/`**):
   `TestBuiltinCatalogComplete`; do not add ad-hoc argument-type checks to an
   implementation. Function-typed parameters are checked as `function(*)`;
   `Context.BC10` skips the check (the old lenient behaviour).
+- **`Stylesheet.NoNextMatch`** (compile.go) is set when no module of the
+  stylesheet — used packages and overrides included, one compiler compiles
+  them all — holds an `xsl:next-match` or `xsl:apply-imports` instruction
+  (`compiler.nextMatchUsed`, recorded in `compileElement` before the
+  registry call; set at both exits of the compile); it is false for a
+  stylesheet built any other way. Nothing but those two instructions reads
+  the current rule's remaining candidates (`eng.applyStack`), so a run of
+  such a stylesheet may skip keeping them; a new reader of the applyStack
+  must clear the flag for the construct it serves (`TestNoNextMatchFlag`).
 - **A secondary stylesheet module is parsed once**: the static pass
   (`loadStaticModule`, staticdecl.go) keeps each document it parsed in
   `compiler.staticParsed` and `loadFile` takes it instead of parsing the file
@@ -381,7 +390,21 @@ Desktop GUI (**run from `desktop/`**):
   `escapeTextXML` or written as it is under disable-output-escaping,
   straight into `s.out` in `node` — and for `startTag`'s attribute loop,
   which then escapes with `escapeAttrXML` alone: a new per-value step
-  goes there too or clears `plainText`. A start tag's `>`/`/>` tail is
+  goes there too or clears `plainText`. `startTagPlain` is `startTag` for
+  the common element of a plainText serializer with no
+  suppress-indentation list, at depth > 0, with no side struct (`extPtr`
+  nil: no namespace nodes, no inherit-namespaces barrier) whose name
+  resolves without a declaration (no namespace and no default to
+  undeclare; unprefixed, and its namespace is the default in scope and
+  the first prefix it was bound to; or its own prefix bound to it) and
+  whose attributes are all in no namespace: it declines (false, `o` and
+  `s.out` untouched) for anything else and `element` takes the general
+  path, and `TestStartTagPlainMatchesGeneral` replays a walk writing
+  every start tag both ways — a change to what `startTag` writes for such
+  an element is made there too, or makes it decline. `s.child` is stored
+  only when `opts.Indent` is set (`element`, the document loop of `node`):
+  startTag reads it only under that option. `closeTag` and the leaf path
+  call `undeclare` only for a non-nil `saves`. A start tag's `>`/`/>` tail is
   appended as bytes (`flushTagOpen`/`flushTagEmpty`); keep the output
   pieces as plain appends — a one-byte append is an inline store, and a
   helper that makes room once and stores the pieces by index cost more
@@ -416,6 +439,18 @@ Desktop GUI (**run from `desktop/`**):
   `cacheOK`. `attrUseIndex.lookup` scans forward from the use found last:
   a type's uses have distinct names (ct-props-correct.4 as they are
   gathered, `mergeAttrs` overlaying by name), which it relies on.
+  `nonWSText` is TrimSpace(s) != "" decided from an ASCII first byte
+  (`asciiSpaceByte`, the six bytes TrimSpace trims), the call otherwise;
+  `TestNonWSText` pins the rule (round 18B: comparing xnames with the
+  local name first and empty namespaces by length, and writing nonWSText
+  out at its callers, measured as no gain — within the counter's spread —
+  and were dropped). `integerLex` is `isIntegerLex` plus
+  the value of a short integer (at most 18 digits, always within int64),
+  which `checkPrimitiveLexical` range-checks without `strconv.ParseInt`;
+  a longer one is parsed as before (`TestIntegerLexMatchesParseInt`).
+  `validateChildrenIn` calls `validateElementAgainstIn` directly and
+  stamps the location itself (the wrapper `validateElementAgainst` is for
+  the other callers); the two must stay the same.
   In the tokenizer, `getcFast` is `mustgetc`'s inlined common case: a site
   that uses it falls back to `mustgetc` when it reports false, so every
   error and position stays encoding/xml's. The tokenizer keeps the
@@ -449,7 +484,14 @@ Desktop GUI (**run from `desktop/`**):
   the attribute names, and the readers' frames hold THAT for the end-tag
   check (one comparison: equal written names are equal splits; the stream
   reader interns a prefixed one, an unprefixed one IS the interned local
-  part). After an attribute's name, `next` takes an adjacent `=` and
+  part). `nsname` has readName's scan written out with the verdicts as
+  locals (`readName` itself serves `nameStr` and the DTD scanner): the
+  two scans must stay the same, byte class for byte class. `tz.attrNS`
+  says whether a start tag's attribute is named `xmlns` or `xmlns:p`
+  (decided by `next` per attribute like `attrWS`); both readers run their
+  pass over the attributes for declarations only with it or with a DTD
+  that may have supplied one (`hasDTD`), so a declaration must reach that
+  pass through one of the two. After an attribute's name, `next` takes an adjacent `=` and
   quote in one look; anything else goes through `space`/`getcFast`/
   `mustgetc` as before, so every error and position stays encoding/xml's.
   `ownTokens` checks the line count against a from-scratch count, and
@@ -1001,6 +1043,51 @@ Desktop GUI (**run from `desktop/`**):
   memequal/memeqbody: a Go leaf with a frame and index arithmetic is not
   shorter than the assembly; dropped, do not retry; the empty-string case
   (`len == 0`) is the one worth testing inline.
+- **Round 18A's shortcuts and their contracts.** `evalStepUnionInto` builds
+  an attribute|child union (`@*|node()`) without normalizing: a node's
+  attributes precede its children in document order and each list is in
+  order without duplicates (assignOrder, the stream reader's stamp,
+  docOrderBefore's structural fallback) — `TestAttributeChildUnionIsNormalized`;
+  a change to how attributes or children are numbered must keep that. The
+  shape of a static step union is kept on the `Parsed` (`unionState`,
+  decided on first use, after every rewrite a host applies, like `prefVars`),
+  and a child or attribute step keeps the plain name test decided for an
+  UNPREFIXED test under one default element namespace (`Step.pnTest`,
+  published by `pnState`, claimed by CAS: a compiled expression is shared by
+  concurrent runs; another namespace decides afresh, a prefixed test is
+  decided per evaluation) — `stepPlainName` is the one reader and writer, and
+  a host rewrite of an expression tree happens before its first evaluation,
+  never after. The template rule's frame on `eng.applyStack` is pushed by
+  `invokeRuleFast` only when the stylesheet compiled an xsl:next-match or
+  xsl:apply-imports (`applystack.go`: the instruction hooks call
+  `noteApplyStackUse(c.principalRoot)`, a weak registry under the principal
+  root; the engine decides once per run, `applyStackMode`, and pushes
+  whenever it cannot tell); a new reader of the stack must be registered the
+  same way or force the push. `invokeRuleFast`, `execInstr` and xpath's
+  `evalExpr` restore their state on return, with no defer: a panic ends the
+  run at the facades' recover and the engine is never read again, so NO
+  `recover()` that resumes a run may be added inside internal/xslt or
+  internal/xpath (sameErr's recover wraps one comparison, xsd's leaves the
+  validator). The per-item loops of eval.go (predicates, the simple map, a
+  postfix step) build their scratch context's literal for the first item and
+  `reuseFrom` it after — a Context field an evaluation may write goes into
+  `ClearEvaluationState` (as for XSLT's evalWithNodes) or reuseFrom. The
+  typed-mode check of apply-templates is asked of a DECLARED mode only
+  (`eng.sheet.modes[mode]`; modeTypedKind of the default is ""). In the JSON
+  functions: `jsValid` must accept exactly the texts `json.Valid` accepts
+  (`TestJSValidMatchesEncodingJSON`, 110,739 texts; its grammar is
+  encoding/json's scanner's, nesting depth included) — the in-place scanner
+  relies on every rule; `scan` is the tokenizer's unboxed token
+  (`jsTokPlain`: a string of bytes below 0x80 without an escape, handed out
+  as written ONLY under options that neither escape nor call a fallback,
+  `jsTokenizer.plain`), `jsParseFast`/`jsDecodeOrderedFast` must build what
+  the json.Token-reading decoders build (the scanner test compares them),
+  the duplicate-key rule is `jsPutMember`, and the key atoms of the last
+  eight distinct keys are shared between maps (`keyAtom`: an `*Atomic` is
+  never changed once made — `withSchemaType` copies). `Pattern.ElementNames`
+  (several alternatives, the default element namespace applied) must stay
+  `Match`'s answer like `ElementName` (`TestElementNamesMatchLikeMatch`);
+  xsl:number's `countNames` compares a plain count in place.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

@@ -304,6 +304,14 @@ type Stylesheet struct {
 	decFmtsPkg  map[string]map[string]xpath.DecimalFormat // per-package formats when several packages take part (scope.go)
 	decFmtDecls map[string][]decFmtDecl                   // every raw declaration seen, by name, before precedence resolution
 	charMaps    map[string]*xmltree.Node                  // xsl:character-map declarations by name (resolved lazily)
+	// NoNextMatch reports that no module of the stylesheet — used packages
+	// and overrides included, since one compiler compiles them all — holds
+	// an xsl:next-match or xsl:apply-imports instruction: nothing can ever
+	// read the current template rule's remaining candidates, so a run of
+	// such a stylesheet need not keep them (the applyStack). It is decided
+	// by the compiler from the instructions it compiled (compileElement),
+	// and is false for a stylesheet built any other way.
+	NoNextMatch bool
 	// schema is the components xsl:import-schema brought in, nil when none
 	// were (or when the run is not schema-aware). Every OTHER consumer reaches
 	// them through schemaForElement, keyed by the stylesheet element an
@@ -871,6 +879,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 		}
 		tmpl.body = body
 		ss.templates = append(ss.templates, tmpl)
+		ss.NoNextMatch = !c.nextMatchUsed
 		return ss, nil
 	}
 	// A TOP-LEVEL xsl:package with no xsl:use-package children is, for every
@@ -1064,6 +1073,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 		return nil, err
 	}
 	finishTemplates(ss)
+	ss.NoNextMatch = !c.nextMatchUsed
 	return ss, nil
 }
 
@@ -1553,6 +1563,9 @@ type compiler struct {
 	// feat are the optional capabilities this compile claims.
 	feat    Features
 	baseDir string
+	// nextMatchUsed records that an xsl:next-match or xsl:apply-imports was
+	// compiled (Stylesheet.NoNextMatch is its negation).
+	nextMatchUsed bool
 	// hostStatic holds host-supplied static-parameter values (see
 	// CompileAtWithStatic): parameter name as written -> XPath expression. A
 	// name present here overrides the xsl:param's own @select default.
@@ -2702,6 +2715,9 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 	}
 	// Registry-based instructions (instr_*.go) take precedence.
 	if fn, ok := instrRegistry[el.Name.Local]; ok {
+		if el.Name.Local == "next-match" || el.Name.Local == "apply-imports" {
+			c.nextMatchUsed = true
+		}
 		return fn(c, el)
 	}
 	switch el.Name.Local {

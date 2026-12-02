@@ -5,7 +5,6 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
-	"unsafe"
 )
 
 // newJSTokenizer makes the tokenizer for src. A document json.Valid accepts
@@ -16,8 +15,8 @@ import (
 // json.Valid rejects goes through the Decoder exactly as before, so the error
 // it reports is unchanged.
 func newJSTokenizer(src string, opts jsOptions) *jsTokenizer {
-	if json.Valid(unsafe.Slice(unsafe.StringData(src), len(src))) {
-		return &jsTokenizer{src: src, opts: opts, fast: true}
+	if jsValid(src) {
+		return &jsTokenizer{src: src, opts: opts, fast: true, plain: !opts.escape && opts.fallback == nil}
 	}
 	dec := json.NewDecoder(strings.NewReader(src))
 	dec.UseNumber()
@@ -70,43 +69,94 @@ func (t *jsTokenizer) trailing() error {
 	return jsCheckTrailing(t.src, t.dec)
 }
 
-// fastToken is token for a document json.Valid accepted: the same tokens
-// Decoder.Token (with UseNumber) yields, with a string decoded by jsUnquote
-// and then jsDecodeString from its raw text.
+// fastToken is token for a document jsValid accepted: the same tokens
+// Decoder.Token (with UseNumber) yields, boxed from scan's.
 func (t *jsTokenizer) fastToken() (json.Token, error) {
+	kind, s, err := t.scan()
+	switch kind {
+	case jsTokString, jsTokPlain:
+		return s, err
+	case jsTokNumber:
+		return json.Number(s), err
+	case jsTokTrue:
+		return true, err
+	case jsTokFalse:
+		return false, err
+	case jsTokNull, 0:
+		return nil, err
+	}
+	return json.Delim(kind), err
+}
+
+// The kinds scan reports, beside the four delimiters '{' '[' '}' ']'.
+const (
+	jsTokString = '"' // s is the decoded string
+	jsTokPlain  = 'p' // a string too, one of bytes below 0x80 without an escape, as written
+	jsTokNumber = '0' // s is the number's text
+	jsTokTrue   = 't'
+	jsTokFalse  = 'f'
+	jsTokNull   = 'n'
+)
+
+// scan is fastToken's token unboxed: its kind (a delimiter byte or one of
+// the jsTok constants, 0 at the end of the input) and, for a string or a
+// number, its text — a string decoded by jsUnquote and then jsDecodeString
+// from its raw text, or jsTokPlain for a string handed out as written (every
+// byte below 0x80, no escape, under options that neither escape nor call a
+// fallback), which holds no character to replace. The fast decoders
+// (jsParseFast, jsDecodeOrderedFast) read tokens this way, since boxing
+// every string and number into a json.Token was an allocation per token.
+func (t *jsTokenizer) scan() (kind byte, s string, err error) {
 	t.skipSpace(true)
 	if t.pos >= len(t.src) {
-		return nil, errJSEOF
+		return 0, "", errJSEOF
 	}
 	c := t.src[t.pos]
 	switch c {
 	case '{', '[', '}', ']':
 		t.pos++
-		return json.Delim(c), nil
+		return c, "", nil
 	case '"':
+		// The scan to the closing quote also learns whether the string is
+		// plain: no escape and every byte below 0x80. Such a string is its
+		// own decoding (jsUnquote returns it as it is) and, when the options
+		// neither escape nor call a fallback, jsDecodeString returns it too
+		// (every byte of a valid JSON string below 0x80 is 0x20 or above,
+		// an XML character), so it is handed out without the three calls.
 		i := t.pos + 1
-		for t.src[i] != '"' {
-			if t.src[i] == '\\' {
+		plain := true
+		for {
+			c := t.src[i]
+			if c == '"' {
+				break
+			}
+			if c == '\\' {
 				i++
+				plain = false
+			} else if c >= utf8.RuneSelf {
+				plain = false
 			}
 			i++
 		}
 		raw := t.src[t.pos+1 : i]
 		t.pos = i + 1
+		if plain && t.plain {
+			return jsTokPlain, raw, nil
+		}
 		s, err := jsDecodeString(raw, jsUnquote(raw), t.opts)
 		if err != nil {
-			return nil, err
+			return 0, "", err
 		}
-		return s, nil
+		return jsTokString, s, nil
 	case 't':
 		t.pos += 4
-		return true, nil
+		return jsTokTrue, "", nil
 	case 'f':
 		t.pos += 5
-		return false, nil
+		return jsTokFalse, "", nil
 	case 'n':
 		t.pos += 4
-		return nil, nil
+		return jsTokNull, "", nil
 	}
 	i := t.pos + 1
 	for i < len(t.src) {
@@ -117,9 +167,9 @@ func (t *jsTokenizer) fastToken() (json.Token, error) {
 		i++
 	}
 done:
-	n := json.Number(t.src[t.pos:i])
+	s = t.src[t.pos:i]
 	t.pos = i
-	return n, nil
+	return jsTokNumber, s, nil
 }
 
 // errJSEOF is the error token() reports at the end of the input in fast
@@ -228,4 +278,216 @@ func jsHex4(s string) rune {
 		r = r*16 + rune(c)
 	}
 	return r
+}
+
+// jsMaxDepth is encoding/json's maxNestingDepth: a value nested deeper is
+// invalid to it, so to jsValid.
+const jsMaxDepth = 10000
+
+// jsValid reports whether src is valid JSON, and accepts exactly the texts
+// json.Valid accepts (TestJSValidMatchesEncodingJSON): a text it accepts is
+// scanned in place by fastToken, which relies on every rule below, and a text
+// it rejects goes through the Decoder for its error. The rules are
+// encoding/json's scanner's, written as one byte loop over the text instead
+// of a state function per byte, which was a third of the time of parsing a
+// valid text: whitespace is space, tab, CR and LF; a string's bytes are
+// anything but a control character, with the escapes \" \\ \/ \b \f \n \r \t
+// and \u plus four hex digits (any other byte sequence, UTF-8 or not, is
+// accepted); a number is -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?; the
+// literals are true, false and null; an object is {} or "key":value pairs
+// separated by commas, an array [] or values separated by commas (no trailing
+// comma); the top-level value is followed by whitespace alone; and a value
+// nested more than jsMaxDepth containers deep is invalid.
+func jsValid(src string) bool {
+	const (
+		stValue = iota // a value is expected at i
+		stKey          // an object key is expected at i
+		stEnd          // a value ended at i: what follows depends on the container
+	)
+	var arr [64]byte
+	stack := arr[:0] // the open containers, '{' or '['
+	n := len(src)
+	i := 0
+	for i < n && jsSpaceByte(src[i]) {
+		i++
+	}
+	state := stValue
+	for {
+		switch state {
+		case stValue:
+			if i >= n {
+				return false
+			}
+			switch c := src[i]; {
+			case c == '{' || c == '[':
+				if len(stack) >= jsMaxDepth {
+					return false
+				}
+				stack = append(stack, c)
+				i++
+				for i < n && jsSpaceByte(src[i]) {
+					i++
+				}
+				if i < n && src[i] == c+2 { // '}' is '{'+2, ']' is '['+2
+					i++
+					stack = stack[:len(stack)-1]
+					state = stEnd
+				} else if c == '{' {
+					state = stKey
+				}
+				continue
+			case c == '"':
+				if i = jsScanString(src, i); i < 0 {
+					return false
+				}
+			case c == '-' || ('0' <= c && c <= '9'):
+				if i = jsScanNumber(src, i); i < 0 {
+					return false
+				}
+			case c == 't':
+				if !strings.HasPrefix(src[i:], "true") {
+					return false
+				}
+				i += 4
+			case c == 'f':
+				if !strings.HasPrefix(src[i:], "false") {
+					return false
+				}
+				i += 5
+			case c == 'n':
+				if !strings.HasPrefix(src[i:], "null") {
+					return false
+				}
+				i += 4
+			default:
+				return false
+			}
+			state = stEnd
+		case stKey:
+			if i >= n || src[i] != '"' {
+				return false
+			}
+			if i = jsScanString(src, i); i < 0 {
+				return false
+			}
+			for i < n && jsSpaceByte(src[i]) {
+				i++
+			}
+			if i >= n || src[i] != ':' {
+				return false
+			}
+			i++
+			for i < n && jsSpaceByte(src[i]) {
+				i++
+			}
+			state = stValue
+		case stEnd:
+			for i < n && jsSpaceByte(src[i]) {
+				i++
+			}
+			if len(stack) == 0 {
+				return i == n // only whitespace after the top-level value
+			}
+			if i >= n {
+				return false
+			}
+			open := stack[len(stack)-1]
+			switch src[i] {
+			case ',':
+				i++
+				for i < n && jsSpaceByte(src[i]) {
+					i++
+				}
+				if open == '{' {
+					state = stKey
+				} else {
+					state = stValue
+				}
+			case open + 2: // the container's own closing bracket
+				i++
+				stack = stack[:len(stack)-1]
+			default:
+				return false
+			}
+		}
+	}
+}
+
+// jsSpaceByte is encoding/json's isSpace.
+func jsSpaceByte(c byte) bool {
+	return c <= ' ' && (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+}
+
+// jsScanString scans the string literal opening at src[i] and returns the
+// offset after its closing quote, or -1 when it is not one encoding/json
+// accepts (an unterminated string, a control character, a bad escape).
+func jsScanString(src string, i int) int {
+	n := len(src)
+	for i++; i < n; i++ {
+		switch c := src[i]; {
+		case c == '"':
+			return i + 1
+		case c == '\\':
+			i++
+			if i >= n {
+				return -1
+			}
+			switch src[i] {
+			case 'b', 'f', 'n', 'r', 't', '\\', '/', '"':
+			case 'u':
+				if i+4 >= n || jsHex4(src[i+1:i+5]) < 0 {
+					return -1
+				}
+				i += 4
+			default:
+				return -1
+			}
+		case c < 0x20:
+			return -1
+		}
+	}
+	return -1
+}
+
+// jsScanNumber scans the number literal starting at src[i] (a '-' or a
+// digit) and returns the offset after it, or -1 when its form is not
+// encoding/json's. What may follow a number is the caller's question: a
+// digit after a leading 0 ("01") ends the number there and is then out of
+// place.
+func jsScanNumber(src string, i int) int {
+	n := len(src)
+	if src[i] == '-' {
+		i++
+	}
+	switch {
+	case i >= n:
+		return -1
+	case src[i] == '0':
+		i++
+	case '1' <= src[i] && src[i] <= '9':
+		for i++; i < n && '0' <= src[i] && src[i] <= '9'; i++ {
+		}
+	default:
+		return -1
+	}
+	if i < n && src[i] == '.' {
+		i++
+		if i >= n || src[i] < '0' || src[i] > '9' {
+			return -1
+		}
+		for i++; i < n && '0' <= src[i] && src[i] <= '9'; i++ {
+		}
+	}
+	if i < n && (src[i] == 'e' || src[i] == 'E') {
+		i++
+		if i < n && (src[i] == '+' || src[i] == '-') {
+			i++
+		}
+		if i >= n || src[i] < '0' || src[i] > '9' {
+			return -1
+		}
+		for i++; i < n && '0' <= src[i] && src[i] <= '9'; i++ {
+		}
+	}
+	return i
 }

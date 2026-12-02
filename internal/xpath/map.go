@@ -353,6 +353,13 @@ func (m *Map) Get(key Item) Object {
 	return Sequence{}
 }
 
+// hasStringKey reports whether the xs:string key s is present: the key of
+// NewString(s) is mkey{'s', s} (mapKey), without the atom.
+func (m *Map) hasStringKey(s string) bool {
+	k := mkey{'s', s}
+	return m.root.find(mapHash(k), k) != nil
+}
+
 // Contains reports whether key is present.
 func (m *Map) Contains(key Item) bool {
 	k := mapKey(key)

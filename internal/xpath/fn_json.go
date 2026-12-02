@@ -571,6 +571,9 @@ func jsMarshalNumber(f float64) (string, error) {
 // fallback options and what replaces a character JSON allows but XML does not
 // with U+FFFD (json-to-xml-error-015's \u0000).
 func jsDecodeOrdered(t *jsTokenizer) (any, error) {
+	if t.fast {
+		return jsDecodeOrderedFast(t)
+	}
 	tok, err := t.token()
 	if err != nil {
 		return nil, fmt.Errorf("err:FOJS0001: invalid JSON: %v", err)
@@ -618,6 +621,57 @@ func jsDecodeOrdered(t *jsTokenizer) (any, error) {
 		return v, nil
 	case nil:
 		return nil, nil
+	}
+	return nil, nil
+}
+
+// jsDecodeOrderedFast is jsDecodeOrdered reading the fast scanner's tokens
+// unboxed (jsTokenizer.scan); it builds exactly what jsDecodeOrdered builds
+// from the same text (TestJSONFastScannerMatchesDecoder).
+func jsDecodeOrderedFast(t *jsTokenizer) (any, error) {
+	kind, s, err := t.scan()
+	if err != nil {
+		return nil, fmt.Errorf("err:FOJS0001: invalid JSON: %v", err)
+	}
+	switch kind {
+	case '{':
+		o := &jsObj{}
+		for t.more() {
+			kk, key, err := t.scan()
+			if err != nil {
+				return nil, fmt.Errorf("err:FOJS0001: invalid JSON: %v", err)
+			}
+			val, err := jsDecodeOrderedFast(t)
+			if err != nil {
+				return nil, err
+			}
+			if kk != jsTokPlain {
+				// A key handed out as written holds nothing to replace.
+				key = jsReplaceInvalidXML(key)
+			}
+			o.put(key, val)
+		}
+		t.skipClose() // consume '}'
+		return o, nil
+	case '[':
+		arr := []any{}
+		for t.more() {
+			m, err := jsDecodeOrderedFast(t)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, m)
+		}
+		t.skipClose() // consume ']'
+		return arr, nil
+	case jsTokNumber:
+		return json.RawMessage(s), nil
+	case jsTokString, jsTokPlain:
+		return s, nil
+	case jsTokTrue:
+		return true, nil
+	case jsTokFalse:
+		return false, nil
 	}
 	return nil, nil
 }
@@ -825,7 +879,38 @@ type jsTokenizer struct {
 	// fast is set when src is known to be valid JSON (newJSTokenizer): the
 	// tokens then come from fastToken, scanning src at pos, not from dec.
 	fast bool
-	pos  int
+	// plain, in fast mode, says the options neither escape nor call a
+	// fallback, so a string without escapes and of bytes below 0x80 is its
+	// own decoded value (fastToken).
+	plain bool
+	pos   int
+	// keys are the atoms of the last object keys put into a map (keyAtom):
+	// the records of a JSON array repeat the same few keys, and an atom per
+	// member was an allocation per member.
+	keys    [8]jsKeyAtom
+	keyNext int
+}
+
+// jsKeyAtom is one remembered key: its string and its xs:string atom.
+type jsKeyAtom struct {
+	s string
+	a *Atomic
+}
+
+// keyAtom returns the xs:string atom of the object key s, the one made for
+// an earlier member of the same key when that is among the last eight
+// remembered (an atom is never changed once made, so one key item in
+// several maps is as good as one per map).
+func (t *jsTokenizer) keyAtom(s string) *Atomic {
+	for i := range t.keys {
+		if e := &t.keys[i]; e.a != nil && e.s == s {
+			return e.a
+		}
+	}
+	a := NewString(s)
+	t.keys[t.keyNext] = jsKeyAtom{s, a}
+	t.keyNext = (t.keyNext + 1) % len(t.keys)
+	return a
 }
 
 func (t *jsTokenizer) token() (json.Token, error) {
@@ -1042,6 +1127,9 @@ func jsParseWithOptions(s string, opts jsOptions) (Object, error) {
 }
 
 func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
+	if dec.fast {
+		return jsParseFast(dec, opts)
+	}
 	tok, err := dec.token()
 	if err != nil {
 		return nil, jsParseErr(err)
@@ -1051,7 +1139,6 @@ func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
 		switch t {
 		case '{':
 			m := NewMap()
-			seen := map[string]bool{}
 			for dec.more() {
 				kt, err := dec.token()
 				if err != nil {
@@ -1062,18 +1149,10 @@ func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
 				if err != nil {
 					return nil, err
 				}
-				if seen[key] {
-					switch opts.duplicates {
-					case "reject":
-						return nil, fmt.Errorf("err:FOJS0003: duplicate key %q in JSON object", key)
-					case "use-first", "use-any":
-						continue // keep the first occurrence
-					default: // use-last
-						m.Put(NewString(key), val)
-					}
-				} else {
-					seen[key] = true
-					m.Put(NewString(key), val)
+				if skip, err := jsPutMember(dec, m, key, val, opts); err != nil {
+					return nil, err
+				} else if skip {
+					continue
 				}
 			}
 			if _, err := dec.token(); err != nil { // consume '}'
@@ -1100,17 +1179,94 @@ func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
 		// surrogate) became U+FFFD (fn-parse-json-053/055/056/058).
 		return NewString(t), nil
 	case json.Number:
-		f, perr := strconv.ParseFloat(string(t), 64)
-		if perr != nil && !errors.Is(perr, strconv.ErrRange) {
-			return NewDouble(0), nil
-		}
-		// F&O 3.1 §17.4.2: out-of-range values become +INF/-INF (ParseFloat
-		// already returns ±Inf alongside ErrRange), never an error.
-		return NewDouble(f), nil
+		return jsNumberValue(string(t)), nil
 	case bool:
 		return NewBool(t), nil
 	case nil:
 		return Sequence{}, nil
+	}
+	return Sequence{}, nil
+}
+
+// jsPutMember puts the member key:val into m under the duplicates option,
+// or reports that the member is to be skipped (use-first, use-any) or the
+// FOJS0003 of reject. A key is a duplicate when the map holds it: m is keyed
+// by exactly the strings put so far (a set of seen keys beside it cost a map
+// per object and a probe per key). use-last, the default branch, needs no
+// test: Put replaces.
+func jsPutMember(dec *jsTokenizer, m *Map, key string, val Object, opts jsOptions) (skip bool, err error) {
+	switch opts.duplicates {
+	case "reject":
+		if m.hasStringKey(key) {
+			return false, fmt.Errorf("err:FOJS0003: duplicate key %q in JSON object", key)
+		}
+	case "use-first", "use-any":
+		if m.hasStringKey(key) {
+			return true, nil // keep the first occurrence
+		}
+	}
+	m.Put(dec.keyAtom(key), val)
+	return false, nil
+}
+
+// jsNumberValue is the xs:double of a JSON number's text. F&O 3.1 §17.4.2:
+// out-of-range values become +INF/-INF (ParseFloat already returns ±Inf
+// alongside ErrRange), never an error.
+func jsNumberValue(text string) Object {
+	f, perr := strconv.ParseFloat(text, 64)
+	if perr != nil && !errors.Is(perr, strconv.ErrRange) {
+		return NewDouble(0)
+	}
+	return NewDouble(f)
+}
+
+// jsParseFast is jsParseToken reading the fast scanner's tokens unboxed
+// (jsTokenizer.scan); it builds exactly what jsParseToken builds from the
+// same text (TestJSONFastScannerMatchesDecoder).
+func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
+	kind, s, err := dec.scan()
+	if err != nil {
+		return nil, jsParseErr(err)
+	}
+	switch kind {
+	case '{':
+		m := NewMap()
+		for dec.more() {
+			_, key, err := dec.scan()
+			if err != nil {
+				return nil, jsParseErr(err)
+			}
+			val, err := jsParseFast(dec, opts)
+			if err != nil {
+				return nil, err
+			}
+			if skip, err := jsPutMember(dec, m, key, val, opts); err != nil {
+				return nil, err
+			} else if skip {
+				continue
+			}
+		}
+		dec.skipClose() // consume '}'
+		return m, nil
+	case '[':
+		members := []Object{}
+		for dec.more() {
+			v, err := jsParseFast(dec, opts)
+			if err != nil {
+				return nil, err
+			}
+			members = append(members, v)
+		}
+		dec.skipClose() // consume ']'
+		return NewArray(members), nil
+	case jsTokString, jsTokPlain:
+		return NewString(s), nil
+	case jsTokNumber:
+		return jsNumberValue(s), nil
+	case jsTokTrue:
+		return NewBool(true), nil
+	case jsTokFalse:
+		return NewBool(false), nil
 	}
 	return Sequence{}, nil
 }

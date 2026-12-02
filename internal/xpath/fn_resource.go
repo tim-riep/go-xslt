@@ -216,11 +216,22 @@ func fnUnparsedTextAvailable(c *Context, a []Object) (Object, error) {
 }
 
 // allValidXMLChars reports whether every rune of s is a legal XML character.
+// A byte below 0x80 is answered from xmlPlainByte, the rest by decoding
+// the rune as a range loop would (an invalid byte is U+FFFD, a character).
 func allValidXMLChars(s string) bool {
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		if c := s[i]; c < utf8.RuneSelf {
+			if !xmlPlainByte[c] {
+				return false
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
 		if !isValidXMLChar(r) {
 			return false
 		}
+		i += size
 	}
 	return true
 }
