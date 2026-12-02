@@ -4586,6 +4586,23 @@ func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
 // prefix bound several levels up, never mentioned on the matched element,
 // must still be visible after xsl:copy).
 func copiedNamespaceNodes(node *xmltree.Node) []*xmltree.Node {
+	// The usual element, in a document with no namespace declaration on it
+	// or an ancestor within its inheritance (InScopeNamespaces' own walk and
+	// stop), is found out by a walk that reads nothing else, before the map
+	// of bindings is made for every copied element to find it empty.
+	declared := false
+	for cur := node; cur != nil; cur = cur.Parent {
+		if len(cur.NSDecls()) > 0 {
+			declared = true
+			break
+		}
+		if cur.NSBarrier() {
+			break
+		}
+	}
+	if !declared {
+		return nil
+	}
 	ambient := node.InScopeNamespaces()
 	if len(ambient) == 0 {
 		return nil
@@ -4680,8 +4697,12 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 			ns.Parent = el
 			el.AddNS(ns)
 		}
-		if err := eng.applyAttrSets(n.useSets, r, el); err != nil {
-			return err
+		if len(n.useSets) > 0 {
+			// (With no use-attribute-sets, applyAttrSets would hide and
+			// restore the local scopes around a walk of no names.)
+			if err := eng.applyAttrSets(n.useSets, r, el); err != nil {
+				return err
+			}
 		}
 		// xsl:copy retains the ORIGINAL node's base-uri (base-uri-024) — but
 		// only when the copy is the raw, unwrapped result of an @as-typed
