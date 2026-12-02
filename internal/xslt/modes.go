@@ -788,7 +788,9 @@ func (eng *engine) templateDefaultNS(t *Template) string {
 // the mode of the current apply-templates.
 func (t *Template) matchesMode(mode string) bool {
 	if t.modeToks == nil {
-		return t.mode == mode
+		// Usually both unnamed: two empty strings are equal by their
+		// lengths, without the memequal call the comparison makes.
+		return len(t.mode) == len(mode) && (len(mode) == 0 || t.mode == mode)
 	}
 	for _, tok := range t.modeToks {
 		switch tok {
