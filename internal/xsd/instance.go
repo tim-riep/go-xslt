@@ -1509,7 +1509,12 @@ func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*x
 			if len(fixedsByName) > 0 {
 				fixeds = fixedsByName[nn]
 			}
-			err := s.validateElementAgainst(d, kid, scopes, fixeds...)
+			// validateElementAgainst's body, not a call to it: a frame per
+			// child validated for a wrapper that does nothing without an error.
+			err := s.validateElementAgainstIn(d, kid, scopes, fixeds...)
+			if err != nil {
+				stampLoc(&err, kid)
+			}
 			if err != nil || s.collected() > snap {
 				// Attribution is by name, but the model may also offer a
 				// processContents="skip" wildcard absorbing this child at this
