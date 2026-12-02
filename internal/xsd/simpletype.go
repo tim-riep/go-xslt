@@ -574,7 +574,8 @@ func checkPrimitiveLexical(prim xpath.AtomType, v string) error {
 		// truncates "1.5"→1 for integers and accepts big.Rat fraction syntax
 		// ("1/2") for decimals, neither of which is a valid XSD lexical.
 		if isIntegerLike(prim) {
-			if !isIntegerLex(v) {
+			n, ok, short := integerLex(v)
+			if !ok {
 				return invalidf("cvc-datatype-valid", "%q is not a valid %s", v, atomName(prim))
 			}
 			// With the lexical shape settled, all the cast below can still
@@ -582,8 +583,19 @@ func checkPrimitiveLexical(prim xpath.AtomType, v string) error {
 			// A value that fits int64 is range-checked here against the same
 			// bounds, without building the string atomic, the big.Int and the
 			// result atomic the cast builds for every integer an instance
-			// holds; one that overflows int64 takes the cast as before.
-			if n, perr := strconv.ParseInt(v, 10, 64); perr == nil {
+			// holds; one that overflows int64 takes the cast as before. The
+			// lexical scan has the value of a short one (at most 18 digits,
+			// nearly every integer an instance holds); a longer one is
+			// parsed, as before (TestIntegerLexMatchesParseInt).
+			if !short {
+				var perr error
+				if n, perr = strconv.ParseInt(v, 10, 64); perr != nil {
+					n, short = 0, false
+				} else {
+					short = true
+				}
+			}
+			if short {
 				if !integerInRange(n, prim) {
 					return invalidf("cvc-datatype-valid", "%q is not a valid %s", v, atomName(prim))
 				}

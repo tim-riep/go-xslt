@@ -2022,7 +2022,7 @@ func childElementsAndText(el *xmltree.Node) (kids []*xmltree.Node, nonWS bool) {
 		case xmltree.KindElement:
 			n++
 		case xmltree.KindText:
-			if !nonWS && strings.TrimSpace(ch.Value) != "" {
+			if !nonWS && nonWSText(ch.Value) {
 				nonWS = true
 			}
 		}
@@ -2053,12 +2053,29 @@ func hasChildElements(el *xmltree.Node) bool {
 
 func hasNonWSText(el *xmltree.Node) bool {
 	for _, ch := range el.Children {
-		if ch.Kind == xmltree.KindText && strings.TrimSpace(ch.Value) != "" {
+		if ch.Kind == xmltree.KindText && nonWSText(ch.Value) {
 			return true
 		}
 	}
 	return false
 }
+
+// nonWSText is strings.TrimSpace(s) != "" — the text holds a character that
+// is not white space — decided from the first byte when it is an ASCII
+// character other than the six strings.TrimSpace trims: nearly every text
+// node of an instance, where the call scanned from both ends and returned
+// the string. Anything else takes the call.
+func nonWSText(s string) bool {
+	if len(s) > 0 {
+		if c := s[0]; c < 0x80 && !asciiSpaceByte[c] {
+			return true
+		}
+	}
+	return strings.TrimSpace(s) != ""
+}
+
+// asciiSpaceByte marks the ASCII bytes strings.TrimSpace trims.
+var asciiSpaceByte = [128]bool{'\t': true, '\n': true, '\v': true, '\f': true, '\r': true, ' ': true}
 
 func elementText(el *xmltree.Node) string {
 	if len(el.Children) == 1 && el.Children[0].Kind == xmltree.KindText {
@@ -2089,7 +2106,7 @@ func elementHasContent(el *xmltree.Node) bool {
 		if ch.Kind == xmltree.KindElement {
 			return true
 		}
-		if ch.Kind == xmltree.KindText && strings.TrimSpace(ch.Value) != "" {
+		if ch.Kind == xmltree.KindText && nonWSText(ch.Value) {
 			return true
 		}
 	}
