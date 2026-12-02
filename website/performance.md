@@ -1224,7 +1224,12 @@ libxslt's time to where it is now:
   0.75 %, group-by with JSON output and 200 transforms in one process
   0.7 %, typed functions, streaming, xsl:iterate with an array and number
   formatting 0.5 %, the XPath 1.0 predicates 0.5 %, regular expressions
-  0.3 %).
+  0.3 %). Both caches make a parsed node larger: compiling DocBook's stylesheet
+  allocates 3.7 % MORE bytes (216 to 224 MB over the run, the same number
+  of allocations; 0.8 % from the union's shape, 2.9 % from the step's
+  test) while executing 0.5 % fewer instructions — kept, as the
+  one-allocation map node of the sixteenth round was, for what the
+  runtime saves on every workload.
   Over the whole of part A, against the version before the round:
   xsl:number with position()/last() executes 58.5 % fewer instructions,
   the JSON round trip 16.9 % (and allocates 20.9 % less often), template
