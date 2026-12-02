@@ -1478,6 +1478,7 @@ type engine struct {
 	// grouping/merge runtime context (set during for-each-group / merge):
 	curGroup        xpath.Object // the current group, a NodeSet boxed once per group rather than per current-group() call
 	curGroupOK      bool
+	applyStackMode  uint8 // whether a template rule's frame is pushed (applystack.go), decided on the first rule of the run
 	curKey          xpath.Object
 	curKeyOK        bool // current-grouping-key() is only defined for group-by/group-adjacent (XTDE1071)
 	curMergeGroup   xpath.NodeSet
@@ -2986,10 +2987,17 @@ func (eng *engine) execSequence(instrs []instruction, r rt, out *xmltree.Node) e
 // there: with all of execInstrRaw's returns its defer could not be open-coded
 // and went through the runtime's defer chain on every instruction; here it is
 // open-coded, and it still covers the same span (a panic included).
+//
+// The depth is restored without a defer: the engine's state is never read
+// after a panic — nothing inside the engine recovers one, the public facades
+// recover at the top and the engine of that run is dropped — so a deferred
+// restoration only paid for the panic that abandons it. The same holds for
+// invokeRuleFast and xpath's evalExpr; a recover() that resumes a run may
+// not be added inside internal/xslt or internal/xpath.
 func (eng *engine) execInstr(in instruction, r rt, out *xmltree.Node) error {
 	eng.depth++
-	defer func() { eng.depth-- }()
 	err := eng.execInstrRaw(in, r, out)
+	eng.depth--
 	if err != nil && !sameErr(eng.errSite.err, err) {
 		eng.errSite = errSite{err: err, in: in}
 	}
@@ -3841,7 +3849,12 @@ func (eng *engine) invokeRuleFast(cands []*Template, idx int, node *xmltree.Node
 	}
 	prevMode := eng.curMode
 	eng.curMode = mode
-	eng.applyStack = append(eng.applyStack, applyFrame{node: node, mode: mode, cands: cands, idx: idx})
+	// The frame is for xsl:next-match / xsl:apply-imports; a stylesheet
+	// with neither never reads it (pushRuleFrame).
+	framed := eng.pushRuleFrame()
+	if framed {
+		eng.applyStack = append(eng.applyStack, applyFrame{node: node, mode: mode, cands: cands, idx: idx})
+	}
 	callerScopes := eng.scopes
 	var own bool
 	eng.scopes, own = eng.calleeScopes(callerScopes)
@@ -3849,15 +3862,16 @@ func (eng *engine) invokeRuleFast(cands []*Template, idx int, node *xmltree.Node
 	if tunnelIn != nil {
 		eng.tunnel = tunnelIn
 	}
-	defer func() {
-		// In the order the three functions' deferred restorations ran.
-		eng.leaveScopes(callerScopes, own)
-		eng.tunnel = prevTunnel
-		eng.depth--
-		eng.applyStack = eng.applyStack[:len(eng.applyStack)-1]
-		eng.curMode = prevMode
-	}()
 	_, err := eng.runTemplate(tmpl, r, out, nil)
+	// Restored without a defer (see execInstr), in the order the three
+	// functions' deferred restorations ran.
+	eng.leaveScopes(callerScopes, own)
+	eng.tunnel = prevTunnel
+	eng.depth--
+	if framed {
+		eng.applyStack = eng.applyStack[:len(eng.applyStack)-1]
+	}
+	eng.curMode = prevMode
 	return err
 }
 

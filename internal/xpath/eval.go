@@ -651,8 +651,12 @@ func evalExpr(e Expr, ctx *Context) (Object, error) {
 		ctx.evalDepth--
 		return nil, fmt.Errorf("err:XPDY0001: expression nesting too deep")
 	}
-	defer func() { ctx.evalDepth-- }()
-	return evalExprNode(e, ctx)
+	// No defer: a panic ends the run (the facades recover at the top and
+	// drop the context's engine; nothing inside resumes one), so the depth
+	// is restored on return alone.
+	v, err := evalExprNode(e, ctx)
+	ctx.evalDepth--
+	return v, err
 }
 
 // evalExprNode is evalExpr's dispatch on the expression's kind.

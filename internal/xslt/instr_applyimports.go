@@ -15,6 +15,7 @@ func (*nextMatch) instr() {}
 
 func init() {
 	instrRegistry["next-match"] = func(c *compiler, el *xmltree.Node) (instruction, error) {
+		noteApplyStackUse(c.principalRoot)
 		_, params, err := c.compileSortsAndParams(el)
 		if err != nil {
 			return nil, err
@@ -22,6 +23,7 @@ func init() {
 		return &nextMatch{params: params, el: el}, nil
 	}
 	instrRegistry["apply-imports"] = func(c *compiler, el *xmltree.Node) (instruction, error) {
+		noteApplyStackUse(c.principalRoot)
 		_, params, err := c.compileSortsAndParams(el)
 		if err != nil {
 			return nil, err
