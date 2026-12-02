@@ -440,6 +440,15 @@ type num2matcher struct {
 	// that walk over the pattern's steps was repeated for every candidate,
 	// which for level="single" is every preceding sibling of the node.
 	countStatic, fromStatic bool
+	// countNames[:countN] are @count's alternatives when each is one plain
+	// element name (Pattern.ElementNames, with the default element
+	// namespace applied; countN is 0 for any other @count): a candidate
+	// is then compared by kind and name in matchesCount, where Match took
+	// five calls per candidate to compare one name — level="single" tests
+	// every preceding sibling, level="multiple" the siblings of every
+	// ancestor.
+	countNames [4]xmltree.Name
+	countN     int
 }
 
 // init readies m, a value on the caller's stack, for one evaluation of n.
@@ -447,6 +456,12 @@ func (m *num2matcher) init(eng *engine, n *num2Number) {
 	*m = num2matcher{eng: eng, el: n.el, dns: xpathDefaultNS(n.el), st: schemaTypesFor(n.el)}
 	if n.count != nil {
 		m.countStatic = n.count.NeedsOnlyDefaultNS()
+		if m.countStatic {
+			var buf [len(m.countNames)]xmltree.Name
+			if names, ok := n.count.ElementNames(buf[:0], m.dns); ok && len(names) <= len(m.countNames) {
+				m.countN = copy(m.countNames[:], names)
+			}
+		}
 	}
 	if n.from != nil {
 		m.fromStatic = n.from.NeedsOnlyDefaultNS()
@@ -483,6 +498,18 @@ func (m *num2matcher) match(p *xpath.Pattern, static bool, node *xmltree.Node) (
 func (n *num2Number) matchesCount(m *num2matcher, node, target *xmltree.Node) (bool, error) {
 	if n.count == nil {
 		return num2SameName(node, target), nil
+	}
+	if m.countN > 0 {
+		// Plain element names: Match's answer, compared in place.
+		if node.Kind != xmltree.KindElement {
+			return false, nil
+		}
+		for _, nm := range m.countNames[:m.countN] {
+			if node.Name.Local == nm.Local && node.Name.Space == nm.Space {
+				return true, nil
+			}
+		}
+		return false, nil
 	}
 	return m.match(n.count, m.countStatic, node)
 }

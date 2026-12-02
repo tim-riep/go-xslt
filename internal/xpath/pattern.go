@@ -200,7 +200,36 @@ func (p *Pattern) ElementName() (uri, local string, defaultNS, ok bool) {
 	if len(p.exprAlts) > 0 || len(p.alts) != 1 {
 		return "", "", false, false
 	}
-	alt := p.alts[0]
+	return plainElementAlt(p.alts[0])
+}
+
+// ElementNames is ElementName for a pattern of one or more alternatives
+// (count="order|item"): when every alternative is a one-child-step plain
+// element name, the expanded names are appended to dst — an unbraced one in
+// the default element namespace dns — and ok is true: the pattern then
+// matches exactly the element nodes of one of those names, which is Match's
+// answer (TestElementNamesMatchLikeMatch). ok is false, and dst as given,
+// for any other shape.
+func (p *Pattern) ElementNames(dst []xmltree.Name, dns string) ([]xmltree.Name, bool) {
+	if len(p.exprAlts) > 0 || len(p.alts) == 0 {
+		return dst, false
+	}
+	n := len(dst)
+	for _, alt := range p.alts {
+		uri, local, defaultNS, ok := plainElementAlt(alt)
+		if !ok {
+			return dst[:n], false
+		}
+		if defaultNS {
+			uri = dns
+		}
+		dst = append(dst, xmltree.Name{Space: uri, Local: local})
+	}
+	return dst, true
+}
+
+// plainElementAlt is ElementName's test of one alternative.
+func plainElementAlt(alt *PathExpr) (uri, local string, defaultNS, ok bool) {
 	if alt.Start != nil || alt.Absolute || len(alt.Steps) != 1 {
 		return "", "", false, false
 	}
