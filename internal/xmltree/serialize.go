@@ -641,11 +641,17 @@ func (s *serializer) node(n *Node, depth int) {
 	case KindPI:
 		s.writeString("<?" + n.Name.Local + " " + n.Value + "?>")
 	case KindDocument:
-		var prev *Node
-		for _, c := range n.Children {
-			s.child = childPos{parentMayIndent: true, prev: prev}
-			s.node(c, depth)
-			prev = c
+		if s.opts.Indent {
+			var prev *Node
+			for _, c := range n.Children {
+				s.child = childPos{parentMayIndent: true, prev: prev}
+				s.node(c, depth)
+				prev = c
+			}
+		} else {
+			for _, c := range n.Children {
+				s.node(c, depth)
+			}
 		}
 	}
 }
@@ -1165,7 +1171,13 @@ func (s *serializer) closeTag(o *elemOpen, depth int) {
 
 func (s *serializer) element(n *Node, depth int) {
 	var o elemOpen
-	s.startTag(n, depth, &o)
+	// The plain start tag (see startTagPlain) or, when the element is not
+	// plain after all, the general one: startTagPlain leaves o zero and the
+	// output untouched when it declines.
+	if !s.plainText || n.extPtr != nil || depth == 0 || len(s.opts.SuppressIndentation) > 0 ||
+		!s.startTagPlain(n, depth, &o) {
+		s.startTag(n, depth, &o)
+	}
 
 	if len(n.Children) == 0 {
 		htmlish := s.html || s.xhtml
@@ -1198,14 +1210,84 @@ func (s *serializer) element(n *Node, depth int) {
 	if o.meta != "" {
 		s.writeString(o.meta)
 	}
-	may := s.opts.Indent && s.mayIndentIn(n)
-	var prev *Node
-	for _, c := range n.Children {
-		s.child = childPos{parentMayIndent: may, prev: prev}
-		s.node(c, depth+1)
-		prev = c
+	// s.child is read only when indenting (startTag's two uses of pos are
+	// under s.opts.Indent): without indentation nothing is stored per child.
+	if s.opts.Indent {
+		may := s.mayIndentIn(n)
+		var prev *Node
+		for _, c := range n.Children {
+			s.child = childPos{parentMayIndent: may, prev: prev}
+			s.node(c, depth+1)
+			prev = c
+		}
+	} else {
+		for _, c := range n.Children {
+			s.node(c, depth+1)
+		}
 	}
 	s.closeTag(&o, depth)
+}
+
+// startTagPlain is startTag for the common element of a plainText
+// serializer (the xml method, see serializer.plainText) with no
+// suppress-indentation list, at depth > 0, with no side struct (so no
+// namespace nodes of its own and no inherit-namespaces barrier), whose name
+// and attributes resolve without a namespace declaration: a no-namespace
+// name with no default namespace to undeclare, an unprefixed name whose
+// namespace is the default in scope and the first prefix it was bound to,
+// or a prefixed name whose prefix is bound to its namespace; and only
+// no-namespace attributes. For such an element the general startTag's
+// every other test is decided, and its frame (a strings.Builder, the saves
+// and a dozen locals) cost more than the tag. It reports false, with o and
+// s.out untouched, for any element it does not handle, and the caller takes
+// the general path; it must stay the general path's equal for the
+// elements it accepts (TestStartTagPlainMatchesGeneral).
+func (s *serializer) startTagPlain(n *Node, depth int, o *elemOpen) bool {
+	var qname string
+	switch {
+	case n.Name.Space == "":
+		if s.defOK && s.defURI != "" {
+			return false // a default namespace to undeclare
+		}
+		qname = n.Name.Local
+	case n.Name.Prefix == "":
+		// resolvePrefix's cached-binding case for the default prefix.
+		if pfx, ok := s.declared[n.Name.Space]; !ok || pfx != "" || !s.defOK || s.defURI != n.Name.Space {
+			return false
+		}
+		qname = n.Name.Local
+	default:
+		// resolvePrefix's first case: the node's own prefix is in scope.
+		if cur, ok := s.prefixes[n.Name.Prefix]; !ok || cur != n.Name.Space {
+			return false
+		}
+		qname = n.Name.Prefix + ":" + n.Name.Local
+	}
+	buf := s.out
+	indent := false
+	if s.opts.Indent {
+		// startTag's two decisions, for the xml method (no element is an
+		// inline one) with s.suppress false (no list, nothing suppresses).
+		indent = hasElementChildren(n) && s.mayIndentIn(n)
+		if s.child.parentMayIndent {
+			buf = appendIndent(buf, depth)
+		}
+	}
+	buf = append(buf, '<')
+	buf = append(buf, qname...)
+	for _, a := range n.Attrs {
+		if a.Name.Space != "" {
+			return false // a prefix to resolve: s.out is unchanged below its length
+		}
+		buf = append(buf, ' ')
+		buf = append(buf, a.Name.Local...)
+		buf = append(buf, '=', '"')
+		buf = append(buf, escapeAttrXML(a.Value)...)
+		buf = append(buf, '"')
+	}
+	s.out = buf
+	o.qname, o.indent = qname, indent
+	return true
 }
 
 // isContentTypeMeta reports whether n is an html/xhtml <meta
