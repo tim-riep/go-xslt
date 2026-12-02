@@ -376,7 +376,17 @@ Desktop GUI (**run from `desktop/`**):
   else: a new per-value step must go into BOTH the plain and the general
   path (`mapChars` → `escapeRepertoire` → `xmlVersion11`) or clear
   `plain`; a serializer built as a bare literal has it false and takes
-  the general path. `CopyTypeInfo` is an inlined test (neither node has
+  the general path. `serializer.plainText` (plain, the xml method, no
+  cdata-section-elements) is the rule for a text node — escaped by
+  `escapeTextXML` or written as it is under disable-output-escaping,
+  straight into `s.out` in `node` — and for `startTag`'s attribute loop,
+  which then escapes with `escapeAttrXML` alone: a new per-value step
+  goes there too or clears `plainText`. A start tag's `>`/`/>` tail is
+  appended as bytes (`flushTagOpen`/`flushTagEmpty`); keep the output
+  pieces as plain appends — a one-byte append is an inline store, and a
+  helper that makes room once and stores the pieces by index cost more
+  (a call, a bounds check per store, a memmove per piece: 2.4 % more on a
+  copy of the document). `CopyTypeInfo` is an inlined test (neither node has
   an extension) in front of `copyTypeInfoExt`; keep the test under the
   inlining budget, like `normalizeIDAttr`.
   In the validator, `Schema.typeMemo` (a VALUE field, so the per-call
@@ -431,8 +441,32 @@ Desktop GUI (**run from `desktop/`**):
   out of class 0. `readName` classes a byte with `nameClass` (not a name
   byte, ordinary, colon, non-ASCII) and records the one colon's offset in
   `colon` (-1 none, -2 several) for `nsname`'s split; `nameASCII` comes
-  from the same look. `ownTokens` checks the line count against a
-  from-scratch count after every token of the suites. Both readers share
+  from the same look, and the first byte's class says whether it may
+  start a name (`nameBad`, nsname's verdict on an all-ASCII name:
+  `nameOrdinary` and `nameNoStart` are numbered first so the loop clears
+  both with `c > nameNoStart`). `nsname` stores every name it reads as
+  the written substring in `rawName`, `next` keeps the element's across
+  the attribute names, and the readers' frames hold THAT for the end-tag
+  check (one comparison: equal written names are equal splits; the stream
+  reader interns a prefixed one, an unprefixed one IS the interned local
+  part). After an attribute's name, `next` takes an adjacent `=` and
+  quote in one look; anything else goes through `space`/`getcFast`/
+  `mustgetc` as before, so every error and position stays encoding/xml's.
+  `ownTokens` checks the line count against a from-scratch count, and
+  `rawName` against the split name, after every token of the suites.
+  `parseDecoded`'s state (slabs, children stack, frames, pending run)
+  stays under its closures, address-taken stack variables: as SSA locals
+  the twenty live words spilled at every merge of the token loop (4.5 %
+  MORE on a parse, round 17B-2) — do not retry that shape; and one more
+  value live across that loop costs spills too (the xsi flag lives on the
+  document node, set first and cleared by a binding). `Node.flags` is the
+  byte in the padding after `Kind` (a field of its own moves every node
+  up a class): `nodeFlagNoXSI`, set only by the parser on a document node
+  whose source binds nothing to `XSINS`, read by `BindsNoXSI()`; the
+  validator takes it as the answer of `hintBelow` (`noXSIBelow`) and of
+  the per-element xsi:type/xsi:nil scan (`Schema.noXSI`, set per call on
+  Validate's path only; false says nothing). The streaming reader tests
+  `tz.entity != nil` before `countAttrs`/`countText`. Both readers share
   whitespace-only text runs through a table plus the run last seen of each
   length (`wsIntern` in the parser, `wsRuns`/`wsByLen` in the stream
   reader); the per-length entry holds only a string the table holds (or,

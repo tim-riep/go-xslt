@@ -992,21 +992,75 @@ libxslt's time to where it is now:
   from the one found last instead of a backwards scan of every use for
   every attribute (0.4 %); and a child's fixed values are looked up only
   in a model that has any, since a lookup in an empty map is still a call
-  (0.7 %). Over the whole round, against the version before it: copying
-  the whole document executes 14.5 % fewer instructions, XSD 1.0
-  validation 11.7 %, regular expressions 10.1 %, the XPath 1.0 predicates
-  9 %, sorting 8.9 %, xsl:iterate with an array 8.5 %, group-by with JSON
-  output 8.4 %, Muenchian grouping 7.9 %, streaming 7.1 %, xsl:iterate
-  with a decimal map 7 %, template dispatch 6.5 %, the string functions
-  6.1 %, key lookups 5.4 %, compiling the DocBook stylesheets 4.8 %, HTML
-  output 4.5 %, typed functions 4.3 %, XSD 1.1 validation 3.9 %, number
-  formatting 3.2 %, the 200 small transforms 2.9 %, deep recursion 2.6 %,
-  xsl:number with position()/last() 0.7 %, and the JSON round trip, which
-  parses no XML of note, is unchanged — nearly all of it from the three
-  tokenizer changes, since every workload but one parses the 20,000-order
-  document. No workload executes more instructions than before beyond the
-  counter's spread, none allocates more (the 200 small transforms allocate
-  200 times fewer), and every output is byte-identical. Tried and dropped:
+  (0.7 %). A second part continued on the same tree.
+  The parser's frame kept an open element's name as written as the two
+  parts the tokenizer split it into, and matched an end tag with two string
+  comparisons; the tokenizer keeps the written name as the one substring it
+  has in hand, the frame holds that (two words instead of four) and the
+  end-tag check is one comparison, in both readers (copying the whole
+  document: 1 % fewer instructions; XSD 1.0 validation 0.65 %; template
+  dispatch 0.4 %; XSD 1.1 validation 0.3 %; compiling the stylesheets
+  0.2 %). The streaming reader called two counting functions per tag and
+  per text run that returned at once for a document without declared
+  entities, copied every 48-byte attribute into its loop variable twice,
+  and interned the empty prefix of every unprefixed element; the test is
+  made at the call site, the attributes are read in place and the empty
+  prefix is not looked up (streaming: 1.9 % fewer instructions). XSD 1.0's
+  rule on late schema location hints had the validator walk the whole tree
+  for an xsi:schemaLocation attribute below the document element on every
+  validation, and every element was scanned for xsi:type and xsi:nil; an
+  attribute is in the xsi namespace only where a declaration binds that
+  namespace, which the parser sees, so a parsed document that binds it
+  nowhere is flagged (a bit in the padding after Kind, so a node stays 152
+  bytes) and the validator takes the flag as both answers (XSD 1.0
+  validation: 1.3 % and 0.5 % fewer instructions; XSD 1.1 validation
+  0.25 %). nsname judged an all-ASCII name by loading its first byte
+  again and comparing it four times; readName classes the first byte in the
+  table look it makes per byte anyway and records the verdict (copying the
+  whole document 0.9 %; XSD 1.0 validation 1.1 %; streaming 1 %; template
+  dispatch 0.6 %; HTML output 0.4 %; the 200 small transforms compiled once
+  0.3 %; compiling the stylesheets and XSD 1.1 validation 0.3 %). After an
+  attribute's name the tokenizer skipped white space, read a byte and
+  checked it for '=', skipped white space again and read the quote: two
+  space loops and two reads for the two bytes that follow nearly every
+  attribute name directly, which it now takes in one look, leaving anything
+  else to the general path (copying the whole document 1.1 %; streaming
+  1 %; XSD 1.0 validation 0.8 %; template dispatch and compiling the
+  stylesheets 0.4 %; XSD 1.1 validation 0.3 %). The '>' or '/>' that
+  completes a start tag went through a call that appended it as a string,
+  a memmove for one or two bytes per element; it is appended as bytes
+  (copying the whole document 1 %; HTML output and template dispatch
+  0.4 %; the 200 small transforms 0.25 %). Under the xml method with no character map, normalization form,
+  encoding limit, XML 1.1 or cdata-section-elements, a text node is escaped
+  or, under disable-output-escaping, written as it is, and an attribute
+  value is escaped, and nothing else; the serializer decides that once and
+  takes that path without the half-dozen tests per text node and per
+  attribute that are all decided for such an output (copying the whole document 1.5 %; template dispatch 0.55 %; the 200
+  small transforms and streaming 0.3 %; Muenchian grouping 0.1 %).
+  Over the whole round, both parts, against the version before it:
+  copying the whole document executes 19 % fewer instructions, XSD 1.0
+  validation 15.6 %, regular expressions 12.5 %, the XPath 1.0 predicates
+  11.1 %, streaming 11.1 %, sorting 11.1 %, xsl:iterate with an array
+  10.4 %, group-by with JSON output 9.8 %, Muenchian grouping 9.6 %,
+  xsl:iterate with a decimal map 8.6 %, template dispatch 8.4 %, the
+  string functions 7.4 %, key lookups 6.2 %, compiling the DocBook
+  stylesheets 5.6 %, typed functions 5.3 %, HTML output 5.2 %, XSD 1.1
+  validation 4.9 %, number formatting 4.2 %, the 200 small transforms
+  3.9 %, deep recursion 3.2 %, xsl:number with position()/last() 0.9 %,
+  and the JSON round trip, which parses no XML of note, is unchanged
+  (0.15 % more, within that workload's own spread). The second part
+  alone: copying the whole document 5.1 % fewer, XSD 1.0 validation
+  4.5 %, streaming 4.3 %, regular expressions 2.7 %, group-by with JSON
+  output 2.4 %, sorting 2.2 %, the XPath 1.0 predicates 2.2 %, template
+  dispatch 2.1 %, xsl:iterate with an array 2.1 %, the string functions
+  1.8 %, Muenchian grouping 1.8 %, xsl:iterate with a decimal map 1.5 %,
+  key lookups, typed functions, HTML output, number formatting and the
+  200 small transforms compiled once about 1 %, XSD 1.1 validation 1 %,
+  compiling the stylesheets 0.9 %, the 200 small transforms 0.7 %, deep
+  recursion 0.6 %. No workload executes more instructions than before
+  beyond the counter's spread, none allocates more (the 200 small
+  transforms allocate 200 times fewer), and every output is
+  byte-identical. Tried and dropped:
   the first version of the line count set the character-check flag under a
   branch inside the fast loop and loaded and stored the counters per call,
   so the compiler spilled the flag to the stack and the loop kept its 10
@@ -1020,7 +1074,22 @@ libxslt's time to where it is now:
   instead of one table of class bits and a mask (no measurable change: the
   AND was free next to the loads); and passing the streaming reader's end
   tag by pointer and dropping the start element's token copy (0.1 %,
-  within the counter's spread).
+  within the counter's spread); reading the parser's attributes in place
+  through a pointer instead of the loop's copy (copying the whole document
+  0.3 % more: the copy was registers, not stores, and every field was
+  reloaded after the calls); keeping the parser's slabs, children stack,
+  frames and pending text run in plain locals instead of under its closures
+  (copying the whole document 4.5 % more, XSD 1.0 validation 4.1 %: some
+  twenty live words across the token loop spill at every merge point,
+  worse than the address-taken stack variables the closures make); a flag
+  for the xsi namespace kept in a local live across that loop (0.4 % more
+  on every parse, in spills: it lives on the document node); carving
+  NodeAlloc's slab through a local (the same instructions, the bounds check
+  and the capacity arithmetic stayed); and writing a tag's pieces into the
+  output buffer by index after one capacity check instead of five appends
+  (copying the whole document 2.4 % more, HTML output 1.9 %: a one-byte
+  append is an inline store, and the helper added a call, a bounds check
+  per store and a memmove per piece).
 
 The sixth to seventeenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
