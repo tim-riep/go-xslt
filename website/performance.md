@@ -936,6 +936,68 @@ libxslt's time to where it is now:
   1 % more allocations under the descendant walk, both one-off outliers of
   the counting — the repeats and an A/A pair of the base agreed to within
   the usual spread — and typed functions never moved beyond it.
+  A third part of A, on the same tree, took the template matcher and the
+  typed node-set checks further. A template rule whose pattern reads
+  nothing of a node but its kind — the identity rule's @*|node(), text(),
+  * — was matched by the step matcher like any other: five calls per node
+  to compare one kind; such a pattern is classified once when it is parsed
+  (kind-only, with the set of kinds it matches) and the template matcher
+  answers from the node's kind (recursive apply-templates 9.8 % fewer
+  instructions); a first version tested the mask inside Match itself and
+  cost every other pattern a call frame per match, 2.1 % more on
+  xsl:number's sibling walk, so the test moved to the matcher. The loop
+  that checks a node set against element(order)* tested every node for a
+  carrier before its kind and compared its name through a call; a node of
+  the test's kind is now compared by name in the loop and only another
+  kind takes the general branch (deep recursion 2.1 %), and subsequence's
+  own carrier test reads a node's kind before its extension record
+  (1.5 %). A plain name test in no namespace — every step of a stylesheet
+  over a document without namespaces — compared the empty namespace of
+  each candidate with the test's through memequal, a call; the candidate's
+  namespace is tested by its length (the XPath 1.0 predicates 1.3 %,
+  sorting 1.1 %, string functions 1 %, Muenchian grouping 0.8 %, 200
+  transforms 0.6 and 0.8 %, number formatting and HTML output 0.6 %, key
+  lookups 0.5 %). A built-in's arguments were walked twice, evaluated and
+  then checked against the signature; each is checked in a loop of its
+  own after the evaluation and the signature check runs only for a call
+  whose argument did not pass (string functions 1.7 %, typed functions
+  and number formatting 0.7 %; a first version tested inside the
+  evaluation loop and cost the calls that gain nothing 0.2 to 0.4 %).
+  Building a key index stored every entry a second time after the walk,
+  to normalize it, a hash and a probe per key for a list the walk had left
+  in document order; an entry normalize leaves as it is is not stored
+  again (key lookups 1.1 %), and the walk itself decided a child's kind in
+  a call per node, text nodes and leaf elements included (Muenchian
+  grouping 0.5 %, key lookups 0.4 %). xsl:copy of an element built a map of
+  the namespaces in scope to find it empty, and hid the local scopes
+  around an attribute-set expansion of no sets (recursive apply-templates
+  4.6 %); and a template's mode test compared two unnamed modes through
+  memequal (1.3 %). One candidate was measured and dropped: comparing two
+  short names as words in Go, in place of the runtime's memequal, cost
+  10 % MORE on deep recursion — a Go leaf with a frame and the index
+  arithmetic of a slice is not shorter than the assembly's tail for five
+  bytes. Over this third part, against the end of the second: recursive
+  apply-templates executes 14.9 % fewer instructions, string functions
+  2.9 %, deep recursion 3.9 %, key lookups 2.1 %, the XPath 1.0 predicates
+  1.3 %, Muenchian grouping 1.3 %, 200 transforms in one process 1.1 and
+  1.3 %, sorting 1.1 %, typed functions 1 %, number formatting 1 %, XSD
+  1.1 with assertions 0.9 %, regular expressions 0.8 %, xsl:iterate with a
+  map and with an array 0.6 %, HTML output 0.5 %, and the rest within
+  0.2 % either way (copy-of read 0.22 % more and compiling 0.2 % more in
+  the first table; a repeat read 0.05 % and 0.00 %, against an A/A pair of
+  one binary at 0.11 % and 0.07 %); allocations unchanged; every output
+  byte-identical. Over the whole of part A, its three parts together,
+  against the version before the round: deep recursion executes 23.5 %
+  fewer instructions, recursive apply-templates 20 %, key lookups 17.7 %,
+  string functions 16.2 %, sorting 14.4 %, the XPath 1.0 predicates
+  14.3 %, Muenchian grouping 13.4 %, 200 transforms in one process 12 and
+  11.8 %, HTML output 8.6 %, typed functions 8.5 %, the JSON round trip
+  7.8 %, group-by with JSON output 6.1 %, number formatting 5.8 %,
+  xsl:iterate with a map 4.5 %, with an array 4 %, streaming 3.9 %,
+  regular expressions 3.9 %, XSD 1.1 with assertions 3.5 %, xsl:number
+  1.4 %, and copy-of, XSD 1.0 validation and compiling within 0.2 %;
+  allocations fall by 71 % on deep recursion and 5.7 % on string
+  functions and are otherwise unchanged.
 
 - a seventeenth round, part B, on the readers, the validator and the
   serializer (part A, in parallel, took the evaluator), under the same

@@ -968,6 +968,39 @@ Desktop GUI (**run from `desktop/`**):
   result tree's illegal-character scan stays byte by byte: a word-at-a-time
   version read 0.6 % MORE on copy-of and 0.3 % more on templates (the
   strings are short), round 17A-2, dropped.
+- **Kind-only patterns, the plain loops and the direct call's argument
+  test** (round 17A-3). `Pattern.KindMask` (pattern.go) reports a pattern
+  that matches by a node's kind alone (one step per alternative, no
+  predicate, no leading expression, a test of a kind or `*`/`@*`; decided
+  by `classify` when the pattern is parsed and again after
+  `TypedModeRewrite`); the template matcher answers from the mask, `Match`
+  itself never tests it (the test cost every other pattern a frame per
+  match, 2 % on xsl:number's sibling walk). A `Step`/`NodeTest` field that
+  changes what a step matches is added to `classify` or makes it decline
+  (`TestKindOnlyPatternsMatchLikeTheSteps` compares the mask with `Match`
+  on every kind, with and without a parent). `matchesSeqType`'s plain loop
+  compares a node of the test's kind by name in place and hands every
+  other node (nil, a carrier, another kind) to the general branch; its
+  answer is `plainKindTest.matches`'. A `plainNameTest` whose namespace to
+  compare is the empty one is `noNS` (the candidate's namespace is tested
+  by its length) and `cmpURI` is then false — the three loops
+  (appendMatches, collectDescendantsPlain and the mirror condition in
+  `plainname_test.go`) must stay the same expression. `evalFunc` tests the
+  arguments of a direct fn: call with `argSpec.fast` in a loop of their own
+  after the evaluation (`sigForm.argsPass`) and calls `checkSig` only when
+  one did not pass (or the arity has no form), which is equivalent only
+  while `convert` changes nothing for an argument `fast` accepts: a rule
+  added to `convert` must be visible in `fast`/`skip`; a version that
+  tested inside the evaluation loop cost the calls that gain nothing 0.2
+  to 0.4 % (live variables). `matchesMode` compares two mode names by
+  length first (two unnamed modes equal without memequal). The key index
+  stores an entry again only if `NormalizeNodes` changed its length or
+  array (normalize sorts in place and returns the set it was given when it
+  is in order). Comparing two short names as words in Go (`nameEq`, round
+  17A-3) cost 10 % MORE on deep recursion than the runtime's
+  memequal/memeqbody: a Go leaf with a frame and index arithmetic is not
+  shorter than the assembly; dropped, do not retry; the empty-string case
+  (`len == 0`) is the one worth testing inline.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
