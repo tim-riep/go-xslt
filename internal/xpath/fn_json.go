@@ -880,6 +880,33 @@ type jsTokenizer struct {
 	// own decoded value (fastToken).
 	plain bool
 	pos   int
+	// keys are the atoms of the last object keys put into a map (keyAtom):
+	// the records of a JSON array repeat the same few keys, and an atom per
+	// member was an allocation per member.
+	keys    [8]jsKeyAtom
+	keyNext int
+}
+
+// jsKeyAtom is one remembered key: its string and its xs:string atom.
+type jsKeyAtom struct {
+	s string
+	a *Atomic
+}
+
+// keyAtom returns the xs:string atom of the object key s, the one made for
+// an earlier member of the same key when that is among the last eight
+// remembered (an atom is never changed once made, so one key item in
+// several maps is as good as one per map).
+func (t *jsTokenizer) keyAtom(s string) *Atomic {
+	for i := range t.keys {
+		if e := &t.keys[i]; e.a != nil && e.s == s {
+			return e.a
+		}
+	}
+	a := NewString(s)
+	t.keys[t.keyNext] = jsKeyAtom{s, a}
+	t.keyNext = (t.keyNext + 1) % len(t.keys)
+	return a
 }
 
 func (t *jsTokenizer) token() (json.Token, error) {
@@ -1118,7 +1145,7 @@ func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
 				if err != nil {
 					return nil, err
 				}
-				if skip, err := jsPutMember(m, key, val, opts); err != nil {
+				if skip, err := jsPutMember(dec, m, key, val, opts); err != nil {
 					return nil, err
 				} else if skip {
 					continue
@@ -1163,7 +1190,7 @@ func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
 // by exactly the strings put so far (a set of seen keys beside it cost a map
 // per object and a probe per key). use-last, the default branch, needs no
 // test: Put replaces.
-func jsPutMember(m *Map, key string, val Object, opts jsOptions) (skip bool, err error) {
+func jsPutMember(dec *jsTokenizer, m *Map, key string, val Object, opts jsOptions) (skip bool, err error) {
 	switch opts.duplicates {
 	case "reject":
 		if m.hasStringKey(key) {
@@ -1174,7 +1201,7 @@ func jsPutMember(m *Map, key string, val Object, opts jsOptions) (skip bool, err
 			return true, nil // keep the first occurrence
 		}
 	}
-	m.Put(NewString(key), val)
+	m.Put(dec.keyAtom(key), val)
 	return false, nil
 }
 
@@ -1209,7 +1236,7 @@ func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			if skip, err := jsPutMember(m, key, val, opts); err != nil {
+			if skip, err := jsPutMember(dec, m, key, val, opts); err != nil {
 				return nil, err
 			} else if skip {
 				continue
