@@ -1490,10 +1490,10 @@ func (p *parser) parsePrimary() (Expr, error) {
 			return nil, err
 		}
 		if uri, local, ok := parseBracedName(name); ok {
-			return &FuncCall{Prefix: bracedPrefixForURI(uri), Local: local, Args: args}, nil
+			return newFuncCall(bracedPrefixForURI(uri), local, args), nil
 		}
 		prefix, local := splitQName(name)
-		return &FuncCall{Prefix: prefix, Local: local, Args: args}, nil
+		return newFuncCall(prefix, local, args), nil
 	}
 	return nil, fmt.Errorf("expected primary expression, got %q", p.cur().text)
 }

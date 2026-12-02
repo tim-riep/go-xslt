@@ -439,7 +439,6 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	if !lazyAttrNorm {
 		src = normalizeAttrWhitespace(src)
 	}
-	lines := newLinePos(src)
 	var ents map[string]string
 	var recursiveEnts map[string]bool
 	if hasDTD {
@@ -488,9 +487,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	// field: the node, its namespace scope and that scope's default
 	// namespace (so an unprefixed element name — nearly every name in most
 	// documents — is resolved without hashing "" into the frame's map), the
-	// name AS WRITTEN (prefix in Space) for the end-tag check the tokenizer
-	// leaves to its caller, where its children start in childBuf, and its
-	// xml:space scope.
+	// name AS WRITTEN (the tokenizer's rawName, one substring) for the
+	// end-tag check the tokenizer leaves to its caller, where its children
+	// start in childBuf, and its xml:space scope.
 	// preserve: xml:space="preserve" on an element forces true for it and
 	// every descendant until overridden; any other explicit xml:space value
 	// (including "default") resets to false; absent, it's inherited
@@ -507,7 +506,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 		node     *Node
 		frame    map[string]string // prefix -> uri (default prefix "")
 		def      string            // frame[""]
-		raw      xml.Name
+		raw      string            // the name as written (tokenizer.rawName)
 		mark     int
 		preserve bool
 	}
@@ -520,6 +519,12 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	// tree lives and dies as a whole, so individual collectability buys
 	// nothing, while one allocation per node was ~a third of the parser's
 	// malloc count. 215 nodes (152 bytes each) all but fill the 32 KB size class.
+	// The document is flagged as holding nothing in the XML Schema instance
+	// namespace until a declaration binds that namespace (nodeFlagNoXSI).
+	// The bit is kept on the node, not in a local of this function: one
+	// more value live across the token loop cost 0.4 % of a parse in
+	// spills.
+	doc.flags |= nodeFlagNoXSI
 	var slab []Node
 	newNode := func() *Node {
 		if len(slab) == 0 {
@@ -641,7 +646,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	}
 
 	for {
-		startOff := tz.pos
+		// A token's line and column come from the tokenizer's line count
+		// as it stands before the token (startOff is its offset).
+		startOff, nl, ls := tz.pos, tz.nl, tz.ls
 		// The tokenizer reports names as written (the prefix in Space), like
 		// encoding/xml's RawToken and unlike its Token: Token resolves every
 		// name to its namespace URI and discards the prefix the author wrote,
@@ -655,7 +662,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			break
 		}
 		if err != nil {
-			line, col := lines.at(tz.pos)
+			line, col := lineColAt(src, tz.pos)
 			msg := err.Error()
 			// A reference to an entity dropped as recursive fails in the
 			// tokenizer like an undeclared one; name the real reason.
@@ -677,18 +684,17 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			}
 			lazyAttrNorm = false
 			src = src[:startOff] + normalizeAttrWhitespace(src[startOff:])
-			lines.src = src
 			tz.s = downgradeXMLVersion(src)
 			tz.pos, tz.err, tz.needClose = startOff, nil, false
+			tz.nl, tz.ls = nl, ls
 			continue
 		}
-		// A token's line and column are looked up only where they are
+		// A token's line and column are computed only where they are
 		// kept: an end tag needs them for an error message alone, and a
-		// text token only when it opens a run (lines.at scans forward, so
-		// the lookups stay in offset order).
+		// text token only when it opens a run.
 		switch kind {
 		case tokStart:
-			line, col := lines.at(startOff)
+			line, col := 1+nl, startOff-ls+1
 			top := open[len(open)-1].node
 			// The token is read from the tokenizer's own fields (they hold
 			// until its next call) instead of a copy made for every tag.
@@ -746,6 +752,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				if local == "" {
 					def = a.Value
 				}
+				if a.Value == XSINS {
+					doc.flags &^= nodeFlagNoXSI
+				}
 				decls = append(decls, &Node{Kind: KindNamespace, Name: Name{Local: local}, Value: a.Value})
 			}
 			el := newNode() // zeroed: see flushPending
@@ -768,9 +777,11 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// el.Attr would find it: a DTD-defaulted attribute, added after
 			// these, is never in a namespace) instead of by a second pass
 			// over the attributes of every element below.
+			// A tag that declared no namespace (the first pass found none)
+			// has no declaration to pass over here.
 			spaceAttr, hasSpace := "", false
 			for _, a := range attrs {
-				if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
+				if decls != nil && (a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns")) {
 					continue
 				}
 				an := newNode() // zeroed: see flushPending
@@ -845,7 +856,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				open = append(open, openFrame{})
 			}
 			fr := &open[len(open)-1]
-			fr.node, fr.frame, fr.def, fr.raw, fr.mark, fr.preserve = el, frame, def, tz.name, len(childBuf), preserve
+			fr.node, fr.frame, fr.def, fr.raw, fr.mark, fr.preserve = el, frame, def, tz.rawName, len(childBuf), preserve
 			if len(open) > MaxDepth+1 { // open[0] is the document node
 				return nil, errTooDeep
 			}
@@ -858,12 +869,14 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				flushPending()
 			}
 			if len(open) == 1 {
-				line, col := lines.at(startOff)
-				return nil, &ParseError{Line: line, Col: col, Msg: "unexpected end element </" + rawQName(tz.name) + ">"}
+				line, col := 1+nl, startOff-ls+1
+				return nil, &ParseError{Line: line, Col: col, Msg: "unexpected end element </" + tz.rawName + ">"}
 			}
-			if o := open[len(open)-1].raw; o != tz.name {
-				line, col := lines.at(startOff)
-				return nil, &ParseError{Line: line, Col: col, Msg: "element <" + rawQName(o) + "> closed by </" + rawQName(tz.name) + ">"}
+			// The names as written are equal exactly when their (prefix,
+			// local) splits are: one comparison in place of two.
+			if o := open[len(open)-1].raw; o != tz.rawName {
+				line, col := 1+nl, startOff-ls+1
+				return nil, &ParseError{Line: line, Col: col, Msg: "element <" + o + "> closed by </" + tz.rawName + ">"}
 			}
 			closeChildren(open[len(open)-1].node, open[len(open)-1].mark)
 			open = open[:len(open)-1]
@@ -876,11 +889,11 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			switch {
 			case !pendingOpen && tz.raw:
 				pendingOpen, pendingIsStr, pendingStr = true, true, tz.str
-				pendingLine, pendingCol = lines.at(startOff)
+				pendingLine, pendingCol = 1+nl, startOff-ls+1
 				continue
 			case !pendingOpen:
 				pendingOpen = true
-				pendingLine, pendingCol = lines.at(startOff)
+				pendingLine, pendingCol = 1+nl, startOff-ls+1
 			case pendingIsStr: // a second token: the run moves to the buffer
 				pendingBuf = append(pendingBuf, pendingStr...)
 				pendingStr, pendingIsStr = "", false
@@ -895,7 +908,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			if pendingOpen {
 				flushPending()
 			}
-			line, col := lines.at(startOff)
+			line, col := 1+nl, startOff-ls+1
 			c := &Node{Kind: KindComment, Value: tz.str, Line: int32(line), Col: int32(col)}
 			stamp(c)
 			addChild(open[len(open)-1].node, c)
@@ -907,7 +920,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			if tz.target == "xml" {
 				continue // XML declaration, not a PI node
 			}
-			line, col := lines.at(startOff)
+			line, col := 1+nl, startOff-ls+1
 			pi := &Node{Kind: KindPI, Name: Name{Local: tz.target}, Value: tz.str, Line: int32(line), Col: int32(col)}
 			stamp(pi)
 			addChild(open[len(open)-1].node, pi)
@@ -1112,14 +1125,6 @@ func resolveRawName(frame map[string]string, raw xml.Name, attr bool) Name {
 	return Name{Local: raw.Local, Space: raw.Space}
 }
 
-// rawQName spells a RawToken name back out as written.
-func rawQName(n xml.Name) string {
-	if n.Space != "" {
-		return n.Space + ":" + n.Local
-	}
-	return n.Local
-}
-
 // AssignOrder (re)numbers every node in root's subtree in document order, the
 // same way parsing a real document does. Constructed/cloned content (an
 // xsl:variable/param/function/xsl:sequence body's scratch collector, an
@@ -1190,59 +1195,14 @@ func assignOrder(root *Node) {
 	walk(root)
 }
 
-// linePos converts byte offsets to 1-based (line, col) incrementally, as the
-// decoder advances, instead of precomputing every line-start offset up front
-// (an []int with one entry per line — tens of MB on a large, heavily
-// line-broken document for an array that exists only to serve this lookup).
-// Every caller in this package only ever asks about offsets in non-decreasing
-// order (parseRaw queries dec.InputOffset() once per token, which only moves
-// forward), so each byte of src needs scanning at most once across the
-// whole parse, with O(1) extra state instead of an O(line count) array and
-// no binary search per lookup.
-type linePos struct {
-	src       string
-	scanned   int // offset scanned up to so far (exclusive)
-	line      int // 1-based line number as of `scanned`
-	lineStart int // byte offset where `line` began
-}
-
-func newLinePos(src string) *linePos {
-	return &linePos{src: src, line: 1}
-}
-
-// at maps a byte offset to a 1-based (line, col). off must be >= every off
-// given to a previous call on the same linePos.
-func (p *linePos) at(off int) (int, int) {
-	if off > len(p.src) {
-		off = len(p.src)
+// lineColAt maps a byte offset of src to a 1-based (line, col), for an
+// error's position: a token's comes from the tokenizer's running line count.
+func lineColAt(src string, off int) (int, int) {
+	if off > len(src) {
+		off = len(src)
 	}
-	for p.scanned < off {
-		rest := p.src[p.scanned:off]
-		if len(rest) <= 16 {
-			// A short span (the indentation between two tags of a
-			// pretty-printed document, mostly) is read by a byte loop:
-			// a search call per line cost more than the bytes it looked
-			// at. A long span keeps the library search, which looks at
-			// several bytes at a time.
-			for i := 0; i < len(rest); i++ {
-				if rest[i] == '\n' {
-					p.line++
-					p.lineStart = p.scanned + i + 1
-				}
-			}
-			p.scanned = off
-			break
-		}
-		i := strings.IndexByte(rest, '\n')
-		if i < 0 {
-			p.scanned = off
-			break
-		}
-		p.scanned += i + 1
-		p.line++
-		p.lineStart = p.scanned
-	}
-	return p.line, off - p.lineStart + 1
+	line := 1 + strings.Count(src[:off], "\n")
+	return line, off - strings.LastIndexByte(src[:off], '\n')
 }
 
 var _ = fmt.Sprintf

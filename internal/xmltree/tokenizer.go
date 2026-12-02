@@ -48,16 +48,31 @@ type tokenizer struct {
 
 	// The current token. Which fields are set depends on the kind; data and
 	// attrs are reused by the next call.
-	name   xml.Name   // tokStart, tokEnd
-	attrs  []xml.Attr // tokStart
-	str    string     // tokText when raw, tokComment, tokPI (instruction)
-	data   []byte     // tokText when !raw, tokDirective
-	raw    bool       // tokText: the text is str, not data
-	target string     // tokPI
+	name xml.Name // tokStart, tokEnd
+	// rawName is the start or end tag's name as written (prefix, colon and
+	// local part in one substring), for the readers' end-tag check: one
+	// string compares in one call where the two parts took two, and a
+	// frame keeps two words of it instead of four. nsname stores every
+	// name it reads here (the substring it has in hand anyway; cutting it
+	// again in next cost a bounds check per tag), and next puts the
+	// element's back after the attribute names. The end tag of <x/> keeps
+	// the start tag's.
+	rawName string
+	attrs   []xml.Attr // tokStart
+	str     string     // tokText when raw, tokComment, tokPI (instruction)
+	data    []byte     // tokText when !raw, tokDirective
+	raw     bool       // tokText: the text is str, not data
+	target  string     // tokPI
 
 	buf []byte
 	// nameASCII: the name the last successful readName took is all ASCII.
+	// nameBad: its first byte is an ASCII name byte that cannot start a
+	// name (a digit, '-' or '.'), which makes an all-ASCII name invalid.
+	// colon: the offset of its one colon, -1 for none, -2 for several
+	// (nsname's split, found while the name is read).
 	nameASCII bool
+	nameBad   bool
+	colon     int
 	// check: the last scanText met a byte its fast path does not clear (a
 	// non-ASCII or control byte, in an attribute value a tab or line feed
 	// too) and ran the character check. attrWS: an attribute value of the
@@ -66,6 +81,17 @@ type tokenizer struct {
 	// needed no check cannot hold one, so only the others are looked at.
 	check  bool
 	attrWS bool
+
+	// nl is the number of line feeds in s[:pos] and ls the offset just
+	// after the last of them (0 while there is none): the parser reads a
+	// token's line and column from them before next, instead of scanning
+	// the source a second time for its line breaks. Every path that
+	// consumes a byte keeps them (scanText and space count as they scan;
+	// a comment, PI or directive is counted whole at its end); a path
+	// that ends in an error may leave them behind, since an error's
+	// position is computed from scratch.
+	nl int
+	ls int
 
 	// The streaming reader runs this tokenizer over a WINDOW of its input
 	// (stream_tok.go): lineBase is the number of newlines before s, so an
@@ -156,6 +182,10 @@ func (t *tokenizer) space() {
 	// (a start tag's '=' and quote follow their names directly), and the
 	// four-way comparison cost more than the look.
 	for t.pos < len(t.s) && spaceByte[t.s[t.pos]] {
+		if t.s[t.pos] == '\n' {
+			t.nl++
+			t.ls = t.pos + 1
+		}
 		t.pos++
 	}
 	if t.pos < len(t.s) {
@@ -166,6 +196,15 @@ func (t *tokenizer) space() {
 
 // spaceByte marks the XML white space bytes.
 var spaceByte = [256]bool{' ': true, '\r': true, '\n': true, '\t': true}
+
+// countLines adds the line feeds of s[from:to], a token read whole by a
+// library search (a comment, PI or directive), to the line count.
+func (t *tokenizer) countLines(from, to int) {
+	if i := strings.LastIndexByte(t.s[from:to], '\n'); i >= 0 {
+		t.nl += strings.Count(t.s[from:from+i], "\n") + 1
+		t.ls = from + i + 1
+	}
+}
 
 // next reads the next token. At the end of the input it returns io.EOF.
 func (t *tokenizer) next() (tokKind, error) {
@@ -183,7 +222,7 @@ func (t *tokenizer) next() (tokKind, error) {
 	}
 	if b != '<' {
 		t.ungetc()
-		if !t.scanText(-1, false) {
+		if !t.scanTextFast() && !t.scanText(-1, false) {
 			return 0, t.err
 		}
 		return tokText, nil
@@ -232,6 +271,7 @@ func (t *tokenizer) next() (tokKind, error) {
 			return 0, t.err
 		}
 		data := t.s[t.pos : t.pos+k]
+		t.countLines(t.pos, t.pos+k)
 		t.pos += k + 2
 		if target == "xml" && !t.xmlDecl(data) {
 			return 0, t.err
@@ -265,6 +305,7 @@ func (t *tokenizer) next() (tokKind, error) {
 				return 0, t.err
 			}
 			t.str = t.s[start : start+k]
+			t.countLines(start, start+k)
 			return tokComment, nil
 
 		case '[':
@@ -297,6 +338,7 @@ func (t *tokenizer) next() (tokKind, error) {
 		}
 		return 0, t.err
 	}
+	rawName := t.rawName // the attribute names pass through the same field
 	t.attrs = t.attrs[:0]
 	t.attrWS = false
 	empty := false
@@ -329,27 +371,42 @@ func (t *tokenizer) next() (tokKind, error) {
 			}
 			return 0, t.err
 		}
-		t.space()
-		if b, ok = t.getcFast(); !ok {
-			if b, ok = t.mustgetc(); !ok {
+		// Nearly every attribute's name is followed by '=' and the quote
+		// directly: both are read in one look (the input is in its
+		// ordinary state here, nsname having just succeeded). Anything else
+		// — white space around the '=', the end of the input, an error —
+		// takes the general path, which skips space and reads through
+		// mustgetc as before.
+		if p := t.pos; p+1 < len(t.s) && t.s[p] == '=' && (t.s[p+1] == '"' || t.s[p+1] == '\'') {
+			b = t.s[p+1]
+			t.pos = p + 2
+		} else {
+			t.space()
+			if b, ok = t.getcFast(); !ok {
+				if b, ok = t.mustgetc(); !ok {
+					return 0, t.err
+				}
+			}
+			if b != '=' {
+				t.err = t.syntaxError("attribute name without = in element")
+				return 0, t.err
+			}
+			t.space()
+			if b, ok = t.getcFast(); !ok {
+				if b, ok = t.mustgetc(); !ok {
+					return 0, t.err
+				}
+			}
+			if b != '"' && b != '\'' {
+				t.err = t.syntaxError("unquoted or missing attribute value in element")
 				return 0, t.err
 			}
 		}
-		if b != '=' {
-			t.err = t.syntaxError("attribute name without = in element")
-			return 0, t.err
+		class := &dqClass
+		if b == '\'' {
+			class = &sqClass
 		}
-		t.space()
-		if b, ok = t.getcFast(); !ok {
-			if b, ok = t.mustgetc(); !ok {
-				return 0, t.err
-			}
-		}
-		if b != '"' && b != '\'' {
-			t.err = t.syntaxError("unquoted or missing attribute value in element")
-			return 0, t.err
-		}
-		if !t.scanText(int(b), false) {
+		if !t.scanQuotedFast(class, b) && !t.scanText(int(b), false) {
 			return 0, t.err
 		}
 		v := t.str
@@ -365,7 +422,7 @@ func (t *tokenizer) next() (tokKind, error) {
 		t.needClose = true
 		t.toClose = name
 	}
-	t.name = name
+	t.name, t.rawName = name, rawName
 	return tokStart, nil
 }
 
@@ -436,6 +493,7 @@ func procInstParam(param, s string) string {
 // its internal subset, typically) into data. Quoted angle brackets do not
 // nest; a comment inside is replaced by a space.
 func (t *tokenizer) directive(b byte) bool {
+	start := t.pos - 1
 	buf := append(t.buf[:0], b)
 	var inquote byte
 	depth := 0
@@ -489,12 +547,14 @@ func (t *tokenizer) directive(b byte) bool {
 	}
 	t.buf = buf
 	t.data = buf
+	t.countLines(start, t.pos)
 	return true
 }
 
 // Byte classes for scanText's fast path: 0 copies the byte unexamined, 2
-// copies it but the text then needs the character check, 1 stops the fast
-// path (a byte the slow path has to look at).
+// copies it but the text then needs the character check, 4 is a line feed
+// (copied and counted; 6 in a quoted value, where it also needs the check),
+// 1 stops the fast path (a byte the slow path has to look at).
 var textClass, cdataClass, dqClass, sqClass [256]uint8
 
 func init() {
@@ -505,6 +565,7 @@ func init() {
 			}
 		}
 		tab['\r'] = 1
+		tab['\n'] = 4
 	}
 	for _, c := range "<&]>" {
 		textClass[c] = 1
@@ -520,9 +581,10 @@ func init() {
 	}
 	// A tab or line feed in an attribute value is rare and matters to the
 	// parser (attrWS): the fast path copies it but notes that the value
-	// needs a look, which the character check then passes.
+	// needs a look, which the character check then passes (the line feed
+	// keeps its count bit).
 	for _, tab := range []*[256]uint8{&dqClass, &sqClass} {
-		tab['\t'], tab['\n'] = 2, 2
+		tab['\t'], tab['\n'] = 2, 6
 	}
 }
 
@@ -534,6 +596,48 @@ func hasTabOrNewline(v string) bool {
 		}
 	}
 	return false
+}
+
+// scanTextFast is scanText(-1, false) for the common run of character data:
+// ordinary bytes (class 0: no markup, reference, CR, control or non-ASCII
+// byte, no line feed) up to a '<'. The run is a substring, needs no
+// character check and moves no line count, so the token is complete here;
+// anything else (a reference, a CR, the end of the input, a ']' or '>',
+// which scanText has to look at for "]]>") is left to scanText, with
+// nothing consumed. scanText's frame and its state for the general case
+// cost more than a short run itself.
+func (t *tokenizer) scanTextFast() bool {
+	s, start := t.s, t.pos
+	p := start
+	for p < len(s) && textClass[s[p]] == 0 {
+		p++
+	}
+	if p == len(s) || s[p] != '<' {
+		return false
+	}
+	t.str, t.pos = s[start:p], p
+	t.raw, t.check = true, false
+	t.buf = t.buf[:0]
+	return true
+}
+
+// scanQuotedFast is scanText(quote, false) for the common attribute value:
+// ordinary bytes (as for scanTextFast; a tab or line feed is not one) up to
+// the closing quote, by the quote's class table. Anything else is left to
+// scanText, with nothing consumed. Both fast paths are inlined into next.
+func (t *tokenizer) scanQuotedFast(class *[256]uint8, quote byte) bool {
+	s, start := t.s, t.pos
+	p := start
+	for p < len(s) && class[s[p]] == 0 {
+		p++
+	}
+	if p == len(s) || s[p] != quote {
+		return false
+	}
+	t.str, t.pos = s[start:p], p+1
+	t.raw, t.check = true, false
+	t.buf = t.buf[:0]
+	return true
 }
 
 // scanText reads character data: text up to the next '<' (quote < 0, !cdata),
@@ -563,18 +667,30 @@ func (t *tokenizer) scanText(quote int, cdata bool) bool {
 	raw := true // the text so far is s[start:t.pos]; else it is buf
 	buf := t.buf[:0]
 	check := false
+	// seen gathers the classes of the bytes the fast paths copied: bit 1
+	// (class 2, or a line feed's 6 in a quoted value) means the text needs
+	// the character check. An OR per rare byte, not a flag set under a
+	// branch, keeps the loop's state in registers.
+	var seen uint8
 Input:
 	for {
 		// The fast path copies a run of bytes that need no look; a \n right
 		// after a \r is not one (the pair becomes a single \n).
 		if p := t.pos; p < len(s) && class[s[p]] != 1 && b1 != '\r' {
 			for p < len(s) {
-				c := class[s[p]]
-				if c == 1 {
-					break
-				}
-				if c == 2 {
-					check = true
+				// One test clears the ordinary byte; the rare classes
+				// are told apart behind it. A line feed is counted here,
+				// on the tokenizer itself, so the parser never scans the
+				// source for one.
+				if c := class[s[p]]; c != 0 {
+					if c == 1 {
+						break
+					}
+					seen |= c
+					if c >= 4 {
+						t.nl++
+						t.ls = p + 1
+					}
 				}
 				p++
 			}
@@ -600,8 +716,12 @@ Input:
 			end = t.pos
 			break Input
 		}
-		if class[b] == 2 { // the fast path was skipped (after a \r)
-			check = true
+		if c := class[b]; c >= 2 { // the fast path was skipped (after a \r)
+			seen |= c
+			if c >= 4 {
+				t.nl++
+				t.ls = t.pos
+			}
 		}
 		// A CDATA section ends with ]]>, which is an error in ordinary text
 		// but allowed in a quoted string.
@@ -721,6 +841,7 @@ Input:
 		}
 		b0, b1 = b1, b
 	}
+	check = check || seen&2 != 0
 	t.raw, t.check = raw, check
 	if raw {
 		t.str = s[start : end-trunc]
@@ -801,8 +922,11 @@ func (t *tokenizer) nsname() (xml.Name, bool) {
 		return xml.Name{}, false
 	}
 	s := t.s[start:t.pos]
+	t.rawName = s
+	// readName took only name bytes; when they were all ASCII, isXMLName's
+	// verdict comes down to the first one, which readName classed.
 	if t.nameASCII {
-		if c := s[0]; c == '-' || c == '.' || '0' <= c && c <= '9' {
+		if t.nameBad {
 			t.err = t.syntaxError("invalid XML name: " + s)
 			return xml.Name{}, false
 		}
@@ -810,13 +934,15 @@ func (t *tokenizer) nsname() (xml.Name, bool) {
 		t.err = t.syntaxError("invalid XML name: " + s)
 		return xml.Name{}, false
 	}
-	i := strings.IndexByte(s, ':')
-	if i < 0 {
+	// The colon was found as the name was read (a search call per name
+	// cost more than the name's bytes).
+	if t.colon == -1 {
 		return xml.Name{Local: s}, true
 	}
-	if strings.IndexByte(s[i+1:], ':') >= 0 {
+	if t.colon == -2 { // several colons
 		return xml.Name{}, false
 	}
+	i := t.colon - start
 	if i == 0 || i == len(s)-1 {
 		return xml.Name{Local: s}, true
 	}
@@ -832,9 +958,9 @@ func (t *tokenizer) nameStr() (string, bool) {
 	}
 	s := t.s[start:t.pos]
 	// readName took only name bytes; when they were all ASCII, isXMLName's
-	// verdict comes down to the first one.
+	// verdict comes down to the first one, which readName classed.
 	if t.nameASCII {
-		if c := s[0]; c == '-' || c == '.' || '0' <= c && c <= '9' {
+		if t.nameBad {
 			t.err = t.syntaxError("invalid XML name: " + s)
 			return "", false
 		}
@@ -856,41 +982,81 @@ func (t *tokenizer) readName() bool {
 			return false
 		}
 	}
-	if b < utf8.RuneSelf && !nameByte[b] {
+	// One table look per byte, over all 256 values: an ordinary ASCII name
+	// byte is cleared by one test, and only the rare classes — a colon,
+	// whose offset nsname wants, and a non-ASCII byte, taken like a name
+	// byte for isXMLName to judge — are told apart behind it. The first
+	// byte's class also says whether it may start a name (nameBad, for
+	// nsname's verdict on an all-ASCII name).
+	c0 := nameClass[b]
+	if c0 == nameNot {
 		t.ungetc()
 		return false
 	}
-	// One table look per byte, over all 256 values (a non-ASCII byte is
-	// taken like a name byte), and the high bits gathered by an OR instead
-	// of a second comparison per byte; isXMLName judges the non-ASCII ones.
-	hi := b
-	p := t.pos
-	for ; p < len(t.s); p++ {
-		c := t.s[p]
-		if !nameByteAny[c] {
-			break
-		}
-		hi |= c
+	colon := -1
+	if c0 == nameColon {
+		colon = t.pos - 1
 	}
-	if p == len(t.s) {
+	ascii := c0 != nameHigh
+	s := t.s
+	p := t.pos
+	for ; p < len(s); p++ {
+		if c := nameClass[s[p]]; c > nameNoStart {
+			if c == nameNot {
+				break
+			}
+			if c == nameColon {
+				if colon < 0 {
+					colon = p
+				} else {
+					colon = -2
+				}
+			} else {
+				ascii = false
+			}
+		}
+	}
+	if p == len(s) {
 		t.runOut()
 		return false
 	}
 	t.pos = p
-	t.nameASCII = hi < utf8.RuneSelf
+	t.nameASCII, t.nameBad, t.colon = ascii, c0 == nameNoStart, colon
 	return true
 }
 
-// nameByte holds the ASCII bytes a name may contain; nameByteAny is the
-// same over all byte values, every non-ASCII byte included.
-var nameByte, nameByteAny = func() (tab [utf8.RuneSelf]bool, any [256]bool) {
+// nameByte holds the ASCII bytes a name may contain. nameClass classes
+// every byte value for readName: an ordinary ASCII name byte, an ASCII
+// name byte that cannot start a name (a digit, '-' or '.'), not a name
+// byte, the colon, a non-ASCII byte. The two classes a name byte in the
+// middle of a name may have come first, so one comparison clears both.
+const (
+	nameOrdinary uint8 = iota
+	nameNoStart
+	nameNot
+	nameColon
+	nameHigh
+)
+
+var nameByte, nameClass = func() (tab [utf8.RuneSelf]bool, class [256]uint8) {
 	for c := 0; c < 256; c++ {
 		ok := 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' ||
 			c == '_' || c == ':' || c == '.' || c == '-'
-		if c < utf8.RuneSelf {
-			tab[c] = ok
+		switch {
+		case c >= utf8.RuneSelf:
+			class[c] = nameHigh
+		case c == ':':
+			class[c] = nameColon
+			tab[c] = true
+		case c == '-' || c == '.' || '0' <= c && c <= '9':
+			class[c] = nameNoStart
+			tab[c] = true
+		case ok:
+			class[c] = nameOrdinary
+			tab[c] = true
+		default:
+			class[c] = nameNot
 		}
-		any[c] = ok || c >= utf8.RuneSelf
 	}
 	return
 }()

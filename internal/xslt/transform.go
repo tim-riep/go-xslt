@@ -1048,7 +1048,7 @@ entryKind:
 			return nil, nil, terr
 		}
 		eng.captureEntryValue = true
-		err := eng.invokeTemplate(tmpl, r, resultRoot, callerParams, tunnelIn, r)
+		_, err := eng.invokeTemplate(tmpl, r, resultRoot, callerParams, tunnelIn, r)
 		eng.captureEntryValue = false
 		if err != nil {
 			return nil, nil, err
@@ -1219,7 +1219,7 @@ entryKind:
 					if ss.isPackage && tmpl.visibility != "public" && tmpl.visibility != "final" {
 						return nil, nil, fmt.Errorf("err:XTDE0040: no template named %q", "xsl:initial-template")
 					}
-					if err := eng.invokeTemplate(tmpl, r, resultRoot, nil, nil, r); err != nil {
+					if _, err := eng.invokeTemplate(tmpl, r, resultRoot, nil, nil, r); err != nil {
 						return nil, nil, err
 					}
 					break entryKind
@@ -2340,6 +2340,14 @@ type evalOverride struct {
 	noSchema bool
 }
 
+// none reports an override that overrides nothing (the ordinary evaluation).
+// Written out, because comparing the struct with its zero value went through
+// the generated equality function, two string comparisons included, twice
+// per evaluation.
+func (ov *evalOverride) none() bool {
+	return !ov.hasBase && !ov.hasDNS && !ov.noSchema && ov.base == "" && ov.dns == ""
+}
+
 // evalScratch is the xpath.Context + evalEnv pair one evalWith call evaluates
 // with, together with the two function-resolver closures over that env (built
 // once per pair, since they close over the env's ADDRESS). The pairs live on
@@ -2360,6 +2368,12 @@ type evalScratch struct {
 	named  func(ns, local string, arity int) (*xpath.Function, bool)
 	lookup func(ns, local string, arity int) (*xpath.Function, bool)
 	args   *xpath.ArgStack // the run's built-in call argument stack (engine.argStack)
+	// el is the stylesheet element the context's static part is built for
+	// (evalWithNodes: the fields that depend only on the element an
+	// expression is written on and the run), or nil when that part was
+	// built under an override or never. An evaluation on the same element
+	// reuses it and stores only the focus.
+	el *xmltree.Node
 }
 
 // checkoutEvalScratch takes a pair off the free list, or builds one.
@@ -2380,7 +2394,24 @@ func (eng *engine) checkoutEvalScratch() *evalScratch {
 		eng.argStack = xpath.NewArgStack()
 	}
 	sc.args = eng.argStack
+	sc.setConstants(eng)
 	return sc
+}
+
+// setConstants stores the fields of the scratch's context that are the same
+// for every evaluation of the run: the resolvers (the scratch's own env and
+// closures), the run's resource resolver, instant, interrupt hook and
+// argument stack, and the two flags every stylesheet evaluation sets.
+// RootlessTree: true — '/' is XPDY0050 whenever the CURRENT context node's
+// own tree root isn't a document node (sequence-0135/0136: a for-each over
+// an @as="element()" variable's value is a detached, parentless element —
+// fragAsSequence extracts it without its scratch document wrapper — so its
+// own Root() is itself, not KindDocument). This is unconditional (not gated
+// on the CALLER's tree), unlike XSD's own unrelated, always-true use of this
+// same flag for its detached assertion trees.
+func (sc *evalScratch) setConstants(eng *engine) {
+	sc.ctx = xpath.Context{Vars: &sc.env, NS: &sc.env, Funcs: &sc.env, ResolveNamedFunction: sc.named, ResolveLookupFunction: sc.lookup, Resolver: eng.resolver, Now: eng.now, RootlessTree: true, HostPrefixesOnly: true, Interrupt: eng.interrupt(), ArgStack: sc.args}
+	sc.el = nil
 }
 
 // releaseEvalScratch returns a pair to the free list, unless a function item
@@ -2392,6 +2423,11 @@ func (eng *engine) releaseEvalScratch(sc *evalScratch) {
 	}
 	sc.ctx.Node, sc.ctx.CtxItem = nil, nil
 	sc.env.current, sc.env.focusNode = nil, nil
+	if sc.el == nil {
+		// Built under an override (xsl:evaluate): its static part may
+		// point into a tree still being built, so it is dropped too.
+		sc.setConstants(eng)
+	}
 	eng.evalPool = append(eng.evalPool, sc)
 }
 
@@ -2432,13 +2468,64 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	}
 	env := &sc.env
 	*env = evalEnv{eng: eng, el: el, current: r.node, snapScopes: true}
+	ctx := &sc.ctx
+	if sc.el != el || !ov.none() {
+		eng.setStaticContext(sc, el, ov)
+	}
+	// The context item for "." may come from either non-node-item carrier:
+	// r.item (xsl:for-each directly over a map/array/function item, r.node
+	// left nil — see forEachItems) or Node.RealItem (a non-node item attached
+	// to a synthetic node wrapper elsewhere, e.g. for-each-group/xsl:map —
+	// see attachRealItem). The two are mutually exclusive in practice (r.item
+	// is only ever set together with r.node == nil, so realItemOf(r.node) is
+	// nil whenever r.item is), but check r.item first regardless.
+	ctxItem := r.item
+	if ctxItem == nil {
+		ctxItem = realItemOf(r.node)
+	}
+	ctx.Node, ctx.CtxItem, ctx.Pos, ctx.Size, ctx.NoFocus = r.node, ctxItem, r.pos, r.size, r.noFocus
+	ctx.ClearEvaluationState()
+	if scratch {
+		var inBuf bool
+		ns, v, isNodes, inBuf, err = p.EvalNodesInto(ctx, eng.pathBuf)
+		if inBuf && cap(ns) > cap(eng.pathBuf) {
+			eng.pathBuf = ns[:0]
+		}
+	} else if nodes {
+		ns, v, isNodes, err = p.EvalNodes(ctx)
+	} else {
+		v, err = p.Eval(ctx)
+	}
+	if err != nil && eng.errEl == nil {
+		eng.errEl = el
+	}
+	if eng.pendingErr != nil {
+		err, eng.pendingErr = eng.pendingErr, nil
+		return nil, nil, false, err
+	}
+	return ns, v, isNodes, err
+}
+
+// setStaticContext stores the fields of sc's context that depend on the
+// stylesheet element the expression is written on (and on the override of
+// an xsl:evaluate), and records the element the part is built for, so the
+// evaluations that follow on the same element skip this. The context used
+// to be rebuilt whole per evaluation — the 37-field literal, built on the
+// stack and copied, was about half of what an evaluation cost outside the
+// expression itself — and all of this part is a pure function of el and the
+// run: the stylesheet never changes, homeDoc is cached per module, bcScope
+// per element. Under an override nothing is recorded (sc.el stays nil), so
+// the next evaluation builds the part again; xsl:evaluate may pass a node of
+// a tree still being built.
+func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOverride) {
+	ctx := &sc.ctx
 	var dns, base string
 	var baseNode *xmltree.Node
 	if eng.sheet.hasXPathDefaultNS {
 		dns = xpathDefaultNSWalk(el)
 	}
 	if eng.sheet.hasXMLBase {
-		if ov == (evalOverride{}) {
+		if ov.none() {
 			// The stylesheet never changes, so the static base of an
 			// expression written on el is the same whenever it is read:
 			// the context computes it when (and only if) a function asks
@@ -2460,58 +2547,30 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	if eng.sheet.hasDefaultCollation {
 		coll = eng.ambientDefaultCollation(el)
 	}
-	// RootlessTree: true — '/' is XPDY0050 whenever the CURRENT context
-	// node's own tree root isn't a document node (sequence-0135/0136: a
-	// for-each over an @as="element()" variable's value is a detached,
-	// parentless element — fragAsSequence extracts it without its scratch
-	// document wrapper — so its own Root() is itself, not KindDocument).
-	// This is unconditional (not gated on the CALLER's tree), unlike XSD's
-	// own unrelated, always-true use of this same flag for its detached
-	// assertion trees.
-	// The context item for "." may come from either non-node-item carrier:
-	// r.item (xsl:for-each directly over a map/array/function item, r.node
-	// left nil — see forEachItems) or Node.RealItem (a non-node item attached
-	// to a synthetic node wrapper elsewhere, e.g. for-each-group/xsl:map —
-	// see attachRealItem). The two are mutually exclusive in practice (r.item
-	// is only ever set together with r.node == nil, so realItemOf(r.node) is
-	// nil whenever r.item is), but check r.item first regardless.
-	ctxItem := r.item
-	if ctxItem == nil {
-		ctxItem = realItemOf(r.node)
-	}
 	schemaTypes := schemaTypesFor(el)
 	if ov.noSchema {
 		schemaTypes = nil
 	}
 	var bc10 bool
 	if eng.sheet.hasBackwardsCompat && eng.sheet.feat.BackwardsCompatible {
-		if ov == (evalOverride{}) {
+		if ov.none() {
 			bc10 = eng.bcScope(el)
 		} else {
 			bc10 = inBackwardsCompatScope(el)
 		}
 	}
-	ctx := &sc.ctx
-	*ctx = xpath.Context{Node: r.node, CtxItem: ctxItem, Pos: r.pos, Size: r.size, NoFocus: r.noFocus, Vars: env, NS: env, Funcs: env, ResolveNamedFunction: sc.named, ResolveLookupFunction: sc.lookup, Resolver: eng.resolver, DecimalFormats: eng.sheet.decimalFormatsFor(el), DefaultElemNS: dns, BaseURI: base, BaseNode: baseNode, HomeDoc: eng.homeDoc(rootOfNode(el)), DefaultCollation: coll, Now: eng.now, RootlessTree: true, HostPrefixesOnly: true, SchemaTypes: schemaTypes, BC10: bc10, Interrupt: eng.interrupt(), ArgStack: sc.args}
-	if scratch {
-		var inBuf bool
-		ns, v, isNodes, inBuf, err = p.EvalNodesInto(ctx, eng.pathBuf)
-		if inBuf && cap(ns) > cap(eng.pathBuf) {
-			eng.pathBuf = ns[:0]
-		}
-	} else if nodes {
-		ns, v, isNodes, err = p.EvalNodes(ctx)
+	ctx.DecimalFormats = eng.sheet.decimalFormatsFor(el)
+	ctx.DefaultElemNS = dns
+	ctx.BaseURI, ctx.BaseNode = base, baseNode
+	ctx.HomeDoc = eng.homeDoc(rootOfNode(el))
+	ctx.DefaultCollation = coll
+	ctx.SchemaTypes = schemaTypes
+	ctx.BC10 = bc10
+	if ov.none() {
+		sc.el = el
 	} else {
-		v, err = p.Eval(ctx)
+		sc.el = nil
 	}
-	if err != nil && eng.errEl == nil {
-		eng.errEl = el
-	}
-	if eng.pendingErr != nil {
-		err, eng.pendingErr = eng.pendingErr, nil
-		return nil, nil, false, err
-	}
-	return ns, v, isNodes, err
 }
 
 // bcScope is inBackwardsCompatScope for the stylesheet element an ordinary
@@ -2999,10 +3058,14 @@ func (eng *engine) positionedErr(err error) error {
 	return &CompileError{Line: int(el.Line), Col: int(el.Col), Msg: err.Error()}
 }
 
-func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
+// enterInstr is the bookkeeping of dispatching one instruction: the
+// recursion guard, the step budget and the output sink's quiescent point.
+// execInstrRaw has the same checks written out at its start; bodyValue runs
+// this for an instruction it evaluates as a value instead, so both count
+// alike. The depth was counted by the caller (execInstr, bodyValue).
+func (eng *engine) enterInstr() error {
 	// Universal recursion guard: a non-terminating stylesheet (template/function/
 	// accumulator/key recursion) errors out rather than overflowing the stack.
-	// The depth was counted by execInstr, the only caller.
 	if eng.tooDeep() {
 		return fmt.Errorf("err:XPDY0130: instruction recursion too deep (possible non-terminating stylesheet)")
 	}
@@ -3031,10 +3094,38 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		// index, and a flush in between renumbers them.)
 		eng.outSink.Tick()
 	}
-	// Registry-based instructions implement execer.
-	if e, ok := in.(execer); ok {
-		return e.exec(eng, r, out)
+	return nil
+}
+
+func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
+	// enterInstr's checks, written out: a call per instruction dispatched
+	// is a measurable share of a template-heavy run, and enterInstr is too
+	// large to inline. The two must stay the same.
+	if eng.tooDeep() {
+		return fmt.Errorf("err:XPDY0130: instruction recursion too deep (possible non-terminating stylesheet)")
 	}
+	if eng.budget == nil {
+		eng.budget = newBudget(Limits{}, nil)
+	}
+	eng.budget.steps++
+	if eng.budget.ctx != nil && eng.budget.steps&1023 == 0 && eng.budget.ctx.Err() != nil {
+		return stopped(eng.budget.ctx)
+	}
+	if stepProbe != nil && stepProbeEvery > 0 && eng.budget.steps%stepProbeEvery == 0 {
+		stepProbe()
+	}
+	if eng.budget.steps > eng.budget.maxSteps {
+		return fmt.Errorf("err:XPDY0130: step budget exhausted (possible non-terminating stylesheet)")
+	}
+	if eng.outSink != nil {
+		eng.outSink.Tick()
+	}
+	// Registry-based instructions implement execer.
+	// The core instructions are dispatched by their concrete type; the
+	// registry-based ones (execer, instr_*.go) after the switch, since none of
+	// the types the switch names implements execer (checked when a type is
+	// added to either side). The interface assertion came first for every
+	// instruction and cost an itab lookup each.
 	switch n := in.(type) {
 	case *litText:
 		appendLiteralText(out, n.text, false)
@@ -3203,6 +3294,9 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		return emitSequenceValueRef(v, out)
 	case *analyzeString:
 		return eng.execAnalyzeString(n, r, out)
+	}
+	if e, ok := in.(execer); ok {
+		return e.exec(eng, r, out)
 	}
 	return fmt.Errorf("unknown instruction %T", in)
 }
@@ -3666,22 +3760,21 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 	// (XTTE3110). Both are about what xsl:apply-templates SELECTS, which is
 	// exactly this list.
 	typedKind := modeTypedKind(eng.sheet.modeDef(mode))
+	// Which check the declaration asks for is decided once, not by a string
+	// switch per node (most modes declare nothing).
+	wantTyped := typedKind == "yes" || typedKind == "strict" || typedKind == "lax"
+	wantUntyped := typedKind == "no"
 	for i, node := range nodes {
-		switch node.Kind {
-		case xmltree.KindElement, xmltree.KindAttribute:
-			switch typedKind {
-			case "yes", "strict", "lax":
-				if !nodeIsTyped(node) {
-					// Reached unconditionally in a non-schema-aware run, where
-					// nothing can ever annotate a node (mode-1439).
-					return errAt(nil, "err:XTTE3100: mode %q is declared typed=%q but %s is untyped",
-						mode, typedKind, node.Name.Local)
-				}
-			case "no":
-				if nodeIsTyped(node) {
-					return errAt(nil, "err:XTTE3110: mode %q is declared typed=\"no\" but %s carries a type annotation",
-						mode, node.Name.Local)
-				}
+		if (wantTyped || wantUntyped) && (node.Kind == xmltree.KindElement || node.Kind == xmltree.KindAttribute) {
+			if wantTyped && !nodeIsTyped(node) {
+				// Reached unconditionally in a non-schema-aware run, where
+				// nothing can ever annotate a node (mode-1439).
+				return errAt(nil, "err:XTTE3100: mode %q is declared typed=%q but %s is untyped",
+					mode, typedKind, node.Name.Local)
+			}
+			if wantUntyped && nodeIsTyped(node) {
+				return errAt(nil, "err:XTTE3110: mode %q is declared typed=\"no\" but %s carries a type annotation",
+					mode, node.Name.Local)
 			}
 		}
 		r := rt{node: node, pos: i + 1, size: size}
@@ -3711,11 +3804,56 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 			}
 			continue
 		}
-		if err := eng.invokeRule(cands, 0, node, mode, r, out, params, tunnelIn, callerR); err != nil {
+		if err := eng.invokeRuleFast(cands, 0, node, mode, r, out, params, tunnelIn, callerR); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// invokeRuleFast is invokeRule, invokeTemplate and invokeTemplateBody in one
+// function for the usual template rule applied to a node: no parameters
+// supplied, no xsl:context-item, not inside an xsl:merge-action or a
+// declared-streamable construct, the version checked already. One deferred
+// function undoes what the three did each with its own — the frame for
+// next-match/apply-imports, the current mode, the depth, the scope stack and
+// the tunnel parameters — and the two calls carrying ten words of arguments
+// each are gone; the three defers and two calls were a tenth of what a
+// template-heavy run spent per node. Every other case takes the three
+// functions as before. The work and its order are exactly theirs: a change to
+// any of them is made here too.
+func (eng *engine) invokeRuleFast(cands []*Template, idx int, node *xmltree.Node, mode string, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) error {
+	tmpl := cands[idx]
+	if len(callerParams) > 0 || tmpl.ctxItem != nil || eng.inMerge || eng.inStreamable || !tmpl.versionOK {
+		return eng.invokeRule(cands, idx, node, mode, r, out, callerParams, tunnelIn, callerR)
+	}
+	// invokeTemplate's depth check, before anything else changes (its own
+	// deferred restorations would have undone the frame and the mode).
+	eng.depth++
+	if eng.tooDeep() {
+		eng.depth--
+		return errAt(tmpl.el, "err:XPDY0130: template recursion too deep (possible non-terminating stylesheet)")
+	}
+	prevMode := eng.curMode
+	eng.curMode = mode
+	eng.applyStack = append(eng.applyStack, applyFrame{node: node, mode: mode, cands: cands, idx: idx})
+	callerScopes := eng.scopes
+	var own bool
+	eng.scopes, own = eng.calleeScopes(callerScopes)
+	prevTunnel := eng.tunnel
+	if tunnelIn != nil {
+		eng.tunnel = tunnelIn
+	}
+	defer func() {
+		// In the order the three functions' deferred restorations ran.
+		eng.leaveScopes(callerScopes, own)
+		eng.tunnel = prevTunnel
+		eng.depth--
+		eng.applyStack = eng.applyStack[:len(eng.applyStack)-1]
+		eng.curMode = prevMode
+	}()
+	_, err := eng.runTemplate(tmpl, r, out, nil)
+	return err
 }
 
 // invokeRule executes candidate template cands[idx] for node, recording the
@@ -3728,22 +3866,23 @@ func (eng *engine) invokeRule(cands []*Template, idx int, node *xmltree.Node, mo
 		eng.applyStack = eng.applyStack[:len(eng.applyStack)-1]
 		eng.curMode = prevMode
 	}()
-	return eng.invokeTemplate(cands[idx], r, out, callerParams, tunnelIn, callerR)
+	_, err := eng.invokeTemplate(cands[idx], r, out, callerParams, tunnelIn, callerR)
+	return err
 }
 
 // callerR is the context in which callerParams' with-param select expressions
 // are evaluated — the context of the calling instruction (apply-templates/
 // call-template/apply-imports/next-match), which for apply-templates differs
 // from r (the matched node currently being processed).
-func (eng *engine) invokeTemplate(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) error {
+func (eng *engine) invokeTemplate(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
 	eng.depth++
 	defer func() { eng.depth-- }()
 	if eng.tooDeep() {
-		return errAt(tmpl.el, "err:XPDY0130: template recursion too deep (possible non-terminating stylesheet)")
+		return nil, errAt(tmpl.el, "err:XPDY0130: template recursion too deep (possible non-terminating stylesheet)")
 	}
 	if !tmpl.versionOK {
 		if err := checkBackwardsCompatVersion(tmpl.el); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if tmpl.ctxItem != nil || eng.inMerge || eng.inStreamable {
@@ -3765,7 +3904,7 @@ func (eng *engine) invokeTemplate(tmpl *Template, r rt, out *xmltree.Node, calle
 // invokeTemplateIsolated is invokeTemplate for a template that declares an
 // xsl:context-item, or a call made inside an xsl:merge-action or a declared-
 // streamable construct.
-func (eng *engine) invokeTemplateIsolated(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) error {
+func (eng *engine) invokeTemplateIsolated(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
 	// xsl:context-item constrains the focus the body runs in — and with
 	// use="absent" removes it entirely. It applies at EVERY entry point
 	// (call-template, apply-templates, next-match/apply-imports and the
@@ -3773,7 +3912,7 @@ func (eng *engine) invokeTemplateIsolated(tmpl *Template, r rt, out *xmltree.Nod
 	if tmpl.ctxItem != nil {
 		nr, err := eng.applyContextItem(tmpl.ctxItem, r)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		r = nr
 		if tmpl.ctxItem.use == "absent" {
@@ -3827,39 +3966,36 @@ type suppliedParam struct {
 
 // invokeTemplateBody evaluates the supplied parameters in the caller's scope,
 // then runs the template in its own (see invokeTemplate).
-func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) error {
-	// Every xsl:with-param is evaluated in the context of the CALLING
-	// instruction, so all supplied values must be computed BEFORE the callee's
-	// scope exists and before any of its parameters are bound. Evaluating them
-	// lazily inside the binding loop below let an already-bound callee
-	// parameter shadow the caller's variable of the same name (copy-4306: a
-	// recursive call whose with-param body reads $count must see the CALLER's
-	// $count, not the value just bound for the callee's own $count). A
-	// parameter's DEFAULT, by contrast, is evaluated in the callee's scope and
-	// may legitimately refer to an earlier parameter of the same template, so
-	// it stays inside the loop.
-	var supplied map[string]suppliedParam
-	for _, p := range tmpl.params {
-		if p.tunnel {
-			continue
-		}
-		cp := findParam(callerParams, p.name)
-		if cp == nil || cp.tunnel {
-			continue
-		}
-		v, err := eng.evalVarDef(cp, callerR)
-		if err != nil {
-			return err
-		}
-		if supplied == nil {
-			supplied = make(map[string]suppliedParam, len(tmpl.params))
-		}
-		supplied[clark(p.name.Space, p.name.Local)] = suppliedParam{v, cp}
+//
+// With out nil the template's result is RETURNED as a value instead of
+// being written (bodyValue's call-template leaf wants the callee's typed
+// result without a temporary tree); only a template with @as is invoked so.
+//
+// Every xsl:with-param is evaluated in the context of the CALLING
+// instruction, so all supplied values must be computed BEFORE the callee's
+// scope exists and before any of its parameters are bound. Evaluating them
+// lazily inside the binding loop let an already-bound callee parameter
+// shadow the caller's variable of the same name (copy-4306: a recursive
+// call whose with-param body reads $count must see the CALLER's $count, not
+// the value just bound for the callee's own $count). A parameter's DEFAULT,
+// by contrast, is evaluated in the callee's scope and may legitimately
+// refer to an earlier parameter of the same template, so it stays inside
+// runTemplate's loop.
+//
+// The supplied values are filed by the PARAMETER'S POSITION (supplied[i]
+// is for tmpl.params[i], def nil when nothing was supplied), in an array
+// on the stack for up to four parameters: a map keyed by the parameter's
+// name was two allocations and a hash per entry on every call. The array
+// lives in invokeTemplateSupplied's frame, so a call without parameters
+// (most template rules) does not clear it; the scope switch is written out
+// in both so neither call gains a frame.
+func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
+	if len(callerParams) > 0 {
+		return eng.invokeTemplateSupplied(tmpl, r, out, callerParams, tunnelIn, callerR)
 	}
 	// A template body is lexically scoped like a function body: globals, its
 	// own parameters and locals — never the local variables of the template or
-	// instruction that happened to invoke it. (The supplied values were all
-	// evaluated above, in the caller's scope.)
+	// instruction that happened to invoke it.
 	//
 	// The body's own frame is not pushed here: bindVar opens it on the first
 	// binding into an empty stack, which is exactly this frame, and most
@@ -3874,13 +4010,51 @@ func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, c
 		eng.tunnel = tunnelIn
 	}
 	defer func() { eng.leaveScopes(callerScopes, own); eng.tunnel = prevTunnel }()
+	return eng.runTemplate(tmpl, r, out, nil)
+}
+
+// invokeTemplateSupplied is invokeTemplateBody for a call with parameters.
+func (eng *engine) invokeTemplateSupplied(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
+	var supplied []suppliedParam
+	var suppliedBuf [4]suppliedParam
+	if len(tmpl.params) <= len(suppliedBuf) {
+		supplied = suppliedBuf[:len(tmpl.params)]
+	} else {
+		supplied = make([]suppliedParam, len(tmpl.params))
+	}
+	for i, p := range tmpl.params {
+		if p.tunnel {
+			continue
+		}
+		cp := findParam(callerParams, p.name)
+		if cp == nil || cp.tunnel {
+			continue
+		}
+		v, err := eng.evalVarDef(cp, callerR)
+		if err != nil {
+			return nil, err
+		}
+		supplied[i] = suppliedParam{v, cp}
+	}
+	// The scope switch of invokeTemplateBody, after the caller's values are
+	// in hand.
+	callerScopes := eng.scopes
+	var own bool
+	eng.scopes, own = eng.calleeScopes(callerScopes)
+	prevTunnel := eng.tunnel
+	if tunnelIn != nil {
+		eng.tunnel = tunnelIn
+	}
+	defer func() { eng.leaveScopes(callerScopes, own); eng.tunnel = prevTunnel }()
 	return eng.runTemplate(tmpl, r, out, supplied)
 }
 
-// runTemplate binds tmpl's parameters — from supplied, the tunnel, or their
-// defaults — in the template's own, already opened scope, and runs its body.
-func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied map[string]suppliedParam) error {
-	for _, p := range tmpl.params {
+// runTemplate binds tmpl's parameters — from supplied (by position, see
+// invokeTemplateBody), the tunnel, or their defaults — in the template's
+// own, already opened scope, and runs its body. With out nil the body's
+// value is returned (invokeTemplateBody).
+func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied []suppliedParam) (xpath.Object, error) {
+	for i, p := range tmpl.params {
 		var val xpath.Object
 		var err error
 		if p.tunnel {
@@ -3895,7 +4069,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 					// downstream $t1 declared as="node()").
 					cv, ok := eng.coerceAs(p.as, tv, p.el)
 					if !ok {
-						return errAt(p.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
+						return nil, errAt(p.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
 					}
 					tv = cv
 				}
@@ -3911,10 +4085,11 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 			// (variable-0205: template match="d"'s tunnel required $t4 is
 			// never supplied by either apply-templates call in the chain).
 			if p.requiredParam {
-				return errAt(p.el, "err:XTDE0700: required parameter $%s was not supplied", p.name.Local)
+				return nil, errAt(p.el, "err:XTDE0700: required parameter $%s was not supplied", p.name.Local)
 			}
 			val, err = eng.evalVarDef(p, r)
-		} else if sp, ok := supplied[clark(p.name.Space, p.name.Local)]; ok {
+		} else if supplied != nil && supplied[i].def != nil {
+			sp := supplied[i]
 			// A non-tunnel xsl:param is bound only from a NON-tunnel with-param
 			// of the same name. A tunnel with-param flowing through (e.g.
 			// forwarded down the built-in-rule chain) must not satisfy it — it
@@ -3932,23 +4107,23 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 				// supplied for a param declared as="xs:integer").
 				cv, ok := eng.coerceAs(p.as, val, p.el)
 				if !ok {
-					return errAt(cp.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
+					return nil, errAt(cp.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
 				}
 				val = cv
 			}
 		} else {
 			if p.requiredParam {
-				return errAt(p.el, "err:XTDE0700: required parameter $%s was not supplied", p.name.Local)
+				return nil, errAt(p.el, "err:XTDE0700: required parameter $%s was not supplied", p.name.Local)
 			}
 			val, err = eng.evalVarDef(p, r)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		eng.bindVar(p.name, val)
 	}
 	if tmpl.as == "" {
-		return eng.execSequence(tmpl.body, r, out)
+		return nil, eng.execSequence(tmpl.body, r, out)
 	}
 	// Fast path, mirroring evalVarDef: a body of exactly one xsl:sequence
 	// contributes its raw value directly (needed for xs:QName and similar
@@ -3957,15 +4132,18 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 		if si, ok := tmpl.body[0].(*sequenceInstr); ok && si.sel != nil {
 			v, err := eng.eval(si.sel, si.el, r)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			cv, ok := eng.coerceAs(tmpl.as, v, tmpl.el)
 			if !ok {
-				return errAt(tmpl.el, "err:XTTE0505: result of template %s does not match declared type %q", templateLabel(tmpl), tmpl.as)
+				return nil, errAt(tmpl.el, "err:XTTE0505: result of template %s does not match declared type %q", templateLabel(tmpl), tmpl.as)
 			}
 			eng.noteEntryValue(cv)
+			if out == nil {
+				return cv, nil
+			}
 			emitSequenceValueRef(cv, out)
-			return nil
+			return nil, nil
 		}
 	}
 	// @as on xsl:template: the sequence constructor's result is converted to
@@ -3973,26 +4151,135 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 	// nodes atomize and cast up to the declared atomic type); it is a type
 	// error (XTTE0505) if the result — after conversion — does not match
 	// (type-0169/0170/…: wrong cardinality or an item of the wrong kind).
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
-	frag.SetNoAtomicMerge(true)
-	frag.SetKeepDocItems(true)
-	frag.SetEphemeral(true)
-	if err := eng.execSequence(tmpl.body, r, frag); err != nil {
-		return err
+	seq, err := eng.bodyValue(tmpl.body, r)
+	if err != nil {
+		return nil, err
 	}
-	seq := fragAsSequence(frag)
 	cv, ok := eng.coerceAs(tmpl.as, seq, tmpl.el)
 	if !ok {
-		return errAt(tmpl.el, "err:XTTE0505: result of template %s does not match declared type %q", templateLabel(tmpl), tmpl.as)
+		return nil, errAt(tmpl.el, "err:XTTE0505: result of template %s does not match declared type %q", templateLabel(tmpl), tmpl.as)
 	}
 	eng.noteEntryValue(cv)
+	if out == nil {
+		return cv, nil
+	}
 	// The template's result sequence is the NODES it returned, by reference
 	// (byRef), exactly as xsl:sequence contributes them: snapshot-0102a's
 	// f:graft-to-parent hands back a child of a copied document node through
 	// a template declared as="node()", and root() of the node the caller
 	// receives must still be that document.
 	emitSequenceValueOpts(cv, out, true, true)
-	return nil
+	return nil, nil
+}
+
+// bodyValue evaluates the sequence constructor body of an @as-typed
+// xsl:template as the VALUE it returns. A body that is one xsl:sequence
+// with a select, one xsl:if or xsl:choose whose chosen branch is such a
+// body, or one xsl:call-template of a typed template contributes its value
+// directly — the value the one-instruction fast path of runTemplate has
+// always handed to the conversion — so a recursive typed template returns
+// its atomic result without a temporary tree, a text node holding the
+// value's string, and the atomization and cast that read it back. Any
+// other body (or branch) is executed into a temporary tree and read back
+// as before (bodyValueTree); xsl:if and xsl:choose contribute exactly the
+// branch they chose, so running only that branch there is the same.
+//
+// An instruction evaluated here instead of through execInstr is counted
+// the same way (depth, the step budget, the error site), so the limits
+// and diagnostics are those of executing it.
+func (eng *engine) bodyValue(body []instruction, r rt) (xpath.Object, error) {
+	if len(body) == 0 {
+		return xpath.Sequence{}, nil
+	}
+	if len(body) != 1 {
+		return eng.bodyValueTree(body, r)
+	}
+	in := body[0]
+	switch n := in.(type) {
+	case *sequenceInstr:
+		if n.sel == nil {
+			return eng.bodyValueTree(body, r)
+		}
+	case *ifInstr, *chooseInstr, *callTemplate:
+	default:
+		return eng.bodyValueTree(body, r)
+	}
+	eng.depth++
+	v, err := eng.instrValue(in, r)
+	eng.depth--
+	if err != nil && !sameErr(eng.errSite.err, err) {
+		eng.errSite = errSite{err: err, in: in}
+	}
+	return v, err
+}
+
+// instrValue is bodyValue's evaluation of one instruction of a value shape
+// (the depth was counted by bodyValue).
+func (eng *engine) instrValue(in instruction, r rt) (xpath.Object, error) {
+	if err := eng.enterInstr(); err != nil {
+		return nil, err
+	}
+	switch n := in.(type) {
+	case *sequenceInstr:
+		return eng.eval(n.sel, n.el, r)
+	case *ifInstr:
+		ok, err := eng.evalTest(n.test, n.el, r)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return xpath.Sequence{}, nil
+		}
+		return eng.bodyValue(n.body, r)
+	case *chooseInstr:
+		for _, w := range n.whens {
+			ok, err := eng.evalTest(w.test, w.el, r)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				return eng.bodyValue(w.body, r)
+			}
+		}
+		return eng.bodyValue(n.otherwise, r)
+	case *callTemplate:
+		tmpl, tunnelIn, err := eng.callTarget(n, r)
+		if err != nil {
+			return nil, err
+		}
+		if tmpl.as == "" {
+			// An untyped callee writes its result as content: it is
+			// collected in a temporary tree, as the whole body was.
+			frag := newValueFrag()
+			if _, err := eng.invokeTemplate(tmpl, r, frag, n.params, tunnelIn, r); err != nil {
+				return nil, err
+			}
+			return fragAsSequence(frag), nil
+		}
+		return eng.invokeTemplate(tmpl, r, nil, n.params, tunnelIn, r)
+	}
+	return nil, fmt.Errorf("unknown instruction %T", in)
+}
+
+// newValueFrag is the temporary tree an @as-typed body is executed into: a
+// discrete-sequence collector (NoAtomicMerge, KeepDocItems) that is read
+// back by fragAsSequence.
+func newValueFrag() *xmltree.Node {
+	frag := &xmltree.Node{Kind: xmltree.KindDocument}
+	frag.SetNoAtomicMerge(true)
+	frag.SetKeepDocItems(true)
+	frag.SetEphemeral(true)
+	return frag
+}
+
+// bodyValueTree is bodyValue's general case: the body executed into a
+// temporary tree and read back as the sequence it constructed.
+func (eng *engine) bodyValueTree(body []instruction, r rt) (xpath.Object, error) {
+	frag := newValueFrag()
+	if err := eng.execSequence(body, r, frag); err != nil {
+		return nil, err
+	}
+	return fragAsSequence(frag), nil
 }
 
 // templateLabel names a template for an error message: its name if named,
@@ -4035,6 +4322,17 @@ func (eng *engine) tunnelFrom(params []*VarDef, r rt) (map[string]xpath.Object, 
 }
 
 func (eng *engine) execCallTemplate(n *callTemplate, r rt, out *xmltree.Node) error {
+	tmpl, tunnelIn, err := eng.callTarget(n, r)
+	if err != nil {
+		return err
+	}
+	_, err = eng.invokeTemplate(tmpl, r, out, n.params, tunnelIn, r)
+	return err
+}
+
+// callTarget resolves the template an xsl:call-template names, checks the
+// call's parameters against it, and evaluates its tunnel parameters.
+func (eng *engine) callTarget(n *callTemplate, r rt) (*Template, map[string]xpath.Object, error) {
 	tmpl, ok := eng.sheet.named[n.name]
 	if !ok {
 		// ss.named is keyed by the RAW lexical name (whatever prefix the
@@ -4054,10 +4352,10 @@ func (eng *engine) execCallTemplate(n *callTemplate, r rt, out *xmltree.Node) er
 		}
 	}
 	if !ok {
-		return errAt(n.el, "no template named %q", n.name)
+		return nil, nil, errAt(n.el, "no template named %q", n.name)
 	}
 	if len(eng.sheet.hiddenAt) > 0 && eng.sheet.hiddenRef(n.el, "template#"+clarkName(resolveQName(n.el, n.name))) {
-		return errAt(n.el, "err:XTSE0650: no template named %q is visible here (it is hidden by the used package)", n.name)
+		return nil, nil, errAt(n.el, "err:XTSE0650: no template named %q is visible here (it is hidden by the used package)", n.name)
 	}
 	// XTSE0680: every non-tunnel xsl:with-param must name a parameter the
 	// called template actually declares (error-0680a) — unless backwards-
@@ -4078,14 +4376,14 @@ func (eng *engine) execCallTemplate(n *callTemplate, r rt, out *xmltree.Node) er
 			}
 		}
 		if !found {
-			return errAt(n.el, "err:XTSE0680: template %q has no parameter named %q", n.name, p.name.Local)
+			return nil, nil, errAt(n.el, "err:XTSE0680: template %q has no parameter named %q", n.name, p.name.Local)
 		}
 	}
 	tunnelIn, err := eng.tunnelFrom(n.params, r)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	return eng.invokeTemplate(tmpl, r, out, n.params, tunnelIn, r)
+	return tmpl, tunnelIn, nil
 }
 
 func (eng *engine) execAttribute(n *attrInstr, r rt, out *xmltree.Node) error {
@@ -4288,6 +4586,23 @@ func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
 // prefix bound several levels up, never mentioned on the matched element,
 // must still be visible after xsl:copy).
 func copiedNamespaceNodes(node *xmltree.Node) []*xmltree.Node {
+	// The usual element, in a document with no namespace declaration on it
+	// or an ancestor within its inheritance (InScopeNamespaces' own walk and
+	// stop), is found out by a walk that reads nothing else, before the map
+	// of bindings is made for every copied element to find it empty.
+	declared := false
+	for cur := node; cur != nil; cur = cur.Parent {
+		if len(cur.NSDecls()) > 0 {
+			declared = true
+			break
+		}
+		if cur.NSBarrier() {
+			break
+		}
+	}
+	if !declared {
+		return nil
+	}
 	ambient := node.InScopeNamespaces()
 	if len(ambient) == 0 {
 		return nil
@@ -4382,8 +4697,12 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 			ns.Parent = el
 			el.AddNS(ns)
 		}
-		if err := eng.applyAttrSets(n.useSets, r, el); err != nil {
-			return err
+		if len(n.useSets) > 0 {
+			// (With no use-attribute-sets, applyAttrSets would hide and
+			// restore the local scopes around a walk of no names.)
+			if err := eng.applyAttrSets(n.useSets, r, el); err != nil {
+				return err
+			}
 		}
 		// xsl:copy retains the ORIGINAL node's base-uri (base-uri-024) — but
 		// only when the copy is the raw, unwrapped result of an @as-typed
@@ -5694,13 +6013,23 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 		// namespace is matched against just that (see staticMatchCtx), not a
 		// Context rebuilt for every node of the tree.
 		static := kd.match.NeedsOnlyDefaultNS()
+		// A pattern that is one element name (match="order") is compared
+		// as a name, not matched: the index walk visits every element of
+		// the tree, and the match took five calls per element to compare
+		// one name.
+		nameURI, nameLocal, nameDefNS, byName := kd.match.ElementName()
+		if nameDefNS {
+			nameURI = dns
+		}
 		visit := func(node *xmltree.Node) {
 			if walkErr != nil {
 				return
 			}
 			var ok bool
 			var err error
-			if static {
+			if byName {
+				ok = node.Kind == xmltree.KindElement && node.Name.Local == nameLocal && node.Name.Space == nameURI
+			} else if static {
 				ok, err = kd.match.Match(node, eng.staticMatchCtx(dns))
 			} else {
 				if mctx.Captured() || env.captured {
@@ -5787,8 +6116,14 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 	// rather than by every key() lookup that hands it out (see the fast path
 	// there): normalizing is idempotent, and every other use of an entry
 	// normalizes what it assembles anyway.
+	// The walk visits the tree in document order, so nearly every entry is
+	// normalized as it is (normalize returns it unchanged, same array and
+	// length); only an entry that changed is stored again — a map assignment
+	// per key, hashing and probing, was a sixth of building the index.
 	for k, list := range idx {
-		idx[k] = xpath.NormalizeNodes(list)
+		if nl := xpath.NormalizeNodes(list); len(nl) != len(list) || (len(nl) > 0 && &nl[0] != &list[0]) {
+			idx[k] = nl
+		}
 	}
 	eng.keyIndex[ck] = idx
 	if walkErr == nil && eng.pendingErr != nil {
@@ -5813,8 +6148,22 @@ func walkElements(n *xmltree.Node, fn func(*xmltree.Node)) {
 	if n.Kind == xmltree.KindElement {
 		fn(n)
 	}
+	walkElementChildren(n, fn)
+}
+
+// walkElementChildren visits the element descendants of n in document
+// order, deciding a child's kind and whether it has children here: a text
+// node or a leaf element costs no call of its own (half the nodes of a
+// document are text).
+func walkElementChildren(n *xmltree.Node, fn func(*xmltree.Node)) {
 	for _, c := range n.Children {
-		walkElements(c, fn)
+		if c.Kind != xmltree.KindElement {
+			continue
+		}
+		fn(c)
+		if len(c.Children) > 0 {
+			walkElementChildren(c, fn)
+		}
 	}
 }
 
@@ -6426,22 +6775,36 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 	for i := range order {
 		order[i] = i
 	}
+	// The comparator reads each column's way of comparing from a record
+	// decided once here (sortColumn): deciding it per comparison took a
+	// string switch on the data type, a string comparison of the order and
+	// compareKey's own re-reading of the data type and case order, for every
+	// column of every one of the n log n comparisons.
+	cols := make([]sortColumn, nk)
+	for ki := range sorts {
+		cols[ki] = newSortColumn(dataTypes[ki], orders[ki], caseOrders[ki], colls[ki])
+	}
 	cmpItems := func(ai, bi int) int {
 		a, b := &items[ai], &items[bi]
-		for ki := range sorts {
+		for ki := range cols {
+			col := &cols[ki]
 			var cmp int
-			switch dataTypes[ki] {
-			case sortValueDataType:
+			switch col.kind {
+			case sortColValue:
 				cmp = compareAtomicKey(a.vals[ki], b.vals[ki])
-			case "number":
+			case sortColNumber:
 				cmp = compareNumberKey(a.nums[ki], b.nums[ki])
+			case sortColText:
+				cmp = strings.Compare(a.keys[ki], b.keys[ki])
+			case sortColCase:
+				cmp = compareCaseOrderKey(a.keys[ki], b.keys[ki], col.lowerFirst)
 			default:
-				cmp = compareKey(a.keys[ki], b.keys[ki], dataTypes[ki], caseOrders[ki], colls[ki])
+				cmp = col.coll(a.keys[ki], b.keys[ki])
 			}
 			if cmp == 0 {
 				continue
 			}
-			if orders[ki] == "descending" {
+			if col.desc {
 				return -cmp
 			}
 			return cmp
@@ -6517,21 +6880,65 @@ func compareKey(a, b, dataType, caseOrder string, coll func(a, b string) int) in
 		return compareNumberKey(xpath.ToNumber(a), xpath.ToNumber(b))
 	}
 	if caseOrder == "upper-first" || caseOrder == "lower-first" {
-		// Case-insensitive alphabetic order is primary; case-order only
-		// breaks a tie between strings that differ solely in case.
-		if cmp := strings.Compare(strings.ToLower(a), strings.ToLower(b)); cmp != 0 {
-			return cmp
-		}
-		cmp := strings.Compare(a, b)
-		if caseOrder == "lower-first" {
-			return -cmp
-		}
-		return cmp
+		return compareCaseOrderKey(a, b, caseOrder == "lower-first")
 	}
 	if coll != nil {
 		return coll(a, b)
 	}
 	return strings.Compare(a, b)
+}
+
+// compareCaseOrderKey is compareKey's text comparison under an explicit
+// @case-order: case-insensitive alphabetic order is primary, and the case
+// order only breaks a tie between strings that differ solely in case.
+func compareCaseOrderKey(a, b string, lowerFirst bool) int {
+	if cmp := strings.Compare(strings.ToLower(a), strings.ToLower(b)); cmp != 0 {
+		return cmp
+	}
+	cmp := strings.Compare(a, b)
+	if lowerFirst {
+		return -cmp
+	}
+	return cmp
+}
+
+// sortColumn is how sortNodes compares one sort key column, decided once per
+// sort from the resolved @data-type, @order, @case-order and collation: its
+// answer for two keys is compareKey's (or compareAtomicKey's/
+// compareNumberKey's for the value and number data types), negated for a
+// descending column.
+type sortColumn struct {
+	kind       uint8 // sortColValue, sortColNumber, sortColText, sortColCase or sortColColl
+	desc       bool
+	lowerFirst bool                  // sortColCase: @case-order="lower-first"
+	coll       func(a, b string) int // sortColColl: the collation
+}
+
+const (
+	sortColValue  = iota // typed values (sortValueDataType), compareAtomicKey
+	sortColNumber        // data-type="number", compareNumberKey over the converted keys
+	sortColText          // text, codepoint order
+	sortColCase          // text under an explicit @case-order (compareCaseOrderKey)
+	sortColColl          // text under a collation
+)
+
+// newSortColumn decides the column's comparison in compareKey's order of
+// tests: an explicit case order comes before the collation, as there.
+func newSortColumn(dataType, order, caseOrder string, coll func(a, b string) int) sortColumn {
+	col := sortColumn{desc: order == "descending"}
+	switch {
+	case dataType == sortValueDataType:
+		col.kind = sortColValue
+	case dataType == "number":
+		col.kind = sortColNumber
+	case caseOrder == "upper-first" || caseOrder == "lower-first":
+		col.kind, col.lowerFirst = sortColCase, caseOrder == "lower-first"
+	case coll != nil:
+		col.kind, col.coll = sortColColl, coll
+	default:
+		col.kind = sortColText
+	}
+	return col
 }
 
 func childrenOf(n *xmltree.Node) xpath.NodeSet {

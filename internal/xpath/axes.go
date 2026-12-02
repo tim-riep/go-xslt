@@ -161,7 +161,38 @@ func collectDescendants(n *xmltree.Node, out *NodeSet) {
 // must see every node to compute position before any test) keeps using the
 // plain, unfiltered collectDescendants — this is a distinct function, not a
 // behavior change to that one.
+//
+// A plain name test (decidePlainName) is decided once for the walk and the
+// descendants compared in place, as appendMatches does for the other axes;
+// when its prefix does not resolve, the general walk reports the error the
+// way it always did (at the first candidate, if there is one).
 func collectDescendantsFiltered(n *xmltree.Node, test *NodeTest, axis string, ctx *Context, pc *prefixCache, out *NodeSet) error {
+	if test.Kind == testName && !test.TypedElem {
+		if pn, err := decidePlainName(test, axis, ctx, pc); err == nil {
+			collectDescendantsPlain(n, &pn, out)
+			return nil
+		}
+	}
+	return collectDescendantsGeneral(n, test, axis, ctx, pc, out)
+}
+
+// collectDescendantsPlain is collectDescendantsFiltered for a plain name
+// test. A node without children is not descended into: the recursion then
+// stops one level earlier than the general walk, visiting the same nodes.
+func collectDescendantsPlain(n *xmltree.Node, pn *plainNameTest, out *NodeSet) {
+	for _, c := range n.Children {
+		if c.Kind == pn.kind && (!pn.noNS || len(c.Name.Space) == 0) && (!pn.cmpURI || c.Name.Space == pn.uri) && (!pn.cmpLocal || c.Name.Local == pn.local) {
+			*out = append(*out, c)
+		}
+		if len(c.Children) > 0 {
+			collectDescendantsPlain(c, pn, out)
+		}
+	}
+}
+
+// collectDescendantsGeneral is collectDescendantsFiltered for any node test,
+// matching each candidate as it is visited.
+func collectDescendantsGeneral(n *xmltree.Node, test *NodeTest, axis string, ctx *Context, pc *prefixCache, out *NodeSet) error {
 	for _, c := range n.Children {
 		ok, err := matchTestC(test, axis, c, ctx, pc)
 		if err != nil {
@@ -170,7 +201,7 @@ func collectDescendantsFiltered(n *xmltree.Node, test *NodeTest, axis string, ct
 		if ok {
 			*out = append(*out, c)
 		}
-		if err := collectDescendantsFiltered(c, test, axis, ctx, pc, out); err != nil {
+		if err := collectDescendantsGeneral(c, test, axis, ctx, pc, out); err != nil {
 			return err
 		}
 	}

@@ -1320,6 +1320,17 @@ func evalArray(n *ArrayExpr, ctx *Context) (Object, error) {
 // take a fresh one once this is set.
 func (c *Context) Captured() bool { return c.captured }
 
+// ClearEvaluationState clears what an evaluation may leave on the context
+// it was given — the current-instant cache, the local bindings, the
+// evaluation and inline-call depths, ViaFunctionItem and the pattern top —
+// so a host that keeps a Context across evaluations can reuse it with the
+// same static part and a new focus. A context a function item retained
+// (Captured) is never reused; the host takes a fresh one.
+func (c *Context) ClearEvaluationState() {
+	c.nowCache, c.locals, c.calls, c.PatternTop = nil, nil, nil, nil
+	c.evalDepth, c.ViaFunctionItem = 0, false
+}
+
 // StaticBase returns the static base URI (BaseURI), computing it from
 // BaseNode first when the host left that to be done on demand.
 func (c *Context) StaticBase() string {
@@ -2225,6 +2236,66 @@ func (p *Parsed) EvalStaticStepUnionInto(n *xmltree.Node, scratch *Context, buf 
 	return ns, true
 }
 
+// plainNameTest is a name test with nothing for the typed-mode rewrite to
+// check (matchNameTestC's whole test), decided once for a step instead of
+// per candidate: the principal node kind of the axis, and which of the
+// expanded name's parts are compared with what. A candidate matches when
+// its kind is kind and each part that is compared equals the test's.
+type plainNameTest struct {
+	kind             xmltree.Kind
+	uri, local       string
+	cmpURI, cmpLocal bool
+	// noNS: the namespace compared with is the empty one, so a candidate
+	// matches it by the length of its namespace alone (no memequal call
+	// for the usual document in no namespace); cmpURI is then false.
+	noNS bool
+}
+
+// decidePlainName decides a plain name test for the step's axis, in the
+// order matchNameTestC decides them, so the answer is its answer for every
+// candidate; a prefix that does not resolve is its error. A NodeTest field
+// that changes what a name test matches must be added here, or make the
+// callers fall through to matchTestC.
+func decidePlainName(t *NodeTest, axis string, ctx *Context, pc *prefixCache) (pn plainNameTest, err error) {
+	pn.kind = xmltree.KindElement
+	switch axis {
+	case "attribute":
+		pn.kind = xmltree.KindAttribute
+	case "namespace":
+		pn.kind = xmltree.KindNamespace
+	}
+	pn.local = t.Local
+	pn.cmpURI, pn.cmpLocal = true, !t.AnyName
+	switch {
+	case t.AnyName && t.Prefix == "" && !t.Braced:
+		pn.cmpURI = false
+	case t.WildNS:
+		pn.cmpURI, pn.cmpLocal = false, true
+	case t.Braced:
+		pn.uri = t.URI
+	default:
+		if pc != nil {
+			if !pc.done {
+				pc.uri, pc.err = resolvePrefix(ctx, t.Prefix)
+				pc.done = true
+			}
+			pn.uri, err = pc.uri, pc.err
+		} else {
+			pn.uri, err = resolvePrefix(ctx, t.Prefix)
+		}
+		if err != nil {
+			return pn, err
+		}
+		if t.Prefix == "" && pn.uri == "" && pn.kind == xmltree.KindElement {
+			pn.uri = ctx.DefaultElemNS
+		}
+	}
+	if pn.cmpURI && pn.uri == "" {
+		pn.cmpURI, pn.noNS = false, true
+	}
+	return pn, nil
+}
+
 // appendMatches appends the candidates that satisfy step's node test to dst.
 // For a test that selects most of what it sees (node(), * or @*), a nil dst
 // is allocated at the first match, sized for what can still follow (capped,
@@ -2236,6 +2307,25 @@ func appendMatches(dst, candidates NodeSet, step *Step, ctx *Context, pc *prefix
 	t := &step.Test
 	broad := t.Kind == testNode ||
 		(t.Kind == testName && t.AnyName && !t.WildNS && t.Prefix == "" && !t.Braced)
+	if t.Kind == testName && !t.TypedElem && len(candidates) > 0 {
+		// A plain name test, decided once for the step instead of per
+		// candidate (plainNameTest); a prefix that does not resolve is its
+		// error.
+		pn, err := decidePlainName(t, step.Axis, ctx, pc)
+		if err != nil {
+			return nil, err
+		}
+		for i, c := range candidates {
+			if c.Kind != pn.kind || (pn.noNS && len(c.Name.Space) != 0) || (pn.cmpURI && c.Name.Space != pn.uri) || (pn.cmpLocal && c.Name.Local != pn.local) {
+				continue
+			}
+			if dst == nil && broad {
+				dst = make(NodeSet, 0, min(len(candidates)-i, 16))
+			}
+			dst = append(dst, c)
+		}
+		return dst, nil
+	}
 	for i, c := range candidates {
 		ok, err := matchTestC(&step.Test, step.Axis, c, ctx, pc)
 		if err != nil {

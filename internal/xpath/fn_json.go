@@ -232,48 +232,106 @@ func jsEmitStringEnc(b *strings.Builder, s string, maxRune rune) {
 func jsEmitStringOpts(b *strings.Builder, s string, o jsEmitOpts) {
 	maxRune := o.maxRune
 	b.WriteByte('"')
+	if len(o.charMap) == 0 {
+		// The common case, without a character map: a run of characters
+		// that need no escape is written in one piece, instead of a
+		// WriteRune per character. A byte below 0x80 is written as it is
+		// unless the switch below would escape it; a longer sequence is
+		// decoded, and written as it is when it is a valid character the
+		// switch would write back unchanged (a control in 0x7F-0x9F, a
+		// code point above maxRune and an invalid byte, which range
+		// decodes to U+FFFD and WriteRune encodes, take the switch).
+		run := 0
+		for i := 0; i < len(s); {
+			c := s[i]
+			if c < utf8.RuneSelf {
+				if jsPlainByte[c] {
+					i++
+					continue
+				}
+			} else {
+				r, size := utf8.DecodeRuneInString(s[i:])
+				if size > 1 && (r > 0x9F) && (maxRune <= 0 || r <= maxRune) {
+					i += size
+					continue
+				}
+			}
+			b.WriteString(s[run:i])
+			r, size := utf8.DecodeRuneInString(s[i:])
+			jsEmitEscaped(b, r, maxRune)
+			i += size
+			run = i
+		}
+		b.WriteString(s[run:])
+		b.WriteByte('"')
+		return
+	}
 	for _, r := range s {
-		if len(o.charMap) > 0 {
-			if rep, ok := o.charMap[string(r)]; ok {
-				b.WriteString(rep)
-				continue
-			}
+		if rep, ok := o.charMap[string(r)]; ok {
+			b.WriteString(rep)
+			continue
 		}
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '/':
-			b.WriteString(`\/`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\b':
-			b.WriteString(`\b`)
-		case '\f':
-			b.WriteString(`\f`)
-		default:
-			switch {
-			case r < 0x20 || (r >= 0x7F && r <= 0x9F):
-				// F&O 3.1 §17.5.4 / Serialization 3.1 §9: any other
-				// codepoint in 1-31 or 127-159 becomes \uHHHH (upper-case
-				// hexadecimal, as xml-to-json requires).
-				fmt.Fprintf(b, `\u%04X`, r)
-			case maxRune > 0 && r > maxRune && r > 0xFFFF:
-				hi, lo := utf16.EncodeRune(r)
-				fmt.Fprintf(b, `\u%04x\u%04x`, hi, lo)
-			case maxRune > 0 && r > maxRune:
-				fmt.Fprintf(b, `\u%04x`, r)
-			default:
-				b.WriteRune(r)
-			}
-		}
+		jsEmitEscaped(b, r, maxRune)
 	}
 	b.WriteByte('"')
+}
+
+// jsPlainByte marks the bytes below 0x80 that a JSON string literal holds as
+// they are: everything from 0x20 up to 0x7E but the quote, the backslash and
+// the solidus (jsEmitEscaped escapes the rest).
+var jsPlainByte = func() (t [utf8.RuneSelf]bool) {
+	for c := 0x20; c < 0x7F; c++ {
+		t[c] = c != '"' && c != '\\' && c != '/'
+	}
+	return
+}()
+
+// xmlPlainByte marks the bytes below 0x80 that are XML characters: 0x20 and
+// up, tab, line feed and carriage return (isValidXMLChar for the rest).
+var xmlPlainByte = func() (t [utf8.RuneSelf]bool) {
+	for c := 0x20; c < utf8.RuneSelf; c++ {
+		t[c] = true
+	}
+	t[0x9], t[0xA], t[0xD] = true, true, true
+	return
+}()
+
+// jsEmitEscaped writes one character of a JSON string literal, escaped as
+// jsEmitStringOpts says.
+func jsEmitEscaped(b *strings.Builder, r rune, maxRune rune) {
+	switch r {
+	case '"':
+		b.WriteString(`\"`)
+	case '\\':
+		b.WriteString(`\\`)
+	case '/':
+		b.WriteString(`\/`)
+	case '\n':
+		b.WriteString(`\n`)
+	case '\r':
+		b.WriteString(`\r`)
+	case '\t':
+		b.WriteString(`\t`)
+	case '\b':
+		b.WriteString(`\b`)
+	case '\f':
+		b.WriteString(`\f`)
+	default:
+		switch {
+		case r < 0x20 || (r >= 0x7F && r <= 0x9F):
+			// F&O 3.1 §17.5.4 / Serialization 3.1 §9: any other
+			// codepoint in 1-31 or 127-159 becomes \uHHHH (upper-case
+			// hexadecimal, as xml-to-json requires).
+			fmt.Fprintf(b, `\u%04X`, r)
+		case maxRune > 0 && r > maxRune && r > 0xFFFF:
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(b, `\u%04x\u%04x`, hi, lo)
+		case maxRune > 0 && r > maxRune:
+			fmt.Fprintf(b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
 }
 
 // serAdaptive implements the adaptive output method (Serialization 3.1 §10):
@@ -926,8 +984,18 @@ func jsParseErr(err error) error {
 // jsReplaceInvalidXML replaces each codepoint that is not a valid XML
 // character with U+FFFD (the parse-json default when unescaping).
 func jsReplaceInvalidXML(s string) string {
+	// Bytes below 0x80 are checked as bytes (every string of a JSON
+	// document goes through here, most of them ASCII); the first other
+	// byte hands the rest to the rune loop.
+	i := 0
+	for i < len(s) && s[i] < utf8.RuneSelf && xmlPlainByte[s[i]] {
+		i++
+	}
+	if i == len(s) {
+		return s
+	}
 	needs := false
-	for _, r := range s {
+	for _, r := range s[i:] {
 		if !isValidXMLChar(r) {
 			needs = true
 			break

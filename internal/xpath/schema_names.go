@@ -461,6 +461,7 @@ func (p *Pattern) TypedModeRewrite(sn SchemaNameLookup, strict bool) error {
 			return err
 		}
 	}
+	p.classify()
 	// exprAlts holds the XSLT 3.0 expression-shaped patterns — (a|b)[p],
 	// id(...), $var, except/intersect. §6.6.3's rule is written against a
 	// RelativePathExprP's first StepExprP, which none of these is.

@@ -90,8 +90,9 @@ type StreamReader struct {
 	textBytes int
 	doc       *Node
 	// open has one frame per open element under one for the document node:
-	// the node, its namespace scope and its name AS WRITTEN (prefix in
-	// Space) for the end-tag check the tokenizer leaves to its caller.
+	// the node, its namespace scope and its name AS WRITTEN (the
+	// tokenizer's rawName) for the end-tag check the tokenizer leaves to
+	// its caller.
 	open []streamFrame
 
 	// order/tree stamp nodes as they are created, in the same sequence
@@ -142,7 +143,9 @@ type streamFrame struct {
 	node  *Node
 	frame map[string]string // prefix -> uri (default prefix "")
 	def   string            // frame[""], read without the lookup for every unprefixed name
-	raw   xml.Name
+	// raw is the name as written, interned (never a window substring): the
+	// interned local part itself for an unprefixed name.
+	raw string
 	// text is the node the element's first text child is built in, when its
 	// allocation carries one (streamElementSlab, the input said a text run
 	// follows the start tag); charData takes it.
@@ -299,8 +302,12 @@ func (s *StreamReader) advance() (StreamEvent, error) {
 			// next call), not a copy made for every tag; startElement
 			// takes the name and the attributes as they are, not a token
 			// built from them.
-			if err := s.countAttrs(tz.attrs); err != nil {
-				return StreamEvent{}, err
+			// The expansion count matters only once the DOCTYPE declared
+			// entities (the test is made here, not in a call per tag).
+			if tz.entity != nil {
+				if err := s.countAttrs(tz.attrs); err != nil {
+					return StreamEvent{}, err
+				}
 			}
 			// The element's first child is a text node when character data
 			// follows the start tag (not '<': a child element, comment, PI
@@ -315,7 +322,7 @@ func (s *StreamReader) advance() (StreamEvent, error) {
 			return StreamEvent{Kind: StreamEnter, Node: el, Depth: len(s.open) - 1}, nil
 
 		case tokEnd:
-			el, err := s.endElement(xml.EndElement{Name: tz.name})
+			el, err := s.endElement(tz.rawName)
 			if err != nil {
 				return StreamEvent{}, err
 			}
@@ -323,8 +330,10 @@ func (s *StreamReader) advance() (StreamEvent, error) {
 
 		case tokText:
 			text := s.text()
-			if err := s.countText(len(text)); err != nil {
-				return StreamEvent{}, err
+			if tz.entity != nil {
+				if err := s.countText(len(text)); err != nil {
+					return StreamEvent{}, err
+				}
 			}
 			if n := s.charData(text); n != nil {
 				return StreamEvent{Kind: StreamLeaf, Node: n, Depth: len(s.open) - 1}, nil
@@ -473,7 +482,9 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	// the window alive.
 	t := xml.StartElement{Name: name, Attr: rawAttrs}
 	t.Name.Local = s.internName(t.Name.Local)
-	t.Name.Space = s.internName(t.Name.Space)
+	if t.Name.Space != "" { // the empty prefix is nothing to intern
+		t.Name.Space = s.internName(t.Name.Space)
+	}
 	// Lazy-clone, same reasoning as the buffered parser's identical gate in
 	// parse.go: most elements declare no namespace of their own, so reuse the
 	// parent's frame reference until a decl actually forces a copy.
@@ -493,7 +504,10 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 			t.Attr = withNSDefaults(t.Attr, d) // DTD-defaulted xmlns[:p] declarations
 		}
 	}
-	for _, a := range t.Attr {
+	// The attributes are read in place, as in parseDecoded (a range over
+	// the values copied every 48-byte xml.Attr into its variable).
+	for i := range t.Attr {
+		a := &t.Attr[i]
 		local, isNS := "", false
 		switch {
 		case a.Name.Space == "xmlns":
@@ -536,7 +550,9 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	el := &slab[0]
 	el.Kind, el.Children = KindElement, kids
 	if t.Name.Space == "" {
-		el.Name = Name{Local: t.Name.Local, Space: def} // resolveRawName, without the lookup
+		// resolveRawName, without the lookup; the node is zeroed, so the
+		// prefix is left as it is rather than stored again.
+		el.Name.Local, el.Name.Space = t.Name.Local, def
 	} else {
 		el.Name = resolveRawName(frame, t.Name, false)
 	}
@@ -554,8 +570,9 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	// CR (attrWS); without one — and without DTD-supplied attributes, which
 	// it never saw — no value changes under normalization.
 	norm := s.tok.tz.attrWS || hasDTD
-	for _, a := range t.Attr {
-		if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
+	for i := range t.Attr {
+		a := &t.Attr[i]
+		if decls != nil && (a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns")) {
 			continue
 		}
 		slab = slab[1:]
@@ -611,8 +628,12 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	} else {
 		s.open = append(s.open, streamFrame{})
 	}
+	raw := t.Name.Local
+	if t.Name.Space != "" {
+		raw = s.internName(s.tok.tz.rawName)
+	}
 	fr := &s.open[len(s.open)-1]
-	fr.node, fr.frame, fr.def, fr.raw, fr.text = el, frame, def, t.Name, text
+	fr.node, fr.frame, fr.def, fr.raw, fr.text = el, frame, def, raw, text
 	return el, nil
 }
 
@@ -711,12 +732,14 @@ func streamElementSlab(nAttrs int, text bool) (nodes []Node, attrs, kids []*Node
 	return make([]Node, 1+nAttrs), make([]*Node, 0, nAttrs), nil, nil
 }
 
-func (s *StreamReader) endElement(t xml.EndElement) (*Node, error) {
+// endElement closes the open element for an end tag of the name written
+// as raw (tokenizer.rawName).
+func (s *StreamReader) endElement(raw string) (*Node, error) {
 	if len(s.open) == 1 {
-		return nil, errors.New("unexpected end element </" + rawQName(t.Name) + ">")
+		return nil, errors.New("unexpected end element </" + raw + ">")
 	}
-	if open := s.open[len(s.open)-1].raw; open != t.Name {
-		return nil, errors.New("element <" + rawQName(open) + "> closed by </" + rawQName(t.Name) + ">")
+	if open := s.open[len(s.open)-1].raw; open != raw {
+		return nil, errors.New("element <" + open + "> closed by </" + raw + ">")
 	}
 	el := s.top()
 	s.pop()
@@ -931,8 +954,8 @@ func (s *StreamReader) SkipSubtree() error {
 				nested--
 				continue
 			}
-			if open := s.open[len(s.open)-1].raw; open != tz.name {
-				return errors.New("element <" + rawQName(open) + "> closed by </" + rawQName(tz.name) + ">")
+			if open := s.open[len(s.open)-1].raw; open != tz.rawName {
+				return errors.New("element <" + open + "> closed by </" + tz.rawName + ">")
 			}
 			s.pop()
 			s.Drop(el)

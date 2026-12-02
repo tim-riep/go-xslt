@@ -435,6 +435,19 @@ func checkSig(sig *builtinSig, ns, local string, args []Object, ctx *Context) ([
 	return f.convert(local, args, ctx)
 }
 
+// argsPass reports whether every argument already satisfies its parameter
+// (argSpec.fast, or a parameter with nothing to check), so that convert
+// would return args unchanged and without error: evalFunc's direct call
+// then skips checkSig. The loop is convert's first test, nothing else.
+func (f *sigForm) argsPass(args []Object) bool {
+	for i, a := range args {
+		if p := f.spec(i); !(p == nil || p.skip || p.fast(a)) {
+			return false
+		}
+	}
+	return true
+}
+
 // convert applies the conversion rules to each argument.
 func (f *sigForm) convert(fname string, args []Object, ctx *Context) ([]Object, error) {
 	var out []Object

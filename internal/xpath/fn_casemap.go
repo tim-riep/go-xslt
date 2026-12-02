@@ -102,12 +102,25 @@ func lowerCaseFull(s string) string {
 }
 
 func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return false
+	return asciiPrefix(s) == len(s)
+}
+
+// asciiPrefix returns the length of the longest prefix of s whose bytes are
+// all below 0x80: eight bytes at a time while that many are left (the
+// compiler reads the eight as one word), then byte by byte, so a short
+// string costs what a byte loop did.
+func asciiPrefix(s string) int {
+	i := 0
+	for ; len(s)-i >= 8; i += 8 {
+		w := s[i : i+8]
+		if (uint64(w[0])|uint64(w[1])<<8|uint64(w[2])<<16|uint64(w[3])<<24|
+			uint64(w[4])<<32|uint64(w[5])<<40|uint64(w[6])<<48|uint64(w[7])<<56)&0x8080808080808080 != 0 {
+			break
 		}
 	}
-	return true
+	for ; i < len(s) && s[i] < utf8.RuneSelf; i++ {
+	}
+	return i
 }
 
 func mapCase(s string, special map[rune]string, simple func(rune) rune) string {

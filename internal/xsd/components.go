@@ -70,8 +70,12 @@ type SimpleType struct {
 	// year-zero / +INF rule looks at (yearZeroOK).
 	noFacets bool
 	yearZero bool
-	facets   facetSet
-	docs     []Documentation // CompileWithDocs only
+	// idLike: noteIDValues has something to record for a value of this type
+	// (an atomic ID, IDREF or ENTITY, or a list or union, which it resolves
+	// itself); valid when cacheOK.
+	idLike bool
+	facets facetSet
+	docs   []Documentation // CompileWithDocs only
 
 	item    *SimpleType   // list
 	members []*SimpleType // union; never leads back to this type (closeUnion)
@@ -346,6 +350,11 @@ type Schema struct {
 	// element of the document with element children. Per call, like ids (a
 	// value, so the copy made for a call starts empty).
 	typeMemo [2]typeMemoEntry
+	// noXSI: the instance being validated is a parsed document in which
+	// nothing is in the xsi namespace (xmltree.Node.BindsNoXSI), so no
+	// element carries xsi:type or xsi:nil and the per-element scan for them
+	// is spared. Set per call (Validate's copy); false says nothing.
+	noXSI bool
 	// childModels memoises the static part of validateChildren per complex
 	// type (effective particle, open content, declared names, fixed values,
 	// wildcards by processContents) — per-call, like ids; nil means "do not

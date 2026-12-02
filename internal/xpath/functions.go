@@ -26,13 +26,7 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		}
 	}
 	// Partial application?
-	holes := 0
-	for _, a := range n.Args {
-		if _, ok := a.(*Placeholder); ok {
-			holes++
-		}
-	}
-	if holes > 0 {
+	if holes := n.Holes; holes > 0 {
 		template := make([]Object, len(n.Args))
 		isHole := make([]bool, len(n.Args))
 		for i, a := range n.Args {
@@ -129,7 +123,28 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		}
 		args[i] = v
 	}
-	v, err := dispatchFunc(n.Prefix, n.Local, args, ctx)
+	var v Object
+	var err error
+	if sig := n.sig.Load(); n.Prefix == "" && sig != nil && sig != &noFnSig {
+		// A call with no prefix of a catalogued fn: function: exactly what
+		// dispatchFunc does for it (callBuiltin — the check, then the
+		// implementation), without the prefix handling and the catalogue
+		// lookup repeated on every call. The signature was looked up when
+		// the call was planned (fnSig), and never changes. The arguments
+		// are first tested against their parameters in place (argsPass:
+		// the test checkSig's convert makes first for each); checkSig
+		// runs only for a call one of whose arguments did not pass, or
+		// whose arity has no form — the rare call that converts an
+		// argument or reports an error, decided as before.
+		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || bc || f.argsPass(args)) {
+			args, err = checkSig(sig, nsFn, n.Local, args, ctx)
+		}
+		if err == nil {
+			v, err = sig.fn(ctx, args)
+		}
+	} else {
+		v, err = dispatchFunc(n.Prefix, n.Local, args, ctx)
+	}
 	if stack != nil {
 		stack.pop(len(n.Args))
 	}
@@ -1170,6 +1185,26 @@ func fnConcat(c *Context, a []Object) (Object, error) {
 		total += len(s)
 	}
 	for _, x := range a {
+		// The usual arguments — a string, one plain node (as evalFunc hands
+		// a string parameter its path argument), one atomic value — take
+		// their string directly: itemCount is 1, itemAt is the value, which
+		// is none of the kinds below, and ToString of it is this.
+		switch v := x.(type) {
+		case string:
+			add(v)
+			continue
+		case *xmltree.Node:
+			add(nodeStringValue(v))
+			continue
+		case *Atomic:
+			add(v.Lexical())
+			continue
+		case NodeSet:
+			if len(v) == 1 && v[0] != nil && v[0].RealItem() == nil {
+				add(nodeStringValue(v[0]))
+				continue
+			}
+		}
 		// Each argument is xs:anyAtomicType?: a plural sequence is XPTY0004
 		// (K2-ConcatFunc-1..3), a map or function item cannot be atomized
 		// (fn-concat-18: FOTY0013), and an array atomizes to its members.
@@ -1315,12 +1350,29 @@ func fnSubstringAfter(c *Context, a []Object) (Object, error) {
 // fnSubstring implements substring() with 1-based rounding semantics, operating
 // on runes (Unicode code points).
 func fnSubstring(c *Context, a []Object) (Object, error) {
-	s := []rune(ToString(arg(a, 0)))
+	str := ToString(arg(a, 0))
 	start := roundHalfUp(ToNumber(arg(a, 1)))
 	end := math.Inf(1)
 	if len(a) >= 3 {
 		end = start + roundHalfUp(ToNumber(arg(a, 2)))
 	}
+	if isASCII(str) {
+		// Every character is one byte: the positions are byte offsets and
+		// the result is a substring, not a rune slice decoded and encoded
+		// again (the clamping below, unchanged).
+		if math.IsNaN(start) || math.IsNaN(end) {
+			return "", nil
+		}
+		n := float64(len(str))
+		lo := math.Min(math.Max(start, 1), n+1)
+		hi := math.Min(math.Max(end, 1), n+1)
+		from, to := int(lo)-1, int(hi)-1
+		if from >= to {
+			return "", nil
+		}
+		return str[from:to], nil
+	}
+	s := []rune(str)
 	// F&O 3.1 §5.4.3: the characters at the 1-based positions p with
 	// start <= p < end. A NaN bound (and -INF + INF) compares false with
 	// every p, so nothing is selected. The bounds are clamped to the string
@@ -1345,7 +1397,11 @@ func fnStringLength(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewInteger(int64(len([]rune(s)))), nil
+	// The ASCII prefix is counted a word at a time (asciiPrefix) and the
+	// rest by RuneCountInString, which counts an invalid byte as one
+	// character, as the rune conversion decoded it to one U+FFFD.
+	n := asciiPrefix(s)
+	return NewInteger(int64(n + utf8.RuneCountInString(s[n:]))), nil
 }
 
 func fnNormalizeSpace(c *Context, a []Object) (Object, error) {
@@ -1440,6 +1496,26 @@ func fnTranslate(c *Context, a []Object) (Object, error) {
 	toS, err := stringArgStrict("translate", a, 2, false)
 	if err != nil {
 		return nil, err
+	}
+	if isASCII(s) && isASCII(fromS) && isASCII(toS) {
+		// Every character of the three strings is one byte: the map is
+		// searched by byte, and the result built in one allocation, where
+		// the general path below decodes the two map strings into rune
+		// slices and grows a builder rune by rune. The result is the same:
+		// the FIRST occurrence in the map string counts, a character with
+		// no replacement is dropped.
+		var b strings.Builder
+		b.Grow(len(s))
+		for i := 0; i < len(s); i++ {
+			ch := s[i]
+			idx := strings.IndexByte(fromS, ch)
+			if idx < 0 {
+				b.WriteByte(ch)
+			} else if idx < len(toS) {
+				b.WriteByte(toS[idx])
+			}
+		}
+		return b.String(), nil
 	}
 	from, to := []rune(fromS), []rune(toS)
 	lookup := func(r rune) int { return indexRune(from, r) }

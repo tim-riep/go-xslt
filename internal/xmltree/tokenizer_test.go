@@ -78,9 +78,21 @@ func stdTokens(src string, ents map[string]string) tokRun {
 	return run
 }
 
+// rawQName spells a RawToken name back out as written.
+func rawQName(n xml.Name) string {
+	if n.Space != "" {
+		return n.Space + ":" + n.Local
+	}
+	return n.Local
+}
+
 func ownTokens(src string, ents map[string]string) tokRun {
 	tz := newTokenizer(src, ents)
 	var run tokRun
+	// The reference line count, kept up with the tokenizer's position (a
+	// charset re-read replaces tz.s from the position on: the count so far
+	// stands).
+	refNL, refLS, refPos := 0, 0, 0
 	for len(run.Toks) < maxCompareTokens {
 		off := tz.pos
 		kind, err := tz.next()
@@ -92,7 +104,23 @@ func ownTokens(src string, ents map[string]string) tokRun {
 			run.Err, run.ErrOff = err.Error(), tz.pos
 			return run
 		}
+		// The line count is kept with the position: nl is the number of
+		// line feeds consumed and ls the offset after the last one.
+		if span := tz.s[refPos:tz.pos]; strings.IndexByte(span, '\n') >= 0 {
+			refNL += strings.Count(span, "\n")
+			refLS = refPos + strings.LastIndexByte(span, '\n') + 1
+		}
+		refPos = tz.pos
+		if tz.nl != refNL || tz.ls != refLS {
+			panic(fmt.Sprintf("line count after token at %d: %d/%d, want %d/%d", off, tz.nl, tz.ls, refNL, refLS))
+		}
 		r := tokRec{Off: off}
+		if kind == tokStart || kind == tokEnd {
+			// The name as written is the split name spelled back out.
+			if tz.rawName != rawQName(tz.name) {
+				panic(fmt.Sprintf("raw name of the tag at %d: %q, want %q", off, tz.rawName, rawQName(tz.name)))
+			}
+		}
 		switch kind {
 		case tokStart:
 			r.Kind, r.Name = "start", tz.name

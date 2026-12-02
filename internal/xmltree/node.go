@@ -68,7 +68,10 @@ type Node struct {
 	// Col/order cost 32 — what takes the whole struct from 192 to 176 bytes,
 	// the next Go allocator size class down. int32 holds 2 billion lines or
 	// nodes per document, far past what this engine can hold in memory.
-	Kind      Kind
+	Kind Kind
+	// flags holds the bits that fit the padding after Kind (nodeFlag*): a
+	// field of its own would move every node up an allocation class.
+	flags     uint8
 	order     int32 // document order, assigned during parse/build
 	Line, Col int32
 
@@ -99,6 +102,26 @@ type Node struct {
 	Children []*Node
 	Attrs    []*Node // attribute nodes
 }
+
+// Node.flags bits.
+const (
+	// nodeFlagNoXSI marks a document node the parser built from a source
+	// that binds no prefix (and no default) to the XML Schema instance
+	// namespace: no element or attribute of the document is in that
+	// namespace, so there is no xsi:schemaLocation hint anywhere in it,
+	// which the validator's search for one takes as its answer. Only the
+	// parser sets it (never the streaming reader or a constructed tree).
+	nodeFlagNoXSI uint8 = 1 << iota
+)
+
+// XSINS is the XML Schema instance namespace.
+const XSINS = "http://www.w3.org/2001/XMLSchema-instance"
+
+// BindsNoXSI reports whether n is a document node the parser built from a
+// source that declares no namespace binding to XSINS: no element or
+// attribute of the document is in that namespace. It is false for a tree
+// built any other way, which says nothing about its namespaces.
+func (n *Node) BindsNoXSI() bool { return n.flags&nodeFlagNoXSI != 0 }
 
 // DTD attribute-type kinds for Node.IDKind.
 const (

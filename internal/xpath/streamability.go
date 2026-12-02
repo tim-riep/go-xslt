@@ -867,7 +867,7 @@ func strmExpr(e Expr, cp Posture, env *StreamContext) (Posture, Sweep) {
 				}
 				return strmGeneral(ops, false, env)
 			}
-			cur = &FuncCall{Prefix: st.Pre, Local: st.Name, Args: append([]Expr{cur}, st.Args...)}
+			cur = newFuncCall(st.Pre, st.Name, append([]Expr{cur}, st.Args...))
 		}
 		return strmExpr(cur, cp, env)
 

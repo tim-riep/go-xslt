@@ -357,20 +357,36 @@ Desktop GUI (**run from `desktop/`**):
   way `applyStatic` does again anyway (shadow attributes are idempotent).
   In the serializer, `defURI`/`defOK` mirror `prefixes[""]`: `declare` and
   `undeclare` are the only writers of `prefixes` and keep the mirror.
-  `startTag` writes nothing: it leaves the whole start tag (indentation,
-  `<`, name, declarations, attributes) in `attrBuf`, and its caller's
-  `flushTag`/`flushTagClosed` writes it with the tail (`>`, `/>`, an end
-  tag) in ONE writer call before anything else is written; `closeTag`
-  builds the end tag in the same buffer. Nothing may write to the output
-  between `startTag` and that flush, and a new caller must flush.
-  `startTag` fills the caller's `elemOpen` (a pointer; `closeTag` takes
-  it by pointer too). `serializer.plain`, decided in `newSerializer` (no
+  The serializer's output is gathered in `s.out` and reaches the writer
+  `s.b` only through `flush` (at `outFlushSize`, 16 KB, and at the end of
+  `writeDoc`; the ChunkWriter flushes before its own `bufio` flush):
+  `startTag` builds the whole start tag (indentation, `<`, name,
+  declarations, attributes) in place at the END of `s.out`, its caller's
+  `flushTag`/`flushTagClosed` completes it with the tail (`>`, `/>`, an
+  end tag), `closeTag` appends the end tag, and text goes through
+  `writeString`. Nothing may write to `s.b` directly once the walk has
+  begun (a new direct write must `flush` first), and nothing may append
+  to `s.out` between `startTag` and its flushTag, which completes the tag
+  startTag left open. `startTag` fills the caller's `elemOpen` (a pointer;
+  `closeTag` takes it by pointer too), and stores ONLY the fields it sets
+  (qname, indent; meta, saves and suppress when non-zero): the record
+  handed to it must be zero. `serializer.plain`, decided in `newSerializer` (no
   character map, no normalization form, an unrestricted encoding, not
   XML 1.1), lets an attribute value or text node be escaped and nothing
   else: a new per-value step must go into BOTH the plain and the general
   path (`mapChars` → `escapeRepertoire` → `xmlVersion11`) or clear
   `plain`; a serializer built as a bare literal has it false and takes
-  the general path. `CopyTypeInfo` is an inlined test (neither node has
+  the general path. `serializer.plainText` (plain, the xml method, no
+  cdata-section-elements) is the rule for a text node — escaped by
+  `escapeTextXML` or written as it is under disable-output-escaping,
+  straight into `s.out` in `node` — and for `startTag`'s attribute loop,
+  which then escapes with `escapeAttrXML` alone: a new per-value step
+  goes there too or clears `plainText`. A start tag's `>`/`/>` tail is
+  appended as bytes (`flushTagOpen`/`flushTagEmpty`); keep the output
+  pieces as plain appends — a one-byte append is an inline store, and a
+  helper that makes room once and stores the pieces by index cost more
+  (a call, a bounds check per store, a memmove per piece: 2.4 % more on a
+  copy of the document). `CopyTypeInfo` is an inlined test (neither node has
   an extension) in front of `copyTypeInfoExt`; keep the test under the
   inlining budget, like `normalizeIDAttr`.
   In the validator, `Schema.typeMemo` (a VALUE field, so the per-call
@@ -392,9 +408,65 @@ Desktop GUI (**run from `desktop/`**):
   ONE decision both the writer (`setAssertAnno`) and the reader
   (`assertCopier.note`) take, and `annotateAssertType` records nothing
   while `assertOpen` is zero (nothing recorded then is ever read).
+  `yearZeroOKSimple`, `annotateAssertType` and `noteIDValues` are
+  inlined tests in front of `yearZeroOKSlow`/`annotateAssertTypeSlow`/
+  `noteIDValuesSlow`, where new work goes; `SimpleType.idLike` (the type
+  can carry an ID, IDREF or ENTITY, or is a list or union) is recorded by
+  `cacheSimpleTypes` like the other cache flags and read only with
+  `cacheOK`. `attrUseIndex.lookup` scans forward from the use found last:
+  a type's uses have distinct names (ct-props-correct.4 as they are
+  gathered, `mergeAttrs` overlaying by name), which it relies on.
   In the tokenizer, `getcFast` is `mustgetc`'s inlined common case: a site
   that uses it falls back to `mustgetc` when it reports false, so every
-  error and position stays encoding/xml's. Both readers share
+  error and position stays encoding/xml's. The tokenizer keeps the
+  document's line count as it scans: `nl` is the number of line feeds in
+  `s[:pos]` and `ls` the offset after the last one, and the parser reads
+  both BEFORE `next` for a token's line and column (there is no second
+  pass over the source; an error's position is `lineColAt`, from
+  scratch). Every path that consumes a byte keeps them: in scanText's
+  byte classes a line feed is 4 (6 in a quoted value, where it also needs
+  the character check; 2 = needs the check, 1 = stops the fast path), the
+  fast loop clears an ordinary byte with one test and OR-gathers the rare
+  classes into `seen` (`check` is read from it after the loop, never set
+  under a branch inside it — that spilled it to the stack), `space()`
+  counts what it skips, and a comment, PI or directive is counted whole
+  (`countLines`). Whatever seeks the tokenizer back must restore them
+  with the position (the lazy attribute-normalization restart in
+  parseDecoded, the stream reader's retry; `fill` starts them afresh per
+  window, `lineBase` carries the rest). `scanTextFast`/`scanQuotedFast`,
+  inlined in `next`, take a run of class-0 bytes up to the `<` or the
+  closing quote as the complete token (raw, no check, no line feed) and
+  leave EVERYTHING else to `scanText` with nothing consumed; a new byte
+  class or a new side effect of scanText must be mirrored there or stay
+  out of class 0. `readName` classes a byte with `nameClass` (not a name
+  byte, ordinary, colon, non-ASCII) and records the one colon's offset in
+  `colon` (-1 none, -2 several) for `nsname`'s split; `nameASCII` comes
+  from the same look, and the first byte's class says whether it may
+  start a name (`nameBad`, nsname's verdict on an all-ASCII name:
+  `nameOrdinary` and `nameNoStart` are numbered first so the loop clears
+  both with `c > nameNoStart`). `nsname` stores every name it reads as
+  the written substring in `rawName`, `next` keeps the element's across
+  the attribute names, and the readers' frames hold THAT for the end-tag
+  check (one comparison: equal written names are equal splits; the stream
+  reader interns a prefixed one, an unprefixed one IS the interned local
+  part). After an attribute's name, `next` takes an adjacent `=` and
+  quote in one look; anything else goes through `space`/`getcFast`/
+  `mustgetc` as before, so every error and position stays encoding/xml's.
+  `ownTokens` checks the line count against a from-scratch count, and
+  `rawName` against the split name, after every token of the suites.
+  `parseDecoded`'s state (slabs, children stack, frames, pending run)
+  stays under its closures, address-taken stack variables: as SSA locals
+  the twenty live words spilled at every merge of the token loop (4.5 %
+  MORE on a parse, round 17B-2) — do not retry that shape; and one more
+  value live across that loop costs spills too (the xsi flag lives on the
+  document node, set first and cleared by a binding). `Node.flags` is the
+  byte in the padding after `Kind` (a field of its own moves every node
+  up a class): `nodeFlagNoXSI`, set only by the parser on a document node
+  whose source binds nothing to `XSINS`, read by `BindsNoXSI()`; the
+  validator takes it as the answer of `hintBelow` (`noXSIBelow`) and of
+  the per-element xsi:type/xsi:nil scan (`Schema.noXSI`, set per call on
+  Validate's path only; false says nothing). The streaming reader tests
+  `tz.entity != nil` before `countAttrs`/`countText`. Both readers share
   whitespace-only text runs through a table plus the run last seen of each
   length (`wsIntern` in the parser, `wsRuns`/`wsByLen` in the stream
   reader); the per-length entry holds only a string the table holds (or,
@@ -812,6 +884,123 @@ Desktop GUI (**run from `desktop/`**):
   `@format`/`@start-at` parsed at compile time (an AVT with an expression
   is parsed per execution as before), its matcher is a stack value
   (`num2matcher.init`) and `compute` appends into the caller's array.
+- **An @as-typed template body may be evaluated as a value** (`bodyValue`,
+  transform.go): a body that is one `xsl:sequence` with a select, one
+  `xsl:if`/`xsl:choose` whose chosen branch is such a body, or one
+  `xsl:call-template` of a typed template (`invokeTemplate` with `out`
+  nil returns the callee's coerced result instead of writing it) never
+  builds the temporary tree; anything else goes through `bodyValueTree`,
+  the old frag + `fragAsSequence`. An instruction evaluated this way must
+  be counted like an executed one — `eng.depth`, `enterInstr` (the step
+  budget, the sink's quiescent point; execInstrRaw has the same checks
+  written out, keep the two the same) and the error site — so a new shape
+  added to `instrValue` does all three. `runTemplate`'s `supplied` is a
+  slice aligned with `tmpl.params` (`def` nil = not supplied), in an
+  array on `invokeTemplateSupplied`'s frame.
+  `fn:subsequence` hands out a capacity-cut slice of its node-set argument
+  when the part kept is at least half of it (the key() rule: a node set
+  handed out is never written in place; a function's set argument is never
+  a scratch array), so a built-in may return a cut of an argument it did
+  not build, but never a cut that could be the ArgStack's scratch.
+  A call with no prefix of a catalogued fn: function runs `checkSig` and
+  `sig.fn` from `evalFunc` directly when `n.sig` is set (the `fnSig` the
+  plan looked up); `dispatchFunc` stays the path for every prefixed,
+  dynamic or host-resolved call, and the two must agree — a check added
+  to `callBuiltin` for fn: functions belongs in `checkSig`.
+  `appendMatches` compares a plain name test's candidates in its own loop
+  (kind, namespace, local, decided once per step in `matchNameTestC`'s
+  order); a `NodeTest` field that changes what a name test matches must be
+  added to that loop's conditions or make it fall through to `matchTestC`.
+  A carrier node (`SetRealItem`) is always a `KindText` node: the
+  plain-kind loop of `matchesSeqType` tests only text nodes for one. The
+  JSON emitter's `jsPlainByte`/`xmlPlainByte` tables and `jsEmitEscaped`
+  must keep answering what the switch answers (`TestZZ`-style
+  differential checks were run over every byte; `jsEmitStringOpts` writes
+  runs). `asciiPrefix` (fn_casemap.go) is the one ASCII scan: eight bytes
+  a word while that many are left, bytes after. `Pattern.ElementName`
+  reports a one-child-step plain element name for a walker to compare
+  itself (the key index build); its answer must stay `Match`'s.
+  `evalOverride.none()` is the zero test, not `==` with the zero value.
+- **An evaluation's context is built in three parts** (`evalScratch`,
+  transform.go): `setConstants` stores what is the same for the whole run
+  (resolvers, Now, Interrupt, ArgStack, the two flags) when a scratch is
+  made; `setStaticContext` stores what depends on the stylesheet element the
+  expression is written on (DecimalFormats, DefaultElemNS, BaseURI/BaseNode,
+  HomeDoc, DefaultCollation, SchemaTypes, BC10) and records that element in
+  `sc.el`, so an evaluation on the same element skips it (under an
+  xsl:evaluate override nothing is recorded and the release rebuilds the
+  constants); `evalWithNodes` itself stores only the focus and calls
+  `xpath.Context.ClearEvaluationState`, which clears what an evaluation may
+  leave on the context it was given (nowCache, locals, calls, evalDepth,
+  ViaFunctionItem, PatternTop). A new Context field goes into exactly one of
+  the three: one xpath writes on a root context into ClearEvaluationState,
+  one a function of the element into setStaticContext (never read anything
+  but `el` and the run there), the rest into setConstants. The 37-field
+  literal is never built whole again. `decidePlainName` (eval.go) is the ONE
+  decision of a plain name test, shared by `appendMatches`' loop and
+  `collectDescendantsPlain` (axes.go); a `NodeTest` field that changes what a
+  name test matches is added there (`TestPlainNameMatchesGeneral`,
+  `TestCollectDescendantsPlainMatchesGeneral` check both against
+  `matchNameTestC`), and a prefix that does not resolve makes the descendant
+  walk fall back to the general one, so the error is still reported where it
+  was. `invokeRuleFast` is `invokeRule` + `invokeTemplate` +
+  `invokeTemplateBody` for a template rule applied to a node without supplied
+  parameters, context item, merge or streaming state: a change to any of the
+  three is made there too, in the same order. `callUserFunc` undoes all it
+  changed in ONE deferred function (`entered` says whether the scope and
+  tunnel state was set); a new piece of state joins that function, never a
+  defer of its own (more than one would put the call back on the runtime's
+  defer chain). `matchingTemplates` matches context-free patterns without a
+  scratch pair or a defer and hands the walk to `matchingTemplatesCtx` at the
+  first pattern that needs a context; `rankTemplates` orders the matches for
+  both. `execInstrRaw` dispatches by concrete type first and tries the
+  `execer` interface after the switch, which is equivalent only while no type
+  the switch names implements execer (`TestSwitchedInstructionsAreNotExecers`
+  lists them; a case added to the switch is added there). A `FuncCall` is
+  built only through `newFuncCall`, which counts its placeholders
+  (`Holes`) for evalFunc. `sortColumn`/`newSortColumn` decide a sort key
+  column's comparison in `compareKey`'s order of tests (case order before
+  collation); keep the two the same. `plainKeyName` names the key names that
+  are their own expanded form (`TestPlainKeyNameIsItsExpandedName` checks
+  it against `clarkName(resolveQName(...))`). `fnConcat`'s per-argument fast
+  path (a string, a bare node, an atomic, a one-node set without a carrier)
+  must give what the general branch gives for the same argument. The
+  result tree's illegal-character scan stays byte by byte: a word-at-a-time
+  version read 0.6 % MORE on copy-of and 0.3 % more on templates (the
+  strings are short), round 17A-2, dropped.
+- **Kind-only patterns, the plain loops and the direct call's argument
+  test** (round 17A-3). `Pattern.KindMask` (pattern.go) reports a pattern
+  that matches by a node's kind alone (one step per alternative, no
+  predicate, no leading expression, a test of a kind or `*`/`@*`; decided
+  by `classify` when the pattern is parsed and again after
+  `TypedModeRewrite`); the template matcher answers from the mask, `Match`
+  itself never tests it (the test cost every other pattern a frame per
+  match, 2 % on xsl:number's sibling walk). A `Step`/`NodeTest` field that
+  changes what a step matches is added to `classify` or makes it decline
+  (`TestKindOnlyPatternsMatchLikeTheSteps` compares the mask with `Match`
+  on every kind, with and without a parent). `matchesSeqType`'s plain loop
+  compares a node of the test's kind by name in place and hands every
+  other node (nil, a carrier, another kind) to the general branch; its
+  answer is `plainKindTest.matches`'. A `plainNameTest` whose namespace to
+  compare is the empty one is `noNS` (the candidate's namespace is tested
+  by its length) and `cmpURI` is then false — the three loops
+  (appendMatches, collectDescendantsPlain and the mirror condition in
+  `plainname_test.go`) must stay the same expression. `evalFunc` tests the
+  arguments of a direct fn: call with `argSpec.fast` in a loop of their own
+  after the evaluation (`sigForm.argsPass`) and calls `checkSig` only when
+  one did not pass (or the arity has no form), which is equivalent only
+  while `convert` changes nothing for an argument `fast` accepts: a rule
+  added to `convert` must be visible in `fast`/`skip`; a version that
+  tested inside the evaluation loop cost the calls that gain nothing 0.2
+  to 0.4 % (live variables). `matchesMode` compares two mode names by
+  length first (two unnamed modes equal without memequal). The key index
+  stores an entry again only if `NormalizeNodes` changed its length or
+  array (normalize sorts in place and returns the set it was given when it
+  is in order). Comparing two short names as words in Go (`nameEq`, round
+  17A-3) cost 10 % MORE on deep recursion than the runtime's
+  memequal/memeqbody: a Go leaf with a frame and index arithmetic is not
+  shorter than the assembly; dropped, do not retry; the empty-string case
+  (`len == 0`) is the one worth testing inline.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

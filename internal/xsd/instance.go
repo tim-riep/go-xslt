@@ -68,6 +68,7 @@ func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, max
 	local.childModels = map[*ComplexType]*childModel{}
 	local.ids = &idTable{bound: map[string]idBinding{}}
 	local.typeCache = map[*xmltree.Node]Type{}
+	local.noXSI = doc.BindsNoXSI()
 	local.unparsed = xmltree.UnparsedEntities(xmltree.DecodeBOM(instance))
 	local.unassessed = map[*xmltree.Node]bool{}
 	if local.version == Version11 && local.hasAsserts {
@@ -156,7 +157,7 @@ func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, max
 // suite's verdicts saying otherwise are all "queried"). XSD 1.1 dropped the
 // rule, so it is a no-op there.
 func (s *Schema) checkLateHints(root *xmltree.Node) *Error {
-	if s.version != Version10 || !hintBelow(root) {
+	if s.version != Version10 || noXSIBelow(root) || !hintBelow(root) {
 		// A hint on the validation root itself is always the first thing
 		// of its namespaces seen (nothing precedes it), so only a hint on
 		// an element below the root can break the rule — and the walk that
@@ -230,6 +231,15 @@ func (s *Schema) checkLateHints(root *xmltree.Node) *Error {
 		return nil
 	}
 	return walk(root)
+}
+
+// noXSIBelow reports whether root is the document element of a parsed
+// document that binds nothing to the xsi namespace (xmltree.Node.BindsNoXSI),
+// so that no element below it can carry an attribute in it: hintBelow's
+// answer without its walk. False whenever that is not known.
+func noXSIBelow(root *xmltree.Node) bool {
+	d := root.Parent
+	return d != nil && d.Kind == xmltree.KindDocument && d.BindsNoXSI()
 }
 
 // hintBelow reports whether an element below el (not el itself) carries an
@@ -313,10 +323,18 @@ func (t *idTable) check() error {
 // has been assessed. bind is the element the ID binds to: the element carrying
 // the attribute, or — for an ID in element content — that element's parent, so
 // that several ID children of one element may share a value.
+//
+// The common answer — an atomic type that is none of these — is given by an
+// inlined test (idLike, recorded with the type's cache); every other value
+// goes through noteIDValuesSlow.
 func (s *Schema) noteIDValues(st *SimpleType, value string, bind, src *xmltree.Node) error {
-	if s.ids == nil || st == nil {
+	if s.ids == nil || st == nil || st.cacheOK && !st.idLike {
 		return nil
 	}
+	return s.noteIDValuesSlow(st, value, bind, src)
+}
+
+func (s *Schema) noteIDValuesSlow(st *SimpleType, value string, bind, src *xmltree.Node) error {
 	switch st.variety {
 	case vAtomic:
 		prim := st.resolvePrim()
@@ -450,15 +468,18 @@ func (s *Schema) icNodeVisible(n *xmltree.Node) bool {
 // atomizing to the single string "xs csv" no conformant stylesheet using two
 // prefixes could ever satisfy it.
 func (s *Schema) annotateAssertType(el *xmltree.Node, st *SimpleType) {
-	if st == nil || el == nil {
-		return
-	}
-	if s.assertAnnos == nil || s.assertOpen == 0 {
+	if st == nil || el == nil || s.assertAnnos == nil || s.assertOpen == 0 {
 		// Nothing records annotations on this path, or nothing recorded now
 		// would ever be read (see setAssertAnno), so the union resolution
-		// below — which re-validates against each member — would be pure cost.
+		// below — which re-validates against each member — would be pure
+		// cost. This test is inlined at the call sites; the recording is
+		// annotateAssertTypeSlow.
 		return
 	}
+	s.annotateAssertTypeSlow(el, st)
+}
+
+func (s *Schema) annotateAssertTypeSlow(el *xmltree.Node, st *SimpleType) {
 	// A UNION's typed value is an instance of whichever MEMBER actually
 	// accepted the lexical form (XDM 3.1 §3.3.1.2), so it is the member — not
 	// the union — that decides between one atomic value and a list's sequence.
@@ -662,17 +683,19 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	// the element's attributes (each the first of its name, as el.Attr finds
 	// it) instead of a pass per attribute for every element.
 	xt, hasType, hasNil := "", false, false
-	for _, a := range el.Attrs {
-		if a.Name.Space != xsiNS {
-			continue
-		}
-		switch a.Name.Local {
-		case "type":
-			if !hasType {
-				xt, hasType = a.Value, true
+	if !s.noXSI { // a document with nothing in the xsi namespace has neither
+		for _, a := range el.Attrs {
+			if a.Name.Space != xsiNS {
+				continue
 			}
-		case "nil":
-			hasNil = true
+			switch a.Name.Local {
+			case "type":
+				if !hasType {
+					xt, hasType = a.Value, true
+				}
+			case "nil":
+				hasNil = true
+			}
 		}
 	}
 	if hasType {
@@ -1110,8 +1133,12 @@ func yearZeroPrim(prim xpath.AtomType) bool {
 // compile pass cached answers without resolving its primitive.
 func (s *Schema) yearZeroOKSimple(st *SimpleType, raw string) error {
 	if s.version != Version10 || st.cacheOK && !st.yearZero {
-		return nil
+		return nil // inlined at the call sites; the rule itself is below
 	}
+	return s.yearZeroOKSlow(st, raw)
+}
+
+func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
 	switch st.resolvePrim() {
 	case xpath.XSdate, xpath.XSdateTime, xpath.XSgYear, xpath.XSgYearMonth:
 		v := strings.TrimSpace(raw)
@@ -1475,7 +1502,14 @@ func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*x
 				elemUsed[nn]++
 			}
 			snap := s.collected()
-			err := s.validateElementAgainst(d, kid, scopes, fixedsByName[nn]...)
+			// The fixed values by name are an empty map for most models:
+			// looked up only when there are any (a lookup in an empty map
+			// is still a call).
+			var fixeds []string
+			if len(fixedsByName) > 0 {
+				fixeds = fixedsByName[nn]
+			}
+			err := s.validateElementAgainst(d, kid, scopes, fixeds...)
 			if err != nil || s.collected() > snap {
 				// Attribution is by name, but the model may also offer a
 				// processContents="skip" wildcard absorbing this child at this
