@@ -69,19 +69,50 @@ func (t *jsTokenizer) trailing() error {
 	return jsCheckTrailing(t.src, t.dec)
 }
 
-// fastToken is token for a document json.Valid accepted: the same tokens
-// Decoder.Token (with UseNumber) yields, with a string decoded by jsUnquote
-// and then jsDecodeString from its raw text.
+// fastToken is token for a document jsValid accepted: the same tokens
+// Decoder.Token (with UseNumber) yields, boxed from scan's.
 func (t *jsTokenizer) fastToken() (json.Token, error) {
+	kind, s, err := t.scan()
+	switch kind {
+	case jsTokString:
+		return s, err
+	case jsTokNumber:
+		return json.Number(s), err
+	case jsTokTrue:
+		return true, err
+	case jsTokFalse:
+		return false, err
+	case jsTokNull, 0:
+		return nil, err
+	}
+	return json.Delim(kind), err
+}
+
+// The kinds scan reports, beside the four delimiters '{' '[' '}' ']'.
+const (
+	jsTokString = '"' // s is the decoded string
+	jsTokNumber = '0' // s is the number's text
+	jsTokTrue   = 't'
+	jsTokFalse  = 'f'
+	jsTokNull   = 'n'
+)
+
+// scan is fastToken's token unboxed: its kind (a delimiter byte or one of
+// the jsTok constants, 0 at the end of the input) and, for a string or a
+// number, its text — a string decoded by jsUnquote and then jsDecodeString
+// from its raw text. The fast decoders (jsParseFast, jsDecodeOrderedFast)
+// read tokens this way, since boxing every string and number into a
+// json.Token was an allocation per token.
+func (t *jsTokenizer) scan() (kind byte, s string, err error) {
 	t.skipSpace(true)
 	if t.pos >= len(t.src) {
-		return nil, errJSEOF
+		return 0, "", errJSEOF
 	}
 	c := t.src[t.pos]
 	switch c {
 	case '{', '[', '}', ']':
 		t.pos++
-		return json.Delim(c), nil
+		return c, "", nil
 	case '"':
 		// The scan to the closing quote also learns whether the string is
 		// plain: no escape and every byte below 0x80. Such a string is its
@@ -107,22 +138,22 @@ func (t *jsTokenizer) fastToken() (json.Token, error) {
 		raw := t.src[t.pos+1 : i]
 		t.pos = i + 1
 		if plain && t.plain {
-			return raw, nil
+			return jsTokString, raw, nil
 		}
 		s, err := jsDecodeString(raw, jsUnquote(raw), t.opts)
 		if err != nil {
-			return nil, err
+			return 0, "", err
 		}
-		return s, nil
+		return jsTokString, s, nil
 	case 't':
 		t.pos += 4
-		return true, nil
+		return jsTokTrue, "", nil
 	case 'f':
 		t.pos += 5
-		return false, nil
+		return jsTokFalse, "", nil
 	case 'n':
 		t.pos += 4
-		return nil, nil
+		return jsTokNull, "", nil
 	}
 	i := t.pos + 1
 	for i < len(t.src) {
@@ -133,9 +164,9 @@ func (t *jsTokenizer) fastToken() (json.Token, error) {
 		i++
 	}
 done:
-	n := json.Number(t.src[t.pos:i])
+	s = t.src[t.pos:i]
 	t.pos = i
-	return n, nil
+	return jsTokNumber, s, nil
 }
 
 // errJSEOF is the error token() reports at the end of the input in fast
