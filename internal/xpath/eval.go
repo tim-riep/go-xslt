@@ -2353,6 +2353,25 @@ func decidePlainName(t *NodeTest, axis string, ctx *Context, pc *prefixCache) (p
 	return pn, nil
 }
 
+// stepPlainName is decidePlainName for a step, answered from the step's
+// cache (Step.pnTest) when it holds the decision for ctx's default element
+// namespace, and filling it, once, for an unprefixed test — the only kind
+// whose decision reads nothing of the context but that namespace
+// (resolvePrefix of "" is ""). A prefixed test is decided per evaluation,
+// since its prefix resolves through the context's resolver.
+func stepPlainName(step *Step, ctx *Context, pc *prefixCache) (plainNameTest, error) {
+	t := &step.Test
+	if ctx != nil && step.pnState.Load() == 1 && step.pnDNS == ctx.DefaultElemNS {
+		return step.pnTest, nil
+	}
+	pn, err := decidePlainName(t, step.Axis, ctx, pc)
+	if err == nil && ctx != nil && t.Prefix == "" && step.pnState.CompareAndSwap(0, 2) {
+		step.pnDNS, step.pnTest = ctx.DefaultElemNS, pn
+		step.pnState.Store(1)
+	}
+	return pn, err
+}
+
 // appendMatches appends the candidates that satisfy step's node test to dst.
 // For a test that selects most of what it sees (node(), * or @*), a nil dst
 // is allocated at the first match, sized for what can still follow (capped,
@@ -2368,7 +2387,7 @@ func appendMatches(dst, candidates NodeSet, step *Step, ctx *Context, pc *prefix
 		// A plain name test, decided once for the step instead of per
 		// candidate (plainNameTest); a prefix that does not resolve is its
 		// error.
-		pn, err := decidePlainName(t, step.Axis, ctx, pc)
+		pn, err := stepPlainName(step, ctx, pc)
 		if err != nil {
 			return nil, err
 		}

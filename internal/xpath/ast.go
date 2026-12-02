@@ -168,6 +168,16 @@ type Step struct {
 	// expression evaluation reads it; pattern matching, streamability and
 	// static analysis keep seeing the two literal steps.
 	Fuse *Step
+	// pnDNS and pnTest are the plain name test decided for this step under
+	// the default element namespace pnDNS (stepPlainName): for an unprefixed
+	// test the decision is a function of the test, the axis and that
+	// namespace alone, and was made again on every evaluation of the step.
+	// pnState publishes them (0 empty, 1 filled, 2 being filled by the
+	// evaluation that claimed it); a step evaluated under another default
+	// namespace decides afresh, without caching.
+	pnDNS   string
+	pnTest  plainNameTest
+	pnState atomic.Uint32
 }
 
 // SequenceExpr is a comma-separated sequence constructor: (a, b, c).
