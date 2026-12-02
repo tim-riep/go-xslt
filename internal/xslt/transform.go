@@ -6127,8 +6127,22 @@ func walkElements(n *xmltree.Node, fn func(*xmltree.Node)) {
 	if n.Kind == xmltree.KindElement {
 		fn(n)
 	}
+	walkElementChildren(n, fn)
+}
+
+// walkElementChildren visits the element descendants of n in document
+// order, deciding a child's kind and whether it has children here: a text
+// node or a leaf element costs no call of its own (half the nodes of a
+// document are text).
+func walkElementChildren(n *xmltree.Node, fn func(*xmltree.Node)) {
 	for _, c := range n.Children {
-		walkElements(c, fn)
+		if c.Kind != xmltree.KindElement {
+			continue
+		}
+		fn(c)
+		if len(c.Children) > 0 {
+			walkElementChildren(c, fn)
+		}
 	}
 }
 
