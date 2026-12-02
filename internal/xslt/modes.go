@@ -369,7 +369,11 @@ func modeTypedKind(md *ModeDef) string {
 	if md == nil {
 		return ""
 	}
-	switch strings.Join(strings.Fields(md.attrs["typed"]), " ") {
+	typed, ok := md.attrs["typed"]
+	if !ok {
+		return "" // the switch's answer for an absent attribute, without the split
+	}
+	switch strings.Join(strings.Fields(typed), " ") {
 	case "yes", "true", "1":
 		return "yes"
 	case "no", "false", "0":

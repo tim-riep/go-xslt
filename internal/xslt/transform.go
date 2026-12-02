@@ -3759,9 +3759,14 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 	// processes to be typed (XTTE3100); no requires them to be untyped
 	// (XTTE3110). Both are about what xsl:apply-templates SELECTS, which is
 	// exactly this list.
-	typedKind := modeTypedKind(eng.sheet.modeDef(mode))
 	// Which check the declaration asks for is decided once, not by a string
-	// switch per node (most modes declare nothing).
+	// switch per node (most modes declare nothing); a mode with no
+	// declaration asks for none (modeTypedKind of the default is ""), and
+	// is not built and asked.
+	var typedKind string
+	if md, ok := eng.sheet.modes[mode]; ok {
+		typedKind = modeTypedKind(md)
+	}
 	wantTyped := typedKind == "yes" || typedKind == "strict" || typedKind == "lax"
 	wantUntyped := typedKind == "no"
 	for i, node := range nodes {
