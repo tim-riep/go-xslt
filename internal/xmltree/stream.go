@@ -510,8 +510,10 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 		}
 	}
 	// The attributes are read in place, as in parseDecoded (a range over
-	// the values copied every 48-byte xml.Attr into its variable).
-	for i := range t.Attr {
+	// the values copied every 48-byte xml.Attr into its variable), and only
+	// for a tag with a declaration (the tokenizer's attrNS) or one a DTD
+	// may have supplied one to, as there.
+	for i := 0; (s.tok.tz.attrNS || hasDTD) && i < len(t.Attr); i++ {
 		a := &t.Attr[i]
 		local, isNS := "", false
 		switch {

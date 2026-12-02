@@ -730,7 +730,12 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 					attrs = withNSDefaults(attrs, d) // DTD-defaulted xmlns[:p] declarations
 				}
 			}
-			for _, a := range attrs {
+			// The pass over the attributes for declarations runs only for a
+			// tag that has one (the tokenizer's attrNS) or that a DTD may
+			// have supplied one to: nearly every tag has neither, and the
+			// pass copied every attribute into its variable.
+			for i := 0; (tz.attrNS || hasDTD) && i < len(attrs); i++ {
+				a := attrs[i]
 				local, isNS := "", false
 				switch {
 				case a.Name.Space == "xmlns":

@@ -81,6 +81,11 @@ type tokenizer struct {
 	// needed no check cannot hold one, so only the others are looked at.
 	check  bool
 	attrWS bool
+	// attrNS: an attribute of the start tag just read is named xmlns or
+	// xmlns:p — a namespace declaration. Without one the readers skip
+	// their pass over the attributes that looks for declarations (a tag
+	// supplied declarations by a DTD default is their own concern).
+	attrNS bool
 
 	// nl is the number of line feeds in s[:pos] and ls the offset just
 	// after the last of them (0 while there is none): the parser reads a
@@ -340,7 +345,7 @@ func (t *tokenizer) next() (tokKind, error) {
 	}
 	rawName := t.rawName // the attribute names pass through the same field
 	t.attrs = t.attrs[:0]
-	t.attrWS = false
+	t.attrWS, t.attrNS = false, false
 	empty := false
 	for {
 		t.space()
@@ -415,6 +420,9 @@ func (t *tokenizer) next() (tokKind, error) {
 		}
 		if (t.check || !t.raw) && hasTabOrNewline(v) {
 			t.attrWS = true
+		}
+		if an.Space == "xmlns" || an.Space == "" && an.Local == "xmlns" {
+			t.attrNS = true
 		}
 		t.attrs = append(t.attrs, xml.Attr{Name: an, Value: v})
 	}
