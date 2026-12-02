@@ -1335,6 +1335,22 @@ func (c *Context) ClearEvaluationState() {
 	c.evalDepth, c.ViaFunctionItem = 0, false
 }
 
+// reuseFrom readies sub, a scratch context the per-item loops below built
+// from ctx for an earlier item, for the next one: the focus is cleared for
+// the caller to set, what an evaluation may leave on a context is cleared
+// (ClearEvaluationState) and the two of those fields the loops copy from
+// ctx are copied again. Every other field the loops' literal copies is left
+// as it is: an evaluation writes none of them, except that StaticBase may
+// have resolved BaseNode into BaseURI, which it would resolve to the same
+// again, and a captured context is never reused. Rebuilding the whole
+// literal per item — some twenty stores and the zeroing of the rest — was
+// the larger part of a cheap predicate's cost per node.
+func (sub *Context) reuseFrom(ctx *Context) {
+	sub.ClearEvaluationState()
+	sub.nowCache, sub.locals = ctx.nowCache, ctx.locals
+	sub.Node, sub.CtxItem = nil, nil
+}
+
 // StaticBase returns the static base URI (BaseURI), computing it from
 // BaseNode first when the host left that to be done on demand.
 func (c *Context) StaticBase() string {
@@ -1578,15 +1594,22 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context) ([]Item, error
 	// One scratch context serves every item, as in applyPredicateOrdered:
 	// overwritten per item, replaced only once an evaluation captured it.
 	sub := scratchCtx(ctx)
+	fresh := true // sub holds nothing of ctx yet (built below on its first item)
 	for i, it := range items {
 		if err := ctx.poll(); err != nil {
 			return nil, err
 		}
 		pos := i + 1
 		if sub.captured {
-			sub = scratchCtx(ctx)
+			sub, fresh = scratchCtx(ctx), true
 		}
-		*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+		if fresh {
+			*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+			fresh = false
+		} else {
+			sub.reuseFrom(ctx)
+			sub.Pos = pos
+		}
 		switch it.(type) {
 		case *xmltree.Node:
 			sub.Node = it.(*xmltree.Node)
@@ -1871,11 +1894,18 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet) (ns NodeSet, v Object
 			// replaced only once an evaluation captured it (as in
 			// applyPredicateOrdered).
 			sub := scratchCtx(ctx)
+			fresh := true
 			for idx, cn := range current {
 				if sub.captured {
-					sub = scratchCtx(ctx)
+					sub, fresh = scratchCtx(ctx), true
 				}
-				*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: cn, Pos: idx + 1, Size: size, CtxItem: cn, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+				if fresh {
+					*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: cn, Pos: idx + 1, Size: size, CtxItem: cn, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+					fresh = false
+				} else {
+					sub.reuseFrom(ctx)
+					sub.Node, sub.CtxItem, sub.Pos = cn, cn, idx+1
+				}
 				pv, err := evalExpr(step.Postfix, sub)
 				if err != nil {
 					bufs.giveNodes(cur, nxt)
@@ -2461,15 +2491,23 @@ func applyPredicateOrdered(ns NodeSet, pred Expr, ctx *Context, _ bool) (NodeSet
 	// (Context.captured — a function item holding the pointer could otherwise
 	// observe a later item's focus). It is lent by the stack and given back.
 	sub := scratchCtx(ctx)
+	fresh := true // sub holds nothing of ctx yet (built below on its first item)
 	for i, node := range ns {
 		if err := ctx.poll(); err != nil {
 			return nil, err
 		}
 		pos := i + 1
 		if sub.captured {
-			sub = scratchCtx(ctx)
+			sub, fresh = scratchCtx(ctx), true
 		}
-		*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: node, Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+		if fresh {
+			*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: node, Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+			fresh = false
+		} else {
+			// Between two items only the focus changes (reuseFrom).
+			sub.reuseFrom(ctx)
+			sub.Node, sub.Pos = node, pos
+		}
 		// A path predicate ([@b], [item]) is an existence test: its node
 		// set is never a position (asPositionalInt), so only its effective
 		// boolean value is needed, taken without boxing the set.
@@ -2862,14 +2900,21 @@ func evalSimpleMap(n *SimpleMapExpr, ctx *Context) (Object, error) {
 		// One scratch context per step, overwritten per item and replaced
 		// only once an evaluation captured it (as in applyPredicateOrdered).
 		sub := scratchCtx(ctx)
+		fresh := true
 		for i, it := range items {
 			if err := ctx.poll(); err != nil {
 				return nil, err
 			}
 			if sub.captured {
-				sub = scratchCtx(ctx)
+				sub, fresh = scratchCtx(ctx), true
 			}
-			*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: i + 1, Size: len(items), CtxItem: it, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+			if fresh {
+				*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: i + 1, Size: len(items), CtxItem: it, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+				fresh = false
+			} else {
+				sub.reuseFrom(ctx)
+				sub.CtxItem, sub.Pos = it, i+1
+			}
 			if nd, ok := it.(*xmltree.Node); ok {
 				sub.Node = nd
 			}
