@@ -6095,8 +6095,14 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 	// rather than by every key() lookup that hands it out (see the fast path
 	// there): normalizing is idempotent, and every other use of an entry
 	// normalizes what it assembles anyway.
+	// The walk visits the tree in document order, so nearly every entry is
+	// normalized as it is (normalize returns it unchanged, same array and
+	// length); only an entry that changed is stored again — a map assignment
+	// per key, hashing and probing, was a sixth of building the index.
 	for k, list := range idx {
-		idx[k] = xpath.NormalizeNodes(list)
+		if nl := xpath.NormalizeNodes(list); len(nl) != len(list) || (len(nl) > 0 && &nl[0] != &list[0]) {
+			idx[k] = nl
+		}
 	}
 	eng.keyIndex[ck] = idx
 	if walkErr == nil && eng.pendingErr != nil {
