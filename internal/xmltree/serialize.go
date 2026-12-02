@@ -563,8 +563,10 @@ func (s *serializer) encLimit() rune {
 }
 
 func (s *serializer) node(n *Node, depth int) {
-	if nd, ok := n.RealItem().(*Node); ok {
-		n = nd // a node carried by reference (see RealItem)
+	if n.extPtr != nil { // RealItem lives in the side struct most nodes lack
+		if nd, ok := n.extPtr.RealItem.(*Node); ok {
+			n = nd // a node carried by reference (see RealItem)
+		}
 	}
 	switch n.Kind {
 	case KindElement:
@@ -1163,7 +1165,9 @@ func (s *serializer) closeTag(o *elemOpen, depth int) {
 	if len(s.out) >= outFlushSize {
 		s.flush()
 	}
-	s.undeclare(o.saves)
+	if o.saves != nil { // a call per element otherwise, for nearly always nothing
+		s.undeclare(o.saves)
+	}
 	if o.suppress {
 		s.suppress = false
 	}
@@ -1180,26 +1184,29 @@ func (s *serializer) element(n *Node, depth int) {
 	}
 
 	if len(n.Children) == 0 {
-		htmlish := s.html || s.xhtml
-		switch {
-		case o.meta != "":
-			s.flushTag(">" + o.meta + "</" + o.qname + ">")
-		case htmlish && isHTMLVoidElement(lowerName(n.Name.Local)):
-			// HTML void element: <br>; XHTML keeps the XML self-close, with the
-			// HTML4-compatibility space before the slash: <br />
-			// (output-0107/0116/0132..0135).
-			if s.xhtml {
-				s.flushTag(" />")
-			} else {
-				s.flushTagOpen()
+		if htmlish := s.html || s.xhtml; !htmlish {
+			s.flushTagEmpty() // the xml method: no meta (htmlish only), no void elements
+		} else {
+			switch {
+			case o.meta != "":
+				s.flushTag(">" + o.meta + "</" + o.qname + ">")
+			case isHTMLVoidElement(lowerName(n.Name.Local)):
+				// HTML void element: <br>; XHTML keeps the XML self-close, with the
+				// HTML4-compatibility space before the slash: <br />
+				// (output-0107/0116/0132..0135).
+				if s.xhtml {
+					s.flushTag(" />")
+				} else {
+					s.flushTagOpen()
+				}
+			default:
+				// Non-void empty element must use a separate end tag (<p></p>).
+				s.flushTagClosed(o.qname)
 			}
-		case htmlish:
-			// Non-void empty element must use a separate end tag (<p></p>).
-			s.flushTagClosed(o.qname)
-		default:
-			s.flushTagEmpty()
 		}
-		s.undeclare(o.saves)
+		if o.saves != nil { // a call per element otherwise, for nearly always nothing
+			s.undeclare(o.saves)
+		}
 		if o.suppress {
 			s.suppress = false
 		}
