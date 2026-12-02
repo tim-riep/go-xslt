@@ -915,38 +915,78 @@ func (t *tokenizer) checkRune(r rune, n int) bool {
 // nsname reads a name with at most one colon, which splits it into prefix
 // (Space, as RawToken reports it) and local part.
 func (t *tokenizer) nsname() (xml.Name, bool) {
-	// nameStr's body, not a call to it: every element and attribute name
-	// comes through here, and the call was a tenth of the name's cost.
+	// readName's scan, written out here with its verdicts as locals: every
+	// element and attribute name comes through this function, and the call
+	// (readName's frame, the three fields it reported through and the
+	// substring bounds checked again) was a tenth of a name's cost. nameStr
+	// and the DTD scanner still read through readName; the two scans must
+	// stay the same (ownTokens checks every name of the suites).
 	start := t.pos
-	if !t.readName() {
-		return xml.Name{}, false
-	}
-	s := t.s[start:t.pos]
-	t.rawName = s
-	// readName took only name bytes; when they were all ASCII, isXMLName's
-	// verdict comes down to the first one, which readName classed.
-	if t.nameASCII {
-		if t.nameBad {
-			t.err = t.syntaxError("invalid XML name: " + s)
+	b, ok := t.getcFast()
+	if !ok {
+		if b, ok = t.mustgetc(); !ok {
 			return xml.Name{}, false
 		}
-	} else if !isXMLName(s) {
-		t.err = t.syntaxError("invalid XML name: " + s)
+	}
+	c0 := nameClass[b]
+	if c0 == nameNot {
+		t.ungetc()
+		return xml.Name{}, false
+	}
+	colon := -1
+	if c0 == nameColon {
+		colon = start
+	}
+	ascii := c0 != nameHigh
+	s := t.s
+	p := start + 1
+	for ; p < len(s); p++ {
+		if c := nameClass[s[p]]; c > nameNoStart {
+			if c == nameNot {
+				break
+			}
+			if c == nameColon {
+				if colon < 0 {
+					colon = p
+				} else {
+					colon = -2
+				}
+			} else {
+				ascii = false
+			}
+		}
+	}
+	if p == len(s) {
+		t.runOut()
+		return xml.Name{}, false
+	}
+	t.pos = p
+	name := s[start:p]
+	t.rawName = name
+	// Only name bytes were taken; when they were all ASCII, isXMLName's
+	// verdict comes down to the first one's class.
+	if ascii {
+		if c0 == nameNoStart {
+			t.err = t.syntaxError("invalid XML name: " + name)
+			return xml.Name{}, false
+		}
+	} else if !isXMLName(name) {
+		t.err = t.syntaxError("invalid XML name: " + name)
 		return xml.Name{}, false
 	}
 	// The colon was found as the name was read (a search call per name
 	// cost more than the name's bytes).
-	if t.colon == -1 {
-		return xml.Name{Local: s}, true
+	if colon == -1 {
+		return xml.Name{Local: name}, true
 	}
-	if t.colon == -2 { // several colons
+	if colon == -2 { // several colons
 		return xml.Name{}, false
 	}
-	i := t.colon - start
-	if i == 0 || i == len(s)-1 {
-		return xml.Name{Local: s}, true
+	i := colon - start
+	if i == 0 || i == len(name)-1 {
+		return xml.Name{Local: name}, true
 	}
-	return xml.Name{Space: s[:i], Local: s[i+1:]}, true
+	return xml.Name{Space: name[:i], Local: name[i+1:]}, true
 }
 
 // nameStr reads a name. A missing name leaves t.err unset (unless the input
