@@ -130,8 +130,15 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		// dispatchFunc does for it (callBuiltin — the check, then the
 		// implementation), without the prefix handling and the catalogue
 		// lookup repeated on every call. The signature was looked up when
-		// the call was planned (fnSig), and never changes.
-		args, err = checkSig(sig, nsFn, n.Local, args, ctx)
+		// the call was planned (fnSig), and never changes. The arguments
+		// are first tested against their parameters in place (argsPass:
+		// the test checkSig's convert makes first for each); checkSig
+		// runs only for a call one of whose arguments did not pass, or
+		// whose arity has no form — the rare call that converts an
+		// argument or reports an error, decided as before.
+		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || bc || f.argsPass(args)) {
+			args, err = checkSig(sig, nsFn, n.Local, args, ctx)
+		}
 		if err == nil {
 			v, err = sig.fn(ctx, args)
 		}
