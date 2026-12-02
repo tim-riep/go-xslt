@@ -1043,6 +1043,51 @@ Desktop GUI (**run from `desktop/`**):
   memequal/memeqbody: a Go leaf with a frame and index arithmetic is not
   shorter than the assembly; dropped, do not retry; the empty-string case
   (`len == 0`) is the one worth testing inline.
+- **Round 18A's shortcuts and their contracts.** `evalStepUnionInto` builds
+  an attribute|child union (`@*|node()`) without normalizing: a node's
+  attributes precede its children in document order and each list is in
+  order without duplicates (assignOrder, the stream reader's stamp,
+  docOrderBefore's structural fallback) — `TestAttributeChildUnionIsNormalized`;
+  a change to how attributes or children are numbered must keep that. The
+  shape of a static step union is kept on the `Parsed` (`unionState`,
+  decided on first use, after every rewrite a host applies, like `prefVars`),
+  and a child or attribute step keeps the plain name test decided for an
+  UNPREFIXED test under one default element namespace (`Step.pnTest`,
+  published by `pnState`, claimed by CAS: a compiled expression is shared by
+  concurrent runs; another namespace decides afresh, a prefixed test is
+  decided per evaluation) — `stepPlainName` is the one reader and writer, and
+  a host rewrite of an expression tree happens before its first evaluation,
+  never after. The template rule's frame on `eng.applyStack` is pushed by
+  `invokeRuleFast` only when the stylesheet compiled an xsl:next-match or
+  xsl:apply-imports (`applystack.go`: the instruction hooks call
+  `noteApplyStackUse(c.principalRoot)`, a weak registry under the principal
+  root; the engine decides once per run, `applyStackMode`, and pushes
+  whenever it cannot tell); a new reader of the stack must be registered the
+  same way or force the push. `invokeRuleFast`, `execInstr` and xpath's
+  `evalExpr` restore their state on return, with no defer: a panic ends the
+  run at the facades' recover and the engine is never read again, so NO
+  `recover()` that resumes a run may be added inside internal/xslt or
+  internal/xpath (sameErr's recover wraps one comparison, xsd's leaves the
+  validator). The per-item loops of eval.go (predicates, the simple map, a
+  postfix step) build their scratch context's literal for the first item and
+  `reuseFrom` it after — a Context field an evaluation may write goes into
+  `ClearEvaluationState` (as for XSLT's evalWithNodes) or reuseFrom. The
+  typed-mode check of apply-templates is asked of a DECLARED mode only
+  (`eng.sheet.modes[mode]`; modeTypedKind of the default is ""). In the JSON
+  functions: `jsValid` must accept exactly the texts `json.Valid` accepts
+  (`TestJSValidMatchesEncodingJSON`, 110,739 texts; its grammar is
+  encoding/json's scanner's, nesting depth included) — the in-place scanner
+  relies on every rule; `scan` is the tokenizer's unboxed token
+  (`jsTokPlain`: a string of bytes below 0x80 without an escape, handed out
+  as written ONLY under options that neither escape nor call a fallback,
+  `jsTokenizer.plain`), `jsParseFast`/`jsDecodeOrderedFast` must build what
+  the json.Token-reading decoders build (the scanner test compares them),
+  the duplicate-key rule is `jsPutMember`, and the key atoms of the last
+  eight distinct keys are shared between maps (`keyAtom`: an `*Atomic` is
+  never changed once made — `withSchemaType` copies). `Pattern.ElementNames`
+  (several alternatives, the default element namespace applied) must stay
+  `Match`'s answer like `ElementName` (`TestElementNamesMatchLikeMatch`);
+  xsl:number's `countNames` compares a plain count in place.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
