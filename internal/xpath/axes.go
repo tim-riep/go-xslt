@@ -181,7 +181,7 @@ func collectDescendantsFiltered(n *xmltree.Node, test *NodeTest, axis string, ct
 // stops one level earlier than the general walk, visiting the same nodes.
 func collectDescendantsPlain(n *xmltree.Node, pn *plainNameTest, out *NodeSet) {
 	for _, c := range n.Children {
-		if c.Kind == pn.kind && (!pn.cmpURI || c.Name.Space == pn.uri) && (!pn.cmpLocal || c.Name.Local == pn.local) {
+		if c.Kind == pn.kind && (!pn.noNS || len(c.Name.Space) == 0) && (!pn.cmpURI || c.Name.Space == pn.uri) && (!pn.cmpLocal || c.Name.Local == pn.local) {
 			*out = append(*out, c)
 		}
 		if len(c.Children) > 0 {

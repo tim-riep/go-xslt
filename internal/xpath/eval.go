@@ -2245,6 +2245,10 @@ type plainNameTest struct {
 	kind             xmltree.Kind
 	uri, local       string
 	cmpURI, cmpLocal bool
+	// noNS: the namespace compared with is the empty one, so a candidate
+	// matches it by the length of its namespace alone (no memequal call
+	// for the usual document in no namespace); cmpURI is then false.
+	noNS bool
 }
 
 // decidePlainName decides a plain name test for the step's axis, in the
@@ -2286,6 +2290,9 @@ func decidePlainName(t *NodeTest, axis string, ctx *Context, pc *prefixCache) (p
 			pn.uri = ctx.DefaultElemNS
 		}
 	}
+	if pn.cmpURI && pn.uri == "" {
+		pn.cmpURI, pn.noNS = false, true
+	}
 	return pn, nil
 }
 
@@ -2309,7 +2316,7 @@ func appendMatches(dst, candidates NodeSet, step *Step, ctx *Context, pc *prefix
 			return nil, err
 		}
 		for i, c := range candidates {
-			if c.Kind != pn.kind || (pn.cmpURI && c.Name.Space != pn.uri) || (pn.cmpLocal && c.Name.Local != pn.local) {
+			if c.Kind != pn.kind || (pn.noNS && len(c.Name.Space) != 0) || (pn.cmpURI && c.Name.Space != pn.uri) || (pn.cmpLocal && c.Name.Local != pn.local) {
 				continue
 			}
 			if dst == nil && broad {

@@ -74,7 +74,7 @@ func TestPlainNameMatchesGeneral(t *testing.T) {
 						t.Errorf("ctx %d axis %s test %+v node %d: general errs %v, plain decided", ci, axis, *tt, ni, werr)
 						continue
 					}
-					got := n.Kind == pn.kind && (!pn.cmpURI || n.Name.Space == pn.uri) && (!pn.cmpLocal || n.Name.Local == pn.local)
+					got := n.Kind == pn.kind && (!pn.noNS || len(n.Name.Space) == 0) && (!pn.cmpURI || n.Name.Space == pn.uri) && (!pn.cmpLocal || n.Name.Local == pn.local)
 					if got != want {
 						t.Errorf("ctx %d axis %s test %+v node %d: general %v, plain %v", ci, axis, *tt, ni, want, got)
 					}
