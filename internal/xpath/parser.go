@@ -22,6 +22,14 @@ type Parsed struct {
 	// rewrite a host applies; atomic because a Parsed is shared by
 	// concurrent runs.
 	prefVars atomic.Int32
+	// unionL/unionR are the two steps of a static step union (staticStepUnion)
+	// and unionState whether that was decided (0 = not yet, 1 = not one, 2 =
+	// the two steps): the identity template's select is evaluated per node,
+	// and the shape test cost more than the evaluation's own setup. Decided on
+	// first use, after every rewrite a host applies, like prefVars; the steps
+	// are written before the state, which is read first.
+	unionL, unionR *Step
+	unionState     atomic.Int32
 }
 
 // Text returns the original expression source.

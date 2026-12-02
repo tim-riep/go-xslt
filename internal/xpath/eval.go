@@ -2266,8 +2266,22 @@ func (p *Parsed) EvalStaticStepUnion(n *xmltree.Node, scratch *Context) (NodeSet
 // EvalStaticStepUnionInto is EvalStaticStepUnion building the result in
 // buf's array when that has room; buf's contents are overwritten.
 func (p *Parsed) EvalStaticStepUnionInto(n *xmltree.Node, scratch *Context, buf NodeSet) (NodeSet, bool) {
-	ls, rs, ok := staticStepUnion(p.root)
-	if !ok || n == nil || n.SynthCtx() {
+	var ls, rs *Step
+	switch p.unionState.Load() {
+	case 1:
+		return nil, false
+	case 2:
+		ls, rs = p.unionL, p.unionR
+	default:
+		var ok bool
+		if ls, rs, ok = staticStepUnion(p.root); !ok {
+			p.unionState.Store(1)
+			return nil, false
+		}
+		p.unionL, p.unionR = ls, rs
+		p.unionState.Store(2)
+	}
+	if n == nil || n.SynthCtx() {
 		return nil, false
 	}
 	scratch.Node = n
