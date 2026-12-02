@@ -2181,6 +2181,15 @@ func evalStepUnionInto(ls, rs *Step, ctx *Context, buf NodeSet) (NodeSet, error)
 	if err != nil {
 		return nil, err
 	}
+	if ls.Axis == "attribute" && rs.Axis == "child" {
+		// @*|node(), the identity template's select: a node's attributes
+		// and its children are each listed in document order without
+		// duplicates, and every attribute precedes every child (the order
+		// assignOrder and the stream reader stamp, and docOrderBefore's
+		// structural fallback), so the union is normalized as built.
+		pc = prefixCache{}
+		return appendMatches(u, rc, rs, ctx, &pc)
+	}
 	u = u.normalize() // in place on u's array, or a fresh slice
 	mid := len(u)
 	pc = prefixCache{}
