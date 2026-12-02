@@ -536,11 +536,42 @@ func matchesSeqType(st *SeqType, o Object, ctx *Context) bool {
 		// binding of a node set. A carrier node is tested as the item it
 		// stands for, as Items would have handed it out.
 		pk, plain := plainKind(st.Item, ctx)
+		if plain && pk.kind != 0 {
+			// element(N)/attribute(N): a node of the test's kind is only
+			// compared by name, in this loop (the test's parts in locals, no
+			// call, and a node in no namespace against a test in none is
+			// settled by the length alone, not a memequal call); any other
+			// node — nil, a carrier (always a text node, SetRealItem's two
+			// sites) or a node of another kind, which fails — takes the
+			// general branch below. Exactly pk.matches' answer.
+			kind, anyName, local, uri := pk.kind, pk.anyName, pk.local, pk.uri
+			noNS := uri == ""
+			for _, nd := range ns {
+				if nd != nil && nd.Kind == kind {
+					if anyName || (nd.Name.Local == local && ((noNS && len(nd.Name.Space) == 0) || nd.Name.Space == uri)) {
+						continue
+					}
+					return false
+				}
+				if nd == nil || (nd.Kind == xmltree.KindText && nd.RealItem() != nil) {
+					var it Item = nd
+					if nd != nil {
+						it = nd.RealItem()
+					}
+					if !matchesItemType(st.Item, it, ctx) {
+						return false
+					}
+					continue
+				}
+				return false
+			}
+			return true
+		}
 		if plain {
-			// The common loop, with nothing decided per node but the node:
-			// a carrier node is always a text node (the two sites that
-			// make one), so an element or attribute is tested without
-			// reading its extension record.
+			// node(): every ordinary node passes; a carrier is tested as the
+			// item it stands for, a carrier being always a text node, so an
+			// element or attribute is tested without reading its extension
+			// record.
 			for _, nd := range ns {
 				if nd == nil || (nd.Kind == xmltree.KindText && nd.RealItem() != nil) {
 					var it Item = nd
