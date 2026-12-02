@@ -13,6 +13,113 @@ type Pattern struct {
 	alts     []*PathExpr
 	exprAlts []Expr // XSLT 3.0 expression-based patterns ((a|b)[p], doc(), id(), $var, except/intersect)
 	src      string
+	// kinds is the set of node kinds (bit 1<<Kind) the pattern matches
+	// when kindOnly is set: every alternative is one step that reads
+	// nothing of a node but its kind — node(), text(), @*, *, comment(),
+	// document-node(), "." — so Match answers from the kind alone, where
+	// the step matcher took five calls per node to decide the same (the
+	// usual identity rule, match="@*|node()", on every node of a tree).
+	// Decided by classify when the pattern is parsed and again after a
+	// typed-mode rewrite; KindMask hands them to a host that matches many
+	// nodes against the pattern (template matching). Match itself does
+	// not test them: the test cost every pattern that is not kind-only a
+	// few instructions per node, and xsl:number's sibling walk matches
+	// such patterns millions of times (2 % more on that workload).
+	kinds    uint8
+	kindOnly bool
+}
+
+// KindMask reports whether the pattern matches a node by its kind alone
+// and, when it does, the set of kinds it matches as bits 1<<Kind: a host
+// then answers mask&(1<<n.Kind) != 0 in place of Match(n, ctx), which it
+// equals for every node and context (TestKindOnlyPatternsMatchLikeTheSteps).
+func (p *Pattern) KindMask() (mask uint8, ok bool) { return p.kinds, p.kindOnly }
+
+// classify decides kindOnly and kinds for the pattern as it is now (see
+// Pattern): it must give Match's own answer for every node, which
+// TestKindOnlyPatternsMatchLikeTheSteps checks over every kind of node,
+// with and without a parent.
+func (p *Pattern) classify() {
+	p.kinds, p.kindOnly = 0, false
+	if len(p.exprAlts) > 0 || len(p.alts) == 0 {
+		return
+	}
+	const (
+		childKinds = 1<<xmltree.KindElement | 1<<xmltree.KindText | 1<<xmltree.KindComment | 1<<xmltree.KindPI
+		allKinds   = childKinds | 1<<xmltree.KindDocument | 1<<xmltree.KindAttribute | 1<<xmltree.KindNamespace
+	)
+	var kinds uint8
+	for _, pe := range p.alts {
+		if pe.Start != nil || pe.Absolute || len(pe.Steps) != 1 {
+			return
+		}
+		st := pe.Steps[0]
+		if st.Postfix != nil || len(st.Preds) > 0 {
+			return
+		}
+		t := &st.Test
+		if t.SchemaType != nil || t.TypedElem || t.TypeName != "" || t.Inner != nil {
+			return
+		}
+		// stepMatches: the axis bounds the kinds (document-node() with no
+		// written axis is on the self axis), then the test decides.
+		axis := st.Axis
+		if axis == "child" && !st.AxisExplicit && t.Kind == testDocument {
+			axis = "self"
+		}
+		var onAxis, principal uint8
+		switch axis {
+		case "child":
+			onAxis, principal = childKinds, 1<<xmltree.KindElement
+		case "attribute":
+			onAxis, principal = 1<<xmltree.KindAttribute, 1<<xmltree.KindAttribute
+		case "namespace":
+			onAxis, principal = 1<<xmltree.KindNamespace, 1<<xmltree.KindNamespace
+		case "self":
+			onAxis, principal = allKinds, 1<<xmltree.KindElement
+		default:
+			return
+		}
+		var byTest uint8
+		switch t.Kind {
+		case testNode:
+			byTest = allKinds
+		case testText:
+			byTest = 1 << xmltree.KindText
+		case testComment:
+			byTest = 1 << xmltree.KindComment
+		case testPI:
+			if t.PITarget != "" {
+				return
+			}
+			byTest = 1 << xmltree.KindPI
+		case testName:
+			// matchNameTestC: "*" with no prefix and no braces is the
+			// principal kind of the axis.
+			if !t.AnyName || t.Prefix != "" || t.Braced || t.WildNS {
+				return
+			}
+			byTest = principal
+		case testElement:
+			if !t.AnyName && t.Local != "" {
+				return
+			}
+			byTest = 1 << xmltree.KindElement
+		case testAttribute:
+			if !t.AnyName && t.Local != "" {
+				return
+			}
+			byTest = 1 << xmltree.KindAttribute
+		case testDocument:
+			byTest = 1 << xmltree.KindDocument
+		case testNamespace:
+			byTest = 1 << xmltree.KindNamespace
+		default:
+			return
+		}
+		kinds |= onAxis & byTest
+	}
+	p.kinds, p.kindOnly = kinds, true
 }
 
 // Src returns the original pattern text.
@@ -142,6 +249,7 @@ func parsePatternWithSchema(src string, sn SchemaNameLookup) (*Pattern, error) {
 	if len(pat.alts) == 0 && len(pat.exprAlts) == 0 {
 		return nil, fmt.Errorf("empty pattern")
 	}
+	pat.classify()
 	return pat, nil
 }
 

@@ -467,7 +467,13 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 		if !t.ctxFree {
 			return eng.matchingTemplatesCtx(node, mode, i, first, cands)
 		}
-		if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
+		// A pattern that reads only a node's kind (@*|node(), text(), *)
+		// is answered from its kind mask; anything else is matched.
+		if mask, kindOnly := t.pattern.KindMask(); kindOnly {
+			if mask&(1<<node.Kind) == 0 {
+				continue
+			}
+		} else if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
 			continue
 		}
 		if first == nil {
@@ -522,7 +528,11 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, mode string, from in
 			continue
 		}
 		if t.ctxFree {
-			if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
+			if mask, kindOnly := t.pattern.KindMask(); kindOnly {
+				if mask&(1<<node.Kind) == 0 {
+					continue
+				}
+			} else if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
 				continue
 			}
 			if first == nil {
