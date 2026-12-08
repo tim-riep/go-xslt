@@ -5587,8 +5587,21 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		if n := len(node.Children); n > 0 {
 			el.Children = make([]*xmltree.Node, 0, n)
 		}
-		for _, a := range node.Attrs {
-			xmltree.CopyTypeInfo(el.SetAttrFrom(alloc, a.Name, a.Value), a)
+		// The original's attributes have distinct names — a parsed element's
+		// (either reader rejects a duplicate), or a built one's, where SetAttr
+		// replaced by name — so the copy appends each without SetAttrFrom's
+		// scan of the ones copied so far. The one element whose attributes
+		// were collected as ITEMS, several of a name among them, is a
+		// discrete-sequence collector (appendAttrItem's NoAtomicMerge
+		// branch): that one keeps the scan.
+		if node.NoAtomicMerge() {
+			for _, a := range node.Attrs {
+				xmltree.CopyTypeInfo(el.SetAttrFrom(alloc, a.Name, a.Value), a)
+			}
+		} else {
+			for _, a := range node.Attrs {
+				xmltree.CopyTypeInfo(el.AppendAttrFrom(alloc, a.Name, a.Value), a)
+			}
 		}
 		// xsl:copy-of/fn:copy-of retains the ORIGINAL node's base-uri only
 		// when this (outermost) copy is the raw, unwrapped result of an
