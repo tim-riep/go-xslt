@@ -1174,14 +1174,48 @@ func (s *serializer) closeTag(o *elemOpen, depth int) {
 }
 
 func (s *serializer) element(n *Node, depth int) {
-	var o elemOpen
 	// The plain start tag (see startTagPlain) or, when the element is not
-	// plain after all, the general one: startTagPlain leaves o zero and the
-	// output untouched when it declines.
-	if !s.plainText || n.extPtr != nil || depth == 0 || len(s.opts.SuppressIndentation) > 0 ||
-		!s.startTagPlain(n, depth, &o) {
-		s.startTag(n, depth, &o)
+	// plain after all, the general one: startTagPlain leaves the output
+	// untouched when it declines. A plain element has no record to keep
+	// (no declarations to undo, no meta element, no suppression to end):
+	// its name and the end tag's indentation travel as two values, and
+	// the general path's record is neither cleared nor read for it.
+	if s.plainText && n.extPtr == nil && depth > 0 && len(s.opts.SuppressIndentation) == 0 {
+		if qname, indent, ok := s.startTagPlain(n, depth); ok {
+			if len(n.Children) == 0 {
+				s.flushTagEmpty() // the xml method: no meta, no void elements
+				return
+			}
+			s.flushTagOpen()
+			if s.opts.Indent {
+				may := s.mayIndentIn(n)
+				var prev *Node
+				for _, c := range n.Children {
+					s.child = childPos{parentMayIndent: may, prev: prev}
+					s.node(c, depth+1)
+					prev = c
+				}
+			} else {
+				for _, c := range n.Children {
+					s.node(c, depth+1)
+				}
+			}
+			// closeTag, with nothing to undeclare or to stop suppressing.
+			buf := s.out
+			if indent {
+				buf = appendIndent(buf, depth)
+			}
+			buf = append(buf, "</"...)
+			buf = append(buf, qname...)
+			s.out = append(buf, '>')
+			if len(s.out) >= outFlushSize {
+				s.flush()
+			}
+			return
+		}
 	}
+	var o elemOpen
+	s.startTag(n, depth, &o)
 
 	if len(n.Children) == 0 {
 		if htmlish := s.html || s.xhtml; !htmlish {
@@ -1248,30 +1282,31 @@ func (s *serializer) element(n *Node, depth int) {
 // and a dozen locals) cost more than the tag. It reports false, with o and
 // s.out untouched, for any element it does not handle, and the caller takes
 // the general path; it must stay the general path's equal for the
-// elements it accepts (TestStartTagPlainMatchesGeneral).
-func (s *serializer) startTagPlain(n *Node, depth int, o *elemOpen) bool {
-	var qname string
+// elements it accepts (TestStartTagPlainMatchesGeneral). It returns the
+// two fields of the start tag's record such an element has — the name as
+// written and whether the end tag is indented; the general startTag sets
+// nothing else for it — as values, so the caller keeps no record.
+func (s *serializer) startTagPlain(n *Node, depth int) (qname string, indent bool, ok bool) {
 	switch {
 	case n.Name.Space == "":
 		if s.defOK && s.defURI != "" {
-			return false // a default namespace to undeclare
+			return "", false, false // a default namespace to undeclare
 		}
 		qname = n.Name.Local
 	case n.Name.Prefix == "":
 		// resolvePrefix's cached-binding case for the default prefix.
 		if pfx, ok := s.declared[n.Name.Space]; !ok || pfx != "" || !s.defOK || s.defURI != n.Name.Space {
-			return false
+			return "", false, false
 		}
 		qname = n.Name.Local
 	default:
 		// resolvePrefix's first case: the node's own prefix is in scope.
 		if cur, ok := s.prefixes[n.Name.Prefix]; !ok || cur != n.Name.Space {
-			return false
+			return "", false, false
 		}
 		qname = n.Name.Prefix + ":" + n.Name.Local
 	}
 	buf := s.out
-	indent := false
 	if s.opts.Indent {
 		// startTag's two decisions, for the xml method (no element is an
 		// inline one) with s.suppress false (no list, nothing suppresses).
@@ -1284,7 +1319,7 @@ func (s *serializer) startTagPlain(n *Node, depth int, o *elemOpen) bool {
 	buf = append(buf, qname...)
 	for _, a := range n.Attrs {
 		if a.Name.Space != "" {
-			return false // a prefix to resolve: s.out is unchanged below its length
+			return "", false, false // a prefix to resolve: s.out is unchanged below its length
 		}
 		buf = append(buf, ' ')
 		buf = append(buf, a.Name.Local...)
@@ -1293,8 +1328,7 @@ func (s *serializer) startTagPlain(n *Node, depth int, o *elemOpen) bool {
 		buf = append(buf, '"')
 	}
 	s.out = buf
-	o.qname, o.indent = qname, indent
-	return true
+	return qname, indent, true
 }
 
 // isContentTypeMeta reports whether n is an html/xhtml <meta
