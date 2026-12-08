@@ -1219,8 +1219,14 @@ func (s *serializer) element(n *Node, depth int) {
 						s.element(c, depth+1)
 					case c.Kind == KindText:
 						// node's plainText case for a text node without a
-						// side struct (so not raw): escaped and appended.
-						s.out = append(s.out, escapeTextXML(c.Value)...)
+						// side struct (so not raw): escaped and appended —
+						// escapeTextXML with its scan in place, so a value
+						// written as it is costs no call.
+						if v := c.Value; needsEscape(v, escTextXML) {
+							s.out = append(s.out, textXMLReplacer.Replace(v)...)
+						} else {
+							s.out = append(s.out, v...)
+						}
 						if len(s.out) >= outFlushSize {
 							s.flush()
 						}
@@ -1361,7 +1367,13 @@ func (s *serializer) startTagPlain(n *Node, depth int) (qname string, indent boo
 		buf = append(buf, ' ')
 		buf = append(buf, a.Name.Local...)
 		buf = append(buf, '=', '"')
-		buf = append(buf, escapeAttrXML(a.Value)...)
+		// escapeAttrXML with its scan in place: a value written as it is
+		// (nearly every one) costs no call.
+		if v := a.Value; needsEscape(v, escAttrXML) {
+			buf = append(buf, attrXMLReplacer.Replace(v)...)
+		} else {
+			buf = append(buf, v...)
+		}
 		buf = append(buf, '"')
 	}
 	s.out = buf
