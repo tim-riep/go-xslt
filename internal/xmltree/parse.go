@@ -841,6 +841,22 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				}
 			}
 			addChild(top, el)
+			// <x/>: the tokenizer yields the element's end tag as its next
+			// token (needClose, set at the end of the start tag, read at
+			// the top of its next call). The element is complete here — no
+			// children, so nothing a frame or the end tag would do — and
+			// the parser takes that token itself: no frame pushed and
+			// popped, no pass through the loop for a token that carries
+			// nothing. The tokenizer's own stream is unchanged (it is what
+			// the end tag is checked against encoding/xml by), and the
+			// depth check is the one the push would have made.
+			if tz.needClose {
+				tz.needClose = false
+				if len(open) > MaxDepth { // the element's depth, open[0] being the document node
+					return nil, errTooDeep
+				}
+				continue
+			}
 			// xml:space="preserve" forces true for this element and its
 			// descendants until overridden; any other explicit value
 			// (including "default") resets to false; absent, inherit the
