@@ -2170,6 +2170,25 @@ type evalEnv struct {
 	// immediately before each dispatch, so a callee reads the focus of ITS own
 	// call site; it is nil for the sites that build an evalEnv outside eng.eval.
 	focusNode *xmltree.Node
+	// ns, when set, remembers the prefixes resolved on el (nsMemo, the
+	// evaluation scratch's): eng.eval's plain path sets it, every other
+	// builder of an env leaves it nil and resolves through the element.
+	ns *nsMemo
+}
+
+// nsMemo remembers the last two prefixes an evaluation scratch resolved on
+// a stylesheet element (evalEnv.ResolveNS) and what they resolved to. A
+// stylesheet element's in-scope namespaces never change during a run, so the
+// answer for (el, prefix) is the same whenever it is asked; the walk over
+// the element's ancestors was repeated for every prefixed call of every
+// evaluation (map:put, xs:decimal, …). The element is part of the memo:
+// another element starts it afresh.
+type nsMemo struct {
+	el  *xmltree.Node
+	n   int
+	pfx [2]string
+	uri [2]string
+	ok  [2]bool
 }
 
 // asTypeCtx builds the minimal xpath.Context needed to resolve a prefixed
@@ -2310,7 +2329,27 @@ func (e *evalEnv) ResolveNS(prefix string) (string, bool) {
 	if prefix == "" {
 		return "", true
 	}
-	return e.el.LookupPrefix(prefix)
+	m := e.ns
+	if m == nil {
+		return e.el.LookupPrefix(prefix)
+	}
+	if m.el != e.el {
+		m.el, m.n = e.el, 0
+	}
+	for i := 0; i < m.n; i++ {
+		if m.pfx[i] == prefix {
+			return m.uri[i], m.ok[i]
+		}
+	}
+	uri, ok := e.el.LookupPrefix(prefix)
+	i := m.n
+	if i == len(m.pfx) {
+		i = len(m.pfx) - 1 // a third prefix takes the second slot
+	} else {
+		m.n++
+	}
+	m.pfx[i], m.uri[i], m.ok[i] = prefix, uri, ok
+	return uri, ok
 }
 
 // ContextCaptured implements xpath.CaptureListener: a function item now holds
@@ -2453,6 +2492,7 @@ func (ov *evalOverride) none() bool {
 type evalScratch struct {
 	env    evalEnv
 	ctx    xpath.Context
+	ns     nsMemo // the prefixes resolved on el (env.ns on the plain path)
 	named  func(ns, local string, arity int) (*xpath.Function, bool)
 	lookup func(ns, local string, arity int) (*xpath.Function, bool)
 	args   *xpath.ArgStack // the run's built-in call argument stack (engine.argStack)
@@ -2560,6 +2600,12 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	ctx := &sc.ctx
 	if sc.el != el || !ov.none() {
 		eng.setStaticContext(sc, el, ov)
+	}
+	if sc.el == el {
+		// The plain path on a stylesheet element: prefixes resolve the
+		// same on every evaluation written on it. (Under an override the
+		// element may be of a tree still being built.)
+		env.ns = &sc.ns
 	}
 	// The context item for "." may come from either non-node-item carrier:
 	// r.item (xsl:for-each directly over a map/array/function item, r.node
