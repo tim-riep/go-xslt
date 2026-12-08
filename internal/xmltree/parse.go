@@ -891,6 +891,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			}
 			fr := &open[len(open)-1]
 			fr.node, fr.frame, fr.def, fr.raw, fr.mark, fr.preserve = el, frame, def, tz.rawName, len(childBuf), preserve
+			tz.expectEnd = fr.raw       // the end tag that must come next (see tokenizer.expectEnd)
 			if len(open) > MaxDepth+1 { // open[0] is the document node
 				return nil, errTooDeep
 			}
@@ -914,6 +915,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			}
 			closeChildren(open[len(open)-1].node, open[len(open)-1].mark)
 			open = open[:len(open)-1]
+			tz.expectEnd = open[len(open)-1].raw // "" for the document frame: no end tag may follow
 
 		case tokText:
 			// Accumulate; the decision of whether/how this becomes a Node is

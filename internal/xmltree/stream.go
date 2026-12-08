@@ -665,6 +665,7 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	}
 	fr := &s.open[len(s.open)-1]
 	fr.node, fr.frame, fr.def, fr.raw, fr.text = el, frame, def, raw, text
+	s.tok.tz.expectEnd = raw // the end tag that must come next (see tokenizer.expectEnd)
 	return el, nil
 }
 
@@ -780,6 +781,7 @@ func (s *StreamReader) endElement(raw string) (*Node, error) {
 func (s *StreamReader) pop() {
 	s.open[len(s.open)-1] = streamFrame{} // the frame's map may be the only reference to it
 	s.open = s.open[:len(s.open)-1]
+	s.tok.tz.expectEnd = s.open[len(s.open)-1].raw // "" for the document frame
 }
 
 // charData appends character data, returning the node to report — or nil when

@@ -113,6 +113,18 @@ type tokenizer struct {
 	normAttr bool
 	arena    *strings.Builder
 
+	// expectEnd is the name, as written, of the end tag the reader expects
+	// next — the open element's (the parser's and the stream reader's
+	// frames keep it; "" at the document level and for a tokenizer run on
+	// its own). next takes the end tag `</expectEnd>` by one comparison of
+	// the bytes against it: what nsname, space and mustgetc read for it is
+	// exactly those bytes (the name's bytes are name bytes and the '>'
+	// after them is not one, so nsname stops there), and the readers then
+	// compare the same string. Any other end tag, and one that reaches the
+	// window's end, takes the general path. For a tag taken this way the
+	// split name is not set: no reader reads it for an end tag.
+	expectEnd string
+
 	// The streaming reader runs this tokenizer over a WINDOW of its input
 	// (stream_tok.go): lineBase is the number of newlines before s, so an
 	// error names the right line, and noDecode tells xmlDecl that the
@@ -254,6 +266,13 @@ func (t *tokenizer) next() (tokKind, error) {
 	}
 	switch b {
 	case '/':
+		if e := t.expectEnd; len(e) > 0 {
+			if p, n := t.pos, len(e); p+n < len(t.s) && t.s[p+n] == '>' && t.s[p:p+n] == e {
+				t.pos = p + n + 1
+				t.rawName = e
+				return tokEnd, nil
+			}
+		}
 		name, ok := t.nsname()
 		if !ok {
 			if t.err == nil {
