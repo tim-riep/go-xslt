@@ -1130,6 +1130,53 @@ Desktop GUI (**run from `desktop/`**):
   (several alternatives, the default element namespace applied) must stay
   `Match`'s answer like `ElementName` (`TestElementNamesMatchLikeMatch`);
   xsl:number's `countNames` compares a plain count in place.
+- **Round 19B-2's shortcuts and their contracts.** The tokenizer's
+  `expectEnd` is the end tag the reader expects next, as written (the
+  open element's `rawName`): both readers set it at every push and pop
+  (the parser after its frame push and after the pop in `case tokEnd`,
+  the stream reader at the end of `startElement` and of `pop`), and it is
+  "" at the document level and for a tokenizer run on its own. In `next`,
+  `</` followed by exactly those bytes and `>` is taken by that one
+  comparison — the name's bytes are name bytes and `>` is not one, so
+  the general path would have read exactly them, consumed nothing more
+  and counted no line — and only when all of them are in the window; the
+  split name (`tz.name`) is NOT set for a tag taken this way, so no reader
+  may read it for an end tag. `TestEndTagHintMatchesPlain` drives the
+  tokenizer with the hint as the readers set it and compares every token,
+  position, line count and error with the plain run over the seeds and
+  all suite files; a change to what `next` does for `</` is made on both
+  paths or makes the hint decline. The tokenizer stores an attribute in
+  place when `t.attrs` has room (`at.Name, at.Value = an, v`), and both
+  readers range over the attributes by pointer; `Advance` holds the
+  stream reader's whole token loop with the primed check first (a wrapper
+  cannot be inlined into its caller). In the validator, the counting
+  matcher (`bigRun.decls`) records per child the element particle's
+  declaration when the child matched under its own name (not as a
+  substitution-group member), into a region of `validateScratch.declStack`
+  that `validateChildrenIn` takes for its children (`matchDecls`, handed
+  to the run by `matchDeclsFor` only when its length is the children's)
+  and gives back when the element is done; `validateChildrenRec` reads a
+  record only while `childModel.uniqueDecls` holds (every element
+  particle of the model is the declaration `decls` holds for its name, so
+  the record IS `decl(nn)`'s answer) and falls back to `decl` for a child
+  with none (the NFA decided, a member, a wildcard). `XSD_CHECK_DECLS=1`
+  compares the two for every child (`TestRecordedDeclsMatchModel`; run
+  the XSD suites with it after touching either). Four per-element tests
+  are inlined into their callers and checked with `-gcflags=-m`:
+  `noteIDValues` (the ID table's presence is tested in
+  `noteIDValuesSlow` — with it in the inlined test the cost was 82),
+  `attrUseIndex.lookup` (cost 80, reshaped, the same comparisons in the
+  same order), `effectiveAttrs` (an underived type inline, the type
+  assertion in `effAttrsDerived`) and `selectAlternativeType`'s first
+  test, made at its call site. `effectiveSimpleText` walks the children
+  only for a declaration with a value constraint, and `validateAttributes`
+  returns at once for no attributes and no uses. The serializer's plain
+  path completes a leaf with one text child and no side struct, when
+  nothing is indented, in one local slice (tail, escaped text, end tag)
+  with one store of `s.out` and one flush test: the bytes are the child
+  loop's — a change to the loop's text case (`escTextXML`,
+  `textXMLReplacer`) is made there too — and only the flush boundaries
+  may differ.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
