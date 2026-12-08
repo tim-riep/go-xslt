@@ -391,22 +391,20 @@ func parseRaw(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook) 
 
 // parseDecoded is parseRaw after the byte-order mark. With eager, or with a
 // DOCTYPE, the attribute whitespace pre-pass (normalizeAttrWhitespace) runs
-// over the whole source first, as it always did. Otherwise it is deferred:
-// the pre-pass changes only tab/LF/CR bytes inside the quoted values of what
-// it sees as tags, so as long as no start tag so far had such a byte in an
-// attribute value (the tokenizer's attrWS, judged on its value, which has
-// one wherever the source did — references and line-end handling never
-// turn one into anything else) and no directive came by (the one construct the pre-pass
-// and the tokenizer delimit differently), the pre-pass would have changed
-// nothing before the current token. At the first start tag or directive that
-// breaks this, the source from that token on is normalized — the pre-pass
-// starts afresh at every '<' it reaches outside a construct, so normalizing
-// the suffix there gives exactly the suffix of normalizing the whole — and
-// the token is read again from the normalized source. The common document,
-// with no such attribute value anywhere, is never pre-scanned at all. Any
-// error makes parseRaw redo the parse eagerly — and so does a document the
-// tokenizer re-reads in a declared encoding other than UTF-8 (its offsets
-// are then not src's), through errLazyAttrNorm.
+// over the whole source first, as it always did. Otherwise the tokenizer
+// does the pre-pass's work on the values it reads (tokenizer.normAttr: a
+// literal tab, LF or CR in a quoted attribute value becomes a space, byte
+// for byte as the pre-pass had it), and the source is never scanned or
+// copied for it. The one construct the pre-pass and the tokenizer delimit
+// differently is a directive: at the first one, the source from that token
+// on is normalized — the pre-pass starts afresh at every '<' it reaches
+// outside a construct, so normalizing the suffix there gives exactly the
+// suffix of normalizing the whole — and the token is read again from the
+// normalized source (TestLazyAttrNormMatchesEager compares the two paths
+// node for node, positions included, over the seeds and the W3C suites).
+// Any error makes parseRaw redo the parse eagerly — and so does a document
+// the tokenizer re-reads in a declared encoding other than UTF-8 (the
+// pre-pass ran over the undecoded bytes), through errLazyAttrNorm.
 func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook, eager bool) (*Node, error) {
 	// Undeclaring a prefix (xmlns:p="") is legal only in XML 1.1 (Namespaces
 	// 1.1); in a 1.0 document it breaks the Namespaces 1.0 constraint "No
@@ -454,6 +452,10 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 		}
 	}
 	tz := newTokenizer(downgradeXMLVersion(src), ents)
+	// On the lazy path the tokenizer normalizes the white space of the
+	// attribute values itself (tokenizer.normAttr), as the pre-pass would
+	// have before it; only a directive still makes the pre-pass run.
+	tz.normAttr = lazyAttrNorm
 	var idKinds map[string]map[string]uint8
 	var attrDefaults map[string]map[string]attlistDefault
 	var elemOnly map[string]bool
@@ -674,8 +676,11 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			}
 			return nil, &ParseError{Line: line, Col: col, Msg: msg}
 		}
-		if lazyAttrNorm && (kind == tokDirective || kind == tokStart && tz.attrWS) {
-			// See parseDecoded: from here on, the source is the normalized one.
+		if lazyAttrNorm && kind == tokDirective {
+			// See parseDecoded: from here on, the source is the normalized
+			// one (the tokenizer's own normalization, still on, then finds
+			// nothing left to replace). A start tag never restarts: its
+			// values come normalized from the tokenizer.
 			// Unless the tokenizer no longer reads src itself — an encoding
 			// declaration other than UTF-8 makes it re-read the rest decoded,
 			// so its offsets are not src's: then the eager parse decides.

@@ -98,6 +98,21 @@ type tokenizer struct {
 	nl int
 	ls int
 
+	// normAttr makes scanText write a literal tab, LF or CR inside a quoted
+	// attribute value as a space (XML 1.0 §3.3.3's attribute-value
+	// normalization of the literal characters; a reference stays the
+	// character it names), exactly as normalizeAttrWhitespace's pre-pass
+	// over the source would have had it — each byte one space, so a CR LF
+	// pair is two, and the line feed is not counted as a line break, since
+	// the pre-pass had replaced it before the tokenizer counted. The
+	// parser's lazy path sets it (parseDecoded) instead of normalizing the
+	// rest of the source and scanning it again at the first such value;
+	// encoding/xml normalizes nothing, so the flag is off for the
+	// comparisons with it. A value the slow path built under the flag is
+	// kept in arena (one allocation per chunk, where each was its own).
+	normAttr bool
+	arena    *strings.Builder
+
 	// The streaming reader runs this tokenizer over a WINDOW of its input
 	// (stream_tok.go): lineBase is the number of newlines before s, so an
 	// error names the right line, and noDecode tells xmlDecl that the
@@ -407,16 +422,29 @@ func (t *tokenizer) next() (tokKind, error) {
 				return 0, t.err
 			}
 		}
+		// The byte classes are chosen here, per attribute: a choice made
+		// once per tag was two pointers live across this loop, and their
+		// spills cost more than the test.
 		class := &dqClass
 		if b == '\'' {
 			class = &sqClass
+		}
+		if t.normAttr {
+			class = &dqClassNorm
+			if b == '\'' {
+				class = &sqClassNorm
+			}
 		}
 		if !t.scanQuotedFast(class, b) && !t.scanText(int(b), false) {
 			return 0, t.err
 		}
 		v := t.str
 		if !t.raw {
-			v = string(t.data)
+			if t.normAttr {
+				v = t.arenaString(t.data)
+			} else {
+				v = string(t.data)
+			}
 		}
 		if (t.check || !t.raw) && hasTabOrNewline(v) {
 			t.attrWS = true
@@ -565,6 +593,10 @@ func (t *tokenizer) directive(b byte) bool {
 // 1 stops the fast path (a byte the slow path has to look at).
 var textClass, cdataClass, dqClass, sqClass [256]uint8
 
+// dqClassNorm and sqClassNorm are dqClass and sqClass under normAttr: a tab
+// or line feed stops the fast path, since the slow path writes it as a space.
+var dqClassNorm, sqClassNorm [256]uint8
+
 func init() {
 	for _, tab := range []*[256]uint8{&textClass, &cdataClass, &dqClass, &sqClass} {
 		for c := 0; c < 256; c++ {
@@ -594,6 +626,26 @@ func init() {
 	for _, tab := range []*[256]uint8{&dqClass, &sqClass} {
 		tab['\t'], tab['\n'] = 2, 6
 	}
+	dqClassNorm, sqClassNorm = dqClass, sqClass
+	for _, tab := range []*[256]uint8{&dqClassNorm, &sqClassNorm} {
+		tab['\t'], tab['\n'] = 1, 1
+	}
+}
+
+// arenaChunk is the size of one arena allocation (see tokenizer.arena).
+const arenaChunk = 4 << 10
+
+// arenaString returns b's text as a string kept in the arena: a chunk is a
+// strings.Builder grown once to its capacity and never beyond, so the
+// strings cut from its content stay valid while it is appended to.
+func (t *tokenizer) arenaString(b []byte) string {
+	if t.arena == nil || t.arena.Cap()-t.arena.Len() < len(b) {
+		t.arena = &strings.Builder{}
+		t.arena.Grow(max(arenaChunk, len(b)))
+	}
+	off := t.arena.Len()
+	t.arena.Write(b)
+	return t.arena.String()[off:]
 }
 
 // hasTabOrNewline reports whether v holds a tab, LF or CR.
@@ -657,13 +709,20 @@ func (t *tokenizer) scanQuotedFast(class *[256]uint8, quote byte) bool {
 // offset and line it reports it at, are the decoder's.
 func (t *tokenizer) scanText(quote int, cdata bool) bool {
 	var class *[256]uint8
+	normAttr := false // read only for a quoted value: a text run never looks
 	switch {
 	case cdata:
 		class = &cdataClass
 	case quote == '"':
 		class = &dqClass
+		if normAttr = t.normAttr; normAttr {
+			class = &dqClassNorm
+		}
 	case quote == '\'':
 		class = &sqClass
+		if normAttr = t.normAttr; normAttr {
+			class = &sqClassNorm
+		}
 	default:
 		class = &textClass
 	}
@@ -834,6 +893,18 @@ Input:
 			}
 			t.err = t.syntaxError("invalid character entity " + ent)
 			return false
+		}
+		// A literal tab, LF or CR in an attribute value is a space under
+		// normAttr (see the field): the byte the pre-pass would have
+		// replaced, so the line is not counted and a CR pairs with no LF.
+		if normAttr && (b == '\t' || b == '\n' || b == '\r') {
+			if raw {
+				buf = append(buf, s[start:t.pos-1]...)
+				raw = false
+			}
+			buf = append(buf, ' ')
+			b0, b1 = b1, ' '
+			continue Input
 		}
 		// Unescaped \r and \r\n become \n.
 		if b == '\r' {
