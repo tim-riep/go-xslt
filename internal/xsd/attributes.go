@@ -9,6 +9,9 @@ import (
 // (effective) attribute uses and attribute wildcard.
 func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 	uses, wc := s.effectiveAttrs(ct)
+	if len(el.Attrs) == 0 && len(uses) == 0 {
+		return nil // nothing to check and no use to find absent: both loops below are empty
+	}
 	ix := newAttrUseIndex(uses)
 	nID := 0
 	for _, a := range el.Attrs {

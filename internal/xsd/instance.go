@@ -907,7 +907,9 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 // default or fixed value constraint on its declaration takes the constraint
 // value as its schema-normalized value.
 func effectiveSimpleText(decl *ElementDecl, el *xmltree.Node) string {
-	if decl != nil && !elementHasContent(el) {
+	// The content is looked at only for a declaration with a value
+	// constraint (few have one): without one the answer is the text.
+	if decl != nil && (decl.hasFixed || decl.hasDefault) && !elementHasContent(el) {
 		if decl.hasFixed {
 			return decl.fixed
 		}
