@@ -700,7 +700,11 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 		switch kind {
 		case tokStart:
 			line, col := 1+nl, startOff-ls+1
-			top := open[len(open)-1].node
+			// The parent's frame is read once (four indexings of the open
+			// stack, a bounds check each, were one more per element):
+			// nothing below changes open before the push at the end.
+			par := &open[len(open)-1]
+			top := par.node
 			// The token is read from the tokenizer's own fields (they hold
 			// until its next call) instead of a copy made for every tag.
 			attrs := tz.attrs
@@ -723,8 +727,8 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// through this clone-before-first-write gate, so a shared frame is
 			// never mutated — a deeper element that itself needs to add a decl
 			// clones its own copy at that point instead.
-			frame := open[len(open)-1].frame
-			def := open[len(open)-1].def
+			frame := par.frame
+			def := par.def
 			cloned := false
 			var decls []*Node
 			// The DTD tables are nil without a DOCTYPE, and a lookup in a
@@ -870,7 +874,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// written prefix — "xml" is reserved and always bound to this
 			// URI, but matching the same way the rest of this engine already
 			// does keeps the two checks provably in agreement.
-			preserve := open[len(open)-1].preserve
+			preserve := par.preserve
 			if hasSpace {
 				preserve = spaceAttr == "preserve"
 			}
