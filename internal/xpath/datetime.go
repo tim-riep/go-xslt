@@ -141,18 +141,48 @@ func parseDateTimeValue(t AtomType, s string) (time.Time, bool, error) {
 // and nanoseconds by DECIMAL string arithmetic (no float rounding).
 func parseSecFraction(ss string) (int, int) {
 	whole, frac, _ := strings.Cut(ss, ".")
-	sec, _ := strconv.Atoi(whole)
+	sec := atoiDigits(whole)
 	if frac == "" {
 		return sec, 0
 	}
 	if len(frac) > 9 {
 		frac = frac[:9]
 	}
-	for len(frac) < 9 {
-		frac += "0"
+	// The first nine digits of the fraction, scaled to nanoseconds.
+	ns := atoiDigits(frac)
+	for i := len(frac); i < 9; i++ {
+		ns *= 10
 	}
-	ns, _ := strconv.Atoi(frac)
 	return sec, ns
+}
+
+// atoiDigits is strconv.Atoi for a string of up to eighteen decimal digits
+// with an optional sign, as the date/time matchers' groups are, and
+// strconv.Atoi's answer (its value, or 0 on an error) for anything else.
+func atoiDigits(s string) int {
+	neg := false
+	d := s
+	if len(d) > 0 && (d[0] == '-' || d[0] == '+') {
+		neg = d[0] == '-'
+		d = d[1:]
+	}
+	if len(d) == 0 || len(d) > 18 {
+		v, _ := strconv.Atoi(s)
+		return v
+	}
+	v := 0
+	for i := 0; i < len(d); i++ {
+		c := d[i] - '0'
+		if c > 9 {
+			v, _ := strconv.Atoi(s)
+			return v
+		}
+		v = v*10 + int(c)
+	}
+	if neg {
+		return -v
+	}
+	return v
 }
 
 func buildTime(yr, mo, dy, hh, mm, ss, tz string) (time.Time, bool, error) {
@@ -171,27 +201,32 @@ func buildTime(yr, mo, dy, hh, mm, ss, tz string) (time.Time, bool, error) {
 	if len(yabs) > 9 {
 		return time.Time{}, false, fmt.Errorf("err:FODT0001: year %q is outside the implementation-supported range", yr)
 	}
-	year, _ := strconv.Atoi(yr)
-	month, _ := strconv.Atoi(mo)
-	day, _ := strconv.Atoi(dy)
-	hour, _ := strconv.Atoi(hh)
-	minute, _ := strconv.Atoi(mm)
-	secF, _ := strconv.ParseFloat(ss, 64)
+	// The parts are digit strings (the matchers' groups, or a caller's
+	// constant), read without strconv: a year of up to nine digits with an
+	// optional sign, the others two digits, the seconds SS(.fff…).
+	year := atoiDigits(yr)
+	month := atoiDigits(mo)
+	day := atoiDigits(dy)
+	hour := atoiDigits(hh)
+	minute := atoiDigits(mm)
+	// Parse seconds & fraction EXACTLY from the lexical, not via float
+	// (".110" must be 110000000 ns, not 109999999 — K-SeqExprCast-346/371).
+	sec, nsec := parseSecFraction(ss)
 	if month < 1 || month > 12 {
 		return time.Time{}, false, fmt.Errorf("month out of range: %d", month)
 	}
 	if day < 1 || day > daysInMonth(year, month) {
 		return time.Time{}, false, fmt.Errorf("day out of range: %d", day)
 	}
-	if hour > 24 || (hour == 24 && (minute != 0 || secF != 0)) {
+	// The seconds as a number are at least 60 iff the whole seconds are
+	// (the fraction is below one), and not zero iff some digit is not 0 —
+	// a fraction beyond the nine digits kept counts.
+	if hour > 24 || (hour == 24 && (minute != 0 || strings.Trim(ss, "0.") != "")) {
 		return time.Time{}, false, fmt.Errorf("hour out of range: %d", hour)
 	}
-	if minute < 0 || minute > 59 || secF < 0 || secF >= 60 {
+	if minute < 0 || minute > 59 || sec < 0 || sec >= 60 {
 		return time.Time{}, false, fmt.Errorf("time out of range")
 	}
-	// Parse seconds & fraction EXACTLY from the lexical, not via float
-	// (".110" must be 110000000 ns, not 109999999 — K-SeqExprCast-346/371).
-	sec, nsec := parseSecFraction(ss)
 	loc := time.UTC
 	hasTZ := false
 	if tz != "" {
@@ -201,8 +236,8 @@ func buildTime(yr, mo, dy, hh, mm, ss, tz string) (time.Time, bool, error) {
 			if tz[0] == '-' {
 				sign = -1
 			}
-			oh, _ := strconv.Atoi(tz[1:3])
-			om, _ := strconv.Atoi(tz[4:6])
+			oh := atoiDigits(tz[1:3])
+			om := atoiDigits(tz[4:6])
 			if oh > 14 || om > 59 || oh*60+om > 14*60 {
 				return time.Time{}, false, fmt.Errorf("timezone out of range")
 			}
