@@ -1187,7 +1187,17 @@ Desktop GUI (**run from `desktop/`**):
   scratch on EVERY return, with no defer (round 18A's rule): a new return
   path does both. `dispatchFunc` resolves a prefixed call's prefix once and
   re-resolves "xs" only when the written prefix named the schema namespace,
-  which is what the two separate lookups decided.
+  which is what the two separate lookups decided. `execLitElement` appends
+  a literal result element's attribute nodes into a list of their number
+  (no `SetAttr` scan) only when every attribute WRITTEN on the stylesheet
+  element outside the XSLT namespace is in no namespace (`litAttrsNoNS`
+  reads `n.el.Attrs`, not the compiled names: an xsl:namespace-alias
+  renames a namespaced attribute and can make it a no-namespace one of a
+  literal's name, namespace-alias-1909) and the element has no attribute
+  yet (an attribute set's are set first and may share a name): the nodes,
+  their order and values are `SetAttr`'s. A new source of attributes on
+  such an element before that loop must leave `el.Attrs` non-empty or make
+  the test decline.
 - **Round 19B-2's shortcuts and their contracts.** The tokenizer's
   `expectEnd` is the end tag the reader expects next, as written (the
   open element's `rawName`): both readers set it at every push and pop

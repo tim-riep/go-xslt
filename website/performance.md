@@ -1383,29 +1383,43 @@ libxslt's time to where it is now:
   (xsl:iterate with a map 0.85 %, typed functions 0.7 %, key lookups 0.35 %,
   sorting 0.3 %, HTML output 0.25 %), and the expression evaluator's depth
   and scratch are restored on return instead of through a deferred function,
-  as the instruction's and the rule's were in the eighteenth round. Over the
+  as the instruction's and the rule's were in the eighteenth round. A literal
+  result element set each of its attributes through the setter that scans
+  the attributes set so far for one of the same name and grows the list by
+  doubling — for an element of eight attributes, 28 comparisons and four
+  allocations of the list; a well-formed stylesheet element's attribute
+  names are distinct and only a namespaced one is renamed by an
+  xsl:namespace-alias (which can make it a no-namespace attribute of a
+  literal's name — the suite's namespace-alias-1909 caught the first form
+  of this change doing exactly that), so when every attribute written on
+  the element is in no namespace and no attribute set has put one on the
+  result, the nodes are appended into a list made to their number (HTML
+  output 5.4 % fewer instructions and 14.4 % fewer allocations, the 200
+  small transforms 2.2 % and 8.2 %, compiled once 2.2 % and 8.4 %,
+  streaming 1.7 % and 6.7 %). Over the
   whole of part A, against the version before the round: deep recursion
-  executes 38.5 % fewer instructions, the JSON round trip 21.7 % (and
-  allocates 37.9 % less often), copying the whole document 2.1 %, XSD 1.1
-  validation with its date assertions 1.6 %, XSD 1.0 validation 1.6 % (its
-  dates), typed functions 1.4 %, xsl:iterate with a map 1.1 %, group-by with
-  JSON output 1 %, the 200 small transforms 0.6 % (compiled once 0.5 %),
-  xsl:iterate with an array 0.5 %, HTML output 0.4 %, key lookups and
-  streaming 0.3 %, Muenchian grouping 0.25 %, sorting and template dispatch
-  0.2 %, and compiling the DocBook stylesheets, the XPath 1.0 predicates,
-  xsl:number with position()/last() and the string functions within 0.1 %;
-  regular expressions read 0.05 % more and number formatting 0.02 % more,
-  the counter's spread (each read fewer in its own candidate's table). No
-  workload allocates more — deep recursion counts five allocations more of
-  168,851, the memo of the skipped check — and every output is
-  byte-identical. The map workloads' counts follow the hash seed of the
-  process: the JSON round trip, group-by with JSON output, xsl:iterate with
-  a map and the 200 small transforms (which compile twenty times in this
-  mode) read up to 1 % apart between two runs of one binary, so their rows
-  were judged by repeated runs. Tried and dropped: moving Lexical's string
-  case to the front of its chain of tests, before the table (a numeric atom
-  then paid two more compares: number formatting 0.12 % more); nothing else
-  was dropped.
+  executes 38.5 % fewer instructions, the JSON round trip 21.8 % (and
+  allocates 37.9 % less often), HTML output 5.8 % (14.4 % fewer
+  allocations), the 200 small transforms 2.8 % (compiled once 3 %; 8.2 %
+  and 8.4 % fewer allocations), copying the whole document 2 %, streaming
+  1.8 % (6.7 % fewer allocations), XSD 1.1 validation with its date
+  assertions 1.6 %, XSD 1.0 validation 1.55 % (its dates), typed functions
+  and xsl:iterate with a map 1.4 %, xsl:iterate with an array 1 %, group-by
+  with JSON output 0.7 %, sorting 0.3 %, key lookups and Muenchian grouping
+  0.2 %, regular expressions 0.13 %, compiling the DocBook stylesheets and
+  template dispatch 0.1 %, and the XPath 1.0 predicates and the string
+  functions within 0.02 %; number formatting read 0.06 % more and
+  xsl:number with position()/last() 0.1 % more, the counter's spread (each
+  read fewer in an earlier table of the round). No workload allocates more
+  — deep recursion counts five allocations more of 168,851, the memo of the
+  skipped check — and every output is byte-identical. The map workloads'
+  counts follow the hash seed of the process: the JSON round trip, group-by
+  with JSON output, xsl:iterate with a map and the 200 small transforms
+  (which compile twenty times in this mode) read up to 1 % apart between two
+  runs of one binary, so their rows were judged by repeated runs. Tried and
+  dropped: moving Lexical's string case to the front of its chain of tests,
+  before the table (a numeric atom then paid two more compares: number
+  formatting 0.12 % more); nothing else was dropped.
 - a nineteenth round, part B, on the readers, the serializer and the
   validator (part A, in parallel, took the evaluator), under the same
   harness and rule. An empty element, <x/>, is one start tag, but the
