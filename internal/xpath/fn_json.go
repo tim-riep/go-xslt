@@ -41,6 +41,10 @@ type jsObj struct {
 	inline [4]jsEntry
 }
 
+// jsSeenLinear is the number of members up to which an object's keys are
+// checked for a duplicate by scanning its entries, before a set is built.
+const jsSeenLinear = 8
+
 // jsEntry is one member of a jsObj: its key and value.
 type jsEntry struct {
 	k string
@@ -1889,7 +1893,9 @@ func jsToJSONValue(o Object, p *serParams) (any, error) {
 	switch v := o.(type) {
 	case *Map:
 		out := &jsObj{}
-		seen := map[string]bool{}
+		// The names put so far are the entries' keys; a set of them is
+		// built only past jsSeenLinear members (see jsXMLNodeToValueIn).
+		var seen map[string]bool
 		var err error
 		v.Range(func(k Item, val Object) bool {
 			var mv any
@@ -1900,11 +1906,28 @@ func jsToJSONValue(o Object, p *serParams) (any, error) {
 			// Distinct map keys whose string values coincide (e.g. an xs:QName
 			// and a string) would emit duplicate JSON object names, which is an
 			// error unless allow-duplicate-names is set (serialize-json-010/011).
-			if seen[name] && (p == nil || !p.allowDup) {
+			dup := false
+			if seen == nil && len(out.entries) >= jsSeenLinear {
+				seen = make(map[string]bool, 2*jsSeenLinear)
+				for i := range out.entries {
+					seen[out.entries[i].k] = true
+				}
+			}
+			if seen != nil {
+				dup = seen[name]
+				seen[name] = true
+			} else {
+				for i := range out.entries {
+					if out.entries[i].k == name {
+						dup = true
+						break
+					}
+				}
+			}
+			if dup && (p == nil || !p.allowDup) {
 				err = fmt.Errorf("err:SERE0022: duplicate name %q in JSON output", name)
 				return false
 			}
-			seen[name] = true
 			out.put(name, mv)
 			return true
 		})
@@ -2157,7 +2180,13 @@ func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 			return nil, err
 		}
 		out := &jsObj{}
-		seen := map[string]bool{}
+		// The decoded keys seen so far are the entries' own keys while no
+		// escaped key has been put (putRaw stores the escaped form) and the
+		// object is small: a set of them is built only past jsSeenLinear
+		// members or at the first escaped key, when every key stored so far
+		// is its decoded form. A Go map per object was two allocations and
+		// a hash per member for the four-member records of a JSON array.
+		var seen map[string]bool
 		for _, c := range n.Children {
 			if c.Kind != xmltree.KindElement {
 				continue
@@ -2182,10 +2211,24 @@ func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 					return nil, err
 				}
 			}
-			if seen[decoded] {
-				return nil, fmt.Errorf("err:FOJS0006: duplicate key %q in map", decoded)
+			if seen == nil && (escKey || len(out.entries) >= jsSeenLinear) {
+				seen = make(map[string]bool, 2*jsSeenLinear)
+				for i := range out.entries {
+					seen[out.entries[i].k] = true
+				}
 			}
-			seen[decoded] = true
+			if seen != nil {
+				if seen[decoded] {
+					return nil, fmt.Errorf("err:FOJS0006: duplicate key %q in map", decoded)
+				}
+				seen[decoded] = true
+			} else {
+				for i := range out.entries {
+					if out.entries[i].k == decoded {
+						return nil, fmt.Errorf("err:FOJS0006: duplicate key %q in map", decoded)
+					}
+				}
+			}
 			cv, err := jsXMLNodeToValueIn(c, true)
 			if err != nil {
 				return nil, err
