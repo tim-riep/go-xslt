@@ -206,15 +206,17 @@ func (ix *attrUseIndex) lookup(n xname) (*attrUse, int, bool) {
 	}
 	uses := ix.uses
 	i := ix.next
-	for k := 0; k < len(uses); k++ {
-		if i == len(uses) {
-			i = 0
-		}
+	if i >= len(uses) {
+		i = 0
+	}
+	for range uses {
 		if u := uses[i]; u.decl.name == n {
 			ix.next = i + 1
 			return u, i, true
 		}
-		i++
+		if i++; i == len(uses) {
+			i = 0
+		}
 	}
 	return nil, -1, false
 }

@@ -80,7 +80,18 @@ func allGroupOf(p *particle) *modelGroup {
 }
 
 func (s *Schema) effectiveAttrs(ct *ComplexType) ([]*attrUse, *wildcard) {
-	if _, ok := ct.baseType.(*ComplexType); !ok || ct.derivation == "" {
+	// A type that is not derived (most) answers from its own fields in
+	// the inlined test; the rest is a call (check -gcflags=-m: the type
+	// assertion alone put the whole function over the budget).
+	if ct.derivation == "" {
+		return ct.attrUses, ct.attrWildcard
+	}
+	return s.effAttrsDerived(ct)
+}
+
+// effAttrsDerived is effectiveAttrs for a type with a derivation method.
+func (s *Schema) effAttrsDerived(ct *ComplexType) ([]*attrUse, *wildcard) {
+	if _, ok := ct.baseType.(*ComplexType); !ok {
 		return ct.attrUses, ct.attrWildcard
 	}
 	var buf [8]*ComplexType

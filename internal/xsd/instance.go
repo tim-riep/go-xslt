@@ -330,13 +330,18 @@ func (t *idTable) check() error {
 // inlined test (idLike, recorded with the type's cache); every other value
 // goes through noteIDValuesSlow.
 func (s *Schema) noteIDValues(st *SimpleType, value string, bind, src *xmltree.Node) error {
-	if s.ids == nil || st == nil || st.cacheOK && !st.idLike {
+	// The ID table's presence is tested in the slow path: with it here the
+	// test was over the inlining budget (check -gcflags=-m).
+	if st == nil || st.cacheOK && !st.idLike {
 		return nil
 	}
 	return s.noteIDValuesSlow(st, value, bind, src)
 }
 
 func (s *Schema) noteIDValuesSlow(st *SimpleType, value string, bind, src *xmltree.Node) error {
+	if s.ids == nil {
+		return nil
+	}
 	switch st.variety {
 	case vAtomic:
 		prim := st.resolvePrim()
@@ -734,10 +739,14 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			}
 		}
 		typ = t
-	} else if alt, err := s.selectAlternativeType(decl, el); err != nil {
-		return err
-	} else if alt != nil {
-		typ = alt // XSD 1.1 conditional type assignment
+	} else if s.version == Version11 && len(decl.alternatives) > 0 {
+		// selectAlternativeType's own first test, made here so that the
+		// call is spared for every element without alternatives.
+		if alt, err := s.selectAlternativeType(decl, el); err != nil {
+			return err
+		} else if alt != nil {
+			typ = alt // XSD 1.1 conditional type assignment
+		}
 	}
 	if hasNil {
 		// cvc-elt.3.1: xsi:nil may APPEAR only on a nillable element — its
