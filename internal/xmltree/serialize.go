@@ -1182,22 +1182,51 @@ func (s *serializer) element(n *Node, depth int) {
 	// the general path's record is neither cleared nor read for it.
 	if s.plainText && n.extPtr == nil && depth > 0 && len(s.opts.SuppressIndentation) == 0 {
 		if qname, indent, ok := s.startTagPlain(n, depth); ok {
+			// The tag's tail and a text child are written here rather than
+			// through flushTagEmpty/flushTagOpen and node (a call each, for
+			// the two or three nodes every element comes with), and a child
+			// element is dispatched to element directly: node's own tests
+			// are decided for a node without a side struct.
 			if len(n.Children) == 0 {
-				s.flushTagEmpty() // the xml method: no meta, no void elements
+				s.out = append(s.out, '/', '>') // the xml method: no meta, no void elements
+				if len(s.out) >= outFlushSize {
+					s.flush()
+				}
 				return
 			}
-			s.flushTagOpen()
+			s.out = append(s.out, '>')
+			if len(s.out) >= outFlushSize {
+				s.flush()
+			}
 			if s.opts.Indent {
 				may := s.mayIndentIn(n)
 				var prev *Node
 				for _, c := range n.Children {
 					s.child = childPos{parentMayIndent: may, prev: prev}
-					s.node(c, depth+1)
+					if c.Kind == KindElement && c.extPtr == nil {
+						s.element(c, depth+1)
+					} else {
+						s.node(c, depth+1)
+					}
 					prev = c
 				}
 			} else {
 				for _, c := range n.Children {
-					s.node(c, depth+1)
+					switch {
+					case c.extPtr != nil:
+						s.node(c, depth+1) // a carried item, or a raw text node
+					case c.Kind == KindElement:
+						s.element(c, depth+1)
+					case c.Kind == KindText:
+						// node's plainText case for a text node without a
+						// side struct (so not raw): escaped and appended.
+						s.out = append(s.out, escapeTextXML(c.Value)...)
+						if len(s.out) >= outFlushSize {
+							s.flush()
+						}
+					default:
+						s.node(c, depth+1)
+					}
 				}
 			}
 			// closeTag, with nothing to undeclare or to stop suppressing.
@@ -1258,12 +1287,20 @@ func (s *serializer) element(n *Node, depth int) {
 		var prev *Node
 		for _, c := range n.Children {
 			s.child = childPos{parentMayIndent: may, prev: prev}
-			s.node(c, depth+1)
+			if c.Kind == KindElement && c.extPtr == nil {
+				s.element(c, depth+1) // node's dispatch, without its frame
+			} else {
+				s.node(c, depth+1)
+			}
 			prev = c
 		}
 	} else {
 		for _, c := range n.Children {
-			s.node(c, depth+1)
+			if c.Kind == KindElement && c.extPtr == nil {
+				s.element(c, depth+1)
+			} else {
+				s.node(c, depth+1)
+			}
 		}
 	}
 	s.closeTag(&o, depth)
