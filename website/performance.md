@@ -1325,7 +1325,76 @@ libxslt's time to where it is now:
   keeping the current rule's remaining candidates when none does; the
   flag alone changes nothing.
 
-The sixth to eighteenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a nineteenth round, part B, on the readers, the serializer and the
+  validator (part A, in parallel, took the evaluator), under the same
+  harness and rule. An empty element, <x/>, is one start tag, but the
+  tokenizer yields its end tag as a token of its own and the parser
+  pushed a frame for the element, went round its loop once more for that
+  token, compared the names and popped the frame; the element is complete
+  at its start tag, so the parser clears the tokenizer's flag and goes on
+  (copying the whole document: 1.6 % fewer instructions; XSD 1.0
+  validation 1.3 %; the string functions 1 %; key lookups and template
+  dispatch 0.8 %; compiling the DocBook stylesheets 0.6 %; XSD 1.1
+  validation and the 200 small transforms 0.5 %), and the streaming
+  reader does the same, not pushing the element on its open chain and
+  reading its exit event ahead (streaming 1.07 %). Every xs:date and
+  xs:dateTime of an instance went through the general date/time parser —
+  the grammar matched, every field through strconv, a time.Time built and
+  thrown away; the plain shapes (a four-digit year, whole seconds, "Z" or
+  no timezone) are decided from the bytes, with the general parser's
+  verdict, and everything else still goes to it (XSD 1.0 validation:
+  5.8 % fewer instructions; XSD 1.1 validation 1.75 %). The serializer
+  cleared a start-tag record for every element and filled two fields of
+  it through a pointer for the plain element, then tested the fields it
+  never sets; the plain start tag returns its two values and the plain
+  element keeps no record (copying the whole document 1.45 %; template
+  dispatch 0.6 %; the 200 small transforms compiled once 0.3 %; streaming
+  0.2 %). Every child of an element went through node's frame to reach
+  element or the text case, and a plain element's '>' and '/>' through a
+  call each; the plain path appends them in place, writes a text child in
+  place and hands a child element to element directly (copying the whole
+  document 0.83 %; template dispatch 0.4 %; the 200 small transforms
+  compiled once 0.34 %; HTML output 0.26 %), and escapes attribute values
+  and text with the scan in place, calling the replacer only for a value
+  that needs it (copying the whole document 0.45 %; template dispatch
+  0.23 %; the 200 small transforms compiled once 0.19 %). A multi-line
+  attribute value — the rule in a stylesheet — made the parser normalize
+  the rest of the source, copy it and scan the tag again, three passes
+  over the file; the tokenizer now writes a literal tab, LF or CR inside a
+  quoted attribute value as a space itself, byte for byte as the pre-pass
+  had it, and keeps the values it builds in a chunked arena (compiling
+  the DocBook stylesheets: 1.1 % fewer instructions, 95 fewer
+  allocations and 1.8 % fewer bytes; the 200 small transforms compiled
+  once 0.4 %; copying the whole document 0.1 %).
+  The parser indexed the top of its open stack four times per start tag,
+  a bounds check each; it takes the parent's frame once (XSD 1.0
+  validation 0.3 %; the 200 small transforms 0.25 %, compiled once
+  0.7 %). Over the whole part, against the version before it: XSD 1.0
+  validation executes 7.5 % fewer instructions, copying the whole
+  document 4.9 %, template dispatch 2.7 %, XSD 1.1 validation 2.3 %, the
+  XPath 1.0 predicates 2.1 %, sorting 1.9 %, regular expressions 1.9 %,
+  compiling the DocBook stylesheets 1.8 % (with 100 fewer allocations),
+  group-by with JSON output 1.6 %, Muenchian grouping 1.4 %, xsl:iterate
+  with a decimal map 1.3 %, streaming 1.3 %, xsl:iterate with an array
+  1.3 %, the string functions 1.2 %, key lookups 1.1 %, typed functions
+  1 %, deep recursion 0.7 %, the 200 small transforms compiled once
+  0.6 %, number formatting 0.5 %, HTML output 0.5 %, the 200 small
+  transforms 0.4 %, xsl:number with position()/last() 0.3 %, and the JSON
+  round trip, which parses no XML of note, is unchanged (0.4 % more in
+  the final table and 0.05 % more in a repeat, with equal allocations;
+  an A/A pair of one binary read 0.23 % apart the same night). No
+  workload executes more instructions
+  than before beyond the counter's spread, none allocates more (the
+  map-building workloads count a few allocations more or fewer from run
+  to run), and every output is byte-identical.
+  Tried and dropped: the escaper's scan unrolled by four, gathering four
+  bytes' classes per test (copying the whole document 0.19 % MORE, key
+  lookups 0.5 %: the values are short, as round 17 found for the result
+  tree's scan); choosing the attribute value scans' class tables once per
+  tag instead of per attribute (copying the whole document 0.24 % more,
+  streaming 0.38 %: two pointers live across the attribute loop spill).
+
+The sixth to nineteenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

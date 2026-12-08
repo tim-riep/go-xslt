@@ -397,11 +397,23 @@ Desktop GUI (**run from `desktop/`**):
   resolves without a declaration (no namespace and no default to
   undeclare; unprefixed, and its namespace is the default in scope and
   the first prefix it was bound to; or its own prefix bound to it) and
-  whose attributes are all in no namespace: it declines (false, `o` and
+  whose attributes are all in no namespace: it declines (`ok` false,
   `s.out` untouched) for anything else and `element` takes the general
   path, and `TestStartTagPlainMatchesGeneral` replays a walk writing
   every start tag both ways — a change to what `startTag` writes for such
-  an element is made there too, or makes it decline. `s.child` is stored
+  an element is made there too, or makes it decline. It returns the
+  plain element's name and end-tag indentation as VALUES (the only two
+  fields of `elemOpen` the general path sets for such an element; the test
+  checks the others stay zero), and `element`'s plain path keeps no
+  `elemOpen`: it appends the tag's `>`/`/>` itself, writes a text child
+  without a side struct in place (node's plainText case: escaped, never
+  raw) and hands a child element to `element` directly, so a change to
+  `node`'s text case under `plainText`, to `flushTagOpen`/`flushTagEmpty`
+  or to `closeTag` for a plain element is made in that path too. The
+  attribute values and text there are escaped with `needsEscape` inlined
+  (the `escapeAttrXML`/`escapeTextXML` calls written out); a scan
+  unrolled by four was measured slower on the short values of a
+  document (round 19B), like the word-at-a-time scans before it. `s.child` is stored
   only when `opts.Indent` is set (`element`, the document loop of `node`):
   startTag reads it only under that option. `closeTag` and the leaf path
   call `undeclare` only for a non-nil `saves`. A start tag's `>`/`/>` tail is
@@ -448,7 +460,14 @@ Desktop GUI (**run from `desktop/`**):
   the value of a short integer (at most 18 digits, always within int64),
   which `checkPrimitiveLexical` range-checks without `strconv.ParseInt`;
   a longer one is parsed as before (`TestIntegerLexMatchesParseInt`).
-  `validateChildrenIn` calls `validateElementAgainstIn` directly and
+  `dateLexicalFast` (datelex.go) decides the plain xs:date and
+  xs:dateTime shapes (four-digit year, whole seconds, "Z" or no
+  timezone) in `checkPrimitiveLexical` before xpath's general parser;
+  its verdict must stay `xpath.CheckDateTimeLexical`'s
+  (`TestDateLexicalFastMatchesXPath` compares them over every month, day
+  and time field value), so a change to xpath's `buildTime` rules
+  (`daysInMonth`, hour 24, year 0000) is mirrored there or makes it
+  decline. `validateChildrenIn` calls `validateElementAgainstIn` directly and
   stamps the location itself (the wrapper `validateElementAgainst` is for
   the other callers); the two must stay the same.
   In the tokenizer, `getcFast` is `mustgetc`'s inlined common case: a site
@@ -528,7 +547,30 @@ Desktop GUI (**run from `desktop/`**):
   value holds a tab, LF or CR: the parser's lazy whitespace pre-pass and
   the stream reader's attribute normalization both rely on it (the stream
   reader normalizes regardless under a DTD, whose defaulted attributes the
-  tokenizer never saw). Both readers read a token from the tokenizer's own
+  tokenizer never saw). On the parser's lazy path (no DOCTYPE, not
+  eager) the tokenizer does the pre-pass's work itself (`normAttr`): a
+  literal tab, LF or CR in a quoted attribute value becomes one space in
+  the value — byte for byte what the pre-pass left, so a CR LF pair is two
+  spaces and the LF is NOT counted as a line break — and the values it
+  builds live in `arena` (strings.Builder chunks grown once, never
+  beyond, so the strings cut from them stay valid). The parser then
+  restarts on the normalized rest of the source only at a directive;
+  `TestLazyAttrNormMatchesEager`/`…OnSuites` compare the lazy and eager
+  parses node for node, positions included, and a change to either
+  normalization is made in the other. The flag is off for every
+  comparison with encoding/xml (which normalizes nothing) and the stream
+  reader never sets it. The class tables (`dqClassNorm`/`sqClassNorm`,
+  tab and LF class 1) are chosen per attribute in `next`: chosen once
+  per tag they were two pointers live across the attribute loop, and the
+  spills cost more (round 19B). An empty element `<x/>` is complete at
+  its start token: the parser clears `tz.needClose` and takes the end
+  token itself (no frame pushed; the depth check is the push's), and the
+  stream reader does not push it, priming its exit event instead
+  (`primed` is a two-slot stack, since the constructor's first event may
+  sit above an empty root's exit; `SkipSubtree` drops a primed empty
+  element instead of reading to its end tag) — the tokenizer's own token
+  stream still has the end tag, which `FuzzTokenizer` and the suites
+  compare with encoding/xml. Both readers read a token from the tokenizer's own
   fields (`tz.name`, `tz.attrs`), which hold until its next call; nothing
   may call `next` while a token is still being consumed. The stream
   reader's `nameCache` in front of `nameIntern` holds interned strings
