@@ -793,8 +793,12 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// over the attributes of every element below.
 			// A tag that declared no namespace (the first pass found none)
 			// has no declaration to pass over here.
+			// The attributes are read in place (the stream reader does the
+			// same): a range over the values copied every 48-byte xml.Attr
+			// into its variable.
 			spaceAttr, hasSpace := "", false
-			for _, a := range attrs {
+			for i := range attrs {
+				a := &attrs[i]
 				if decls != nil && (a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns")) {
 					continue
 				}

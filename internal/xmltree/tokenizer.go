@@ -452,7 +452,16 @@ func (t *tokenizer) next() (tokKind, error) {
 		if an.Space == "xmlns" || an.Space == "" && an.Local == "xmlns" {
 			t.attrNS = true
 		}
-		t.attrs = append(t.attrs, xml.Attr{Name: an, Value: v})
+		// The attribute is stored in place when the slice has room (it is
+		// reused from tag to tag, so nearly always): append of the literal
+		// built the 48-byte record and copied it into the slot.
+		if n := len(t.attrs); n < cap(t.attrs) {
+			t.attrs = t.attrs[:n+1]
+			at := &t.attrs[n]
+			at.Name, at.Value = an, v
+		} else {
+			t.attrs = append(t.attrs, xml.Attr{Name: an, Value: v})
+		}
 	}
 	if empty {
 		t.needClose = true
