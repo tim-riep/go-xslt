@@ -125,6 +125,9 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		if ctx != nil && ctx.BC10 {
 			return generalComparisonBC10Op(n.Op, &l, &r)
 		}
+		if v, ok := plainStringGeneral(n.Op, &l, &r, ctx); ok {
+			return v, nil
+		}
 		var la, ra []Item
 		if l.isNodes {
 			la, err = atomizeNodes(l.nodes)
@@ -144,6 +147,78 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		}
 		return generalComparisonItems(n.Op, la, ra, ctx)
 	}
+}
+
+// plainStringGeneral answers a general = or != between a set of plain nodes
+// (Node.Untyped: no annotation, no carried item, not nilled) and one string
+// — @key = 'items', the predicate shape — from the nodes' string values,
+// without the atoms the general path builds: an xs:untypedAtomic per node,
+// its cast to xs:string, and the slices around them. It gives exactly what
+// generalComparisonItems gives for those operands: a plain node atomizes to
+// the xs:untypedAtomic of its string value (a comment, PI or namespace node
+// to the xs:string of it), which facing an xs:string is cast to xs:string —
+// the same characters — and compared under the default collation, the
+// codepoint one being a plain comparison of the strings; an empty set makes
+// either operator false. The other operand is a string literal (a plain
+// string), an xs:string or xs:untypedAtomic atom (two untyped operands also
+// compare as strings), alone or as a sequence of one. ok is false for any
+// other operands, which the general path then answers, errors included;
+// nothing here can raise one (TestPlainStringGeneralMatchesGeneral).
+func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
+	if op != "=" && op != "!=" {
+		return nil, false
+	}
+	var nodes NodeSet
+	var other Object
+	switch {
+	case l.isNodes && !r.isNodes:
+		nodes, other = l.nodes, r.v
+	case r.isNodes && !l.isNodes:
+		nodes, other = r.nodes, l.v
+	default:
+		return nil, false
+	}
+	s, ok := plainStringItem(other)
+	if !ok {
+		return nil, false
+	}
+	for _, nd := range nodes {
+		if nd == nil || !nd.Untyped() {
+			return nil, false
+		}
+	}
+	coll := ctxCollation(ctx)
+	eq := op == "="
+	for _, nd := range nodes {
+		v := nd.StringValue()
+		same := v == s
+		if coll != nil {
+			same = coll(v, s) == 0
+		}
+		if same == eq {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// plainStringItem is the one string a general comparison's operand compares
+// as, for plainStringGeneral: a plain string, an xs:string or
+// xs:untypedAtomic atom, or a sequence of one of those.
+func plainStringItem(o Object) (string, bool) {
+	switch v := o.(type) {
+	case string:
+		return v, true
+	case *Atomic:
+		if v.T == XSstring || v.T == XSuntypedAtomic {
+			return v.Lexical(), true
+		}
+	case Sequence:
+		if len(v) == 1 {
+			return plainStringItem(v[0])
+		}
+	}
+	return "", false
 }
 
 // operand is an evaluated comparison operand: a path's node set kept as it
