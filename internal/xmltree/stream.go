@@ -213,7 +213,7 @@ func newStreamReaderChunk(r io.Reader, chunk int) (*StreamReader, error) {
 	// first event here means EVERY ErrStreamUnsupported arrives from this
 	// constructor, so a caller can fall back to a full parse without having
 	// already acted on a stream it then has to abandon.
-	ev, err := s.advance()
+	ev, err := s.Advance() // nothing is primed yet
 	if err != nil {
 		return nil, err
 	}
@@ -281,14 +281,13 @@ func (s *StreamReader) stamp(n *Node) {
 
 // Advance reads forward until the next event, or EOF.
 func (s *StreamReader) Advance() (StreamEvent, error) {
+	// The primed stack is read here, in the one function, rather than in
+	// a wrapper around the loop: the wrapper could not be inlined (the
+	// call alone is over the budget) and cost a frame per event.
 	if s.nPrimed != 0 {
 		s.nPrimed--
 		return s.primed[s.nPrimed], nil
 	}
-	return s.advance()
-}
-
-func (s *StreamReader) advance() (StreamEvent, error) {
 	for {
 		kind, err := s.tok.next()
 		if err == io.EOF {
