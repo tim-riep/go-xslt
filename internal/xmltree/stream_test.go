@@ -2,6 +2,7 @@ package xmltree
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,9 @@ func TestStreamReaderMatchesParse(t *testing.T) {
 		`<!DOCTYPE a [<!ENTITY e "EXP">]><a>&e;<b n="&e;"/></a>`,
 		`<!DOCTYPE a [<!ELEMENT a (b)><!ATTLIST b id ID #IMPLIED k CDATA "dflt">]><a><b id="i1"/></a>`,
 		"\xEF\xBB\xBF<a>bom</a>", // a UTF-8 byte-order mark is an encoding signature, not content
+		`<a/>`,                   // an empty root: its exit is primed under its entry
+		`<!--c--><a/><?pi d?>`,
+		`<a><b/><c x="1"/>t<d/></a>`,
 	}
 	opts := SerializeOptions{Method: "xml", OmitXMLDeclaration: true}
 	for _, src := range docs {
@@ -173,6 +177,38 @@ func TestStreamReaderSkipSubtree(t *testing.T) {
 	}
 	if strings.Join(kept, ",") != "K" {
 		t.Errorf("got %v, want [K]", kept)
+	}
+	// Skipping an empty element (whose exit advance primes without a token)
+	// drops it and reads on with the next sibling.
+	s, err = NewStreamReader(strings.NewReader(`<d><skip/><keep>K</keep><skip/></d>`))
+	if err != nil {
+		t.Fatalf("NewStreamReader: %v", err)
+	}
+	var events []string
+	for {
+		ev, err := s.Advance()
+		if err != nil {
+			t.Fatalf("Advance: %v", err)
+		}
+		if ev.Kind == StreamEOF {
+			break
+		}
+		if ev.Kind == StreamEnter && ev.Node.Name.Local == "skip" {
+			if err := s.SkipSubtree(); err != nil {
+				t.Fatalf("SkipSubtree: %v", err)
+			}
+			continue
+		}
+		if ev.Kind == StreamEnter || ev.Kind == StreamExit {
+			events = append(events, fmt.Sprintf("%d:%s@%d", ev.Kind, ev.Node.Name.Local, ev.Depth))
+		}
+	}
+	want := fmt.Sprintf("%d:d@1,%d:keep@2,%d:keep@2,%d:d@1", StreamEnter, StreamEnter, StreamExit, StreamExit)
+	if got := strings.Join(events, ","); got != want {
+		t.Errorf("events %s, want %s", got, want)
+	}
+	if n := len(s.Doc().Children[0].Children); n != 1 || !s.Incomplete(s.Doc().Children[0]) {
+		t.Errorf("after skipping two empty elements: %d children kept, incomplete %v", n, s.Incomplete(s.Doc().Children[0]))
 	}
 }
 
