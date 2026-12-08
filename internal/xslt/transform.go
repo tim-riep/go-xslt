@@ -2476,13 +2476,14 @@ func (eng *engine) evalNodesScratch(p *xpath.Parsed, el *xmltree.Node, r rt) (ns
 // with nodes set, through EvalNodes (isNodes then says which result holds
 // the value), otherwise through Eval into v.
 func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov evalOverride, nodes, scratch bool) (ns xpath.NodeSet, v xpath.Object, isNodes bool, err error) {
+	// The depth and the scratch are restored on every return, not through a
+	// deferred function: a panic ends the run at the facades' recover and
+	// the engine is never read again (as in invokeRuleFast and execInstr).
 	eng.depth++
 	sc := eng.checkoutEvalScratch()
-	defer func() {
+	if eng.tooDeep() {
 		eng.depth--
 		eng.releaseEvalScratch(sc)
-	}()
-	if eng.tooDeep() {
 		return nil, nil, false, fmt.Errorf("err:XPDY0130: evaluation recursion too deep (possible non-terminating stylesheet)")
 	}
 	env := &sc.env
@@ -2518,6 +2519,8 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	if err != nil && eng.errEl == nil {
 		eng.errEl = el
 	}
+	eng.depth--
+	eng.releaseEvalScratch(sc)
 	if eng.pendingErr != nil {
 		err, eng.pendingErr = eng.pendingErr, nil
 		return nil, nil, false, err
