@@ -1197,7 +1197,33 @@ Desktop GUI (**run from `desktop/`**):
   yet (an attribute set's are set first and may share a name): the nodes,
   their order and values are `SetAttr`'s. A new source of attributes on
   such an element before that loop must leave `el.Attrs` non-empty or make
-  the test decline.
+  the test decline. Round 19A-2: `eng.asDecls` (replaces asCtxs) remembers,
+  per stylesheet element with a declared type, its parse
+  (`xpath.ParseDeclaredType`: the no-schema parse `CoerceToDeclaredTypeCtx`
+  under `asTypeCtx(el)` and `MatchesDeclaredTypeNoContext` make — the two
+  are `CoerceToSeqTypeCtx`/`SeqType.MatchesNoContext` after the parse) and
+  the matching context; `eng.coerceAs`/`coerceSupplied` take it only when
+  the element's remembered text is the one asked (one element, one type: a
+  second text, an unparsable one or a schema in scope leaves the decision
+  to the general `coerceAs`; `TestEngineCoerceAsMatchesGeneral`).
+  `SigCatalog.CheckCall` is `Has` + `Check` in one probe
+  (`TestCheckCallMatchesHasAndCheck`), callFunc's one lookup. format-date:
+  `stripMarkerSpace` uses a marker as written only when every byte is in
+  0x21..0x7F (else strings.Map), `runePrefix` cuts at a character's end only
+  for valid UTF-8 (else `[]rune`), and `titleCaseAlready` is
+  `titleCaseWords`' walk testing instead of writing — a change to one is
+  made in the other (`TestTitleCaseWordsMatchesBuilt`). `nsMemo` (two
+  slots on the evalScratch) is set on `evalEnv.ns` ONLY on eval's plain
+  path (`sc.el == el`); every other builder of an evalEnv leaves it nil; it
+  relies on a stylesheet element's in-scope namespaces never changing in a
+  run (`TestResolveNSMemoMatchesLookup`). `setStaticContext` keeps the
+  static part for another element of the same root (`sc.root`) under
+  `uniformStatic` (no xpath-default-namespace or default-collation, no 1.0
+  compatibility in force, one package, no imported schema), storing only
+  `BaseNode = el` when the stylesheet has a base: a NEW element-dependent
+  field of the static part is added to `uniformStatic`'s conditions or
+  stored in that skip path too (`TestUniformStaticContextMatchesFull`
+  compares a reused scratch with a fresh one for every element).
 - **Round 19B-2's shortcuts and their contracts.** The tokenizer's
   `expectEnd` is the end tag the reader expects next, as written (the
   open element's `rawName`): both readers set it at every push and pop

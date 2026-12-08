@@ -1396,23 +1396,64 @@ libxslt's time to where it is now:
   result, the nodes are appended into a list made to their number (HTML
   output 5.4 % fewer instructions and 14.4 % fewer allocations, the 200
   small transforms 2.2 % and 8.2 %, compiled once 2.2 % and 8.4 %,
-  streaming 1.7 % and 6.7 %). Over the
-  whole of part A, against the version before the round: deep recursion
-  executes 38.5 % fewer instructions, the JSON round trip 21.8 % (and
-  allocates 37.9 % less often), HTML output 5.8 % (14.4 % fewer
-  allocations), the 200 small transforms 2.8 % (compiled once 3 %; 8.2 %
-  and 8.4 % fewer allocations), copying the whole document 2 %, streaming
-  1.8 % (6.7 % fewer allocations), XSD 1.1 validation with its date
-  assertions 1.6 %, XSD 1.0 validation 1.55 % (its dates), typed functions
-  and xsl:iterate with a map 1.4 %, xsl:iterate with an array 1 %, group-by
-  with JSON output 0.7 %, sorting 0.3 %, key lookups and Muenchian grouping
-  0.2 %, regular expressions 0.13 %, compiling the DocBook stylesheets and
-  template dispatch 0.1 %, and the XPath 1.0 predicates and the string
-  functions within 0.02 %; number formatting read 0.06 % more and
-  xsl:number with position()/last() 0.1 % more, the counter's spread (each
-  read fewer in an earlier table of the round). No workload allocates more
-  — deep recursion counts five allocations more of 168,851, the memo of the
-  skipped check — and every output is byte-identical. The map workloads'
+  streaming 1.7 % and 6.7 %). A continuation of part A the same evening
+  took the typed bindings and the static context. A typed parameter or
+  result was bound by looking its declared type's text up in the shared
+  cache of parsed types — a hash of the text and a hash-trie walk — once or
+  twice per binding, and the matching context came from a second map; the
+  run now remembers the parse and the context per declaring element, and
+  the general path decides whenever a schema is in scope, the text does not
+  parse or an element carries two texts (typed functions 2.6 % fewer
+  instructions, xsl:iterate with a map 1.55 % and with an array 1.6 %, deep
+  recursion 1.9 %, the 200 small transforms 1.8 % and 2 % compiled once,
+  number formatting 0.4 %; four allocations more per run, one per typed
+  declaration, where the old map allocated a context per node-typed one).
+  A call of an XSLT-defined function (key(), current(), …) looked its name
+  up in the signature catalogue twice, for the arity and for the
+  conversion; once now (within the counter's spread at a tenth of the
+  records, 4,000 key lookups). format-date removed a marker's whitespace
+  with strings.Map and a closure per character, shortened a month name to
+  its width through a rune slice and back (two allocations), and rebuilt
+  every name in title case in a Builder though the tables hold the names in
+  title case already; a marker of plain bytes is used as written, the name
+  is cut at the character's end, and a name already in title case is handed
+  back (typed functions 3.4 % fewer instructions and 5.2 % fewer
+  allocations). A prefixed call's prefix (map:put, xs:decimal, array:append)
+  was resolved by walking the stylesheet element's ancestors on every call;
+  the evaluation scratch remembers the last two prefixes resolved on the
+  element (xsl:iterate with a map 0.75 %, with an array 0.9 %, typed
+  functions and group-by with JSON output 0.5 %, the 200 small transforms
+  0.45 %). The static part of an expression's context — decimal formats,
+  the home document, the default namespace, collation and base — was
+  rebuilt for every evaluation written on another stylesheet element than
+  the last, which a recursion whose call, test and with-params alternate
+  elements does on every evaluation; when no module uses
+  xpath-default-namespace or default-collation, 1.0 compatibility is not in
+  force, there is one package and no schema was imported, the part is the
+  same for every element of a module but for the base, which is already
+  read off the element on demand, so a scratch whose module is the same
+  keeps it (deep recursion 1.5 % fewer instructions, the 200 small transforms 0.7 % and 0.65 % compiled once, group-by with JSON output 0.45 %, Muenchian grouping and number formatting 0.35 %, regular expressions 0.2 %; a nested evaluation has a scratch of its own, so a function call gains nothing here). Tried and dropped: testing four nodes an
+  iteration in subsequence's scan for a carrier node (deep recursion 0.96 %
+  MORE: the compiler's plain loop is the cheaper). Over the
+  whole of part A (both parts), against the version before the round: deep
+  recursion executes 40.7 % fewer instructions, the JSON round trip 22 %
+  (and allocates 37.9 % less often), typed functions 7.5 % (5.2 % fewer
+  allocations), the 200 small transforms 5.4 % (compiled once 5.65 %; 8.2 %
+  and 8.4 % fewer allocations), HTML output 5.5 % (14.4 % fewer
+  allocations), xsl:iterate with a map 3.4 % and with an array 2.5 %,
+  copying the whole document 2 %, group-by with JSON output and streaming
+  1.9 % (streaming 6.7 % fewer allocations), XSD 1.0 and 1.1 validation
+  1.6 %, number formatting 1.1 %, regular expressions 0.7 %, key lookups
+  0.27 %, sorting 0.24 %, template dispatch 0.17 %, and the string
+  functions, the XPath 1.0 predicates and compiling the DocBook stylesheets
+  within 0.04 %; Muenchian grouping read 0.08 % more (its key index is a
+  Go map, whose seed moves the count by 0.2 % between two runs of one
+  binary) and xsl:number with position()/last() 0.1 % more, the counter's
+  spread. No workload allocates more
+  — deep recursion counts nine allocations more of 168,851 (the memo of the
+  skipped check, and one parsed type per typed declaration), typed
+  functions, number formatting and regular expressions three or four more
+  of their hundreds of thousands — and every output is byte-identical. The map workloads'
   counts follow the hash seed of the process: the JSON round trip, group-by
   with JSON output, xsl:iterate with a map and the 200 small transforms
   (which compile twenty times in this mode) read up to 1 % apart between two
