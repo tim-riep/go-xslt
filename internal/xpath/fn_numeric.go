@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 func init() {
@@ -1953,6 +1954,9 @@ func numberWords(n int64, token string, ordinal bool) string {
 }
 
 func titleCaseWords(s string) string {
+	if titleCaseAlready(s) {
+		return s
+	}
 	var b strings.Builder
 	upNext := true
 	for _, r := range s {
@@ -1972,6 +1976,37 @@ func titleCaseWords(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// titleCaseAlready reports whether titleCaseWords would hand s back
+// unchanged: the same walk, testing each character instead of writing it
+// (a month or day name from the tables usually is in title case already;
+// building it again allocated on every format-date). Only a valid UTF-8 s
+// qualifies — an invalid byte is written as U+FFFD, which is a change
+// (TestTitleCaseWordsMatchesBuilt).
+func titleCaseAlready(s string) bool {
+	upNext := true
+	for i, r := range s {
+		switch {
+		case r == ' ' || r == '-':
+			upNext = true
+		case upNext:
+			if unicode.ToUpper(r) != r {
+				return false
+			}
+			upNext = false
+		default:
+			if r >= 'A' && r <= 'Z' {
+				return false
+			}
+		}
+		if r == utf8.RuneError {
+			if _, w := utf8.DecodeRuneInString(s[i:]); w == 1 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // numToBigInt extracts an integer value from an Object.
