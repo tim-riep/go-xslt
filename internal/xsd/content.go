@@ -354,7 +354,7 @@ func (s *Schema) contentMatches(p *particle, kids []*xmltree.Node) (matched, ok 
 	// particle per element; for the common valid, deterministic case this
 	// skips all of it.
 	if s.particleDeterministic(p) {
-		r := &bigRun{s: s, kids: kids}
+		r := &bigRun{s: s, kids: kids, decls: s.matchDeclsFor(kids)}
 		if pos, ok := r.particle(p, 0); ok && pos == len(kids) {
 			return true, true
 		}
@@ -738,6 +738,16 @@ func (s *Schema) contentDecls(p *particle, out map[xname]*ElementDecl) {
 			s.contentDecls(sub, out)
 		}
 	}
+}
+
+// matchDeclsFor is the region a counting run over kids records the matched
+// declarations in (bigRun.decls): the one validateChildrenIn set for these
+// children, nil for any other run.
+func (s *Schema) matchDeclsFor(kids []*xmltree.Node) []*ElementDecl {
+	if sc := s.scratchSpace(); sc != nil && len(sc.matchDecls) == len(kids) {
+		return sc.matchDecls
+	}
+	return nil
 }
 
 func nameOf(n *xmltree.Node) xname { return xname{n.Name.Space, n.Name.Local} }

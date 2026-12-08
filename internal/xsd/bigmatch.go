@@ -38,7 +38,7 @@ func (s *Schema) countMatch(p *particle, kids []*xmltree.Node) (matched, decided
 	if !s.bigDeterministic(p) {
 		return false, false
 	}
-	r := &bigRun{s: s, kids: kids}
+	r := &bigRun{s: s, kids: kids, decls: s.matchDeclsFor(kids)}
 	pos, ok := r.particle(p, 0)
 	matched = ok && pos == len(kids)
 	if !matched && r.unsure {
@@ -53,6 +53,13 @@ type bigRun struct {
 	s      *Schema
 	kids   []*xmltree.Node
 	unsure bool
+	// decls, when not nil, has one slot per child: a child matched by an
+	// element particle under its own name (not as a substitution-group
+	// member) has that particle's declaration recorded in its slot, which
+	// is what childModel.decl answers for the name when the model's names
+	// are unique (uniqueDecls), whether this run or the NFA then decides
+	// the match; a slot left nil is looked up as before.
+	decls []*ElementDecl
 }
 
 // bigParticle consumes kids[pos:] greedily for particle p: while another
@@ -82,8 +89,14 @@ func (r *bigRun) particle(p *particle, pos int) (int, bool) {
 		if ed, isElem := p.term.(*ElementDecl); isElem {
 			// For an element particle, firstAcceptsTerm and term ask the
 			// same question — does this child's name match the declaration
-			// — and one comparison answers both.
-			if !r.s.matchesElementName(ed, nn) {
+			// — and one comparison answers both: matchesElementName's
+			// first test (the name itself) here, the rest (substitution)
+			// in the call.
+			if nn == ed.name && !ed.abstract {
+				if r.decls != nil {
+					r.decls[pos] = ed
+				}
+			} else if !r.s.matchesElementName(ed, nn) {
 				break
 			}
 			pos++
