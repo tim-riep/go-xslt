@@ -2354,15 +2354,12 @@ func fnJSXMLToJSON(ctx *Context, args []Object) (Object, error) {
 // carries its key — possibly the empty string (json-to-xml-034) — in a "key"
 // attribute; key is nil for every other value.
 func jsBuildXMLNode(v any, key *string) *xmltree.Node {
-	var a xmltree.NodeAlloc
-	a.Reserve(jsNodeCount(v, key, false))
-	return jsBuildXMLNodeEsc(&a, v, key, false)
+	return newJSTreeBuilder(v, key, false).build(v, key)
 }
 
-// jsNodeCount is the number of nodes jsBuildXMLNodeEsc builds for v: an
+// jsNodeCount is the number of nodes jsTreeBuilder.build makes for v: an
 // element per value, a text node per scalar, an attribute per key and per
-// escaped mark. It sizes the node allocator's first slab, so a small
-// document takes no more than it needs.
+// escaped value or key (the latter only under escape).
 func jsNodeCount(v any, key *string, escape bool) int {
 	n := 1
 	if key != nil {
@@ -2392,27 +2389,68 @@ func jsNodeCount(v any, key *string, escape bool) int {
 	return n
 }
 
-// jsBuildXMLNodeEsc is jsBuildXMLNode for the escape=true option, where the
-// string values already carry JSON escape sequences instead of the characters
-// they stand for. Such a value is marked escaped="true" (a key, escaped-key=
+// jsTreeBuilder builds json-to-xml's tree: the nodes come from a NodeAlloc
+// in slabs, and the attribute and child lists are carved from ONE array of
+// node pointers (slots), since every node but the root is one entry of its
+// parent's attribute or child list — a text node's or a key attribute's
+// one-pointer list was an allocation each, two per scalar member. The tree
+// is built and kept as a whole, so one array for all its lists is what a
+// parsed document's own node slab is.
+type jsTreeBuilder struct {
+	a      xmltree.NodeAlloc
+	slots  []*xmltree.Node
+	escape bool
+}
+
+// newJSTreeBuilder sizes a builder for the value v (with key, under escape)
+// by jsNodeCount.
+func newJSTreeBuilder(v any, key *string, escape bool) *jsTreeBuilder {
+	b := &jsTreeBuilder{escape: escape}
+	n := jsNodeCount(v, key, escape)
+	b.a.Reserve(n)
+	b.slots = make([]*xmltree.Node, n-1)
+	return b
+}
+
+// list returns an empty list with room for k pointers, carved from the
+// builder's array (made on its own should the array run short).
+func (b *jsTreeBuilder) list(k int) []*xmltree.Node {
+	if k > len(b.slots) {
+		return make([]*xmltree.Node, 0, k)
+	}
+	l := b.slots[:0:k]
+	b.slots = b.slots[k:]
+	return l
+}
+
+// build is jsBuildXMLNode for the escape=true option, where the string
+// values already carry JSON escape sequences instead of the characters they
+// stand for. Such a value is marked escaped="true" (a key, escaped-key=
 // "true") so fn:xml-to-json can read it back — but only when it actually
 // CONTAINS a backslash escape; a string that needed none is indistinguishable
 // from an unescaped one and carries no attribute (json-to-xml-escape-003 vs
 // -005/-006).
-//
-// The nodes come from a, in slabs (the tree is built and kept as a whole),
-// and a map's or array's children slice is made to its size.
-func jsBuildXMLNodeEsc(a *xmltree.NodeAlloc, v any, key *string, escape bool) *xmltree.Node {
-	esc := func(s string) bool { return escape && strings.Contains(s, `\`) }
+func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
+	esc := func(s string) bool { return b.escape && strings.Contains(s, `\`) }
 	element := func(local string) *xmltree.Node {
-		el := a.New()
+		el := b.a.New()
 		el.Kind, el.Name = xmltree.KindElement, xmltree.Name{Local: local, Space: jsXFNS}
 		return el
 	}
 	text := func(el *xmltree.Node, value string) {
-		tn := a.New()
-		tn.Kind, tn.Value = xmltree.KindText, value
-		el.Append(tn)
+		tn := b.a.New()
+		tn.Kind, tn.Value, tn.Parent = xmltree.KindText, value, el
+		el.Children = append(b.list(1), tn)
+	}
+	// attr adds an attribute (the element's first, or its second): the
+	// names are distinct, so no scan for one of the name is needed.
+	attr := func(el *xmltree.Node, local, value string) {
+		at := b.a.New()
+		at.Kind, at.Name, at.Value, at.Parent = xmltree.KindAttribute, xmltree.Name{Local: local}, value, el
+		if el.Attrs == nil {
+			el.Attrs = b.list(1)
+		}
+		el.Attrs = append(el.Attrs, at)
 	}
 	var el *xmltree.Node
 	switch t := v.(type) {
@@ -2425,7 +2463,7 @@ func jsBuildXMLNodeEsc(a *xmltree.NodeAlloc, v any, key *string, escape bool) *x
 		el = element("string")
 		text(el, t)
 		if esc(t) {
-			el.SetAttrFrom(a, xmltree.Name{Local: "escaped"}, "true")
+			attr(el, "escaped", "true")
 		}
 	case json.RawMessage:
 		el = element("number")
@@ -2439,27 +2477,27 @@ func jsBuildXMLNodeEsc(a *xmltree.NodeAlloc, v any, key *string, escape bool) *x
 	case *jsObj:
 		el = element("map")
 		if len(t.entries) > 0 {
-			el.Children = make([]*xmltree.Node, 0, len(t.entries))
+			el.Children = b.list(len(t.entries))
 		}
 		for i := range t.entries {
 			k := t.entries[i].k
-			el.Append(jsBuildXMLNodeEsc(a, t.entries[i].v, &k, escape))
+			el.Append(b.build(t.entries[i].v, &k))
 		}
 	case []any:
 		el = element("array")
 		if len(t) > 0 {
-			el.Children = make([]*xmltree.Node, 0, len(t))
+			el.Children = b.list(len(t))
 		}
 		for _, mv := range t {
-			el.Append(jsBuildXMLNodeEsc(a, mv, nil, escape))
+			el.Append(b.build(mv, nil))
 		}
 	default:
 		el = element("null")
 	}
 	if key != nil {
-		el.SetAttrFrom(a, xmltree.Name{Local: "key"}, *key)
+		attr(el, "key", *key)
 		if esc(*key) {
-			el.SetAttrFrom(a, xmltree.Name{Local: "escaped-key"}, "true")
+			attr(el, "escaped-key", "true")
 		}
 	}
 	return el
@@ -2553,9 +2591,7 @@ func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 	}
 	doc := &xmltree.Node{Kind: xmltree.KindDocument}
 	doc.SetEphemeral(true)
-	var alloc xmltree.NodeAlloc
-	alloc.Reserve(jsNodeCount(v, nil, opts.escape))
-	root := jsBuildXMLNodeEsc(&alloc, v, nil, opts.escape)
+	root := newJSTreeBuilder(v, nil, opts.escape).build(v, nil)
 	// The elements are built with their expanded name only; the serializer
 	// synthesizes xmlns="…" from Name.Space at write time, so the output looks
 	// right, but the NAMESPACE AXIS is derived from Node.NS and would be empty
