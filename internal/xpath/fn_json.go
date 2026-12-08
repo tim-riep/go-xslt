@@ -889,6 +889,16 @@ type jsTokenizer struct {
 	// member was an allocation per member.
 	keys    [8]jsKeyAtom
 	keyNext int
+	// members is jsParseFast's stack of the members of the objects being
+	// read, the innermost object's on top: an object's map is made once its
+	// member count is known.
+	members []jsMember
+}
+
+// jsMember is one object member on jsTokenizer.members.
+type jsMember struct {
+	key string
+	val Object
 }
 
 // jsKeyAtom is one remembered key: its string and its xs:string atom.
@@ -1230,7 +1240,32 @@ func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
 	}
 	switch kind {
 	case '{':
-		m := NewMap()
+		if opts.duplicates == "reject" {
+			// A duplicate is an error where it is met, before the members
+			// after it are read (one in a nested object among them could
+			// be another): the members go into the map as they come.
+			m := NewMap()
+			for dec.more() {
+				_, key, err := dec.scan()
+				if err != nil {
+					return nil, jsParseErr(err)
+				}
+				val, err := jsParseFast(dec, opts)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := jsPutMember(dec, m, key, val, opts); err != nil {
+					return nil, err
+				}
+			}
+			dec.skipClose() // consume '}'
+			return m, nil
+		}
+		// The members are read first, onto the tokenizer's stack (a nested
+		// object's go above them and are taken off again), so the map is
+		// made with room for them all (NewMapSized) and put in the same
+		// order as before: no error can come between, the text being valid.
+		base := len(dec.members)
 		for dec.more() {
 			_, key, err := dec.scan()
 			if err != nil {
@@ -1240,13 +1275,16 @@ func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			if skip, err := jsPutMember(dec, m, key, val, opts); err != nil {
-				return nil, err
-			} else if skip {
-				continue
-			}
+			dec.members = append(dec.members, jsMember{key, val})
 		}
 		dec.skipClose() // consume '}'
+		members := dec.members[base:]
+		m := NewMapSized(len(members))
+		for i := range members {
+			jsPutMember(dec, m, members[i].key, members[i].val, opts)
+		}
+		clear(members)
+		dec.members = dec.members[:base]
 		return m, nil
 	case '[':
 		members := []Object{}

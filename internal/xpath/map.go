@@ -100,6 +100,31 @@ func mapHash(k mkey) uint64 {
 // NewMap returns an empty map.
 func NewMap() *Map { return &Map{} }
 
+// NewMapSized returns an empty map that a builder will Put about n entries
+// into: its insertion-order list and its root node have room for n, and the
+// list's log is allocated with the map, so the n Puts grow nothing — a map
+// built by appending from nothing allocated the list four times for five
+// entries, the root's slots twice, and the log once more. A map of no
+// entries is NewMap's.
+func NewMapSized(n int) *Map {
+	if n <= 0 {
+		return &Map{}
+	}
+	x := &mapWithLog{}
+	x.m.log = &x.log
+	x.m.order = make([]mapSlot, 0, n)
+	x.m.root = newHnode(&x.m, 0, nil, n)
+	return &x.m
+}
+
+// mapWithLog is a map and its log in one allocation (NewMapSized). A map
+// derived from it shares the log, as any derived map does, and so keeps
+// this allocation alive with it.
+type mapWithLog struct {
+	m   Map
+	log mapLog
+}
+
 // find returns the entry with canonical key k (hash h), or nil.
 func (n *hnode) find(h uint64, k mkey) *hentry {
 	for shift := uint(0); n != nil; shift += 5 {
