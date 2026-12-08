@@ -1194,6 +1194,29 @@ func (s *serializer) element(n *Node, depth int) {
 				}
 				return
 			}
+			// A leaf holding one text node without a side struct — most
+			// elements of a data document — is completed here in one pass
+			// when nothing is indented: the tag's tail, the escaped text
+			// (the loop below's case for such a node) and the end tag go
+			// into one local slice, stored and checked against the flush
+			// size once, where the loop loaded and stored s.out and tested
+			// the size for each of the three pieces. The bytes are the
+			// loop's; only where the output is handed on may differ.
+			if c := n.Children; len(c) == 1 && c[0].Kind == KindText && c[0].extPtr == nil && !s.opts.Indent {
+				buf := append(s.out, '>')
+				if v := c[0].Value; needsEscape(v, escTextXML) {
+					buf = append(buf, textXMLReplacer.Replace(v)...)
+				} else {
+					buf = append(buf, v...)
+				}
+				buf = append(buf, "</"...)
+				buf = append(buf, qname...)
+				s.out = append(buf, '>')
+				if len(s.out) >= outFlushSize {
+					s.flush()
+				}
+				return
+			}
 			s.out = append(s.out, '>')
 			if len(s.out) >= outFlushSize {
 				s.flush()
