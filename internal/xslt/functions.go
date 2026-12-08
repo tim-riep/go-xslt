@@ -120,10 +120,10 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 	}
 	// The arguments of an XSLT-defined function meet the function
 	// conversion rules (XPath 3.1 §3.1.5.2) like those of any built-in.
-	if known, arityOK := xsltSigs.Has(local, len(args)); known && !arityOK {
+	args, known, arityOK, err := xsltSigs.CheckCall(local, args, ctx)
+	if known && !arityOK {
 		return nil, true, errAt(nil, "err:XPST0017: %s() does not accept %d arguments", local, len(args))
 	}
-	args, err := xsltSigs.Check(local, args, ctx)
 	if err != nil {
 		return nil, true, err
 	}
