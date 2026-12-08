@@ -2196,6 +2196,24 @@ func (eng *engine) coerceAs(as string, v xpath.Object, el *xmltree.Node) (xpath.
 	if schemaForElement(el) == nil && xpath.MatchesDeclaredTypeNoContext(as, v) {
 		return v, true
 	}
+	return eng.coerceAsCtx(as, v, el)
+}
+
+// coerceSupplied is coerceAs for the value cp supplies to the typed
+// parameter p: a node set known to consist of items of p's type is bound
+// without the test (typedsubset.go).
+func (eng *engine) coerceSupplied(p, cp *VarDef, v xpath.Object) (xpath.Object, bool) {
+	if schemaForElement(p.el) == nil && xpath.MatchesDeclaredTypeNoContext(p.as, v) {
+		return v, true
+	}
+	if _, isNodes := v.(xpath.NodeSet); isNodes && eng.suppliedKnownToMatch(cp, p) {
+		return v, true
+	}
+	return eng.coerceAsCtx(p.as, v, p.el)
+}
+
+// coerceAsCtx is coerceAs after its context-free test.
+func (eng *engine) coerceAsCtx(as string, v xpath.Object, el *xmltree.Node) (xpath.Object, bool) {
 	ctx, ok := eng.asCtxs[el]
 	if !ok {
 		ctx = asTypeCtx(el)
@@ -4124,7 +4142,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 				// its own): it is a type error (XTTE0590) if conversion
 				// fails (error-0590a: with-param select="current-date()"
 				// supplied for a param declared as="xs:integer").
-				cv, ok := eng.coerceAs(p.as, val, p.el)
+				cv, ok := eng.coerceSupplied(p, cp, val)
 				if !ok {
 					return nil, errAt(cp.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
 				}
