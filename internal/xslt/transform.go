@@ -7095,6 +7095,18 @@ func firstIllegalXML10Char(n *xmltree.Node) (rune, bool) {
 		}
 	}
 	for _, c := range n.Children {
+		// A child that is not an element has nothing below it: its value
+		// is scanned here, without a call per text node (most nodes of a
+		// result tree are text nodes under elements).
+		if c.Kind != xmltree.KindElement {
+			if c.Kind != xmltree.KindText && c.Kind != xmltree.KindComment && c.Kind != xmltree.KindPI {
+				continue
+			}
+			if r, ok := bad(c.Value); ok {
+				return r, true
+			}
+			continue
+		}
 		if r, ok := firstIllegalXML10Char(c); ok {
 			return r, true
 		}
