@@ -1569,12 +1569,15 @@ type engine struct {
 	// argStack is the run's one stack for built-in call arguments
 	// (xpath.Context.ArgStack), handed to every evaluation scratch.
 	argStack *xpath.ArgStack
-	// asCtxs memoizes asTypeCtx per stylesheet element: the context a
-	// declared type is matched in is built from the element alone (its
-	// namespaces, xpath-default-namespace and schema), which a compiled
-	// stylesheet never changes, and it was allocated on every typed binding
-	// that needed one. It is only read (a function coercion may keep it).
-	asCtxs map[*xmltree.Node]*xpath.Context
+	// asDecls memoizes, per stylesheet element with a declared type, the
+	// type's parse and the context it is matched in (asDecl). The context is
+	// built from the element alone (its namespaces, xpath-default-namespace
+	// and schema), which a compiled stylesheet never changes, and was
+	// allocated on every typed binding that needed one; it is only read (a
+	// function coercion may keep it). The parse, with no schema in scope,
+	// follows from the type's text alone, and was looked up by that text on
+	// every binding.
+	asDecls map[*xmltree.Node]*asDecl
 	// patCtx is the minimal match Context of staticMatchCtx.
 	patCtx *xpath.Context
 	// pathBuf is the array a select or test of one predicate-free child or
@@ -2190,9 +2193,16 @@ func coerceAs(as string, v xpath.Object, el *xmltree.Node) (xpath.Object, bool) 
 	return xpath.CoerceToDeclaredTypeCtx(as, v, asTypeCtx(el))
 }
 
-// coerceAs is the package-level coerceAs with the matching context
-// remembered per run (asCtxs).
+// coerceAs is the package-level coerceAs with the type's parse and the
+// matching context remembered per run (asDecls): the same decision, with
+// the parse hoisted out of every binding (TestEngineCoerceAsMatchesGeneral).
 func (eng *engine) coerceAs(as string, v xpath.Object, el *xmltree.Node) (xpath.Object, bool) {
+	if d := eng.asDeclFor(as, el); d != nil {
+		if d.st.MatchesNoContext(v) {
+			return v, true
+		}
+		return xpath.CoerceToSeqTypeCtx(d.st, v, d.matchCtx(el))
+	}
 	if schemaForElement(el) == nil && xpath.MatchesDeclaredTypeNoContext(as, v) {
 		return v, true
 	}
@@ -2203,26 +2213,85 @@ func (eng *engine) coerceAs(as string, v xpath.Object, el *xmltree.Node) (xpath.
 // parameter p: a node set known to consist of items of p's type is bound
 // without the test (typedsubset.go).
 func (eng *engine) coerceSupplied(p, cp *VarDef, v xpath.Object) (xpath.Object, bool) {
-	if schemaForElement(p.el) == nil && xpath.MatchesDeclaredTypeNoContext(p.as, v) {
+	d := eng.asDeclFor(p.as, p.el)
+	if d != nil {
+		if d.st.MatchesNoContext(v) {
+			return v, true
+		}
+	} else if schemaForElement(p.el) == nil && xpath.MatchesDeclaredTypeNoContext(p.as, v) {
 		return v, true
 	}
 	if _, isNodes := v.(xpath.NodeSet); isNodes && eng.suppliedKnownToMatch(cp, p) {
 		return v, true
+	}
+	if d != nil {
+		return xpath.CoerceToSeqTypeCtx(d.st, v, d.matchCtx(p.el))
 	}
 	return eng.coerceAsCtx(p.as, v, p.el)
 }
 
 // coerceAsCtx is coerceAs after its context-free test.
 func (eng *engine) coerceAsCtx(as string, v xpath.Object, el *xmltree.Node) (xpath.Object, bool) {
-	ctx, ok := eng.asCtxs[el]
-	if !ok {
-		ctx = asTypeCtx(el)
-		if eng.asCtxs == nil {
-			eng.asCtxs = map[*xmltree.Node]*xpath.Context{}
+	d := eng.asDecls[el]
+	if d == nil {
+		d = &asDecl{}
+		if eng.asDecls == nil {
+			eng.asDecls = map[*xmltree.Node]*asDecl{}
 		}
-		eng.asCtxs[el] = ctx
+		eng.asDecls[el] = d
 	}
-	return xpath.CoerceToDeclaredTypeCtx(as, v, ctx)
+	return xpath.CoerceToDeclaredTypeCtx(as, v, d.matchCtx(el))
+}
+
+// asDecl is what a run remembers of a declared type written on a stylesheet
+// element (engine.asDecls): its parse with no schema in scope, nil until
+// asDeclFor took it (or when only the context was wanted), with the text it
+// was parsed from, and the context it is matched in (matchCtx).
+type asDecl struct {
+	as  string
+	st  *xpath.SeqType
+	ctx *xpath.Context
+}
+
+// matchCtx is asTypeCtx(el), built when first needed.
+func (d *asDecl) matchCtx(el *xmltree.Node) *xpath.Context {
+	if d.ctx == nil {
+		d.ctx = asTypeCtx(el)
+	}
+	return d.ctx
+}
+
+// asDeclFor returns the remembered parse of the type as, written on el, or
+// nil when the general path decides: a schema is in scope (the parse depends
+// on it), the text does not parse, or el's remembered type is another text
+// (one element, one declared type is the rule; the memo keeps the first).
+// With no schema in scope the parse is xpath.ParseDeclaredType's, which is
+// what CoerceToDeclaredTypeCtx under asTypeCtx(el) and
+// MatchesDeclaredTypeNoContext parse for the text.
+func (eng *engine) asDeclFor(as string, el *xmltree.Node) *asDecl {
+	d := eng.asDecls[el]
+	if d != nil && d.st != nil {
+		if d.as == as {
+			return d
+		}
+		return nil
+	}
+	if el == nil || schemaForElement(el) != nil {
+		return nil
+	}
+	st := xpath.ParseDeclaredType(as)
+	if st == nil {
+		return nil
+	}
+	if d == nil {
+		d = &asDecl{}
+		if eng.asDecls == nil {
+			eng.asDecls = map[*xmltree.Node]*asDecl{}
+		}
+		eng.asDecls[el] = d
+	}
+	d.as, d.st = as, st
+	return d
 }
 
 func asTypeCtx(el *xmltree.Node) *xpath.Context {
