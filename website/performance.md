@@ -1325,6 +1325,87 @@ libxslt's time to where it is now:
   keeping the current rule's remaining candidates when none does; the
   flag alone changes nothing.
 
+- a nineteenth round, part A, on the XSLT runtime, the comparisons, the JSON
+  functions and the value model (part B, in parallel, took the readers, the
+  validator and the compiler), under the same harness and rule. A copy of an
+  element rebuilt its attributes through the setter that scans the
+  attributes copied so far for one of the same name; a source element's
+  names are distinct (either reader rejects a duplicate, every builder
+  replaces by name), so the copy appends (copying the whole document 1.5 %
+  fewer instructions). A template typed element(order)* that walks a list by
+  calling itself with subsequence($nodes, 2) tested every node of the
+  shrinking list against the type on every call — 500 at the first level,
+  499 at the next — for a value whose items are all items of a variable
+  bound to that very type; the check is skipped when the with-param's select
+  is a subset shape (the reference, under predicates, or under
+  subsequence/head/tail/reverse/remove) over a variable that lexically
+  resolves to a local variable with a select or a template's or function's
+  parameter of the same plain node type under the same default element
+  namespace, and the receiving parameter admits any number (deep recursion
+  38.3 % fewer instructions). The predicate shape @key = 'items' atomized
+  every node into an xs:untypedAtomic, cast each to xs:string, boxed the
+  literal into an atom and a slice and compared the atoms pairwise; a
+  general = or != between plain nodes and one string compares the strings
+  under the default collation, exactly the general path's answer, checked
+  against it over node kinds, strings and collations (the JSON round trip
+  10.3 % fewer instructions, 19 % fewer allocations). parse-json put each
+  member into a map grown from nothing — the insertion-order list allocated
+  four times for five members, the root node's slots twice, the list's log
+  once more; an object's members are read first, onto a stack on the
+  tokenizer, and the map made with room for them, its log allocated with it
+  (1.95 %, 6.8 % fewer allocations; map{…} is sized the same way).
+  json-to-xml gave every scalar member a one-pointer child list and a
+  one-pointer attribute list, two allocations of eight bytes; every node but
+  the root is one entry of its parent's list, so all the lists are carved
+  from one array of node count minus one pointers (4.3 %, 15.5 % fewer
+  allocations). xml-to-json and the JSON serializer kept a Go map of the
+  keys seen beside every object, a hash and a probe per member; an object of
+  up to eight members is checked by scanning its entries, the set built only
+  past that or at the first escaped key (4 %; the maps had never left the
+  stack). Atomic.Lexical ran a switch over the thirteen integer types, the
+  decimal and double tests and a switch over the ten string types before
+  reaching a string, the value most often asked; a 256-entry table built
+  from the same predicates gives the class in one lookup, and
+  unparsed-text's check that a resource holds only XML characters reads
+  eight bytes a word (the JSON round trip 2.55 %, regular expressions 0.25
+  %, key lookups and XSD 1.1 validation 0.15 %). A date/time's parts went
+  through strconv eight times for a date with a zone — Atoi for five parts,
+  ParseFloat for the seconds' range test, the exact decimal split, the
+  zone's two parts; the digit strings are read in one loop and the seconds
+  tested from the whole seconds and the digits (XSD 1.1 validation with its
+  date assertions 1.4 %, typed functions 0.7 %). The result tree's SERE0006
+  scan called itself for every child node; a leaf's value is scanned in the
+  parent's loop (copying the whole document 0.6 %, template dispatch and
+  streaming 0.17 %). A prefixed call's prefix was resolved twice per call
+  through the host, which walks the stylesheet element's ancestors for it,
+  once to recognize the schema namespace under another prefix and once to
+  canonicalize the standard function namespaces; it is resolved once
+  (xsl:iterate with a map 0.85 %, typed functions 0.7 %, key lookups 0.35 %,
+  sorting 0.3 %, HTML output 0.25 %), and the expression evaluator's depth
+  and scratch are restored on return instead of through a deferred function,
+  as the instruction's and the rule's were in the eighteenth round. Over the
+  whole of part A, against the version before the round: deep recursion
+  executes 38.5 % fewer instructions, the JSON round trip 21.7 % (and
+  allocates 37.9 % less often), copying the whole document 2.1 %, XSD 1.1
+  validation with its date assertions 1.6 %, XSD 1.0 validation 1.6 % (its
+  dates), typed functions 1.4 %, xsl:iterate with a map 1.1 %, group-by with
+  JSON output 1 %, the 200 small transforms 0.6 % (compiled once 0.5 %),
+  xsl:iterate with an array 0.5 %, HTML output 0.4 %, key lookups and
+  streaming 0.3 %, Muenchian grouping 0.25 %, sorting and template dispatch
+  0.2 %, and compiling the DocBook stylesheets, the XPath 1.0 predicates,
+  xsl:number with position()/last() and the string functions within 0.1 %;
+  regular expressions read 0.05 % more and number formatting 0.02 % more,
+  the counter's spread (each read fewer in its own candidate's table). No
+  workload allocates more — deep recursion counts five allocations more of
+  168,851, the memo of the skipped check — and every output is
+  byte-identical. The map workloads' counts follow the hash seed of the
+  process: the JSON round trip, group-by with JSON output, xsl:iterate with
+  a map and the 200 small transforms (which compile twenty times in this
+  mode) read up to 1 % apart between two runs of one binary, so their rows
+  were judged by repeated runs. Tried and dropped: moving Lexical's string
+  case to the front of its chain of tests, before the table (a numeric atom
+  then paid two more compares: number formatting 0.12 % more); nothing else
+  was dropped.
 - a nineteenth round, part B, on the readers, the serializer and the
   validator (part A, in parallel, took the evaluator), under the same
   harness and rule. An empty element, <x/>, is one start tag, but the

@@ -1130,6 +1130,64 @@ Desktop GUI (**run from `desktop/`**):
   (several alternatives, the default element namespace applied) must stay
   `Match`'s answer like `ElementName` (`TestElementNamesMatchLikeMatch`);
   xsl:number's `countNames` compares a plain count in place.
+- **Round 19A's shortcuts and their contracts.** `deepCopyNodes` appends a
+  copied element's attributes with `AppendAttrFrom` (no scan for a
+  duplicate name): a source element's attributes have distinct names —
+  both readers reject a duplicate, every builder replaces by name through
+  `SetAttr` — except a discrete-sequence collector's (`appendAttrItem`'s
+  NoAtomicMerge branch), which keeps `SetAttrFrom`; a new way of putting
+  several attributes of one name on an ELEMENT must set NoAtomicMerge on
+  it or the copy loses attributes. A with-param's value is bound to a
+  typed xsl:param WITHOUT the type check (`typedsubset.go`,
+  `coerceSupplied`) only when the select is a subset shape over a variable
+  reference (`xpath.Parsed.SubsetOfVar`: the reference itself, under
+  predicates, or under subsequence/head/tail/reverse/remove — a function
+  added there must hand out items of its first argument only), the
+  reference lexically resolves to a local xsl:variable WITH a select or a
+  template's/function's xsl:param (the only declarations whose value was
+  checked when bound: a body-form value is not, `evalVarDef`), the two
+  declared types are the same plain node type (`xpath.PlainNodeSeqType`)
+  under the same default element namespace, no schema is imported, and the
+  receiving occurrence is `*`; the walk declines through xsl:catch,
+  xsl:fallback and xsl:on-completion. A new binder of an UNCHECKED value to
+  a declaration with @as (or a construct whose scoping is not "preceding
+  siblings and their ancestors'") must be declined in `lexicalLocalDecl`
+  (`TestTypedSubsetDecision`). `plainStringGeneral` (compare.go) answers
+  `=`/`!=` between a set of `Untyped()` nodes and one string from the
+  strings under the default collation and must stay
+  `generalComparisonItems`' answer (`TestPlainStringGeneralMatchesGeneral`);
+  a change to how an untyped node atomizes or an untyped-vs-string pair
+  compares is mirrored there. `NewMapSized(n)` makes a map whose root is an
+  EMPTY hnode (bitmap 0, non-nil empty kids) with its order list and log
+  (`mapWithLog`) allocated with it: `find`/`assoc` take such a root, so a
+  new trie walk must too (never test `root == nil` for emptiness; use
+  `len(order)`). parse-json buffers an object's members on
+  `jsTokenizer.members` before making the map, which is valid only because
+  the text was validated first (no error can come between) and the members
+  are put in order; `duplicates="reject"` keeps the incremental path for
+  its error order. json-to-xml's `jsTreeBuilder` carves every attribute and
+  child list from one array of (`jsNodeCount` − 1) pointers: a node added
+  to `build` is added to `jsNodeCount` (the array runs short otherwise and
+  `list` falls back to make). An object's duplicate keys are found by
+  scanning its entries up to `jsSeenLinear` members, which is sound only
+  while every stored key is its decoded form: the set is built at the first
+  escaped key (`putRaw`) or past the bound. `Atomic.Lexical` dispatches on
+  `lexClass[uint8(a.T)]`, built from `lexClassOf`'s predicates
+  (`TestLexClassTableMatchesPredicates`): a new atomic type is classed
+  there, and a new `Lexical` branch gets a class. `allValidXMLChars` reads
+  eight bytes a word (all in 0x20..0x7F → valid) and byte by byte
+  otherwise, resuming words (`TestAllValidXMLCharsMatchesRunes`); it is for
+  a whole resource, not the short strings the other scans see. `buildTime`
+  reads its parts with `atoiDigits` (strconv's value for a digit string of
+  at most eighteen digits with a sign, strconv's value-or-zero otherwise)
+  and tests the seconds from the whole seconds and the digits, never
+  through a float (`TestAtoiDigitsMatchesAtoi`). `firstIllegalXML10Char`
+  scans a non-element child's value in the parent's loop and recurses for
+  elements only. `evalWithNodes` restores `eng.depth` and releases its
+  scratch on EVERY return, with no defer (round 18A's rule): a new return
+  path does both. `dispatchFunc` resolves a prefixed call's prefix once and
+  re-resolves "xs" only when the written prefix named the schema namespace,
+  which is what the two separate lookups decided.
 - **Round 19B-2's shortcuts and their contracts.** The tokenizer's
   `expectEnd` is the end tag the reader expects next, as written (the
   open element's `rawName`): both readers set it at every push and pop

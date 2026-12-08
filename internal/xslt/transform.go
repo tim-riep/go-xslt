@@ -3368,12 +3368,32 @@ func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error 
 	if err := eng.applyAttrSets(n.useSets, r, el); err != nil {
 		return err
 	}
-	for _, a := range n.attrs {
-		val, err := eng.evalAVT(a.value, n.el, r)
-		if err != nil {
-			return err
+	if len(el.Attrs) == 0 && len(n.attrs) > 0 && litAttrsNoNS(n.el) {
+		// The literal attributes have distinct names (the stylesheet is
+		// well-formed XML, and none was renamed by an xsl:namespace-alias,
+		// which could make two names one — namespace-alias-1909 aliases
+		// a:bar to bar beside a literal bar) and the element has none yet,
+		// so each is appended, into a list of their number, without
+		// SetAttr's scan of the ones set so far and the list's growth by
+		// doubling.
+		el.Attrs = make([]*xmltree.Node, 0, len(n.attrs))
+		for _, a := range n.attrs {
+			val, err := eng.evalAVT(a.value, n.el, r)
+			if err != nil {
+				return err
+			}
+			at := xmltree.NewAttribute(a.name, val)
+			at.Parent = el
+			el.Attrs = append(el.Attrs, at)
 		}
-		el.SetAttr(a.name, val)
+	} else {
+		for _, a := range n.attrs {
+			val, err := eng.evalAVT(a.value, n.el, r)
+			if err != nil {
+				return err
+			}
+			el.SetAttr(a.name, val)
+		}
 	}
 	out.Append(el)
 	// A literal result element's content is its OWN sequence constructor: an
@@ -3398,6 +3418,20 @@ func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error 
 	// a CHILD instruction has already had its turn, so an outer strip can
 	// override an inner strict exactly as the spec describes.
 	return eng.applyValidation(n.val, el)
+}
+
+// litAttrsNoNS reports whether every attribute of the literal result element
+// el, as written in the stylesheet, is in no namespace (the ones in the XSLT
+// namespace are not literal attributes). An xsl:namespace-alias renames only
+// a namespaced attribute, so such an element's literal attributes keep their
+// written names, which are distinct.
+func litAttrsNoNS(el *xmltree.Node) bool {
+	for _, a := range el.Attrs {
+		if a.Name.Space != "" && a.Name.Space != NS {
+			return false
+		}
+	}
+	return true
 }
 
 // stripEmptyLiteralText removes any zero-length, NON-ATOMIC text-node child
