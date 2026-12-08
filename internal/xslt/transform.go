@@ -2502,6 +2502,28 @@ type evalScratch struct {
 	// built under an override or never. An evaluation on the same element
 	// reuses it and stores only the focus.
 	el *xmltree.Node
+	// root is el's tree root, and uniform says that the static part is the
+	// same for every element of one root (uniformStatic): then an
+	// evaluation on another element of the root reuses it too.
+	root    *xmltree.Node
+	uniform bool
+}
+
+// uniformStatic reports whether the static part of a context is a function
+// of the stylesheet element's ROOT alone, but for the static base, so that
+// setStaticContext may keep what it built for one element of a module for
+// every other: no module uses xpath-default-namespace or default-collation
+// (each a walk over the element's ancestors), 1.0 compatibility is not in
+// force (bcScope is per element), there is one package (decimalFormatsFor
+// is then the one set) and no schema has been imported in this process (a
+// schema adapter holds the element). What remains — HomeDoc, read off the
+// root — is the same for the whole module; the static base is left to be
+// read off the element on demand (BaseNode) whenever the stylesheet has a
+// base at all, two stores (TestUniformStaticContextMatchesFull).
+func (eng *engine) uniformStatic() bool {
+	ss := eng.sheet
+	return !ss.hasXPathDefaultNS && !ss.hasDefaultCollation &&
+		!(ss.hasBackwardsCompat && ss.feat.BackwardsCompatible) && !ss.multiPkg && !anySchemaImported.Load()
 }
 
 // checkoutEvalScratch takes a pair off the free list, or builds one.
@@ -2539,7 +2561,8 @@ func (eng *engine) checkoutEvalScratch() *evalScratch {
 // same flag for its detached assertion trees.
 func (sc *evalScratch) setConstants(eng *engine) {
 	sc.ctx = xpath.Context{Vars: &sc.env, NS: &sc.env, Funcs: &sc.env, ResolveNamedFunction: sc.named, ResolveLookupFunction: sc.lookup, Resolver: eng.resolver, Now: eng.now, RootlessTree: true, HostPrefixesOnly: true, Interrupt: eng.interrupt(), ArgStack: sc.args}
-	sc.el = nil
+	sc.el, sc.root = nil, nil
+	sc.uniform = eng.sheet != nil && eng.uniformStatic()
 }
 
 // releaseEvalScratch returns a pair to the free list, unless a function item
@@ -2655,7 +2678,18 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 // the next evaluation builds the part again; xsl:evaluate may pass a node of
 // a tree still being built.
 func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOverride) {
+	root := rootOfNode(el)
 	ctx := &sc.ctx
+	if sc.uniform && sc.el != nil && root == sc.root && ov.none() {
+		// Another element of the module the part was built for: the same
+		// part (uniformStatic), the static base read off this element on
+		// demand as the full path below leaves it.
+		if eng.sheet.hasXMLBase {
+			ctx.BaseURI, ctx.BaseNode = "", el
+		}
+		sc.el = el
+		return
+	}
 	var dns, base string
 	var baseNode *xmltree.Node
 	if eng.sheet.hasXPathDefaultNS {
@@ -2699,14 +2733,14 @@ func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOv
 	ctx.DecimalFormats = eng.sheet.decimalFormatsFor(el)
 	ctx.DefaultElemNS = dns
 	ctx.BaseURI, ctx.BaseNode = base, baseNode
-	ctx.HomeDoc = eng.homeDoc(rootOfNode(el))
+	ctx.HomeDoc = eng.homeDoc(root)
 	ctx.DefaultCollation = coll
 	ctx.SchemaTypes = schemaTypes
 	ctx.BC10 = bc10
 	if ov.none() {
-		sc.el = el
+		sc.el, sc.root = el, root
 	} else {
-		sc.el = nil
+		sc.el, sc.root = nil, nil
 	}
 }
 
