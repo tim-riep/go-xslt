@@ -43,3 +43,47 @@ func TestLexerDispatchTokens(t *testing.T) {
 		}
 	}
 }
+
+// TestSplitTopLevelUnionNoBar pins splitTopLevelUnion's shortcut for a
+// pattern without a '|' (one part, trimmed) to the walk it skips.
+func TestSplitTopLevelUnionNoBar(t *testing.T) {
+	walk := func(s string) []string {
+		var parts []string
+		depth, start := 0, 0
+		for i := 0; i < len(s); i++ {
+			switch s[i] {
+			case '[', '(':
+				depth++
+			case ']', ')':
+				depth--
+			case '|':
+				if depth == 0 {
+					parts = append(parts, trimSpace(s[start:i]))
+					start = i + 1
+				}
+			}
+		}
+		return append(parts, trimSpace(s[start:]))
+	}
+	for _, s := range []string{"", " ", "a", " a/b[c] ", "a|b", " a | b[c|d] ", "(a|b)/c", "a[@x='|']", "\ta\n"} {
+		got, want := splitTopLevelUnion(s), walk(s)
+		if len(got) != len(want) {
+			t.Fatalf("%q: %q, want %q", s, got, want)
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Errorf("%q: %q, want %q", s, got, want)
+			}
+		}
+	}
+}
+
+func trimSpace(s string) string {
+	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t' || s[0] == '\n' || s[0] == '\r') {
+		s = s[1:]
+	}
+	for len(s) > 0 && (s[len(s)-1] == ' ' || s[len(s)-1] == '\t' || s[len(s)-1] == '\n' || s[len(s)-1] == '\r') {
+		s = s[:len(s)-1]
+	}
+	return s
+}

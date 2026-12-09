@@ -599,6 +599,10 @@ func stripOuterParens(s string) (string, bool) {
 
 // splitTopLevelUnion splits a pattern on '|' that are not inside brackets.
 func splitTopLevelUnion(s string) []string {
+	if strings.IndexByte(s, '|') < 0 {
+		// No '|' at any depth: the walk below would append the one part.
+		return []string{strings.TrimSpace(s)}
+	}
 	var parts []string
 	depth := 0
 	start := 0
