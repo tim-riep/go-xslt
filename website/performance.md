@@ -1657,8 +1657,9 @@ libxslt's time to where it is now:
   of 1.0018 and 1.0007 and repeats of 0.9802 to 1.0068 and 0.9956 to
   1.0072: their map hashing is seeded per run, and their allocation
   counts move with the seed on both sides). Eight allocations more per
-  run for template dispatch (the kind memo) and one for key lookups and
-  grouping (the key state), none anywhere else, and every output is
+  run for template dispatch (the kind memo) and one per run that calls
+  key() for the key state (key lookups and grouping one, the 200 small
+  transforms twenty), none anywhere else, and every output is
   byte-identical.
 - a twentieth round, part B, on the serializer, the readers and the
   validator (part A, in parallel, took the XPath evaluator and the XSLT
@@ -1679,8 +1680,8 @@ libxslt's time to where it is now:
   and with the writer path, and the incremental writer asks its check
   only for a node the serializer flagged (copying the whole document
   5.2 % fewer instructions, template dispatch 2.5 %,
-  streaming 1.1 %, 200 transforms of the small document 0.9 % and
-  0.9 % compiled once). A differential test builds 4,000 random trees
+  streaming 1.1 %, 200 transforms of the small document 0.5 % and
+  0.2 % compiled once). A differential test builds 4,000 random trees
   with such bytes in every kind of value, under eight option sets, and
   checks that the walk's find implies the report on every path and that
   the output is unchanged. The one visible change: a result the xml method
