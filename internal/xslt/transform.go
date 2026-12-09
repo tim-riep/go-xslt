@@ -1474,12 +1474,11 @@ type engine struct {
 	scopeSpare     []*scopeFrame
 	frameSpare     *scopeFrame
 	captureGen     uint64
-	funcMemo       map[string]memoResult                      // results of xsl:function new-each-time="no" / cache="yes" calls
-	keyIndex       map[keyCacheKey]map[string][]*xmltree.Node // lazily built key indexes (per key name and document root)
-	keyBuilding    map[string]bool                            // keys currently being indexed (circularity -> XTDE0640)
-	globalDefs     map[string]*VarDef                         // global declarations for on-demand evaluation
-	globalBusy     map[string]bool                            // globals being evaluated (circularity -> XTDE0640)
-	paramOverrides map[string]string                          // externally-supplied top-level param values, keyed by local name
+	funcMemo       map[string]memoResult // results of xsl:function new-each-time="no" / cache="yes" calls
+	keys           *keyState             // the key indexes built so far and key()'s memos (keyIndexOn)
+	globalDefs     map[string]*VarDef    // global declarations for on-demand evaluation
+	globalBusy     map[string]bool       // globals being evaluated (circularity -> XTDE0640)
+	paramOverrides map[string]string     // externally-supplied top-level param values, keyed by local name
 	// errSite: where the error currently propagating arose (see execInstr).
 	errSite errSite
 	// streamedVarsNoFocus: the initial mode is streamable, so global VARIABLES
@@ -6108,6 +6107,53 @@ type keyCacheKey struct {
 	root *xmltree.Node
 }
 
+// keyState is the engine's key-index state (engine.keys, made on first use):
+// the indexes built so far, the names being built (circularity, XTDE0640),
+// and two memos of the last key() call — the index of the last (name, root)
+// keyIndexOn answered, and what key() gathered from the declarations of the
+// last name it looked up (declared, composite, collation): nearly every
+// call repeats the one before it, and each probed two maps and walked the
+// declarations for the same answer.
+type keyState struct {
+	index    map[keyCacheKey]map[string][]*xmltree.Node
+	building map[string]bool
+	// last: the indexes of the last two (name, root) pairs keyIndexOn
+	// served, most recent first; decl: the declarations of the last two
+	// names key() looked up. Two slots, since a stylesheet that looks two
+	// keys up in turn is common (keys workload) and one slot would miss
+	// every call there.
+	last [2]keyMemo
+	decl [2]keyDecl
+}
+
+// keyMemo is one remembered answer of keyIndexOn.
+type keyMemo struct {
+	name string
+	root *xmltree.Node
+	idx  map[string][]*xmltree.Node
+}
+
+// keyDecl is what key() gathers from a name's xsl:key declarations.
+type keyDecl struct {
+	name      string
+	composite bool
+	coll      string
+}
+
+// remember files (name, root, idx) as the most recent answer.
+func (ks *keyState) remember(name string, root *xmltree.Node, idx map[string][]*xmltree.Node) {
+	ks.last[1] = ks.last[0]
+	ks.last[0] = keyMemo{name, root, idx}
+}
+
+// keyState returns eng.keys, made on first use.
+func (eng *engine) keyState() *keyState {
+	if eng.keys == nil {
+		eng.keys = &keyState{index: map[keyCacheKey]map[string][]*xmltree.Node{}, building: map[string]bool{}}
+	}
+	return eng.keys
+}
+
 // rootOfNode walks to the top of the tree containing n.
 func rootOfNode(n *xmltree.Node) *xmltree.Node {
 	for n != nil && n.Parent != nil {
@@ -6220,6 +6266,31 @@ const (
 // rooted at root (the source document or a temporary tree). A circular key
 // definition (the key's match/use referencing itself) is XTDE0640.
 func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xmltree.Node, error) {
+	// The index of the last call, when nothing the full path checks could
+	// answer otherwise: the same name and root, no key being built, the
+	// root not being streamed, and the depth within its limit.
+	if ks := eng.keys; ks != nil && len(ks.building) == 0 {
+		var idx map[string][]*xmltree.Node
+		if m := &ks.last[0]; root == m.root && name == m.name {
+			idx = m.idx
+		} else if m := &ks.last[1]; root == m.root && name == m.name {
+			idx = m.idx
+		}
+		if idx != nil && !strbStreaming(eng, root) {
+			eng.depth++
+			deep := eng.tooDeep()
+			eng.depth--
+			if !deep {
+				return idx, nil
+			}
+		}
+	}
+	return eng.keyIndexBuild(name, root)
+}
+
+// keyIndexBuild is keyIndexOn without its memo: the cached index of (name,
+// root), or the index built now and cached.
+func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]*xmltree.Node, error) {
 	eng.depth++
 	defer func() { eng.depth-- }()
 	if eng.tooDeep() || root == nil {
@@ -6235,21 +6306,17 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 	if strbStreaming(eng, root) {
 		return nil, errAt(nil, "err:XTSE3430: key %q cannot be used over a document being streamed (building its index would read the whole document)", name)
 	}
-	if eng.keyBuilding == nil {
-		eng.keyBuilding = map[string]bool{}
-	}
-	if eng.keyBuilding[name] {
+	ks := eng.keyState()
+	if ks.building[name] {
 		return nil, errAt(nil, "err:XTDE0640: circular definition of xsl:key %q", name)
 	}
-	if eng.keyIndex == nil {
-		eng.keyIndex = map[keyCacheKey]map[string][]*xmltree.Node{}
-	}
 	ck := keyCacheKey{name: name, root: root}
-	if idx, ok := eng.keyIndex[ck]; ok {
+	if idx, ok := ks.index[ck]; ok {
+		ks.remember(name, root, idx)
 		return idx, nil
 	}
-	eng.keyBuilding[name] = true
-	defer delete(eng.keyBuilding, name)
+	ks.building[name] = true
+	defer delete(ks.building, name)
 	idx := map[string][]*xmltree.Node{}
 	var walkErr error
 	for _, kd := range eng.sheet.keys {
@@ -6388,7 +6455,8 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 			idx[k] = nl
 		}
 	}
-	eng.keyIndex[ck] = idx
+	ks.index[ck] = idx
+	ks.remember(name, root, idx)
 	if walkErr == nil && eng.pendingErr != nil {
 		walkErr, eng.pendingErr = eng.pendingErr, nil
 	}

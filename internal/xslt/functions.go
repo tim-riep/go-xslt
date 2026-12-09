@@ -164,15 +164,27 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		known := false
 		composite := false
 		collURI := ""
-		for _, kd := range eng.sheet.keys {
-			if kd.name == keyName {
-				known = true
-				if kd.composite {
-					composite = true
+		ks := eng.keyState()
+		if d := &ks.decl[0]; keyName == d.name {
+			// A name of the last two calls: what the walk below gathered.
+			known, composite, collURI = true, d.composite, d.coll
+		} else if d := &ks.decl[1]; keyName == d.name {
+			known, composite, collURI = true, d.composite, d.coll
+		} else {
+			for _, kd := range eng.sheet.keys {
+				if kd.name == keyName {
+					known = true
+					if kd.composite {
+						composite = true
+					}
+					if kd.collURI != "" {
+						collURI = kd.collURI
+					}
 				}
-				if kd.collURI != "" {
-					collURI = kd.collURI
-				}
+			}
+			if known {
+				ks.decl[1] = ks.decl[0]
+				ks.decl[0] = keyDecl{keyName, composite, collURI}
 			}
 		}
 		if !known {
