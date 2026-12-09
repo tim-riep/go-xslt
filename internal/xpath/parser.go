@@ -164,19 +164,38 @@ const maxParseDepth = 5000
 // ExprSingle := ForExpr | LetExpr | QuantifiedExpr | IfExpr | OrExpr
 func (p *parser) parseExprSingle() (Expr, error) {
 	p.depth++
-	defer func() { p.depth-- }()
 	if p.depth > maxParseDepth {
+		p.depth--
 		return nil, fmt.Errorf("err:XPDY0130: expression nested more than %d levels deep", maxParseDepth)
 	}
-	switch {
-	case p.isKeyword("for") && p.peekKind(1) == tDollar:
-		return p.parseFor()
-	case p.isKeyword("let") && p.peekKind(1) == tDollar:
-		return p.parseLet()
-	case (p.isKeyword("some") || p.isKeyword("every")) && p.peekKind(1) == tDollar:
-		return p.parseQuantified()
-	case p.isKeyword("if") && p.peekKind(1) == tLParen:
-		return p.parseIf()
+	e, err := p.parseExprSingleKind()
+	p.depth--
+	return e, err
+}
+
+// parseExprSingleKind is parseExprSingle's dispatch: a name token is tested
+// for the four keywords that start a for, let, quantified or if expression
+// (by its text, after one look at its kind), anything else is an OrExpr.
+func (p *parser) parseExprSingleKind() (Expr, error) {
+	if t := p.cur(); t.kind == tName {
+		switch t.text {
+		case "for":
+			if p.peekKind(1) == tDollar {
+				return p.parseFor()
+			}
+		case "let":
+			if p.peekKind(1) == tDollar {
+				return p.parseLet()
+			}
+		case "some", "every":
+			if p.peekKind(1) == tDollar {
+				return p.parseQuantified()
+			}
+		case "if":
+			if p.peekKind(1) == tLParen {
+				return p.parseIf()
+			}
+		}
 	}
 	return p.parseOr()
 }
