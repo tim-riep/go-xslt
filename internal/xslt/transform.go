@@ -1600,8 +1600,9 @@ type engine struct {
 	// follows from the type's text alone, and was looked up by that text on
 	// every binding.
 	asDecls map[*xmltree.Node]*asDecl
-	// patCtx is the minimal match Context of staticMatchCtx.
-	patCtx *xpath.Context
+	// pat is the pattern-matching state: the minimal match Context of
+	// staticMatchCtx and the kind memo of matchingTemplates (modes.go).
+	pat *patState
 	// pathBuf is the array a select or test of one predicate-free child or
 	// attribute step is evaluated into (xpath.Parsed.EvalNodesInto) by the
 	// instructions that read the set on the spot and drop it: xsl:value-of,

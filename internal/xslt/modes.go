@@ -454,6 +454,93 @@ type matchScratch struct {
 func (sc *matchScratch) captured() bool { return sc.ctx.Captured() || sc.env.captured }
 
 func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Template {
+	// A mode whose rules all match by a node's kind alone is answered from
+	// the memo of its kinds (modeKinds), built on the first call.
+	if mk := eng.modeKinds(mode); mk != nil {
+		return mk.cands[node.Kind]
+	}
+	return eng.matchingTemplatesWalk(node, mode)
+}
+
+// patState is the engine's per-run pattern-matching state (engine.pat): the
+// minimal match Context of staticMatchCtx and the memo of matchingTemplates.
+type patState struct {
+	ctx xpath.Context
+	// unnamed is the memo of the unnamed mode, named those of the named
+	// modes (see modeKinds).
+	unnamed modeKinds
+	named   map[string]*modeKinds
+}
+
+// modeKinds is matchingTemplates' answer for every kind of node in a mode
+// whose template rules every one match by a node's kind alone
+// (Template.ctxFree with Pattern.KindMask): the walk reads nothing of such
+// a node but its kind, and the rules of a compiled stylesheet never change,
+// so it is made once per run, for a node of each kind
+// (TestModeKindsMatchWalk). all is false for a mode with any other rule,
+// which keeps the walk.
+type modeKinds struct {
+	decided bool
+	all     bool
+	cands   [8][]*Template // by xmltree.Kind
+}
+
+// patState returns eng.pat, made on first use.
+func (eng *engine) patState() *patState {
+	if eng.pat == nil {
+		eng.pat = new(patState)
+	}
+	return eng.pat
+}
+
+// modeKinds returns the memo of mode, or nil when its rules are walked.
+func (eng *engine) modeKinds(mode string) *modeKinds {
+	p := eng.patState()
+	mk := &p.unnamed
+	if mode != "" {
+		mk = p.named[mode]
+		if mk == nil {
+			if p.named == nil {
+				p.named = map[string]*modeKinds{}
+			}
+			mk = new(modeKinds)
+			p.named[mode] = mk
+		}
+	}
+	if !mk.decided {
+		mk.decide(eng, mode)
+	}
+	if !mk.all {
+		return nil
+	}
+	return mk
+}
+
+// decide fills mk for mode: the walk's answer for a node of each kind when
+// every rule of the mode is kind-only. The lists are the walk's own, their
+// capacity cut (a caller only reads them; an append would copy).
+func (mk *modeKinds) decide(eng *engine, mode string) {
+	mk.decided = true
+	for _, t := range eng.sheet.templates {
+		if t.pattern == nil || !t.matchesMode(mode) {
+			continue
+		}
+		if !t.ctxFree {
+			return
+		}
+		if _, kindOnly := t.pattern.KindMask(); !kindOnly {
+			return
+		}
+	}
+	mk.all = true
+	for k := range mk.cands {
+		c := eng.matchingTemplatesWalk(&xmltree.Node{Kind: xmltree.Kind(k)}, mode)
+		mk.cands[k] = c[:len(c):len(c)]
+	}
+}
+
+// matchingTemplatesWalk is matchingTemplates over the rules themselves.
+func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, mode string) []*Template {
 	// A pattern that reads no more of a context than its default element
 	// namespace (Template.ctxFree) — node(), @*, text(), order, … — is
 	// matched against the engine's one minimal Context (staticMatchCtx). The
@@ -609,11 +696,9 @@ func rankTemplates(first *Template, cands []*Template) []*Template {
 // xpath.Pattern.NeedsOnlyDefaultNS holds reads of a Context (and such a match
 // neither writes to it nor keeps it, so the one value serves every match).
 func (eng *engine) staticMatchCtx(dns string) *xpath.Context {
-	if eng.patCtx == nil {
-		eng.patCtx = new(xpath.Context)
-	}
-	eng.patCtx.DefaultElemNS = dns
-	return eng.patCtx
+	p := eng.patState()
+	p.ctx.DefaultElemNS = dns
+	return &p.ctx
 }
 
 // matchTemplate returns the single best-matching template (or nil).
