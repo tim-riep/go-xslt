@@ -455,8 +455,22 @@ func (sc *matchScratch) captured() bool { return sc.ctx.Captured() || sc.env.cap
 
 func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Template {
 	// A mode whose rules all match by a node's kind alone is answered from
-	// the memo of its kinds (modeKinds), built on the first call.
-	if mk := eng.modeKinds(mode); mk != nil {
+	// the memo of its kinds (modeKinds), built on the first call. The
+	// memo's lookup is written out here (modeKinds is the same lookup for
+	// the other readers): a mode answered by the walk pays no more than the
+	// lookup, and one answered by the memo saves the call.
+	p := eng.pat
+	if p == nil {
+		p = eng.patState()
+	}
+	mk := &p.unnamed
+	if mode != "" {
+		mk = p.namedKinds(mode)
+	}
+	if !mk.decided {
+		mk.decide(eng, mode)
+	}
+	if mk.all {
 		return mk.cands[node.Kind]
 	}
 	return eng.matchingTemplatesWalk(node, mode)
@@ -493,19 +507,25 @@ func (eng *engine) patState() *patState {
 	return eng.pat
 }
 
+// namedKinds returns the memo slot of the named mode, made on first use.
+func (p *patState) namedKinds(mode string) *modeKinds {
+	mk := p.named[mode]
+	if mk == nil {
+		if p.named == nil {
+			p.named = map[string]*modeKinds{}
+		}
+		mk = new(modeKinds)
+		p.named[mode] = mk
+	}
+	return mk
+}
+
 // modeKinds returns the memo of mode, or nil when its rules are walked.
 func (eng *engine) modeKinds(mode string) *modeKinds {
 	p := eng.patState()
 	mk := &p.unnamed
 	if mode != "" {
-		mk = p.named[mode]
-		if mk == nil {
-			if p.named == nil {
-				p.named = map[string]*modeKinds{}
-			}
-			mk = new(modeKinds)
-			p.named[mode] = mk
-		}
+		mk = p.namedKinds(mode)
 	}
 	if !mk.decided {
 		mk.decide(eng, mode)
