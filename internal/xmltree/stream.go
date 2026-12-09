@@ -558,7 +558,14 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 		}
 		// Copied out of the window: the frame lives as long as the element
 		// is open, which for the document element is the whole document.
-		uri := strings.Clone(a.Value)
+		// A well-known URI is the constant's own string (wellKnownURI's
+		// rule, written out: the constant is not a window substring).
+		uri := a.Value
+		if uri == XSLTNS {
+			uri = XSLTNS
+		} else {
+			uri = strings.Clone(uri)
+		}
 		frame[local] = uri
 		if local == "" {
 			def = uri

@@ -762,14 +762,15 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 					frame = cloneNS(frame)
 					cloned = true
 				}
-				frame[local] = a.Value
+				uri := wellKnownURI(a.Value)
+				frame[local] = uri
 				if local == "" {
-					def = a.Value
+					def = uri
 				}
-				if a.Value == XSINS {
+				if uri == XSINS {
 					doc.flags &^= nodeFlagNoXSI
 				}
-				decls = append(decls, &Node{Kind: KindNamespace, Name: Name{Local: local}, Value: a.Value})
+				decls = append(decls, &Node{Kind: KindNamespace, Name: Name{Local: local}, Value: uri})
 			}
 			el := newNode() // zeroed: see flushPending
 			el.Kind, el.Line, el.Col = KindElement, int32(line), int32(col)
