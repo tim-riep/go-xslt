@@ -1646,7 +1646,61 @@ libxslt's time to where it is now:
   validation 0.12 % MORE: values live across the loop's calls spill, as
   in the parser since round 17).
 
-The sixth to nineteenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a twentieth round, part A, on the XPath evaluator and the XSLT runtime
+  (part B, in parallel, took the readers, the serializer, the validator and
+  the compiler), under the same harness and rule. A built-in's arguments
+  are tested against their parameters after every evaluation (the function
+  conversion rules, checked once per call since the eighteenth round); a
+  literal argument's value is the same on every call, so it is tested once,
+  when the call's plan is decided, and a bit per literal argument records
+  that it passed (the string functions 0.9 % fewer instructions, key
+  lookups 0.3 %, the function catalog 0.15 %). A first form also recorded
+  the verdict for a fused node-set argument, decided during the
+  evaluation: a word written inside the argument loop and an extra return
+  value cost sort 0.25 % more, and it was dropped. Template dispatch walked
+  the mode's rules for every node matched, testing each pattern; a mode
+  whose rules all match by a node's kind alone (match="*", "text()",
+  "node()", "@*", no predicate, no parent step: most stylesheets' default
+  mode) is answered from a list per kind, built by the same walk once per
+  run over a bare node of each kind (template dispatch 4.9 % fewer
+  instructions and, once the lookup was written out in the dispatcher
+  itself instead of a call, another 1 %; eight allocations more per run;
+  a mode with a rule of any other shape or a context-dependent pattern
+  takes the walk as before, and a first form that tested the memo in
+  front of that walk cost such a stylesheet 0.15 % and was reworked). A
+  key index over one element name was built by a walk that matched every
+  element against the key's pattern; the walk compares the name in place
+  and the visit takes what it hands over as matched (key lookups 1.8 %,
+  grouping 1.2 %, with the two defers of the next point). key() probed two
+  maps for its index (the names being built, then the index by name and
+  root) and walked the key declarations for the name's composite flag and
+  collation on every call; the last two answers of each are kept and a
+  call repeating one takes it (key lookups 1.8 %, grouping 1.8 %; one slot
+  per memo missed every call of a stylesheet looking two keys up in turn,
+  hence two). A deferred closure ran on every for-each iteration, template
+  invocation, stylesheet function call and counted path evaluation to
+  restore a count, a scope or the tunnel parameters — ten to twenty-five
+  instructions each; every one restores in line after the call it wraps,
+  the bodies with several returns moved to functions of their own, since
+  a panic ends the run at the facade's recover and nothing is read after
+  it (the function catalog 1.2 % fewer instructions, deep recursion 0.4
+  %, HTML output 0.2 %, key lookups, the string functions and template
+  dispatch 0.15 %). Over the whole round, against
+  the base: template dispatch executes 6.0 % fewer instructions, key
+  lookups and grouping 3.4 %, the 200 small transforms 1.5 % (compiled
+  1.7 %), the function catalog 1.5 %, the string functions 1.1 %, the
+  numbers workload 0.6 %, deep recursion 0.5 %, XSD 1.1 validation and
+  regular expressions 0.4 %; every other workload is within the counter's
+  spread (the xpath workload 1.0003; the JSON round trip 1.0039 and
+  xsl:iterate with an array 1.0072 in the final table, against A/A pairs
+  of 1.0018 and 1.0007 and repeats of 0.9802 to 1.0068 and 0.9956 to
+  1.0072: their map hashing is seeded per run, and their allocation
+  counts move with the seed on both sides). Eight allocations more per
+  run for template dispatch (the kind memo) and one for key lookups and
+  grouping (the key state), none anywhere else, and every output is
+  byte-identical.
+
+The sixth to twentieth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 
