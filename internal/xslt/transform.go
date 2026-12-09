@@ -3206,18 +3206,38 @@ type errSite struct {
 }
 
 // sameErr compares two errors by identity without panicking on an
-// uncomparable dynamic type. Two errors of different dynamic types are never
-// equal, and two of one uncomparable type cannot be compared, so both
-// answers are given without the comparison: comparing them used to raise and
-// recover a panic for every xsl:next-iteration (then a struct of slices; now
-// a pointer, compared as one). The deferred recovery stays for a comparable
-// type holding an uncomparable value in an interface field.
+// uncomparable dynamic type. The control signals are tested first, as the
+// values they are: an xsl:next-iteration propagates through every enclosing
+// instruction of the iteration's body, so this is the comparison of every
+// iteration (round 21A: the reflect lookups and the deferred recovery were
+// 1.0 % of iterate-array's instructions, 0.4 % of iterate-map's). Two errors of different dynamic
+// types are never equal, and two of one uncomparable type cannot be
+// compared, so both answers are given without the comparison; a pointer
+// type is compared directly (two pointers never panic). The deferred
+// recovery stays for a comparable non-pointer type holding an uncomparable
+// value in an interface field.
 func sameErr(a, b error) bool {
-	if a == nil || b == nil {
+	switch x := a.(type) {
+	case nil:
+		return false
+	case *itrNext:
+		y, ok := b.(*itrNext)
+		return ok && x == y
+	case itrBreak:
+		_, ok := b.(itrBreak)
+		return ok
+	}
+	if b == nil {
 		return false
 	}
 	ta := reflect.TypeOf(a)
-	if ta != reflect.TypeOf(b) || !ta.Comparable() {
+	if ta != reflect.TypeOf(b) {
+		return false
+	}
+	if ta.Kind() == reflect.Pointer {
+		return a == b
+	}
+	if !ta.Comparable() {
 		return false
 	}
 	return errEqualOrFalse(a, b)
