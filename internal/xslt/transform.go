@@ -2461,8 +2461,11 @@ func (e *evalEnv) ResolveFunc(prefix, local string, args []xpath.Object, ctx *xp
 	if ctx != nil {
 		e.focusNode = ctx.Node
 	}
-	defer func() { e.focusNode = saved }()
-	return e.eng.callFunc(prefix, local, args, e, ctx)
+	// Restored without a defer: a panic ends the run at the facade's
+	// recover, and the env is never read again.
+	v, ok, err := e.eng.callFunc(prefix, local, args, e, ctx)
+	e.focusNode = saved
+	return v, ok, err
 }
 
 func (eng *engine) eval(p *xpath.Parsed, el *xmltree.Node, r rt) (xpath.Object, error) {
@@ -6206,9 +6209,12 @@ func (eng *engine) keyIndexFor(name string) map[string][]*xmltree.Node {
 // The set may be eng.pathBuf: keyIndexOn reads each node's key string from
 // it before it visits the next node.
 func (eng *engine) evalKeyUseNodes(kd *KeyDef, r rt) (xpath.NodeSet, xpath.Object, bool, error) {
+	// No defer: a panic ends the run at the facade's recover, and the
+	// engine is never read again.
 	eng.tempOutputDepth++
-	defer func() { eng.tempOutputDepth-- }()
-	return eng.evalNodesScratch(kd.use, kd.el, r)
+	ns, v, isNodes, err := eng.evalNodesScratch(kd.use, kd.el, r)
+	eng.tempOutputDepth--
+	return ns, v, isNodes, err
 }
 
 func (eng *engine) evalKeyUse(kd *KeyDef, r rt) (xpath.Object, error) {
@@ -6354,7 +6360,9 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 			var ok bool
 			var err error
 			if byName {
-				ok = node.Kind == xmltree.KindElement && node.Name.Local == nameLocal && node.Name.Space == nameURI
+				// walkElementsNamed hands over the elements of that name
+				// and nothing else.
+				ok = true
 			} else if static {
 				ok, err = kd.match.Match(node, eng.staticMatchCtx(dns))
 			} else {
