@@ -1271,6 +1271,30 @@ Desktop GUI (**run from `desktop/`**):
   loop's — a change to the loop's text case (`escTextXML`,
   `textXMLReplacer`) is made there too — and only the flush boundaries
   may differ.
+- **Round 20B's shortcuts and their contracts.** The serializer's escaper
+  table has an `escC0` class (0x01–0x1F bar tab, LF and CR; not NUL, like
+  `firstIllegalXML10Char`): the xml method's plain paths test it together
+  with their escaper's class (`escTextXML|escC0`, `escAttrXML|escC0`), so a
+  value holding such a byte takes the slow branch, which calls `noteC0`
+  (sets `serializer.c0`, never cleared by the walk) and writes the value as
+  before; every other value the xml method writes or drops — raw text,
+  CDATA, comments, PIs, a carrier's own value at the RealItem swap, the
+  general text paths' values — goes through `noteC0` where it is written,
+  and the general attribute loop of `startTag` is preceded by a pass of
+  its own (`noteAttrsC0`, out of line) so the loop keeps the shape the html
+  method runs. `serializer.c0Scan` (the xml method: not html, not xhtml)
+  gates every scan: the text, html and xhtml methods test nothing per
+  value and always report false. `SerializeChecking` and `WriteToChecking`
+  return that record as a SUPERSET of the walk's answer (false: the walk
+  finds nothing), `ChunkWriter.Validate` is called only for a node the
+  serializer flagged, right after it was written (an element at commit
+  with its start tag only), and `finishRun` skips
+  `checkSerializationErrors`' walk (`scanC0` false) for the xml method
+  without a sink and walks only on a report. A new place the serializer
+  writes a value for the xml method must call `noteC0` or fold the class
+  into its scan; `TestSerializeCheckingCoversIllegalScan` (internal/xslt)
+  pins "the walk finds a character ⇒ the report" on all three paths over
+  random trees and fails when any scan is dropped.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
