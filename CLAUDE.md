@@ -1382,6 +1382,31 @@ Desktop GUI (**run from `desktop/`**):
   two-class table's (`TestCollapseWhiteSpaceMatchesReference`, every byte
   alone, doubled and between letters), so a change to what counts as
   XML whitespace there is made in both.
+- **Round 22A's shortcuts and their contracts** (the XPath lexer and
+  parser). `lexer.run` dispatches on the byte: a case added for a token
+  start goes into the byte switch (the two-byte looks `(:` and `Q{` are
+  nested under their byte's case, and `default` is a name start), and
+  `TestLexerDispatchTokens` lists the tokens every case must produce.
+  `nameByteASCII` is `isNameChar`'s answer per ASCII byte, built from the
+  function (`TestNameByteASCIIMatchesIsNameChar`): `name()` reads it for a
+  byte below `utf8.RuneSelf` after deciding the colon itself, and decodes
+  only a non-ASCII byte, so a change to what the XML name tables say for
+  an ASCII byte reaches it through the function. `parseInstanceof` is the
+  four non-chaining levels cast, castable, treat and instance-of in one
+  function, tested in grammar order on the one operand `parseArrow`
+  returns (XPath 3.1 §3.13–§3.14: each level is the one below with ONE
+  optional operator); a level added between them goes into that function
+  at its grammar position, and `TestNonChainingLevelsParseLikeStacked`
+  pins the shapes and the orders that stay syntax errors.
+  `parseExprSingle` restores `p.depth` on every return, with no defer: a
+  new return path does too. `splitTopLevelUnion` returns a pattern
+  without a `|` as its one trimmed part (`TestSplitTopLevelUnionNoBar`
+  compares it with the walk). `Pattern.funcCalls` (in the struct's
+  padding — Pattern stays 72 bytes) remembers whether any alternative
+  holds an unprefixed function call once `UsesFunction` has looked; only
+  the constructor writes `alts`/`exprAlts`, so a NEW writer of them must
+  clear the field (`TestUsesFunctionMemoMatchesWalk` compares every
+  answer with `exprUsesFunc`'s).
 - **Round 22B's shortcuts and their contracts.** Both readers bind a
   declaration of the XSLT namespace to `xmltree.XSLTNS` itself
   (`wellKnownURI` in the parser; the stream reader's clone is skipped for
