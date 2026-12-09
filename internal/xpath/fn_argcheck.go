@@ -438,10 +438,21 @@ func checkSig(sig *builtinSig, ns, local string, args []Object, ctx *Context) ([
 // argsPass reports whether every argument already satisfies its parameter
 // (argSpec.fast, or a parameter with nothing to check), so that convert
 // would return args unchanged and without error: evalFunc's direct call
-// then skips checkSig. The loop is convert's first test, nothing else.
-func (f *sigForm) argsPass(args []Object) bool {
+// then skips checkSig. The loop is convert's first test, nothing else;
+// bit i of known says argument i is known to pass (evalFunc: a literal
+// tested when the call was planned), so its test is not repeated. (spec is
+// written out: the call per argument was a fifth of the loop.)
+func (f *sigForm) argsPass(args []Object, known uint32) bool {
+	params := f.params
 	for i, a := range args {
-		if p := f.spec(i); !(p == nil || p.skip || p.fast(a)) {
+		if known&(1<<i) != 0 {
+			continue
+		}
+		p := f.rest
+		if i < len(params) {
+			p = &params[i]
+		}
+		if !(p == nil || p.skip || p.fast(a)) {
 			return false
 		}
 	}
