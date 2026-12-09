@@ -1331,6 +1331,26 @@ Desktop GUI (**run from `desktop/`**):
   into its scan; `TestSerializeCheckingCoversIllegalScan` (internal/xslt)
   pins "the walk finds a character ⇒ the report" on all three paths over
   random trees and fails when any scan is dropped.
+- **Round 21B's shortcuts and their contracts.** `SimpleType.allValid`
+  (components.go, recorded by `cacheSimpleTypes` after the base, valid
+  with `cacheOK`) says `validateIn` may return nil without normalizing or
+  checking the value: an atomic type whose primitive is one
+  `stringFamilyPrim` names (the string-family case of
+  `checkPrimitiveLexical`: the two must stay the same list), with
+  `facets.none()`, no assertions, not `absentType` or `xsErrorType`, over
+  a base that is `allValid` or built in. It is sound only while
+  `checkIn`'s atomic branch rejects nothing else for such a type: a new
+  constraining facet must be visible in `facetSet.none()`, and a new
+  rejecting step in that branch (one that does not go through the
+  facets, the assertions or the lexical check) must be declined in the
+  flag's conditions. `TestAllValidMatchesCheck` compiles the shapes in
+  both versions, checks which carry the flag and runs every flagged
+  type's general path (the flag cleared on a copy) over odd values.
+  `collapseWhiteSpace`'s fast loop clears a byte above the space with one
+  comparison and switches on the C0 range: its verdict must stay the
+  two-class table's (`TestCollapseWhiteSpaceMatchesReference`, every byte
+  alone, doubled and between letters), so a change to what counts as
+  XML whitespace there is made in both.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

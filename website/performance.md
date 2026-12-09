@@ -1700,7 +1700,38 @@ libxslt's time to where it is now:
   validation 0.12 % MORE: values live across the loop's calls spill, as
   in the parser since round 17).
 
-The sixth to twentieth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a twenty-first round, part B, on the validator (part A, in parallel,
+  took the XPath evaluator and the XSLT runtime), under the same harness
+  and rule. A simple type whose whole chain is an atomic string-family
+  primitive — xs:string, xs:normalizedString, xs:token, anySimpleType —
+  with no constraining facet and no assertion at any step can reject
+  nothing: every string is in the primitive's lexical space and no facet
+  looks at it. Such a type was still normalized for whiteSpace and walked
+  up its chain for every value (the identity check against the absent and
+  error types, the variety switch, the primitive lookup, the lexical
+  switch, the facet and assertion tests, once per step), 40-odd
+  instructions a value for the two string-typed elements and the
+  string-typed attribute of every record. The compiled schema now records
+  the fact once per type (`allValid`, with the other cached flags, the
+  base's flag read first), and validation of such a value is one load and
+  one return. The whiteSpace="collapse" scan over every other value
+  decides a byte above the space with one comparison and looks only at
+  the C0 range for the four whitespace bytes — the byte-class table it
+  read had two classes to compare, and its other classes belong to the
+  base64 scanner. XSD 1.0 validation of the 20,000-record document
+  executes 2.3 % fewer instructions, XSD 1.1 validation 0.7 %, with the
+  same allocations and the same verdicts; nothing else is on these paths
+  (the other twenty-one workloads within the counter's spread, every
+  output byte-identical). Two differential tests: one compiles schemas
+  with facet-free, constrained, patterned, enumerated, list, union,
+  asserted and NMTOKEN-, language-, anyURI- and decimal-based types in
+  both XSD versions, checks which carry the flag and runs every flagged
+  type's general path over odd values (empty, whitespace, control bytes,
+  colons, long) expecting no rejection; the other compares the collapse
+  scan with a plain implementation of the rule over every byte alone,
+  doubled and between letters, and over leading, trailing and inner runs.
+
+The sixth to twenty-first rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 
