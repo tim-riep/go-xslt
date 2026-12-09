@@ -1765,7 +1765,36 @@ libxslt's time to where it is now:
   scan with a plain implementation of the rule over every byte alone,
   doubled and between letters, and over leading, trailing and inner runs.
 
-The sixth to twenty-first rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a twenty-second round, part B, on the compiler's own passes (part A, in
+  parallel, took the XPath lexer and parser), under the same harness and
+  rule. The XSLT compiler asks `el.Name.Space == NS` of nearly every
+  stylesheet element several times — the use-when pruning, the static
+  reference checks, the body splitter, the instruction dispatch — and the
+  string the parser gave the element was a substring of the source, so
+  each test compared the namespace's 36 bytes (3.3 % of the compile
+  workload's instructions went to that comparison routine). Both readers
+  now bind a declaration of the XSLT namespace to the package constant
+  itself (the same string data the compiler's constant names), and the
+  runtime's string equality decides such a test by its pointer comparison;
+  the value is the same, only the backing bytes differ. The features a
+  stylesheet was compiled with (schema awareness, backwards compatibility,
+  streaming) are filed in a registry under a weak pointer to the module
+  root, and asking for them made such a pointer — a runtime call that
+  takes a lock — on every call, twice per template at compile time; the
+  entry found last now answers the next call for the same root by
+  comparing its weak pointer's target with the root, without a strong
+  reference to any tree. Compiling the DocBook XHTML stylesheets executes
+  4.0 % fewer instructions (3.2 % and 0.8 %), the 200-transform workload
+  0.3 % fewer, with the same allocations and byte-identical outputs;
+  nothing else is on these paths (the other workloads within the
+  counter's spread). Two tests pin the contracts: one checks that the
+  compiler's constant and the readers' are one string and that both
+  readers hand it out for every element, attribute and namespace node in
+  that namespace; the other asks the feature cache for alternating
+  modules, through child elements and after a re-registration, against
+  the registry's own answer.
+
+The sixth to twenty-second rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

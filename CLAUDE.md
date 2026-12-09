@@ -1382,6 +1382,23 @@ Desktop GUI (**run from `desktop/`**):
   two-class table's (`TestCollapseWhiteSpaceMatchesReference`, every byte
   alone, doubled and between letters), so a change to what counts as
   XML whitespace there is made in both.
+- **Round 22B's shortcuts and their contracts.** Both readers bind a
+  declaration of the XSLT namespace to `xmltree.XSLTNS` itself
+  (`wellKnownURI` in the parser; the stream reader's clone is skipped for
+  it), so a node's `Name.Space` in that namespace IS the constant's string
+  data, which is also `xslt.NS` (identical literals are one symbol): the
+  compiler's `el.Name.Space == NS` is the runtime's pointer test, never a
+  byte comparison. `TestXSLTNamespaceIsTheConstant` pins the two constants
+  as one string and both readers' handing it out; a new reader or a new
+  place that binds a namespace URI hands a well-known one out the same way
+  or the test says so. `featuresAt` answers from `lastFeatures`, the
+  `*featEntry` (features plus their weak key) it found last, when the
+  entry's weak pointer's `Value()` is the root asked for; the registry's
+  values are those entries (never a bare `Features` again), and
+  `registerFeatures` clears the cached entry of a root it registers again.
+  The cache holds no strong reference to a tree (`TestRegistriesReleaseStylesheets`),
+  and `TestFeaturesAtCacheMatchesRegistry` compares it with the registry's
+  own answer across alternating modules and a re-registration.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
