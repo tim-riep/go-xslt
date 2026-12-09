@@ -361,27 +361,32 @@ func (p *parser) parseComparison() (Expr, error) {
 	}
 	var kind compKind
 	var op string
-	switch {
-	case p.cur().kind == tEq:
+	t := p.cur()
+	switch t.kind {
+	case tEq:
 		kind, op = compGeneral, "="
-	case p.cur().kind == tNeq:
+	case tNeq:
 		kind, op = compGeneral, "!="
-	case p.cur().kind == tLt:
+	case tLt:
 		kind, op = compGeneral, "<"
-	case p.cur().kind == tLe:
+	case tLe:
 		kind, op = compGeneral, "<="
-	case p.cur().kind == tGt:
+	case tGt:
 		kind, op = compGeneral, ">"
-	case p.cur().kind == tGe:
+	case tGe:
 		kind, op = compGeneral, ">="
-	case p.cur().kind == tNodelt:
+	case tNodelt:
 		kind, op = compNode, "<<"
-	case p.cur().kind == tNodegt:
+	case tNodegt:
 		kind, op = compNode, ">>"
-	case (p.cur().kind == tOp || p.cur().kind == tName) && isValueComp(p.cur().text):
-		kind, op = compValue, p.cur().text
-	case p.kwOp("is"):
-		kind, op = compNode, "is"
+	case tOp, tName:
+		if isValueComp(t.text) {
+			kind, op = compValue, t.text
+		} else if t.text == "is" {
+			kind, op = compNode, "is"
+		} else {
+			return left, nil
+		}
 	default:
 		return left, nil
 	}
