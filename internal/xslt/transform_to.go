@@ -85,8 +85,9 @@ func (ss *Stylesheet) outSink(w io.Writer) *xmltree.ChunkWriter {
 	strmChunkedRuns.Add(1)
 	// checkSerializationErrors' SERE0006 scan cannot run at the end any more —
 	// by then the tree has been written and released — so the same check
-	// travels with the writer, node by node. Its condition is the same one
-	// there: the xml method below version 1.1.
+	// travels with the writer, for each node whose values the serializer saw
+	// a byte of the class in (xmltree.SerializeChecking's rule). Its
+	// condition is the same one there: the xml method below version 1.1.
 	if so.Method == "xml" && strings.TrimSpace(so.XMLVersion) != "1.1" {
 		cw.Validate = func(n *xmltree.Node) error {
 			if c, bad := firstIllegalXML10Char(n); bad {

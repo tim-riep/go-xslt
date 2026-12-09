@@ -199,7 +199,16 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 		}
 		return &RunResult{Output: out, Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root}, nil
 	}
-	if err := checkSerializationErrors(cfg, method, root); err != nil {
+	// The SERE0006 scan of the result tree rides on the serializer when the
+	// xml method writes the finished result (xmltree.SerializeChecking and
+	// WriteToChecking pass every value the scan reads and report whether one
+	// held a byte XML 1.0 cannot carry; only then is the tree walked for the
+	// character — on the writer path after the output was written, a mid-run
+	// failure whose bytes are the caller's to discard, as TransformTo says).
+	// The sink checks node by node as before (ChunkWriter.Validate), and the
+	// xhtml method keeps its order of checks (XTSE0020 follows SERE0006).
+	foldC0 := method == "xml" && eng.outSink == nil
+	if err := checkSerializationErrors(cfg, method, root, !foldC0); err != nil {
 		return nil, err
 	}
 	so := ss.serializeOptions(cfg, method, includeContentType)
@@ -211,13 +220,24 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 		}
 		return &RunResult{Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root}, nil
 	}
+	var out string
+	var c0 bool
 	if eng.outWriter != nil {
-		if err := xmltree.WriteTo(eng.outWriter, root, so); err != nil {
+		var err error
+		if c0, err = xmltree.WriteToChecking(eng.outWriter, root, so); err != nil {
 			return nil, err
 		}
+	} else {
+		out, c0 = xmltree.SerializeChecking(root, so)
+	}
+	if c0 && foldC0 && strings.TrimSpace(cfg.Version) != "1.1" {
+		if c, bad := firstIllegalXML10Char(root); bad {
+			return nil, fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
+		}
+	}
+	if eng.outWriter != nil {
 		return &RunResult{Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue}, nil
 	}
-	out := xmltree.Serialize(root, so)
 	return &RunResult{Output: out, Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue, Indent: so.Indent}, nil
 }
 
@@ -314,7 +334,9 @@ func prepareRawRoot(root *xmltree.Node, cfg Output) {
 // (output-0182 through output-0196); the harness only checks that SOME error
 // occurred; for assert-serialization-error, not the specific code, so getting
 // a code slightly wrong here doesn't matter as long as the condition is right.
-func checkSerializationErrors(cfg Output, method string, root *xmltree.Node) error {
+// scanC0 says whether to walk the tree for SERE0006 here; finishRun passes
+// false when the serializer's own scan answers that (SerializeChecking).
+func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, scanC0 bool) error {
 	isXML := method == "xml" || method == "xhtml"
 
 	// SEPM0004: a standalone value other than "omit", or doctype-system, both
@@ -379,7 +401,7 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node) err
 	// XML 1.1 only as character references and not legal in XML 1.0 in any
 	// form, so serializing one as version 1.0 is an error rather than an
 	// escaping decision (xml-version-029/030).
-	if isXML && strings.TrimSpace(cfg.Version) != "1.1" {
+	if scanC0 && isXML && strings.TrimSpace(cfg.Version) != "1.1" {
 		if c, bad := firstIllegalXML10Char(root); bad {
 			return fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
 		}
