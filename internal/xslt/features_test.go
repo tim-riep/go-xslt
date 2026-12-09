@@ -5,6 +5,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"weak"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
 const importSchemaXSL = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:xs="http://www.w3.org/2001/XMLSchema">
@@ -79,4 +82,44 @@ func TestRegistriesReleaseStylesheets(t *testing.T) {
 	if n := registryLen(&schemaRegistry); n > beforeSchemas+10 {
 		t.Errorf("schema registry still holds %d entries after 200 discarded compiles", n-beforeSchemas)
 	}
+}
+
+// TestFeaturesAtCacheMatchesRegistry checks featuresAt's one-entry cache
+// against the registry it fronts: two modules compiled with different
+// features, asked alternately and through a child element, answer what
+// their entries hold, and a module registered again answers the new
+// features at once.
+func TestFeaturesAtCacheMatchesRegistry(t *testing.T) {
+	parse := func() *xmltree.Node {
+		doc, err := xmltree.Parse(`<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0"><xsl:template match="/"><a/></xsl:template></xsl:stylesheet>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	direct := func(el *xmltree.Node) Features {
+		v, ok := featureRegistry.Load(weak.Make(rootOfNode(el)))
+		if !ok {
+			return DefaultFeatures()
+		}
+		return v.(*featEntry).f
+	}
+	d1, d2, d3 := parse(), parse(), parse()
+	registerFeatures(d1, Features{SchemaAware: true})
+	registerFeatures(d2, Features{BackwardsCompatible: true, StreamingClaim: true})
+	leaf := func(doc *xmltree.Node) *xmltree.Node { return doc.Children[0].Children[0].Children[0] }
+	for i := 0; i < 6; i++ {
+		for _, el := range []*xmltree.Node{d1, leaf(d1), d2, leaf(d2), leaf(d3), d3} {
+			if got, want := featuresAt(el), direct(el); got != want {
+				t.Fatalf("round %d: featuresAt = %+v, registry says %+v", i, got, want)
+			}
+		}
+	}
+	registerFeatures(d1, Features{StrictStreaming: true})
+	if got := featuresAt(leaf(d1)); got != (Features{StrictStreaming: true}) {
+		t.Fatalf("after re-registration: %+v", got)
+	}
+	runtime.KeepAlive(d1)
+	runtime.KeepAlive(d2)
+	runtime.KeepAlive(d3)
 }
