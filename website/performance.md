@@ -1607,45 +1607,6 @@ libxslt's time to where it is now:
   spill); a start-tag name predictor on the parser's side (a net of at
   most ten instructions per tag against a comparison that fails on every
   sibling of another name, not measured).
-- a twentieth round, part B, on the serializer, the readers and the
-  validator (part A, in parallel, took the XPath evaluator and the XSLT
-  runtime), under the same harness and rule. The result tree's SERE0006
-  scan — a walk of every text, comment, processing-instruction and
-  attribute value for a C0 control XML 1.0 cannot carry, run before every
-  serialization by the xml method — read the same bytes the serializer's
-  escaper reads a moment later: 18.3 M instructions on the copy of the
-  20,000-record document and on template dispatch, 3.9 M on streaming,
-  where the incremental writer ran it node by node. The escaper's
-  byte-class table now carries that class, the xml method's plain paths
-  test it together with their escaper's class in the one lookup they
-  already make (a value holding such a byte takes the slow branch, which
-  records it and writes it as before), everything else the method writes
-  is scanned where it is written, and the serializer reports whether it
-  saw one — a superset of the walk's answer, so the walk runs only then,
-  for the character to name. The report comes with the serialized string
-  and with the writer path, and the incremental writer asks its check
-  only for a node the serializer flagged (copying the whole document
-  5.2 % fewer instructions, template dispatch 2.5 %,
-  streaming 1.1 %, 200 transforms of the small document 0.9 % and
-  0.9 % compiled once). A differential test builds 4,000 random trees
-  with such bytes in every kind of value, under eight option sets, and
-  checks that the walk's find implies the report on every path and that
-  the output is unchanged. The one visible change: a result the xml method
-  rejects with SERE0006 is written to the caller's writer before the error
-  on the complete-tree path, where nothing was written before — a mid-run
-  failure whose bytes are the caller's to discard, as TransformTo
-  documents (the incremental sink and the CLI already behaved so). No
-  workload executes more instructions than before beyond the counter's
-  spread (html 1.0004 and 0.9992 in two jobs, the map workloads within their 0.5 % jitter, the rest within 0.1 %), none allocates more, and every output is byte-identical.
-  Tried and dropped: an if around the readers' pass over a start tag's
-  attributes for namespace declarations, whose loop header had read 20
-  instructions a tag — the count was the token loop's spill code, not the
-  gate (the parser 0.09 % less, the streaming reader 0.13 % MORE); three
-  loads hoisted out of the validator's per-child loop — the version, the
-  record check's switch, whether the model has fixed values (XSD 1.0
-  validation 0.12 % MORE: values live across the loop's calls spill, as
-  in the parser since round 17).
-
 - a twentieth round, part A, on the XPath evaluator and the XSLT runtime
   (part B, in parallel, took the readers, the serializer, the validator and
   the compiler), under the same harness and rule. A built-in's arguments
@@ -1699,6 +1660,44 @@ libxslt's time to where it is now:
   run for template dispatch (the kind memo) and one for key lookups and
   grouping (the key state), none anywhere else, and every output is
   byte-identical.
+- a twentieth round, part B, on the serializer, the readers and the
+  validator (part A, in parallel, took the XPath evaluator and the XSLT
+  runtime), under the same harness and rule. The result tree's SERE0006
+  scan — a walk of every text, comment, processing-instruction and
+  attribute value for a C0 control XML 1.0 cannot carry, run before every
+  serialization by the xml method — read the same bytes the serializer's
+  escaper reads a moment later: 18.3 M instructions on the copy of the
+  20,000-record document and on template dispatch, 3.9 M on streaming,
+  where the incremental writer ran it node by node. The escaper's
+  byte-class table now carries that class, the xml method's plain paths
+  test it together with their escaper's class in the one lookup they
+  already make (a value holding such a byte takes the slow branch, which
+  records it and writes it as before), everything else the method writes
+  is scanned where it is written, and the serializer reports whether it
+  saw one — a superset of the walk's answer, so the walk runs only then,
+  for the character to name. The report comes with the serialized string
+  and with the writer path, and the incremental writer asks its check
+  only for a node the serializer flagged (copying the whole document
+  5.2 % fewer instructions, template dispatch 2.5 %,
+  streaming 1.1 %, 200 transforms of the small document 0.9 % and
+  0.9 % compiled once). A differential test builds 4,000 random trees
+  with such bytes in every kind of value, under eight option sets, and
+  checks that the walk's find implies the report on every path and that
+  the output is unchanged. The one visible change: a result the xml method
+  rejects with SERE0006 is written to the caller's writer before the error
+  on the complete-tree path, where nothing was written before — a mid-run
+  failure whose bytes are the caller's to discard, as TransformTo
+  documents (the incremental sink and the CLI already behaved so). No
+  workload executes more instructions than before beyond the counter's
+  spread (html 1.0004 and 0.9992 in two jobs, the map workloads within their 0.5 % jitter, the rest within 0.1 %), none allocates more, and every output is byte-identical.
+  Tried and dropped: an if around the readers' pass over a start tag's
+  attributes for namespace declarations, whose loop header had read 20
+  instructions a tag — the count was the token loop's spill code, not the
+  gate (the parser 0.09 % less, the streaming reader 0.13 % MORE); three
+  loads hoisted out of the validator's per-child loop — the version, the
+  record check's switch, whether the model has fixed values (XSD 1.0
+  validation 0.12 % MORE: values live across the loop's calls spill, as
+  in the parser since round 17).
 
 The sixth to twentieth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
