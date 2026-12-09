@@ -1972,15 +1972,21 @@ func (eng *engine) leaveScopes(caller []*scopeFrame, own bool) {
 	eng.scopes = caller
 }
 
-// recycleFrame keeps the frame of a function call that has returned for the
-// next call, unless a scope snapshot was taken since gen (the frame may then
-// be a function item's). The frame's bindings are dropped.
+// recycleFrame keeps the frame of a function or template call that has
+// returned, or of an xsl:iterate iteration, for the next call, unless a
+// scope snapshot was taken since gen (the frame may then be a function
+// item's). The frame's bindings are dropped. The free frames are a list
+// linked through the frames themselves (scopeFrame.next, the engine holds
+// the head): one spare slot kept a frame only across the unwinding of one
+// call, so a recursion 500 deep allocated a frame per level on every
+// descent (round 21A: a fifth of the recursion workload's allocations).
 func (eng *engine) recycleFrame(f *scopeFrame, gen uint64) {
 	if f == nil || eng.captureGen != gen || f.idx != nil {
 		return
 	}
 	clear(f.vars)
 	f.vars = f.vars[:0]
+	f.next = eng.frameSpare
 	eng.frameSpare = f
 }
 
@@ -1996,6 +2002,9 @@ type scopeFrame struct {
 	vars  []scopeVar
 	idx   map[string]int // position in vars, once len(vars) > scopeIndexAt
 	first [2]scopeVar    // the backing array of vars while it holds at most two
+	// next links the free frames (engine.frameSpare): set only while the
+	// frame is on that list, nil for a frame in use.
+	next *scopeFrame
 }
 
 type scopeVar struct {
@@ -2060,7 +2069,8 @@ func (eng *engine) bindVar(name xmltree.Name, v xpath.Object) {
 	top := len(eng.scopes) - 1
 	if eng.scopes[top] == nil {
 		if f := eng.frameSpare; f != nil {
-			eng.frameSpare = nil
+			eng.frameSpare = f.next
+			f.next = nil
 			eng.scopes[top] = f
 		} else {
 			eng.scopes[top] = new(scopeFrame)
@@ -4287,6 +4297,9 @@ func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, c
 		eng.tunnel = tunnelIn
 	}
 	v, err := eng.runTemplate(tmpl, r, out, nil)
+	// (The body's frame is not recycled here, unlike a call with
+	// parameters: a rule or a parameterless call mostly binds nothing,
+	// and the test alone cost template dispatch 0.3 %.)
 	eng.leaveScopes(callerScopes, own)
 	eng.tunnel = prevTunnel
 	return v, err
@@ -4320,11 +4333,18 @@ func (eng *engine) invokeTemplateSupplied(tmpl *Template, r rt, out *xmltree.Nod
 	callerScopes := eng.scopes
 	var own bool
 	eng.scopes, own = eng.calleeScopes(callerScopes)
+	gen := eng.captureGen
 	prevTunnel := eng.tunnel
 	if tunnelIn != nil {
 		eng.tunnel = tunnelIn
 	}
 	v, err := eng.runTemplate(tmpl, r, out, supplied)
+	// The body's frame (its parameters and locals) is kept for the next
+	// call when no function item can be holding it, as a function call
+	// keeps its frame (recycleFrame).
+	if len(eng.scopes) > 0 {
+		eng.recycleFrame(eng.scopes[0], gen)
+	}
 	eng.leaveScopes(callerScopes, own)
 	eng.tunnel = prevTunnel
 	return v, err
