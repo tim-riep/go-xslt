@@ -1691,8 +1691,9 @@ func evalPathCounted(p *PathExpr, ctx *Context) (ns NodeSet, v Object, err error
 		ctx.evalDepth--
 		return nil, nil, fmt.Errorf("err:XPDY0001: expression nesting too deep")
 	}
-	defer func() { ctx.evalDepth-- }()
-	return evalPathNodes(p, ctx)
+	ns, v, err = evalPathNodes(p, ctx)
+	ctx.evalDepth--
+	return ns, v, err
 }
 
 // evalPathCountedInto is evalPathCounted building the last step's set in
@@ -1703,8 +1704,9 @@ func evalPathCountedInto(p *PathExpr, ctx *Context, dst *NodeSet) (ns NodeSet, v
 		ctx.evalDepth--
 		return nil, nil, false, fmt.Errorf("err:XPDY0001: expression nesting too deep")
 	}
-	defer func() { ctx.evalDepth-- }()
-	return evalPathInto(p, ctx, dst)
+	ns, v, inBuf, err = evalPathInto(p, ctx, dst)
+	ctx.evalDepth--
+	return ns, v, inBuf, err
 }
 
 // evalPathNodes evaluates the path n to its node set; v is set instead (and

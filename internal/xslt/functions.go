@@ -812,34 +812,42 @@ func (eng *engine) callUserFunc(fd *FuncDef, args []xpath.Object, env *evalEnv) 
 		// only a direct xsl:call-template reference in the SAME module).
 		return nil, true, errAt(fd.el, "err:XTDE3052: function %s#%d is abstract and has no implementation", clarkName(fd.name), len(fd.params))
 	}
-	// Everything the call changes on the engine is undone by ONE deferred
-	// function: with four (the depths, the scope stack, the tunnel
-	// parameters) over this many returns the compiler cannot open-code them,
-	// and every call went through the runtime's defer chain. The scope and
-	// tunnel state is undone only once it has been set (entered).
+	// Everything the call changes on the engine is undone here, after the
+	// body (callUserFuncBody) returns, with no defer: a panic ends the run
+	// at the facade's recover and the engine is never read again. The scope
+	// and tunnel state is undone only once it has been set (st.entered).
 	eng.depth++
 	eng.funcDepth++
-	var (
-		entered      bool
-		callerScopes []*scopeFrame
-		own          bool
-		gen          uint64
-		prevTunnel   map[string]xpath.Object
-	)
-	defer func() {
-		eng.depth--
-		eng.funcDepth--
-		if !entered {
-			return
-		}
-		eng.tunnel = prevTunnel
+	var st userCallState
+	v, confident, err := eng.callUserFuncBody(fd, args, env, &st)
+	eng.depth--
+	eng.funcDepth--
+	if st.entered {
+		eng.tunnel = st.prevTunnel
 		// The body's frame (its parameters and locals) is kept for the next
 		// call when no function item can be holding it.
 		if len(eng.scopes) > 0 {
-			eng.recycleFrame(eng.scopes[0], gen)
+			eng.recycleFrame(eng.scopes[0], st.gen)
 		}
-		eng.leaveScopes(callerScopes, own)
-	}()
+		eng.leaveScopes(st.callerScopes, st.own)
+	}
+	return v, confident, err
+}
+
+// userCallState is what callUserFuncBody changed on the engine, for
+// callUserFunc to undo.
+type userCallState struct {
+	entered      bool
+	callerScopes []*scopeFrame
+	own          bool
+	gen          uint64
+	prevTunnel   map[string]xpath.Object
+}
+
+// callUserFuncBody is callUserFunc between the depth counts: it binds the
+// parameters in a scope of its own and evaluates the body; st records the
+// state it switched.
+func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalEnv, st *userCallState) (xpath.Object, bool, error) {
 	if eng.tooDeep() {
 		return nil, true, errAt(fd.el, "err:XPDY0130: function recursion too deep (possible non-terminating stylesheet)")
 	}
@@ -860,10 +868,10 @@ func (eng *engine) callUserFunc(fd *FuncDef, args []xpath.Object, env *evalEnv) 
 	// variables, its own parameters and its own locals — NOT the local
 	// variables of whatever happens to be calling it. The scope stack is the
 	// dynamic call chain, so run the body on a stack of its own.
-	callerScopes = eng.scopes
-	eng.scopes, own = eng.calleeScopes(callerScopes)
+	st.callerScopes = eng.scopes
+	eng.scopes, st.own = eng.calleeScopes(st.callerScopes)
 	eng.pushScope()
-	gen = eng.captureGen
+	st.gen = eng.captureGen
 	// Calling a stylesheet function establishes a fresh, EMPTY tunnel
 	// parameter set: unlike xsl:call-template/apply-templates (which forward
 	// the ambient tunnel set unless a NEW one is supplied), a function
@@ -872,9 +880,9 @@ func (eng *engine) callUserFunc(fd *FuncDef, args []xpath.Object, env *evalEnv) 
 	// out supplies tunnel param "par"="abc", but a nested xsl:call-template
 	// inside a function body — with no with-param of its own — must see the
 	// CALLED template's own default "123", not "abc" leaking through).
-	prevTunnel = eng.tunnel
+	st.prevTunnel = eng.tunnel
 	eng.tunnel = nil
-	entered = true
+	st.entered = true
 	for i, p := range fd.params {
 		var v xpath.Object = ""
 		if i < len(args) {
@@ -967,9 +975,16 @@ func (eng *engine) evalFuncBody(fd *FuncDef, r rt) (result xpath.Object, confide
 	// result document, so fn:current-output-uri() is the empty sequence there
 	// (current-output-uri-005/008). The general path below increments this too;
 	// the counter is a depth, so the overlap is harmless — but the fast paths
-	// that return early were previously not covered at all.
+	// that return early were previously not covered at all. Restored without
+	// a defer (a panic ends the run).
 	eng.tempOutputDepth++
-	defer func() { eng.tempOutputDepth-- }()
+	result, confident, err = eng.evalFuncBodyRaw(fd, r)
+	eng.tempOutputDepth--
+	return result, confident, err
+}
+
+// evalFuncBodyRaw is evalFuncBody inside the temporary-output count.
+func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, confident bool, err error) {
 	if len(fd.body) == 1 {
 		switch b := fd.body[0].(type) {
 		case *sequenceInstr:

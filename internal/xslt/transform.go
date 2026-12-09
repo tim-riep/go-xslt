@@ -3804,9 +3804,12 @@ func (eng *engine) forEachNodes(n *forEach, v xpath.Object, out *xmltree.Node) (
 
 // forEachIteration runs one iteration of a loop body in its own variable scope.
 func (eng *engine) forEachIteration(body []instruction, r rt, out *xmltree.Node) error {
+	// No defer here or in the other per-call paths below: a panic ends the
+	// run at the facade's recover and the engine is never read again.
 	eng.pushScope()
-	defer eng.popScope()
-	return eng.execSequence(body, r, out)
+	err := eng.execSequence(body, r, out)
+	eng.popScope()
+	return err
 }
 
 // hasOpaqueItem reports whether any item is one this engine cannot round-trip
@@ -4124,7 +4127,13 @@ func (eng *engine) invokeRule(cands []*Template, idx int, node *xmltree.Node, mo
 // from r (the matched node currently being processed).
 func (eng *engine) invokeTemplate(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
 	eng.depth++
-	defer func() { eng.depth-- }()
+	v, err := eng.invokeTemplateCounted(tmpl, r, out, callerParams, tunnelIn, callerR)
+	eng.depth--
+	return v, err
+}
+
+// invokeTemplateCounted is invokeTemplate inside its depth count.
+func (eng *engine) invokeTemplateCounted(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
 	if eng.tooDeep() {
 		return nil, errAt(tmpl.el, "err:XPDY0130: template recursion too deep (possible non-terminating stylesheet)")
 	}
@@ -4257,8 +4266,10 @@ func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, c
 	if tunnelIn != nil {
 		eng.tunnel = tunnelIn
 	}
-	defer func() { eng.leaveScopes(callerScopes, own); eng.tunnel = prevTunnel }()
-	return eng.runTemplate(tmpl, r, out, nil)
+	v, err := eng.runTemplate(tmpl, r, out, nil)
+	eng.leaveScopes(callerScopes, own)
+	eng.tunnel = prevTunnel
+	return v, err
 }
 
 // invokeTemplateSupplied is invokeTemplateBody for a call with parameters.
@@ -4293,8 +4304,10 @@ func (eng *engine) invokeTemplateSupplied(tmpl *Template, r rt, out *xmltree.Nod
 	if tunnelIn != nil {
 		eng.tunnel = tunnelIn
 	}
-	defer func() { eng.leaveScopes(callerScopes, own); eng.tunnel = prevTunnel }()
-	return eng.runTemplate(tmpl, r, out, supplied)
+	v, err := eng.runTemplate(tmpl, r, out, supplied)
+	eng.leaveScopes(callerScopes, own)
+	eng.tunnel = prevTunnel
+	return v, err
 }
 
 // runTemplate binds tmpl's parameters — from supplied (by position, see
