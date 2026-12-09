@@ -117,6 +117,25 @@ const (
 // XSINS is the XML Schema instance namespace.
 const XSINS = "http://www.w3.org/2001/XMLSchema-instance"
 
+// XSLTNS is the XSLT namespace. Both readers bind a declaration of this
+// URI to the constant itself instead of the source's substring, so a
+// node's Name.Space in that namespace IS the constant's string: a
+// comparison with it (the XSLT compiler's `el.Name.Space == NS`, made
+// several times per stylesheet element) is decided by the pointer test
+// of the runtime's string equality, not by comparing the 36 bytes.
+// The value is the same either way; only the backing bytes differ.
+const XSLTNS = "http://www.w3.org/1999/XSL/Transform"
+
+// wellKnownURI returns uri as the package constant's own string when it
+// is one of the namespace URIs the readers hand out that way (XSLTNS), and
+// uri itself otherwise.
+func wellKnownURI(uri string) string {
+	if uri == XSLTNS {
+		return XSLTNS
+	}
+	return uri
+}
+
 // BindsNoXSI reports whether n is a document node the parser built from a
 // source that declares no namespace binding to XSINS: no element or
 // attribute of the document is in that namespace. It is false for a tree

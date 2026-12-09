@@ -12,6 +12,25 @@ func (p *Pattern) UsesFunction(name string) bool {
 	if p == nil {
 		return false
 	}
+	if p.funcCalls == 0 {
+		// One walk for every name asked afterwards (a stylesheet compiler
+		// asks four times per pattern): is there any unprefixed call?
+		p.funcCalls = patNoFuncs
+		any := func(c *FuncCall) bool { return c.Prefix == "" }
+		for _, alt := range p.alts {
+			if walkFuncCalls(alt, any) {
+				p.funcCalls = patSomeFuncs
+			}
+		}
+		for _, alt := range p.exprAlts {
+			if walkFuncCalls(alt, any) {
+				p.funcCalls = patSomeFuncs
+			}
+		}
+	}
+	if p.funcCalls == patNoFuncs {
+		return false
+	}
 	for _, alt := range p.alts {
 		if exprUsesFunc(alt, name) {
 			return true

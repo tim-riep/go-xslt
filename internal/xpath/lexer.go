@@ -102,7 +102,9 @@ func lex(src string) (*[]token, error) {
 	return tp, nil
 }
 
-// run lexes l.src into l.tokens, ending with tEOF.
+// run lexes l.src into l.tokens, ending with tEOF. The dispatch is a
+// switch on the byte (a jump table), not a chain of comparisons: a name,
+// the most common token, used to be the last case tried.
 func (l *lexer) run() error {
 	for {
 		l.skipSpace()
@@ -111,59 +113,61 @@ func (l *lexer) run() error {
 			return nil
 		}
 		c := l.src[l.pos]
-		switch {
-		case c == '(' && l.peek(1) == ':':
-			if err := l.skipComment(); err != nil {
-				return err
+		switch c {
+		case '(':
+			if l.peek(1) == ':' {
+				if err := l.skipComment(); err != nil {
+					return err
+				}
+			} else {
+				l.emit(tLParen, "(")
 			}
-		case c == '(':
-			l.emit(tLParen, "(")
-		case c == ')':
+		case ')':
 			l.emit(tRParen, ")")
-		case c == '[':
+		case '[':
 			l.emit(tLBracket, "[")
-		case c == ']':
+		case ']':
 			l.emit(tRBracket, "]")
-		case c == '@':
+		case '@':
 			l.emit(tAt, "@")
-		case c == ',':
+		case ',':
 			l.emit(tComma, ",")
-		case c == '|':
+		case '|':
 			if l.peek(1) == '|' {
 				l.pos += 2
 				l.push(tConcat, "||")
 			} else {
 				l.emit(tPipe, "|")
 			}
-		case c == '+':
+		case '+':
 			l.emit(tPlus, "+")
-		case c == '-':
+		case '-':
 			l.emit(tMinus, "-")
-		case c == '=':
+		case '=':
 			if l.peek(1) == '>' {
 				l.pos += 2
 				l.push(tArrow, "=>")
 			} else {
 				l.emit(tEq, "=")
 			}
-		case c == '$':
+		case '$':
 			l.emit(tDollar, "$")
-		case c == '?':
+		case '?':
 			l.emit(tQuestion, "?")
-		case c == '#':
+		case '#':
 			l.emit(tHash, "#")
-		case c == '{':
+		case '{':
 			l.emit(tLBrace, "{")
-		case c == '}':
+		case '}':
 			l.emit(tRBrace, "}")
-		case c == '!':
+		case '!':
 			if l.peek(1) == '=' {
 				l.pos += 2
 				l.push(tNeq, "!=")
 			} else {
 				l.emit(tBang, "!")
 			}
-		case c == '<':
+		case '<':
 			if l.peek(1) == '=' {
 				l.pos += 2
 				l.push(tLe, "<=")
@@ -173,7 +177,7 @@ func (l *lexer) run() error {
 			} else {
 				l.emit(tLt, "<")
 			}
-		case c == '>':
+		case '>':
 			if l.peek(1) == '=' {
 				l.pos += 2
 				l.push(tGe, ">=")
@@ -183,14 +187,14 @@ func (l *lexer) run() error {
 			} else {
 				l.emit(tGt, ">")
 			}
-		case c == '/':
+		case '/':
 			if l.peek(1) == '/' {
 				l.pos += 2
 				l.push(tSlashSlash, "//")
 			} else {
 				l.emit(tSlash, "/")
 			}
-		case c == ':':
+		case ':':
 			if l.peek(1) == ':' {
 				l.pos += 2
 				l.push(tColonCol, "::")
@@ -200,7 +204,7 @@ func (l *lexer) run() error {
 			} else {
 				l.emit(tColon, ":")
 			}
-		case c == '.':
+		case '.':
 			if l.peek(1) == '.' {
 				l.pos += 2
 				l.push(tDotDot, "..")
@@ -211,25 +215,31 @@ func (l *lexer) run() error {
 			} else {
 				l.emit(tDot, ".")
 			}
-		case c == '*':
+		case '*':
 			l.emitStarOrName()
-		case c == '\'' || c == '"':
+		case '\'', '"':
 			if err := l.literal(c); err != nil {
 				return err
 			}
-		case isDigit(c):
+		case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
 			if err := l.number(); err != nil {
 				return err
 			}
-		case c == 'Q' && l.peek(1) == '{':
-			l.bracedName()
 		default:
+			if c == 'Q' && l.peek(1) == '{' {
+				l.bracedName()
+				continue
+			}
 			// A name token must begin with an XML NameStartChar. Anything
 			// else — including a non-ASCII character the Name production
 			// excludes, such as U+00B5 MICRO SIGN — is a syntax error rather
-			// than the start of a QName (error-XPST0003o).
-			r, _ := utf8.DecodeRuneInString(l.src[l.pos:])
-			if !isNameStart(r) {
+			// than the start of a QName (error-XPST0003o). An ASCII byte is
+			// its own rune: no decoding.
+			if c < utf8.RuneSelf {
+				if !isNameStart(rune(c)) {
+					return fmt.Errorf("err:XPST0003: unexpected character %q", string(rune(c)))
+				}
+			} else if r, _ := utf8.DecodeRuneInString(l.src[l.pos:]); !isNameStart(r) {
 				return fmt.Errorf("err:XPST0003: unexpected character %q", string(r))
 			}
 			l.name()
@@ -382,17 +392,28 @@ func (l *lexer) emitStarOrName() {
 func (l *lexer) name() {
 	start := l.pos
 	for l.pos < len(l.src) {
-		r, sz := utf8.DecodeRuneInString(l.src[l.pos:])
-		if r == ':' {
-			// A single ':' joins a QName (prefix:local), but '::' (axis) and
-			// ':=' (let/for assignment — $f:= must not swallow the '=') must
-			// not be absorbed into the name.
-			if l.pos+1 < len(l.src) && (l.src[l.pos+1] == ':' || l.src[l.pos+1] == '=') {
-				break
+		c := l.src[l.pos]
+		if c < utf8.RuneSelf {
+			// An ASCII byte is its own rune: nameByteASCII is isNameChar's
+			// answer for it (TestNameByteASCIIMatchesIsNameChar), so this
+			// is the loop below without the decoding.
+			if c == ':' {
+				// A single ':' joins a QName (prefix:local), but '::' (axis)
+				// and ':=' (let/for assignment — $f:= must not swallow the
+				// '=') must not be absorbed into the name.
+				if l.pos+1 < len(l.src) && (l.src[l.pos+1] == ':' || l.src[l.pos+1] == '=') {
+					break
+				}
+				l.pos++
+				continue
 			}
-			l.pos += sz
-			continue
+			if nameByteASCII[c] {
+				l.pos++
+				continue
+			}
+			break
 		}
+		r, sz := utf8.DecodeRuneInString(l.src[l.pos:])
 		if isNameChar(r) {
 			l.pos += sz
 			continue
@@ -459,3 +480,13 @@ func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 func isNameStart(r rune) bool { return xmltree.IsNameStartChar(r) }
 
 func isNameChar(r rune) bool { return xmltree.IsNameChar(r) }
+
+// nameByteASCII is isNameChar's answer for every ASCII byte (':' included —
+// name() decides the colon itself first), built from the function so the two
+// cannot disagree; the lexer's name scan reads it instead of decoding a rune.
+var nameByteASCII = func() (t [utf8.RuneSelf]bool) {
+	for c := range t {
+		t[c] = isNameChar(rune(c))
+	}
+	return
+}()

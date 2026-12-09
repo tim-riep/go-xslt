@@ -1765,7 +1765,79 @@ libxslt's time to where it is now:
   scan with a plain implementation of the rule over every byte alone,
   doubled and between letters, and over leading, trailing and inner runs.
 
-The sixth to twenty-first rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a twenty-second round, part A, on the XPath lexer and parser (part B,
+  in parallel, took the other areas), under the same harness and rule,
+  aimed at the compile workload (the DocBook XHTML stylesheets compiled
+  ten times), where the lexer and parser executed 33 M of 215 M
+  instructions. The lexer's token dispatch was a switch of boolean cases,
+  which the compiler emits as a chain of comparisons, so a name — the most
+  common token — was recognised after some twenty-five tests; it is a
+  switch on the byte now, the two-byte looks (a comment's `(:`, a braced
+  `Q{` name) nested under their byte, and the name-start test is made on
+  the byte itself when it is ASCII. The name scan decoded a rune per byte
+  to ask the XML NameChar tables; an ASCII byte now reads a table of the
+  tables' own answers, and only a non-ASCII byte is decoded (2.3 % fewer
+  instructions on compile, 0.6 % on the 200 small transforms, which
+  compile every time). In the parser, the four non-chaining levels
+  between the set operators and the arrow — cast, castable, treat,
+  instance of, each defined as the level below with one optional
+  operator — are one function that makes the four tests in grammar order
+  on the one operand, three call frames fewer per operand, and the
+  keyword compares are skipped when the token is neither a name nor an
+  operator; `parseExprSingle` restores its depth counter on each return
+  instead of through a deferred closure and tests the for/let/some/
+  every/if keywords after one look at the token's kind; the comparison
+  level reads its operator token once and switches on the kind (1.0 %
+  and 0.9 %). A match pattern without a `|` anywhere is its one trimmed
+  alternative without the bracket-depth walk, and a pattern remembers,
+  in its struct's padding, whether it calls any unprefixed function at
+  all, since the compiler asks four times per pattern (current-group and
+  its three relatives) and most patterns call none (0.5 %). Together the
+  compile workload executes 4.4 % fewer instructions with the same
+  allocations (the malloc counts differ by one to three, the hash seed's
+  spread); the twenty-two other workloads parse nothing at run time and
+  read within the counter's spread — templates 0.18 % above the base in
+  the one full table, the largest, with the same allocations — every
+  output byte-identical. The
+  rounds' leads on frame recycling for parameterless template rules, a
+  fused context-item argument and a per-type memo of the plain kind test
+  were not attempted in this round's time. Five differential tests: the
+  ASCII name table against the NameChar test for every byte; the
+  dispatch's tokens and errors over every token start; the merged levels'
+  shapes against the stacked grammar, the out-of-order operators staying
+  syntax errors; the union split against the walk for patterns with and
+  without bars at every depth; and the function memo against the walk
+  for every pattern and name asked in both orders.
+- a twenty-second round, part B, on the compiler's own passes (part A, in
+  parallel, took the XPath lexer and parser), under the same harness and
+  rule. The XSLT compiler asks `el.Name.Space == NS` of nearly every
+  stylesheet element several times — the use-when pruning, the static
+  reference checks, the body splitter, the instruction dispatch — and the
+  string the parser gave the element was a substring of the source, so
+  each test compared the namespace's 36 bytes (3.3 % of the compile
+  workload's instructions went to that comparison routine). Both readers
+  now bind a declaration of the XSLT namespace to the package constant
+  itself (the same string data the compiler's constant names), and the
+  runtime's string equality decides such a test by its pointer comparison;
+  the value is the same, only the backing bytes differ. The features a
+  stylesheet was compiled with (schema awareness, backwards compatibility,
+  streaming) are filed in a registry under a weak pointer to the module
+  root, and asking for them made such a pointer — a runtime call that
+  takes a lock — on every call, twice per template at compile time; the
+  entry found last now answers the next call for the same root by
+  comparing its weak pointer's target with the root, without a strong
+  reference to any tree. Compiling the DocBook XHTML stylesheets executes
+  4.0 % fewer instructions (3.2 % and 0.8 %), the 200-transform workload
+  0.3 % fewer, with the same allocations and byte-identical outputs;
+  nothing else is on these paths (the other workloads within the
+  counter's spread). Two tests pin the contracts: one checks that the
+  compiler's constant and the readers' are one string and that both
+  readers hand it out for every element, attribute and namespace node in
+  that namespace; the other asks the feature cache for alternating
+  modules, through child elements and after a re-registration, against
+  the registry's own answer.
+
+The sixth to twenty-second rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

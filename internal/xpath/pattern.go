@@ -27,7 +27,19 @@ type Pattern struct {
 	// such patterns millions of times (2 % more on that workload).
 	kinds    uint8
 	kindOnly bool
+	// funcCalls records, once UsesFunction has looked, whether any
+	// alternative holds an unprefixed function call at all (patNoFuncs:
+	// none, so UsesFunction is false for every name without a walk;
+	// patSomeFuncs: the walk decides per name). Only the constructor writes
+	// alts/exprAlts, so the answer never goes stale. In the struct's
+	// padding: a field that grows it moves every pattern up a size class.
+	funcCalls uint8
 }
+
+const (
+	patNoFuncs   = 1
+	patSomeFuncs = 2
+)
 
 // KindMask reports whether the pattern matches a node by its kind alone
 // and, when it does, the set of kinds it matches as bits 1<<Kind: a host
@@ -599,6 +611,10 @@ func stripOuterParens(s string) (string, bool) {
 
 // splitTopLevelUnion splits a pattern on '|' that are not inside brackets.
 func splitTopLevelUnion(s string) []string {
+	if strings.IndexByte(s, '|') < 0 {
+		// No '|' at any depth: the walk below would append the one part.
+		return []string{strings.TrimSpace(s)}
+	}
 	var parts []string
 	depth := 0
 	start := 0

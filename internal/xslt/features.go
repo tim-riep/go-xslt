@@ -3,6 +3,7 @@ package xslt
 import (
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"weak"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -46,7 +47,21 @@ func DefaultFeatures() Features {
 // (validateTree, typeAvailable, …) finds them. The key is a weak pointer and
 // the entry is removed when the tree is collected: a long-running host that
 // compiles stylesheet after stylesheet must not keep every one of them alive.
-var featureRegistry sync.Map // weak.Pointer[xmltree.Node] -> Features
+var featureRegistry sync.Map // weak.Pointer[xmltree.Node] -> *featEntry
+
+// featEntry is a registered module's Features with the weak key it is
+// filed under. The entries are immutable once stored, so the one that
+// answered last may be shared through lastFeatures.
+type featEntry struct {
+	key weak.Pointer[xmltree.Node]
+	f   Features
+}
+
+// lastFeatures is the entry featuresAt found last: a stylesheet's elements
+// are asked module by module, so nearly every call is for the root of the
+// call before. The key is weak, like the registry's, so the cache pins no
+// tree; a collected root's key answers nil and the entry is simply missed.
+var lastFeatures atomic.Pointer[featEntry]
 
 // registerFeatures records f for the stylesheet module whose tree contains n.
 func registerFeatures(n *xmltree.Node, f Features) {
@@ -54,16 +69,33 @@ func registerFeatures(n *xmltree.Node, f Features) {
 	if root == nil {
 		return
 	}
-	weakStore(&featureRegistry, root, f)
+	k := weak.Make(root)
+	weakStore(&featureRegistry, root, &featEntry{key: k, f: f})
+	// A root registered again (the same features, in practice) must not be
+	// answered from the entry it replaced.
+	if e := lastFeatures.Load(); e != nil && e.key == k {
+		lastFeatures.CompareAndSwap(e, nil)
+	}
 }
 
 // featuresAt returns the Features of the stylesheet el was written in, or the
 // process-wide defaults for a node of no compiled stylesheet.
 func featuresAt(el *xmltree.Node) Features {
-	if root := rootOfNode(el); root != nil {
-		if v, ok := featureRegistry.Load(weak.Make(root)); ok {
-			return v.(Features)
-		}
+	root := rootOfNode(el)
+	if root == nil {
+		return DefaultFeatures()
+	}
+	// The registry's key is a weak pointer, and making one is a runtime
+	// call with a lock (several hundred instructions, twice per template
+	// at compile time): the entry found last is tried first by the root
+	// it names.
+	if e := lastFeatures.Load(); e != nil && e.key.Value() == root {
+		return e.f
+	}
+	if v, ok := featureRegistry.Load(weak.Make(root)); ok {
+		e := v.(*featEntry)
+		lastFeatures.Store(e)
+		return e.f
 	}
 	return DefaultFeatures()
 }

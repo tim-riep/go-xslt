@@ -164,19 +164,38 @@ const maxParseDepth = 5000
 // ExprSingle := ForExpr | LetExpr | QuantifiedExpr | IfExpr | OrExpr
 func (p *parser) parseExprSingle() (Expr, error) {
 	p.depth++
-	defer func() { p.depth-- }()
 	if p.depth > maxParseDepth {
+		p.depth--
 		return nil, fmt.Errorf("err:XPDY0130: expression nested more than %d levels deep", maxParseDepth)
 	}
-	switch {
-	case p.isKeyword("for") && p.peekKind(1) == tDollar:
-		return p.parseFor()
-	case p.isKeyword("let") && p.peekKind(1) == tDollar:
-		return p.parseLet()
-	case (p.isKeyword("some") || p.isKeyword("every")) && p.peekKind(1) == tDollar:
-		return p.parseQuantified()
-	case p.isKeyword("if") && p.peekKind(1) == tLParen:
-		return p.parseIf()
+	e, err := p.parseExprSingleKind()
+	p.depth--
+	return e, err
+}
+
+// parseExprSingleKind is parseExprSingle's dispatch: a name token is tested
+// for the four keywords that start a for, let, quantified or if expression
+// (by its text, after one look at its kind), anything else is an OrExpr.
+func (p *parser) parseExprSingleKind() (Expr, error) {
+	if t := p.cur(); t.kind == tName {
+		switch t.text {
+		case "for":
+			if p.peekKind(1) == tDollar {
+				return p.parseFor()
+			}
+		case "let":
+			if p.peekKind(1) == tDollar {
+				return p.parseLet()
+			}
+		case "some", "every":
+			if p.peekKind(1) == tDollar {
+				return p.parseQuantified()
+			}
+		case "if":
+			if p.peekKind(1) == tLParen {
+				return p.parseIf()
+			}
+		}
 	}
 	return p.parseOr()
 }
@@ -342,27 +361,32 @@ func (p *parser) parseComparison() (Expr, error) {
 	}
 	var kind compKind
 	var op string
-	switch {
-	case p.cur().kind == tEq:
+	t := p.cur()
+	switch t.kind {
+	case tEq:
 		kind, op = compGeneral, "="
-	case p.cur().kind == tNeq:
+	case tNeq:
 		kind, op = compGeneral, "!="
-	case p.cur().kind == tLt:
+	case tLt:
 		kind, op = compGeneral, "<"
-	case p.cur().kind == tLe:
+	case tLe:
 		kind, op = compGeneral, "<="
-	case p.cur().kind == tGt:
+	case tGt:
 		kind, op = compGeneral, ">"
-	case p.cur().kind == tGe:
+	case tGe:
 		kind, op = compGeneral, ">="
-	case p.cur().kind == tNodelt:
+	case tNodelt:
 		kind, op = compNode, "<<"
-	case p.cur().kind == tNodegt:
+	case tNodegt:
 		kind, op = compNode, ">>"
-	case (p.cur().kind == tOp || p.cur().kind == tName) && isValueComp(p.cur().text):
-		kind, op = compValue, p.cur().text
-	case p.kwOp("is"):
-		kind, op = compNode, "is"
+	case tOp, tName:
+		if isValueComp(t.text) {
+			kind, op = compValue, t.text
+		} else if t.text == "is" {
+			kind, op = compNode, "is"
+		} else {
+			return left, nil
+		}
 	default:
 		return left, nil
 	}
@@ -505,10 +529,57 @@ func (p *parser) parseIntersectExcept() (Expr, error) {
 	return left, nil
 }
 
+// parseInstanceof parses the four non-chaining levels between
+// IntersectExceptExpr and ArrowExpr in one function: XPath 3.1 §3.13–§3.14
+// give CastExpr ::= ArrowExpr ("cast" "as" SingleType)?, then CastableExpr,
+// TreatExpr and InstanceofExpr each as the level below with ONE optional
+// operator, so an operand is followed by at most one of each, in the order
+// cast, castable, treat, instance — which is what the four tests below
+// take, one level's result being the next one's operand, exactly as the
+// four functions they replace did (TestNonChainingLevelsParseLikeStacked).
 func (p *parser) parseInstanceof() (Expr, error) {
-	left, err := p.parseTreat()
+	left, err := p.parseArrow()
 	if err != nil {
 		return nil, err
+	}
+	if t := p.cur(); t.kind != tOp && t.kind != tName {
+		return left, nil
+	}
+	if p.kwOp("cast") {
+		p.next()
+		if !p.isKeyword("as") {
+			return nil, fmt.Errorf("expected 'as' after 'cast'")
+		}
+		p.next()
+		st, err := p.parseSingleType()
+		if err != nil {
+			return nil, err
+		}
+		left = &CastExpr{X: left, Type: st}
+	}
+	if p.kwOp("castable") {
+		p.next()
+		if !p.isKeyword("as") {
+			return nil, fmt.Errorf("expected 'as' after 'castable'")
+		}
+		p.next()
+		st, err := p.parseSingleType()
+		if err != nil {
+			return nil, err
+		}
+		left = &CastExpr{X: left, Type: st, Castable: true}
+	}
+	if p.kwOp("treat") {
+		p.next()
+		if !p.isKeyword("as") {
+			return nil, fmt.Errorf("expected 'as' after 'treat'")
+		}
+		p.next()
+		st, err := p.parseSequenceType()
+		if err != nil {
+			return nil, err
+		}
+		left = &TreatExpr{X: left, Type: st}
 	}
 	if p.kwOp("instance") {
 		p.next()
@@ -521,66 +592,6 @@ func (p *parser) parseInstanceof() (Expr, error) {
 			return nil, err
 		}
 		return &InstanceOfExpr{X: left, Type: st}, nil
-	}
-	return left, nil
-}
-
-func (p *parser) parseTreat() (Expr, error) {
-	left, err := p.parseCastable()
-	if err != nil {
-		return nil, err
-	}
-	if p.kwOp("treat") {
-		p.next()
-		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'treat'")
-		}
-		p.next()
-		st, err := p.parseSequenceType()
-		if err != nil {
-			return nil, err
-		}
-		return &TreatExpr{X: left, Type: st}, nil
-	}
-	return left, nil
-}
-
-func (p *parser) parseCastable() (Expr, error) {
-	left, err := p.parseCast()
-	if err != nil {
-		return nil, err
-	}
-	if p.kwOp("castable") {
-		p.next()
-		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'castable'")
-		}
-		p.next()
-		st, err := p.parseSingleType()
-		if err != nil {
-			return nil, err
-		}
-		return &CastExpr{X: left, Type: st, Castable: true}, nil
-	}
-	return left, nil
-}
-
-func (p *parser) parseCast() (Expr, error) {
-	left, err := p.parseArrow()
-	if err != nil {
-		return nil, err
-	}
-	if p.kwOp("cast") {
-		p.next()
-		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'cast'")
-		}
-		p.next()
-		st, err := p.parseSingleType()
-		if err != nil {
-			return nil, err
-		}
-		return &CastExpr{X: left, Type: st}, nil
 	}
 	return left, nil
 }
