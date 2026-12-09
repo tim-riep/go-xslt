@@ -39,6 +39,11 @@ type FuncCall struct {
 	// scratch, decided with plan: bit i is set when fused argument i is a
 	// one-step path evalStepScratch builds in the ArgStack's scratch array.
 	scratch atomic.Uint32
+	// pass, decided with plan: bit i is set when argument i is a literal
+	// whose value satisfies its parameter (argSpec.fast, or a parameter
+	// with nothing to check) — the same value on every evaluation, so the
+	// test need not be repeated (sigForm.argsPass).
+	pass atomic.Uint32
 }
 
 // newFuncCall builds a function call node over its arguments, counting the

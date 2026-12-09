@@ -199,7 +199,16 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 		}
 		return &RunResult{Output: out, Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root}, nil
 	}
-	if err := checkSerializationErrors(cfg, method, root); err != nil {
+	// The SERE0006 scan of the result tree rides on the serializer when the
+	// xml method writes the finished result (xmltree.SerializeChecking and
+	// WriteToChecking pass every value the scan reads and report whether one
+	// held a byte XML 1.0 cannot carry; only then is the tree walked for the
+	// character — on the writer path after the output was written, a mid-run
+	// failure whose bytes are the caller's to discard, as TransformTo says).
+	// The sink checks node by node as before (ChunkWriter.Validate), and the
+	// xhtml method keeps its order of checks (XTSE0020 follows SERE0006).
+	foldC0 := method == "xml" && eng.outSink == nil
+	if err := checkSerializationErrors(cfg, method, root, !foldC0); err != nil {
 		return nil, err
 	}
 	so := ss.serializeOptions(cfg, method, includeContentType)
@@ -211,13 +220,24 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 		}
 		return &RunResult{Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root}, nil
 	}
+	var out string
+	var c0 bool
 	if eng.outWriter != nil {
-		if err := xmltree.WriteTo(eng.outWriter, root, so); err != nil {
+		var err error
+		if c0, err = xmltree.WriteToChecking(eng.outWriter, root, so); err != nil {
 			return nil, err
 		}
+	} else {
+		out, c0 = xmltree.SerializeChecking(root, so)
+	}
+	if c0 && foldC0 && strings.TrimSpace(cfg.Version) != "1.1" {
+		if c, bad := firstIllegalXML10Char(root); bad {
+			return nil, fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
+		}
+	}
+	if eng.outWriter != nil {
 		return &RunResult{Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue}, nil
 	}
-	out := xmltree.Serialize(root, so)
 	return &RunResult{Output: out, Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue, Indent: so.Indent}, nil
 }
 
@@ -314,7 +334,9 @@ func prepareRawRoot(root *xmltree.Node, cfg Output) {
 // (output-0182 through output-0196); the harness only checks that SOME error
 // occurred; for assert-serialization-error, not the specific code, so getting
 // a code slightly wrong here doesn't matter as long as the condition is right.
-func checkSerializationErrors(cfg Output, method string, root *xmltree.Node) error {
+// scanC0 says whether to walk the tree for SERE0006 here; finishRun passes
+// false when the serializer's own scan answers that (SerializeChecking).
+func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, scanC0 bool) error {
 	isXML := method == "xml" || method == "xhtml"
 
 	// SEPM0004: a standalone value other than "omit", or doctype-system, both
@@ -379,7 +401,7 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node) err
 	// XML 1.1 only as character references and not legal in XML 1.0 in any
 	// form, so serializing one as version 1.0 is an error rather than an
 	// escaping decision (xml-version-029/030).
-	if isXML && strings.TrimSpace(cfg.Version) != "1.1" {
+	if scanC0 && isXML && strings.TrimSpace(cfg.Version) != "1.1" {
 		if c, bad := firstIllegalXML10Char(root); bad {
 			return fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
 		}
@@ -1452,12 +1474,11 @@ type engine struct {
 	scopeSpare     []*scopeFrame
 	frameSpare     *scopeFrame
 	captureGen     uint64
-	funcMemo       map[string]memoResult                      // results of xsl:function new-each-time="no" / cache="yes" calls
-	keyIndex       map[keyCacheKey]map[string][]*xmltree.Node // lazily built key indexes (per key name and document root)
-	keyBuilding    map[string]bool                            // keys currently being indexed (circularity -> XTDE0640)
-	globalDefs     map[string]*VarDef                         // global declarations for on-demand evaluation
-	globalBusy     map[string]bool                            // globals being evaluated (circularity -> XTDE0640)
-	paramOverrides map[string]string                          // externally-supplied top-level param values, keyed by local name
+	funcMemo       map[string]memoResult // results of xsl:function new-each-time="no" / cache="yes" calls
+	keys           *keyState             // the key indexes built so far and key()'s memos (keyIndexOn)
+	globalDefs     map[string]*VarDef    // global declarations for on-demand evaluation
+	globalBusy     map[string]bool       // globals being evaluated (circularity -> XTDE0640)
+	paramOverrides map[string]string     // externally-supplied top-level param values, keyed by local name
 	// errSite: where the error currently propagating arose (see execInstr).
 	errSite errSite
 	// streamedVarsNoFocus: the initial mode is streamable, so global VARIABLES
@@ -1578,8 +1599,9 @@ type engine struct {
 	// follows from the type's text alone, and was looked up by that text on
 	// every binding.
 	asDecls map[*xmltree.Node]*asDecl
-	// patCtx is the minimal match Context of staticMatchCtx.
-	patCtx *xpath.Context
+	// pat is the pattern-matching state: the minimal match Context of
+	// staticMatchCtx and the kind memo of matchingTemplates (modes.go).
+	pat *patState
 	// pathBuf is the array a select or test of one predicate-free child or
 	// attribute step is evaluated into (xpath.Parsed.EvalNodesInto) by the
 	// instructions that read the set on the spot and drop it: xsl:value-of,
@@ -2439,8 +2461,11 @@ func (e *evalEnv) ResolveFunc(prefix, local string, args []xpath.Object, ctx *xp
 	if ctx != nil {
 		e.focusNode = ctx.Node
 	}
-	defer func() { e.focusNode = saved }()
-	return e.eng.callFunc(prefix, local, args, e, ctx)
+	// Restored without a defer: a panic ends the run at the facade's
+	// recover, and the env is never read again.
+	v, ok, err := e.eng.callFunc(prefix, local, args, e, ctx)
+	e.focusNode = saved
+	return v, ok, err
 }
 
 func (eng *engine) eval(p *xpath.Parsed, el *xmltree.Node, r rt) (xpath.Object, error) {
@@ -3779,9 +3804,12 @@ func (eng *engine) forEachNodes(n *forEach, v xpath.Object, out *xmltree.Node) (
 
 // forEachIteration runs one iteration of a loop body in its own variable scope.
 func (eng *engine) forEachIteration(body []instruction, r rt, out *xmltree.Node) error {
+	// No defer here or in the other per-call paths below: a panic ends the
+	// run at the facade's recover and the engine is never read again.
 	eng.pushScope()
-	defer eng.popScope()
-	return eng.execSequence(body, r, out)
+	err := eng.execSequence(body, r, out)
+	eng.popScope()
+	return err
 }
 
 // hasOpaqueItem reports whether any item is one this engine cannot round-trip
@@ -4099,7 +4127,13 @@ func (eng *engine) invokeRule(cands []*Template, idx int, node *xmltree.Node, mo
 // from r (the matched node currently being processed).
 func (eng *engine) invokeTemplate(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
 	eng.depth++
-	defer func() { eng.depth-- }()
+	v, err := eng.invokeTemplateCounted(tmpl, r, out, callerParams, tunnelIn, callerR)
+	eng.depth--
+	return v, err
+}
+
+// invokeTemplateCounted is invokeTemplate inside its depth count.
+func (eng *engine) invokeTemplateCounted(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
 	if eng.tooDeep() {
 		return nil, errAt(tmpl.el, "err:XPDY0130: template recursion too deep (possible non-terminating stylesheet)")
 	}
@@ -4232,8 +4266,10 @@ func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, c
 	if tunnelIn != nil {
 		eng.tunnel = tunnelIn
 	}
-	defer func() { eng.leaveScopes(callerScopes, own); eng.tunnel = prevTunnel }()
-	return eng.runTemplate(tmpl, r, out, nil)
+	v, err := eng.runTemplate(tmpl, r, out, nil)
+	eng.leaveScopes(callerScopes, own)
+	eng.tunnel = prevTunnel
+	return v, err
 }
 
 // invokeTemplateSupplied is invokeTemplateBody for a call with parameters.
@@ -4268,8 +4304,10 @@ func (eng *engine) invokeTemplateSupplied(tmpl *Template, r rt, out *xmltree.Nod
 	if tunnelIn != nil {
 		eng.tunnel = tunnelIn
 	}
-	defer func() { eng.leaveScopes(callerScopes, own); eng.tunnel = prevTunnel }()
-	return eng.runTemplate(tmpl, r, out, supplied)
+	v, err := eng.runTemplate(tmpl, r, out, supplied)
+	eng.leaveScopes(callerScopes, own)
+	eng.tunnel = prevTunnel
+	return v, err
 }
 
 // runTemplate binds tmpl's parameters — from supplied (by position, see
@@ -6085,6 +6123,53 @@ type keyCacheKey struct {
 	root *xmltree.Node
 }
 
+// keyState is the engine's key-index state (engine.keys, made on first use):
+// the indexes built so far, the names being built (circularity, XTDE0640),
+// and two memos of the last key() call — the index of the last (name, root)
+// keyIndexOn answered, and what key() gathered from the declarations of the
+// last name it looked up (declared, composite, collation): nearly every
+// call repeats the one before it, and each probed two maps and walked the
+// declarations for the same answer.
+type keyState struct {
+	index    map[keyCacheKey]map[string][]*xmltree.Node
+	building map[string]bool
+	// last: the indexes of the last two (name, root) pairs keyIndexOn
+	// served, most recent first; decl: the declarations of the last two
+	// names key() looked up. Two slots, since a stylesheet that looks two
+	// keys up in turn is common (keys workload) and one slot would miss
+	// every call there.
+	last [2]keyMemo
+	decl [2]keyDecl
+}
+
+// keyMemo is one remembered answer of keyIndexOn.
+type keyMemo struct {
+	name string
+	root *xmltree.Node
+	idx  map[string][]*xmltree.Node
+}
+
+// keyDecl is what key() gathers from a name's xsl:key declarations.
+type keyDecl struct {
+	name      string
+	composite bool
+	coll      string
+}
+
+// remember files (name, root, idx) as the most recent answer.
+func (ks *keyState) remember(name string, root *xmltree.Node, idx map[string][]*xmltree.Node) {
+	ks.last[1] = ks.last[0]
+	ks.last[0] = keyMemo{name, root, idx}
+}
+
+// keyState returns eng.keys, made on first use.
+func (eng *engine) keyState() *keyState {
+	if eng.keys == nil {
+		eng.keys = &keyState{index: map[keyCacheKey]map[string][]*xmltree.Node{}, building: map[string]bool{}}
+	}
+	return eng.keys
+}
+
 // rootOfNode walks to the top of the tree containing n.
 func rootOfNode(n *xmltree.Node) *xmltree.Node {
 	for n != nil && n.Parent != nil {
@@ -6137,9 +6222,12 @@ func (eng *engine) keyIndexFor(name string) map[string][]*xmltree.Node {
 // The set may be eng.pathBuf: keyIndexOn reads each node's key string from
 // it before it visits the next node.
 func (eng *engine) evalKeyUseNodes(kd *KeyDef, r rt) (xpath.NodeSet, xpath.Object, bool, error) {
+	// No defer: a panic ends the run at the facade's recover, and the
+	// engine is never read again.
 	eng.tempOutputDepth++
-	defer func() { eng.tempOutputDepth-- }()
-	return eng.evalNodesScratch(kd.use, kd.el, r)
+	ns, v, isNodes, err := eng.evalNodesScratch(kd.use, kd.el, r)
+	eng.tempOutputDepth--
+	return ns, v, isNodes, err
 }
 
 func (eng *engine) evalKeyUse(kd *KeyDef, r rt) (xpath.Object, error) {
@@ -6197,6 +6285,31 @@ const (
 // rooted at root (the source document or a temporary tree). A circular key
 // definition (the key's match/use referencing itself) is XTDE0640.
 func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xmltree.Node, error) {
+	// The index of the last call, when nothing the full path checks could
+	// answer otherwise: the same name and root, no key being built, the
+	// root not being streamed, and the depth within its limit.
+	if ks := eng.keys; ks != nil && len(ks.building) == 0 {
+		var idx map[string][]*xmltree.Node
+		if m := &ks.last[0]; root == m.root && name == m.name {
+			idx = m.idx
+		} else if m := &ks.last[1]; root == m.root && name == m.name {
+			idx = m.idx
+		}
+		if idx != nil && !strbStreaming(eng, root) {
+			eng.depth++
+			deep := eng.tooDeep()
+			eng.depth--
+			if !deep {
+				return idx, nil
+			}
+		}
+	}
+	return eng.keyIndexBuild(name, root)
+}
+
+// keyIndexBuild is keyIndexOn without its memo: the cached index of (name,
+// root), or the index built now and cached.
+func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]*xmltree.Node, error) {
 	eng.depth++
 	defer func() { eng.depth-- }()
 	if eng.tooDeep() || root == nil {
@@ -6212,21 +6325,17 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 	if strbStreaming(eng, root) {
 		return nil, errAt(nil, "err:XTSE3430: key %q cannot be used over a document being streamed (building its index would read the whole document)", name)
 	}
-	if eng.keyBuilding == nil {
-		eng.keyBuilding = map[string]bool{}
-	}
-	if eng.keyBuilding[name] {
+	ks := eng.keyState()
+	if ks.building[name] {
 		return nil, errAt(nil, "err:XTDE0640: circular definition of xsl:key %q", name)
 	}
-	if eng.keyIndex == nil {
-		eng.keyIndex = map[keyCacheKey]map[string][]*xmltree.Node{}
-	}
 	ck := keyCacheKey{name: name, root: root}
-	if idx, ok := eng.keyIndex[ck]; ok {
+	if idx, ok := ks.index[ck]; ok {
+		ks.remember(name, root, idx)
 		return idx, nil
 	}
-	eng.keyBuilding[name] = true
-	defer delete(eng.keyBuilding, name)
+	ks.building[name] = true
+	defer delete(ks.building, name)
 	idx := map[string][]*xmltree.Node{}
 	var walkErr error
 	for _, kd := range eng.sheet.keys {
@@ -6264,7 +6373,9 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 			var ok bool
 			var err error
 			if byName {
-				ok = node.Kind == xmltree.KindElement && node.Name.Local == nameLocal && node.Name.Space == nameURI
+				// walkElementsNamed hands over the elements of that name
+				// and nothing else.
+				ok = true
 			} else if static {
 				ok, err = kd.match.Match(node, eng.staticMatchCtx(dns))
 			} else {
@@ -6342,7 +6453,11 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 				}
 			}
 		}
-		if elemOnly {
+		if byName {
+			// The name is compared in the walk itself: visit was called
+			// for every element of the tree to reject most by name.
+			walkElementsNamed(root, nameLocal, nameURI, visit)
+		} else if elemOnly {
 			walkElements(root, visit)
 		} else {
 			eng.walkAllNS(root, visit, withNS)
@@ -6361,7 +6476,8 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 			idx[k] = nl
 		}
 	}
-	eng.keyIndex[ck] = idx
+	ks.index[ck] = idx
+	ks.remember(name, root, idx)
 	if walkErr == nil && eng.pendingErr != nil {
 		walkErr, eng.pendingErr = eng.pendingErr, nil
 	}
@@ -6385,6 +6501,30 @@ func walkElements(n *xmltree.Node, fn func(*xmltree.Node)) {
 		fn(n)
 	}
 	walkElementChildren(n, fn)
+}
+
+// walkElementsNamed is walkElements for the elements named local in the
+// namespace uri: the others are passed over in the loop, with no call for
+// them (TestWalkElementsNamedMatchesWalkElements).
+func walkElementsNamed(n *xmltree.Node, local, uri string, fn func(*xmltree.Node)) {
+	if n.Kind == xmltree.KindElement && n.Name.Local == local && n.Name.Space == uri {
+		fn(n)
+	}
+	walkElementChildrenNamed(n, local, uri, fn)
+}
+
+func walkElementChildrenNamed(n *xmltree.Node, local, uri string, fn func(*xmltree.Node)) {
+	for _, c := range n.Children {
+		if c.Kind != xmltree.KindElement {
+			continue
+		}
+		if c.Name.Local == local && c.Name.Space == uri {
+			fn(c)
+		}
+		if len(c.Children) > 0 {
+			walkElementChildrenNamed(c, local, uri, fn)
+		}
+	}
 }
 
 // walkElementChildren visits the element descendants of n in document

@@ -1030,11 +1030,11 @@ Desktop GUI (**run from `desktop/`**):
   was. `invokeRuleFast` is `invokeRule` + `invokeTemplate` +
   `invokeTemplateBody` for a template rule applied to a node without supplied
   parameters, context item, merge or streaming state: a change to any of the
-  three is made there too, in the same order. `callUserFunc` undoes all it
-  changed in ONE deferred function (`entered` says whether the scope and
-  tunnel state was set); a new piece of state joins that function, never a
-  defer of its own (more than one would put the call back on the runtime's
-  defer chain). `matchingTemplates` matches context-free patterns without a
+  three is made there too, in the same order. `callUserFunc` undoes all
+  `callUserFuncBody` changed after it returns (`userCallState`, `entered`
+  says whether the scope and tunnel state was set), with no defer (round
+  20A); a new piece of state joins that struct and that undo, never a
+  defer of its own. `matchingTemplates` matches context-free patterns without a
   scratch pair or a defer and hands the walk to `matchingTemplatesCtx` at the
   first pattern that needs a context; `rankTemplates` orders the matches for
   both. `execInstrRaw` dispatches by concrete type first and tries the
@@ -1224,6 +1224,42 @@ Desktop GUI (**run from `desktop/`**):
   field of the static part is added to `uniformStatic`'s conditions or
   stored in that skip path too (`TestUniformStaticContextMatchesFull`
   compares a reused scratch with a fresh one for every element).
+- **Round 20A's shortcuts and their contracts.** `FuncCall.pass` (bit i:
+  argument i is a literal whose value `argSpec.fast` accepted, or whose
+  parameter has nothing to check) is decided with the plan in `fnPlan` and
+  read by `sigForm.argsPass(args, known)`, which skips those arguments; a
+  rule added to `convert`/`fast` is seen by the plan too, since the bit is
+  `fast`'s own answer on the literal's value
+  (`TestLiteralPassBitsMatchFast`). `matchingTemplates` answers from
+  `modeKinds.cands[kind]` (`eng.pat`, a `patState` that also holds the
+  pattern-matching context, replacing `patCtx`) only when every template
+  with a pattern matching the mode is `ctxFree` with a kind-only
+  `KindMask` (`modeKinds.decide`); the lists are built by
+  `matchingTemplatesWalk` over a bare node of each kind and are read-only
+  (`applyFrame.cands` never writes), and a `Pattern`/`Template` field that
+  changes what a kind-only pattern matches must be visible in `KindMask`
+  or make `decide` decline (`TestModeKindsMatchWalk`). `walkElementsNamed`
+  is `walkElements` + `Pattern.ElementName`'s comparison in one walk
+  (`TestWalkElementsNamedMatchesWalkElements`). `eng.keys` (`keyState`,
+  made on first use: the key index and building maps, which left the
+  engine struct) holds two memos of two slots each — `last` (name, root →
+  index) read by `keyIndexOn` only when no key is being built, the root is
+  not being streamed and the depth is within its limit, written at both
+  exits of `keyIndexBuild`; `decl` (name → declared/composite/collation)
+  in key()'s branch of `callFunc` — valid because an index is never
+  removed and the declarations never change in a run
+  (`TestKeyMemoAnswersLikeTheIndex`); a new reason for `keyIndexBuild` to
+  refuse a (name, root) it answered before must be tested in `keyIndexOn`
+  before the memo is read. `matchingTemplates` has the memo lookup of
+  `modeKinds` written out (`patState.namedKinds` is the named slot for
+  both); keep the two the same. The per-call paths restore their state in
+  line, never through a defer (`forEachIteration`, `invokeTemplate` →
+  `invokeTemplateCounted`, `invokeTemplateBody`/`Supplied`, `callUserFunc`
+  → `callUserFuncBody`, `evalFuncBody` → `evalFuncBodyRaw`,
+  `evalKeyUseNodes`, `evalEnv.ResolveFunc`, xpath's `evalPathCounted`/
+  `evalPathCountedInto`): a new return path of such a body restores what
+  the wrapper expects, and a wrapper's undo runs after EVERY return of its
+  body (a panic ends the run, so nothing is restored for it).
 - **Round 19B-2's shortcuts and their contracts.** The tokenizer's
   `expectEnd` is the end tag the reader expects next, as written (the
   open element's `rawName`): both readers set it at every push and pop
@@ -1271,6 +1307,30 @@ Desktop GUI (**run from `desktop/`**):
   loop's — a change to the loop's text case (`escTextXML`,
   `textXMLReplacer`) is made there too — and only the flush boundaries
   may differ.
+- **Round 20B's shortcuts and their contracts.** The serializer's escaper
+  table has an `escC0` class (0x01–0x1F bar tab, LF and CR; not NUL, like
+  `firstIllegalXML10Char`): the xml method's plain paths test it together
+  with their escaper's class (`escTextXML|escC0`, `escAttrXML|escC0`), so a
+  value holding such a byte takes the slow branch, which calls `noteC0`
+  (sets `serializer.c0`, never cleared by the walk) and writes the value as
+  before; every other value the xml method writes or drops — raw text,
+  CDATA, comments, PIs, a carrier's own value at the RealItem swap, the
+  general text paths' values — goes through `noteC0` where it is written,
+  and the general attribute loop of `startTag` is preceded by a pass of
+  its own (`noteAttrsC0`, out of line) so the loop keeps the shape the html
+  method runs. `serializer.c0Scan` (the xml method: not html, not xhtml)
+  gates every scan: the text, html and xhtml methods test nothing per
+  value and always report false. `SerializeChecking` and `WriteToChecking`
+  return that record as a SUPERSET of the walk's answer (false: the walk
+  finds nothing), `ChunkWriter.Validate` is called only for a node the
+  serializer flagged, right after it was written (an element at commit
+  with its start tag only), and `finishRun` skips
+  `checkSerializationErrors`' walk (`scanC0` false) for the xml method
+  without a sink and walks only on a report. A new place the serializer
+  writes a value for the xml method must call `noteC0` or fold the class
+  into its scan; `TestSerializeCheckingCoversIllegalScan` (internal/xslt)
+  pins "the walk finds a character ⇒ the report" on all three paths over
+  random trees and fails when any scan is dropped.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

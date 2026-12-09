@@ -346,6 +346,26 @@ func Serialize(n *Node, opts SerializeOptions) string {
 	return b.String()
 }
 
+// SerializeChecking is Serialize, also reporting whether the tree holds a
+// byte XML 1.0 cannot carry in any form — a C0 control other than tab, LF
+// and CR (NUL excepted) — in the value of a text, comment or
+// processing-instruction node or of an attribute: the characters the xml
+// method's SERE0006 is about. The report is a SUPERSET: false means no such
+// byte is anywhere a walk of those values would find one, true means the
+// caller must walk the tree itself for the character and the verdict. It
+// comes from the serializer's own escaping scan, which passes every such
+// value: the xml method's plain paths test the escC0 class together with
+// their escaper's, and everything else the walk writes or skips — raw text,
+// CDATA, comments, PIs, a carried item's value, the general paths' values —
+// is scanned where it is written (noteC0). Nothing in the output depends
+// on it. The text, html and xhtml methods never scan (false): only the xml
+// method's result is the question (the xhtml method keeps its walk).
+func SerializeChecking(n *Node, opts SerializeOptions) (out string, c0 bool) {
+	var b strings.Builder
+	c0 = writeDoc(&b, n, opts)
+	return b.String(), c0
+}
+
 // WriteTo serializes n to w exactly as Serialize does, but incrementally \u2014
 // nothing larger than the write buffer is ever held. It is the entry point for
 // a caller that streams a large result somewhere (a file, a socket) instead of
@@ -355,6 +375,16 @@ func WriteTo(w io.Writer, n *Node, opts SerializeOptions) error {
 	bw := bufio.NewWriterSize(w, chunkBufSize)
 	writeDoc(bw, n, opts)
 	return bw.Flush()
+}
+
+// WriteToChecking is WriteTo with SerializeChecking's report. The output is
+// written as the tree is walked, so a caller that rejects the result on the
+// report has written it already (a mid-run failure, whose bytes are the
+// caller's to discard).
+func WriteToChecking(w io.Writer, n *Node, opts SerializeOptions) (c0 bool, err error) {
+	bw := bufio.NewWriterSize(w, chunkBufSize)
+	c0 = writeDoc(bw, n, opts)
+	return c0, bw.Flush()
 }
 
 // chunkBufSize is the write-buffer size for WriteTo and ChunkWriter: big
@@ -389,6 +419,7 @@ func newSerializer(out outWriter, opts SerializeOptions) *serializer {
 	}
 	s.plain = len(opts.CharacterMap) == 0 && s.normNone && s.encLimit() == 0 && !s.xmlVersion11()
 	s.plainText = s.plain && !s.html && !s.xhtml && len(opts.CDATAElements) == 0
+	s.c0Scan = !s.html && !s.xhtml
 	return s
 }
 
@@ -420,7 +451,7 @@ func writeXMLDeclaration(out outWriter, opts SerializeOptions) {
 
 // writeDoc is Serialize's body, writing through out instead of returning a
 // string.
-func writeDoc(out outWriter, n *Node, opts SerializeOptions) {
+func writeDoc(out outWriter, n *Node, opts SerializeOptions) (c0 bool) {
 	if opts.Method == "" {
 		opts.Method = "xml"
 	}
@@ -450,7 +481,7 @@ func writeDoc(out outWriter, n *Node, opts SerializeOptions) {
 		if post {
 			out.WriteString((&serializer{opts: opts}).mapChars(buf.String(), nil))
 		}
-		return
+		return false
 	}
 
 	if opts.ByteOrderMark {
@@ -489,6 +520,7 @@ func writeDoc(out outWriter, n *Node, opts SerializeOptions) {
 		s.node(c, 0)
 	}
 	s.flush()
+	return s.c0
 }
 
 // topLevel returns the nodes to serialize: children of a document/result root,
@@ -552,6 +584,36 @@ type serializer struct {
 	// map lookup. declare and undeclare keep it current.
 	defURI string
 	defOK  bool
+	// c0 records that a value written or scanned held a byte of the escC0
+	// class (see SerializeChecking): set by noteC0, never cleared. c0Scan
+	// is the xml method (neither html nor xhtml), the one that reports.
+	c0, c0Scan bool
+}
+
+// noteC0 records a value holding a byte XML 1.0 cannot carry (see
+// SerializeChecking). It is called for every value written outside the xml
+// method's plain paths, which test the class in their own scan, and scans
+// nothing for the html and xhtml methods (c0Scan).
+// noteAttrsC0 is SerializeChecking's scan of the attribute values for the
+// xml method's general path in startTag (a character map, a normalization
+// form, a limited encoding, XML 1.1, cdata-section-elements): a pass of its
+// own, out of line, so the attribute loop keeps the shape and the register
+// allocation the html method runs — the scan in the loop's branches cost
+// that method 2 % of startTag, and the pass inlined there 1 %.
+//
+//go:noinline
+func (s *serializer) noteAttrsC0(attrs []*Node) {
+	for _, a := range attrs {
+		if needsEscape(a.Value, escC0) {
+			s.c0 = true
+		}
+	}
+}
+
+func (s *serializer) noteC0(v string) {
+	if s.c0Scan && needsEscape(v, escC0) {
+		s.c0 = true
+	}
 }
 
 // encLimit is encodingLimit(s.opts.Encoding), computed once.
@@ -565,7 +627,8 @@ func (s *serializer) encLimit() rune {
 func (s *serializer) node(n *Node, depth int) {
 	if n.extPtr != nil { // RealItem lives in the side struct most nodes lack
 		if nd, ok := n.extPtr.RealItem.(*Node); ok {
-			n = nd // a node carried by reference (see RealItem)
+			s.noteC0(n.Value) // the carrier's value is what a walk of the tree reads
+			n = nd            // a node carried by reference (see RealItem)
 		}
 	}
 	switch n.Kind {
@@ -577,9 +640,16 @@ func (s *serializer) node(n *Node, depth int) {
 			// escaped, or as it is under disable-output-escaping, and
 			// nothing else (see serializer.plainText) — what the general
 			// path below comes to, without its tests and calls.
+			// escapeTextXML with its scan in place, the escC0 class tested
+			// with the escaper's (SerializeChecking).
 			v := n.Value
 			if !n.Raw() {
-				v = escapeTextXML(v)
+				if needsEscape(v, escTextXML|escC0) {
+					s.noteC0(v)
+					v = textXMLReplacer.Replace(v)
+				}
+			} else {
+				s.noteC0(v)
 			}
 			s.out = append(s.out, v...)
 			if len(s.out) >= outFlushSize {
@@ -596,6 +666,7 @@ func (s *serializer) node(n *Node, depth int) {
 			// split around any "]]>" it contains and, per @normalization-form
 			// and the output encoding's repertoire, around any character a
 			// CDATA section cannot carry literally either (output-0115b/d/e).
+			s.noteC0(n.Value) // SerializeChecking (nothing for the html method)
 			s.writeCDATA(n.Value)
 			return
 		}
@@ -607,14 +678,24 @@ func (s *serializer) node(n *Node, depth int) {
 			(strings.EqualFold(n.Parent.Name.Local, "script") || strings.EqualFold(n.Parent.Name.Local, "style"))
 		if s.plain && !s.html && !n.Raw() {
 			// The rule for the xml method: escaped and nothing else (see
-			// serializer.plain) — the general path below, without its calls.
-			v = escapeTextXML(n.Value)
+			// serializer.plain) — the general path below, without its calls:
+			// escapeTextXML with its scan in place, the escC0 class tested
+			// with the escaper's (SerializeChecking).
+			v = n.Value
+			if needsEscape(v, escTextXML|escC0) {
+				s.noteC0(v)
+				v = textXMLReplacer.Replace(v)
+			}
 		} else {
+			// SerializeChecking's scan goes with the branches the html
+			// method does not take, so that method tests nothing per value.
 			if n.Raw() || rawScriptStyle {
+				s.noteC0(n.Value) // nothing for the html method
 				v = s.mapChars(n.Value, nil)
 			} else if s.html {
 				v = s.mapChars(n.Value, escapeText)
 			} else {
+				s.noteC0(n.Value)
 				v = s.mapChars(n.Value, escapeTextXML)
 			}
 			v = s.escapeRepertoire(v)
@@ -639,8 +720,10 @@ func (s *serializer) node(n *Node, depth int) {
 		}
 		s.writeString(v)
 	case KindComment:
+		s.noteC0(n.Value)
 		s.writeString("<!--" + n.Value + "-->")
 	case KindPI:
+		s.noteC0(n.Value)
 		s.writeString("<?" + n.Name.Local + " " + n.Value + "?>")
 	case KindDocument:
 		if s.opts.Indent {
@@ -989,10 +1072,20 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 			attrs = append(attrs, ' ')
 			attrs = append(attrs, aq...)
 			attrs = append(attrs, '=', '"')
-			attrs = append(attrs, escapeAttrXML(a.Value)...)
+			// escapeAttrXML with its scan in place, the escC0 class tested
+			// with the escaper's (SerializeChecking).
+			if v := a.Value; needsEscape(v, escAttrXML|escC0) {
+				s.noteC0(v)
+				attrs = append(attrs, attrXMLReplacer.Replace(v)...)
+			} else {
+				attrs = append(attrs, v...)
+			}
 			attrs = append(attrs, '"')
 		}
 	} else {
+		if s.c0Scan {
+			s.noteAttrsC0(n.Attrs)
+		}
 		for _, a := range n.Attrs {
 			if fixContentTypeAttr && a.Name.Space == "" && strings.EqualFold(a.Name.Local, "content") {
 				// Dropped so the correct value can be appended once below, instead
@@ -1204,7 +1297,8 @@ func (s *serializer) element(n *Node, depth int) {
 			// loop's; only where the output is handed on may differ.
 			if c := n.Children; len(c) == 1 && c[0].Kind == KindText && c[0].extPtr == nil && !s.opts.Indent {
 				buf := append(s.out, '>')
-				if v := c[0].Value; needsEscape(v, escTextXML) {
+				if v := c[0].Value; needsEscape(v, escTextXML|escC0) {
+					s.noteC0(v)
 					buf = append(buf, textXMLReplacer.Replace(v)...)
 				} else {
 					buf = append(buf, v...)
@@ -1244,8 +1338,10 @@ func (s *serializer) element(n *Node, depth int) {
 						// node's plainText case for a text node without a
 						// side struct (so not raw): escaped and appended —
 						// escapeTextXML with its scan in place, so a value
-						// written as it is costs no call.
-						if v := c.Value; needsEscape(v, escTextXML) {
+						// written as it is costs no call; the escC0 class is
+						// tested with the escaper's (SerializeChecking).
+						if v := c.Value; needsEscape(v, escTextXML|escC0) {
+							s.noteC0(v)
 							s.out = append(s.out, textXMLReplacer.Replace(v)...)
 						} else {
 							s.out = append(s.out, v...)
@@ -1391,8 +1487,10 @@ func (s *serializer) startTagPlain(n *Node, depth int) (qname string, indent boo
 		buf = append(buf, a.Name.Local...)
 		buf = append(buf, '=', '"')
 		// escapeAttrXML with its scan in place: a value written as it is
-		// (nearly every one) costs no call.
-		if v := a.Value; needsEscape(v, escAttrXML) {
+		// (nearly every one) costs no call. The escC0 class is tested with
+		// the escaper's (SerializeChecking).
+		if v := a.Value; needsEscape(v, escAttrXML|escC0) {
+			s.noteC0(v)
 			buf = append(buf, attrXMLReplacer.Replace(v)...)
 		} else {
 			buf = append(buf, v...)
@@ -1785,6 +1883,14 @@ const (
 	escTextXML             // textXMLSpecials
 	escAttr                // attrSpecials
 	escAttrXML             // attrXMLSpecials
+	// escC0: a byte XML 1.0 cannot carry in any form, a C0 control other
+	// than tab, LF and CR (not NUL: the class stands in for the SERE0006
+	// walk of the result tree, which does not look for it). No escaper's
+	// own class: the xml method's plain paths test it together with
+	// theirs, so a value holding such a byte takes their slow branch,
+	// which records it (noteC0) and writes the value as before — the
+	// replacer changes nothing for it.
+	escC0
 )
 
 var escapeClass = func() (t [256]uint8) {
@@ -1799,6 +1905,11 @@ var escapeClass = func() (t [256]uint8) {
 	}
 	for _, c := range []byte(attrXMLSpecials) {
 		t[c] |= escAttrXML
+	}
+	for c := 0x01; c <= 0x1F; c++ {
+		if c != '\t' && c != '\n' && c != '\r' {
+			t[c] |= escC0
+		}
 	}
 	return
 }()
@@ -1908,12 +2019,32 @@ type ChunkWriter struct {
 	// Every is how many Tick calls may pass before the next flush. It trades
 	// flush overhead against retained nodes; zero means the default.
 	Every int
-	// Validate, when set, is called with each node about to be written. It lets
-	// the caller apply the whole-result serialization checks (SERE0006) that it
-	// can no longer run at the end, because by then the tree is gone. A node may
-	// be presented more than once (an element at commit time and each of its
-	// children later), so the check must be idempotent.
+	// Validate, when set, is called with a node right after it was written —
+	// an element at commit time, with its start tag only, and each of its
+	// children later — whenever the serializer saw in the values it wrote a
+	// byte XML 1.0 cannot carry (SerializeChecking's rule). It lets the
+	// caller apply the whole-result SERE0006 check it can no longer run at
+	// the end, because by then the tree is gone, and only for a node that
+	// may need it; its answer is the verdict: an error ends the run (what
+	// was written stays written, as for any mid-run failure), nil clears the
+	// record. Under the text method, which has no serializer, it is called
+	// for every node before the node is written.
 	Validate func(*Node) error
+}
+
+// checked runs Validate for a node the serializer flagged (see Validate)
+// and reports whether to keep going.
+func (c *ChunkWriter) checked(n *Node) bool {
+	if c.s.c0 {
+		c.s.c0 = false
+		if c.Validate != nil {
+			if err := c.Validate(n); err != nil {
+				c.err = err
+				return false
+			}
+		}
+	}
+	return true
 }
 
 type chunkOpen struct {
@@ -1996,18 +2127,18 @@ func (c *ChunkWriter) begin() {
 
 // emit writes one finished node and reports whether to keep going.
 func (c *ChunkWriter) emit(n *Node, depth int) bool {
-	if c.Validate != nil {
-		if err := c.Validate(n); err != nil {
-			c.err = err
-			return false
-		}
-	}
 	if c.text {
+		if c.Validate != nil {
+			if err := c.Validate(n); err != nil {
+				c.err = err
+				return false
+			}
+		}
 		writeTextValue(c.w, n)
 		return true
 	}
 	c.s.node(n, depth)
-	return true
+	return c.checked(n)
 }
 
 // commit writes the start tag of an element the walk is descending into and
@@ -2016,14 +2147,11 @@ func (c *ChunkWriter) emit(n *Node, depth int) bool {
 func (c *ChunkWriter) commit(n *Node, depth int) bool {
 	var o elemOpen
 	if !c.text {
-		if c.Validate != nil {
-			if err := c.Validate(n); err != nil {
-				c.err = err
-				return false
-			}
-		}
 		c.s.startTag(n, depth, &o)
 		c.s.flushTag(">" + o.meta)
+		if !c.checked(n) {
+			return false
+		}
 	}
 	c.open = append(c.open, chunkOpen{n: n, o: o, depth: depth})
 	return true

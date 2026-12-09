@@ -135,8 +135,14 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		// the test checkSig's convert makes first for each); checkSig
 		// runs only for a call one of whose arguments did not pass, or
 		// whose arity has no form — the rare call that converts an
-		// argument or reports an error, decided as before.
-		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || bc || f.argsPass(args)) {
+		// argument or reports an error, decided as before. A literal
+		// argument whose value passed when the call was planned (n.pass)
+		// is not tested again. (A fused argument's converted value would
+		// pass too, but reporting that from evalFusedArg — a result more,
+		// a word carried across the loop — cost every call more than the
+		// test it saved: sort read 0.25 % more, with the check skipped
+		// under 1.0 compatibility.)
+		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || bc || f.argsPass(args, n.pass.Load())) {
 			args, err = checkSig(sig, nsFn, n.Local, args, ctx)
 		}
 		if err == nil {
@@ -335,7 +341,7 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 		if len(n.Args) > 0 && argStackSafe[n.Local] {
 			plan |= planStackArgs
 		}
-		var scratch uint32
+		var scratch, pass uint32
 		for i, a := range n.Args {
 			if _, isPath := a.(*PathExpr); isPath {
 				if p := f.spec(i); p != nil && p.kind == akAtomic {
@@ -344,12 +350,19 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 						scratch |= 1 << i
 					}
 				}
+			} else if lit, isLit := a.(*LiteralExpr); isLit {
+				// A literal evaluates to its one value: tested now, as
+				// argsPass would test it on every call.
+				if p := f.spec(i); p == nil || p.skip || p.fast(lit.Val) {
+					pass |= 1 << i
+				}
 			}
 		}
 		if plan&planFuseArgs != 0 {
 			n.form.Store(f)
 			n.scratch.Store(scratch)
 		}
+		n.pass.Store(pass)
 	}
 	if n.Prefix == "" {
 		n.plan.Store(plan)
