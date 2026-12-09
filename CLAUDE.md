@@ -1331,6 +1331,37 @@ Desktop GUI (**run from `desktop/`**):
   into its scan; `TestSerializeCheckingCoversIllegalScan` (internal/xslt)
   pins "the walk finds a character ⇒ the report" on all three paths over
   random trees and fails when any scan is dropped.
+- **Round 21A's shortcuts and their contracts.** `sameErr` (transform.go)
+  tests the control signals (`*itrNext`, `itrBreak`) by type assertion
+  and compares a pointer type directly, before the reflect path with its
+  deferred recovery; its answer must stay the general rule's (identity
+  for one comparable dynamic type, false otherwise —
+  `TestSameErrMatchesGeneral` compares every pair of a set of errors), so
+  a new control signal that is not a pointer or a comparable struct gets
+  its own case. **A stylesheet function's arguments live on the
+  `ArgStack`** (`planHostArgs`, decided once per `FuncCall` in `fnPlan`
+  for a prefixed call written with none of the conventional prefixes;
+  `hostArgsOnStack` resolves the prefix per call and says yes for a
+  namespace outside fn/math/map/array/xs): the slice reaches
+  `dispatchFunc` → `Context.Funcs.ResolveFunc` → the XSLT `callFunc`,
+  so everything that branch hands the slice to must read it during the
+  call only — `callUserFunc` binds the VALUES and keys its memo by them,
+  `schemaTypeConstructor` atomizes one argument; a host resolver that
+  kept the slice (`Sequence(args)`, a closure over it) would see it
+  overwritten, and a new one must copy first or make `hostArgsOnStack`
+  decline (`TestUserFunctionArgsOnStack`). The XSD assertion contexts
+  have a stack but no `Funcs`, so they never take this path. **The free
+  scope frames are a list linked through the frames** (`scopeFrame.next`,
+  head `engine.frameSpare`): `recycleFrame` pushes under the `captureGen`
+  rule as before, `bindVar` pops; `next` is non-nil only on the list. A
+  template called WITH parameters (`invokeTemplateSupplied`) recycles its
+  frame like a function call; a rule and a parameterless call do not
+  (`invokeRuleFast`/`invokeTemplateBody`: the gen spill and the test cost
+  template dispatch 0.4 %, for frames that mostly never exist), which is
+  the one place the fast rule path and `invokeTemplateBody` deliberately
+  differ. `TestRecycledFramesKeepCapturedBindings` holds closures over
+  the parameters and locals of a 50-deep recursion and of recycled
+  function frames and fails when the gen check is dropped.
 - **Round 21B's shortcuts and their contracts.** `SimpleType.allValid`
   (components.go, recorded by `cacheSimpleTypes` after the base, valid
   with `cacheOK`) says `validateIn` may return nil without normalizing or

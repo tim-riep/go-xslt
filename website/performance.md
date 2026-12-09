@@ -1699,6 +1699,40 @@ libxslt's time to where it is now:
   record check's switch, whether the model has fixed values (XSD 1.0
   validation 0.12 % MORE: values live across the loop's calls spill, as
   in the parser since round 17).
+- a twenty-first round, part A, on the XSLT runtime and the XPath
+  evaluator (part B, in parallel, took the readers, the serializer and
+  the validator), under the same harness and rule. Three mechanisms.
+  The identity test of an error an instruction propagated (`sameErr`,
+  kept for the error's stylesheet position) looked up both dynamic types
+  with reflect, asked whether the type is comparable and compared under a
+  deferred recover — for every xsl:next-iteration, through every
+  enclosing instruction of the xsl:iterate body; the control signals are
+  now tested by type assertion and a pointer type compared directly
+  (iterate-array 1.0 % fewer instructions, iterate-map 0.4 %). A
+  stylesheet function's argument slice was allocated per call; the
+  arguments of a prefixed call written with none of the conventional
+  prefixes now live on the evaluation's argument stack when the prefix
+  resolves to a namespace outside the standard ones (decided once per
+  call site, resolved per call: the XSLT engine reads them during the
+  call only), which is 5.5 % fewer allocations on the typed-functions
+  workload (725,367 → 685,367; 0.3 % fewer instructions) and 4.4 % fewer
+  on 200 transforms of the small document (238,418 → 227,896). The free
+  scope frames are a list linked through the frames themselves instead of
+  one spare slot, which kept a frame only across the unwinding of one
+  call, so a recursion 500 deep allocated a frame per level on every
+  descent; a template called with parameters recycles its frame like a
+  function call. The recursion workload allocates 11.6 % less (168,860 →
+  149,321; its instruction count, which varies 1 % between jobs of the
+  same build, read 0.5–1.0 % less), the typed functions a further 2.9 %
+  less (685,367 → 665,368; 0.6 % fewer instructions). No workload
+  executes more instructions than before beyond the counter's spread, none
+  allocates more, and every output is byte-identical. Tried and dropped:
+  deciding the argument-stack question per call — a switch on the
+  written prefix cost iterate-map's map: calls 0.8 %, a namespace lookup
+  0.6 %, so the decision moved into the call plan; recycling the frame of
+  every template rule and parameterless call — the generation read before
+  the call and the test after it cost template dispatch 0.4 % for frames
+  that mostly never exist.
 
 - a twenty-first round, part B, on the validator (part A, in parallel,
   took the XPath evaluator and the XSLT runtime), under the same harness
