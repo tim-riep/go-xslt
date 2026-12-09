@@ -477,6 +477,16 @@ type validateScratch struct {
 	// call's arguments need no slice of their own. Evaluations nest, so
 	// one stack serves both contexts.
 	args *xpath.ArgStack
+	// declStack holds, for every element whose children are being
+	// validated (they nest), the declaration the content-model matcher
+	// matched each child by, in the children's order (see childModel.
+	// uniqueDecls): validateChildrenIn takes a region of len(kids) and
+	// gives it back when the element is done. matchDecls is the region of
+	// the element whose children the matcher is matching now, set around
+	// the one call that matches them and nil otherwise, so no other run of
+	// the matcher (the explainer's, the A/B comparison's) records anything.
+	declStack  []*ElementDecl
+	matchDecls []*ElementDecl
 }
 
 // typeMemoEntry is one entry of Schema.typeMemo.

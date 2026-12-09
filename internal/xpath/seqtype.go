@@ -1069,11 +1069,28 @@ func CoerceToDeclaredTypeCtx(asType string, value Object, ctx *Context) (Object,
 	if st == nil {
 		return value, false
 	}
+	return CoerceToSeqTypeCtx(st, value, ctx)
+}
+
+// CoerceToSeqTypeCtx is CoerceToDeclaredTypeCtx for a type already parsed
+// (ParseDeclaredType): value when it matches, else the function conversion
+// rules' result and whether that matches.
+func CoerceToSeqTypeCtx(st *SeqType, value Object, ctx *Context) (Object, bool) {
 	if MatchesSeqTypeCtx(st, value, ctx) {
 		return value, true
 	}
 	cv, ok := convertForParamCtx(st, value, ctx)
 	return cv, ok
+}
+
+// ParseDeclaredType parses a declared type written as asType for a host with
+// NO schema in scope: the very SeqType CoerceToDeclaredTypeCtx (under a
+// context without SchemaTypes) and MatchesDeclaredTypeNoContext parse for
+// it, or nil when it does not parse. A host that binds the same declaration
+// on every call keeps the result instead of having the text looked up each
+// time; a parsed SeqType is never modified.
+func ParseDeclaredType(asType string) *SeqType {
+	return declaredType(asType, nil)
 }
 
 // declaredTypes caches declaredType's parses that need no schema lookup:
@@ -1134,6 +1151,12 @@ func MatchesDeclaredTypeNoContext(asType string, value Object) bool {
 	if st == nil {
 		return false
 	}
+	return st.MatchesNoContext(value)
+}
+
+// MatchesNoContext is MatchesDeclaredTypeNoContext for a type already parsed
+// (ParseDeclaredType).
+func (st *SeqType) MatchesNoContext(value Object) bool {
 	if !st.Empty {
 		switch st.Item.Kind {
 		case itItem:

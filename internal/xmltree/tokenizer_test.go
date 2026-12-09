@@ -522,3 +522,101 @@ func TestNameTablesMatchEncodingXML(t *testing.T) {
 		}
 	}
 }
+
+// tokTrace runs the tokenizer over src the way a reader does — setting
+// expectEnd to the open element's written name when hint is set, as the
+// parser and the stream reader do, and taking <x/>'s end tag itself — and
+// records every token's offset, kind, written name, end offset and line
+// count, and how the run ended.
+func tokTrace(src string, hint bool) (recs []string, errStr string, errOff int) {
+	tz := newTokenizer(src, nil)
+	var stack []string
+	for len(recs) < maxCompareTokens {
+		off := tz.pos
+		kind, err := tz.next()
+		if err == io.EOF {
+			return recs, "", tz.pos
+		}
+		if err != nil {
+			return recs, err.Error(), tz.pos
+		}
+		recs = append(recs, fmt.Sprintf("%d %d %q %d %d %d", off, kind, tz.rawName, tz.pos, tz.nl, tz.ls))
+		switch kind {
+		case tokStart:
+			if tz.needClose {
+				tz.needClose = false // the element is complete: no frame, no end tag read
+				break
+			}
+			stack = append(stack, tz.rawName)
+			if hint {
+				tz.expectEnd = tz.rawName
+			}
+		case tokEnd:
+			if len(stack) == 0 || stack[len(stack)-1] != tz.rawName {
+				return recs, "end tag mismatch", off // where a reader stops
+			}
+			stack = stack[:len(stack)-1]
+			if hint {
+				tz.expectEnd = ""
+				if len(stack) > 0 {
+					tz.expectEnd = stack[len(stack)-1]
+				}
+			}
+		}
+	}
+	return recs, "", tz.pos
+}
+
+// compareEndTagHint checks that the tokenizer driven with the readers' end
+// tag hint (tokenizer.expectEnd) yields the tokens, positions, line counts
+// and error of the plain run.
+func compareEndTagHint(src string) error {
+	plain, perr, poff := tokTrace(src, false)
+	hinted, herr, hoff := tokTrace(src, true)
+	if perr != herr || poff != hoff {
+		return fmt.Errorf("hinted run ended %q at %d, plain %q at %d", herr, hoff, perr, poff)
+	}
+	if len(plain) != len(hinted) {
+		return fmt.Errorf("hinted run has %d tokens, plain %d", len(hinted), len(plain))
+	}
+	for i := range plain {
+		if plain[i] != hinted[i] {
+			return fmt.Errorf("token %d: hinted %s, plain %s", i, hinted[i], plain[i])
+		}
+	}
+	return nil
+}
+
+// TestEndTagHintMatchesPlain pins the end-tag hint path of next to the
+// general one on the seeds and some shapes the hint must decline, and on
+// every W3C suite file when the suites are present.
+func TestEndTagHintMatchesPlain(t *testing.T) {
+	cases := append([]string{
+		"<a></a>", "<a></a >", "<a></ab>", "<a></aa></a>", "<a:b xmlns:a=\"u\"></a:b>", "<a:b></a:c>",
+		"<a><a></a></a>", "<a><b/></a>", "<a></>", "<a></", "<a></a", "<a></b>", "<a>\n</a>\n", "<a></a>x",
+		"<a><b></a></b>", "<a>&lt;</a>", "<a><![CDATA[x]]></a>", "</a>", "<a/></a>", "<a></a><a></a>",
+	}, tokenizerSeeds...)
+	for _, c := range cases {
+		if err := compareEndTagHint(c); err != nil {
+			t.Errorf("%q: %v", c, err)
+		}
+	}
+	if testing.Short() {
+		return
+	}
+	files := suiteFiles(1 << 62)
+	bad := 0
+	for _, p := range files {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if err := compareEndTagHint(string(b)); err != nil {
+			bad++
+			if bad <= 20 {
+				t.Errorf("%s: %v", p, err)
+			}
+		}
+	}
+	t.Logf("%d files compared, %d differ", len(files), bad)
+}

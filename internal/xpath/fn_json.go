@@ -41,6 +41,10 @@ type jsObj struct {
 	inline [4]jsEntry
 }
 
+// jsSeenLinear is the number of members up to which an object's keys are
+// checked for a duplicate by scanning its entries, before a set is built.
+const jsSeenLinear = 8
+
 // jsEntry is one member of a jsObj: its key and value.
 type jsEntry struct {
 	k string
@@ -889,6 +893,16 @@ type jsTokenizer struct {
 	// member was an allocation per member.
 	keys    [8]jsKeyAtom
 	keyNext int
+	// members is jsParseFast's stack of the members of the objects being
+	// read, the innermost object's on top: an object's map is made once its
+	// member count is known.
+	members []jsMember
+}
+
+// jsMember is one object member on jsTokenizer.members.
+type jsMember struct {
+	key string
+	val Object
 }
 
 // jsKeyAtom is one remembered key: its string and its xs:string atom.
@@ -1230,7 +1244,32 @@ func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
 	}
 	switch kind {
 	case '{':
-		m := NewMap()
+		if opts.duplicates == "reject" {
+			// A duplicate is an error where it is met, before the members
+			// after it are read (one in a nested object among them could
+			// be another): the members go into the map as they come.
+			m := NewMap()
+			for dec.more() {
+				_, key, err := dec.scan()
+				if err != nil {
+					return nil, jsParseErr(err)
+				}
+				val, err := jsParseFast(dec, opts)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := jsPutMember(dec, m, key, val, opts); err != nil {
+					return nil, err
+				}
+			}
+			dec.skipClose() // consume '}'
+			return m, nil
+		}
+		// The members are read first, onto the tokenizer's stack (a nested
+		// object's go above them and are taken off again), so the map is
+		// made with room for them all (NewMapSized) and put in the same
+		// order as before: no error can come between, the text being valid.
+		base := len(dec.members)
 		for dec.more() {
 			_, key, err := dec.scan()
 			if err != nil {
@@ -1240,13 +1279,16 @@ func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			if skip, err := jsPutMember(dec, m, key, val, opts); err != nil {
-				return nil, err
-			} else if skip {
-				continue
-			}
+			dec.members = append(dec.members, jsMember{key, val})
 		}
 		dec.skipClose() // consume '}'
+		members := dec.members[base:]
+		m := NewMapSized(len(members))
+		for i := range members {
+			jsPutMember(dec, m, members[i].key, members[i].val, opts)
+		}
+		clear(members)
+		dec.members = dec.members[:base]
 		return m, nil
 	case '[':
 		members := []Object{}
@@ -1851,7 +1893,9 @@ func jsToJSONValue(o Object, p *serParams) (any, error) {
 	switch v := o.(type) {
 	case *Map:
 		out := &jsObj{}
-		seen := map[string]bool{}
+		// The names put so far are the entries' keys; a set of them is
+		// built only past jsSeenLinear members (see jsXMLNodeToValueIn).
+		var seen map[string]bool
 		var err error
 		v.Range(func(k Item, val Object) bool {
 			var mv any
@@ -1862,11 +1906,28 @@ func jsToJSONValue(o Object, p *serParams) (any, error) {
 			// Distinct map keys whose string values coincide (e.g. an xs:QName
 			// and a string) would emit duplicate JSON object names, which is an
 			// error unless allow-duplicate-names is set (serialize-json-010/011).
-			if seen[name] && (p == nil || !p.allowDup) {
+			dup := false
+			if seen == nil && len(out.entries) >= jsSeenLinear {
+				seen = make(map[string]bool, 2*jsSeenLinear)
+				for i := range out.entries {
+					seen[out.entries[i].k] = true
+				}
+			}
+			if seen != nil {
+				dup = seen[name]
+				seen[name] = true
+			} else {
+				for i := range out.entries {
+					if out.entries[i].k == name {
+						dup = true
+						break
+					}
+				}
+			}
+			if dup && (p == nil || !p.allowDup) {
 				err = fmt.Errorf("err:SERE0022: duplicate name %q in JSON output", name)
 				return false
 			}
-			seen[name] = true
 			out.put(name, mv)
 			return true
 		})
@@ -2119,7 +2180,13 @@ func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 			return nil, err
 		}
 		out := &jsObj{}
-		seen := map[string]bool{}
+		// The decoded keys seen so far are the entries' own keys while no
+		// escaped key has been put (putRaw stores the escaped form) and the
+		// object is small: a set of them is built only past jsSeenLinear
+		// members or at the first escaped key, when every key stored so far
+		// is its decoded form. A Go map per object was two allocations and
+		// a hash per member for the four-member records of a JSON array.
+		var seen map[string]bool
 		for _, c := range n.Children {
 			if c.Kind != xmltree.KindElement {
 				continue
@@ -2144,10 +2211,24 @@ func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 					return nil, err
 				}
 			}
-			if seen[decoded] {
-				return nil, fmt.Errorf("err:FOJS0006: duplicate key %q in map", decoded)
+			if seen == nil && (escKey || len(out.entries) >= jsSeenLinear) {
+				seen = make(map[string]bool, 2*jsSeenLinear)
+				for i := range out.entries {
+					seen[out.entries[i].k] = true
+				}
 			}
-			seen[decoded] = true
+			if seen != nil {
+				if seen[decoded] {
+					return nil, fmt.Errorf("err:FOJS0006: duplicate key %q in map", decoded)
+				}
+				seen[decoded] = true
+			} else {
+				for i := range out.entries {
+					if out.entries[i].k == decoded {
+						return nil, fmt.Errorf("err:FOJS0006: duplicate key %q in map", decoded)
+					}
+				}
+			}
 			cv, err := jsXMLNodeToValueIn(c, true)
 			if err != nil {
 				return nil, err
@@ -2316,15 +2397,12 @@ func fnJSXMLToJSON(ctx *Context, args []Object) (Object, error) {
 // carries its key — possibly the empty string (json-to-xml-034) — in a "key"
 // attribute; key is nil for every other value.
 func jsBuildXMLNode(v any, key *string) *xmltree.Node {
-	var a xmltree.NodeAlloc
-	a.Reserve(jsNodeCount(v, key, false))
-	return jsBuildXMLNodeEsc(&a, v, key, false)
+	return newJSTreeBuilder(v, key, false).build(v, key)
 }
 
-// jsNodeCount is the number of nodes jsBuildXMLNodeEsc builds for v: an
+// jsNodeCount is the number of nodes jsTreeBuilder.build makes for v: an
 // element per value, a text node per scalar, an attribute per key and per
-// escaped mark. It sizes the node allocator's first slab, so a small
-// document takes no more than it needs.
+// escaped value or key (the latter only under escape).
 func jsNodeCount(v any, key *string, escape bool) int {
 	n := 1
 	if key != nil {
@@ -2354,27 +2432,68 @@ func jsNodeCount(v any, key *string, escape bool) int {
 	return n
 }
 
-// jsBuildXMLNodeEsc is jsBuildXMLNode for the escape=true option, where the
-// string values already carry JSON escape sequences instead of the characters
-// they stand for. Such a value is marked escaped="true" (a key, escaped-key=
+// jsTreeBuilder builds json-to-xml's tree: the nodes come from a NodeAlloc
+// in slabs, and the attribute and child lists are carved from ONE array of
+// node pointers (slots), since every node but the root is one entry of its
+// parent's attribute or child list — a text node's or a key attribute's
+// one-pointer list was an allocation each, two per scalar member. The tree
+// is built and kept as a whole, so one array for all its lists is what a
+// parsed document's own node slab is.
+type jsTreeBuilder struct {
+	a      xmltree.NodeAlloc
+	slots  []*xmltree.Node
+	escape bool
+}
+
+// newJSTreeBuilder sizes a builder for the value v (with key, under escape)
+// by jsNodeCount.
+func newJSTreeBuilder(v any, key *string, escape bool) *jsTreeBuilder {
+	b := &jsTreeBuilder{escape: escape}
+	n := jsNodeCount(v, key, escape)
+	b.a.Reserve(n)
+	b.slots = make([]*xmltree.Node, n-1)
+	return b
+}
+
+// list returns an empty list with room for k pointers, carved from the
+// builder's array (made on its own should the array run short).
+func (b *jsTreeBuilder) list(k int) []*xmltree.Node {
+	if k > len(b.slots) {
+		return make([]*xmltree.Node, 0, k)
+	}
+	l := b.slots[:0:k]
+	b.slots = b.slots[k:]
+	return l
+}
+
+// build is jsBuildXMLNode for the escape=true option, where the string
+// values already carry JSON escape sequences instead of the characters they
+// stand for. Such a value is marked escaped="true" (a key, escaped-key=
 // "true") so fn:xml-to-json can read it back — but only when it actually
 // CONTAINS a backslash escape; a string that needed none is indistinguishable
 // from an unescaped one and carries no attribute (json-to-xml-escape-003 vs
 // -005/-006).
-//
-// The nodes come from a, in slabs (the tree is built and kept as a whole),
-// and a map's or array's children slice is made to its size.
-func jsBuildXMLNodeEsc(a *xmltree.NodeAlloc, v any, key *string, escape bool) *xmltree.Node {
-	esc := func(s string) bool { return escape && strings.Contains(s, `\`) }
+func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
+	esc := func(s string) bool { return b.escape && strings.Contains(s, `\`) }
 	element := func(local string) *xmltree.Node {
-		el := a.New()
+		el := b.a.New()
 		el.Kind, el.Name = xmltree.KindElement, xmltree.Name{Local: local, Space: jsXFNS}
 		return el
 	}
 	text := func(el *xmltree.Node, value string) {
-		tn := a.New()
-		tn.Kind, tn.Value = xmltree.KindText, value
-		el.Append(tn)
+		tn := b.a.New()
+		tn.Kind, tn.Value, tn.Parent = xmltree.KindText, value, el
+		el.Children = append(b.list(1), tn)
+	}
+	// attr adds an attribute (the element's first, or its second): the
+	// names are distinct, so no scan for one of the name is needed.
+	attr := func(el *xmltree.Node, local, value string) {
+		at := b.a.New()
+		at.Kind, at.Name, at.Value, at.Parent = xmltree.KindAttribute, xmltree.Name{Local: local}, value, el
+		if el.Attrs == nil {
+			el.Attrs = b.list(1)
+		}
+		el.Attrs = append(el.Attrs, at)
 	}
 	var el *xmltree.Node
 	switch t := v.(type) {
@@ -2387,7 +2506,7 @@ func jsBuildXMLNodeEsc(a *xmltree.NodeAlloc, v any, key *string, escape bool) *x
 		el = element("string")
 		text(el, t)
 		if esc(t) {
-			el.SetAttrFrom(a, xmltree.Name{Local: "escaped"}, "true")
+			attr(el, "escaped", "true")
 		}
 	case json.RawMessage:
 		el = element("number")
@@ -2401,27 +2520,27 @@ func jsBuildXMLNodeEsc(a *xmltree.NodeAlloc, v any, key *string, escape bool) *x
 	case *jsObj:
 		el = element("map")
 		if len(t.entries) > 0 {
-			el.Children = make([]*xmltree.Node, 0, len(t.entries))
+			el.Children = b.list(len(t.entries))
 		}
 		for i := range t.entries {
 			k := t.entries[i].k
-			el.Append(jsBuildXMLNodeEsc(a, t.entries[i].v, &k, escape))
+			el.Append(b.build(t.entries[i].v, &k))
 		}
 	case []any:
 		el = element("array")
 		if len(t) > 0 {
-			el.Children = make([]*xmltree.Node, 0, len(t))
+			el.Children = b.list(len(t))
 		}
 		for _, mv := range t {
-			el.Append(jsBuildXMLNodeEsc(a, mv, nil, escape))
+			el.Append(b.build(mv, nil))
 		}
 	default:
 		el = element("null")
 	}
 	if key != nil {
-		el.SetAttrFrom(a, xmltree.Name{Local: "key"}, *key)
+		attr(el, "key", *key)
 		if esc(*key) {
-			el.SetAttrFrom(a, xmltree.Name{Local: "escaped-key"}, "true")
+			attr(el, "escaped-key", "true")
 		}
 	}
 	return el
@@ -2515,9 +2634,7 @@ func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 	}
 	doc := &xmltree.Node{Kind: xmltree.KindDocument}
 	doc.SetEphemeral(true)
-	var alloc xmltree.NodeAlloc
-	alloc.Reserve(jsNodeCount(v, nil, opts.escape))
-	root := jsBuildXMLNodeEsc(&alloc, v, nil, opts.escape)
+	root := newJSTreeBuilder(v, nil, opts.escape).build(v, nil)
 	// The elements are built with their expanded name only; the serializer
 	// synthesizes xmlns="…" from Name.Space at write time, so the output looks
 	// right, but the NAMESPACE AXIS is derived from Node.NS and would be empty

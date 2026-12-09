@@ -391,22 +391,20 @@ func parseRaw(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook) 
 
 // parseDecoded is parseRaw after the byte-order mark. With eager, or with a
 // DOCTYPE, the attribute whitespace pre-pass (normalizeAttrWhitespace) runs
-// over the whole source first, as it always did. Otherwise it is deferred:
-// the pre-pass changes only tab/LF/CR bytes inside the quoted values of what
-// it sees as tags, so as long as no start tag so far had such a byte in an
-// attribute value (the tokenizer's attrWS, judged on its value, which has
-// one wherever the source did — references and line-end handling never
-// turn one into anything else) and no directive came by (the one construct the pre-pass
-// and the tokenizer delimit differently), the pre-pass would have changed
-// nothing before the current token. At the first start tag or directive that
-// breaks this, the source from that token on is normalized — the pre-pass
-// starts afresh at every '<' it reaches outside a construct, so normalizing
-// the suffix there gives exactly the suffix of normalizing the whole — and
-// the token is read again from the normalized source. The common document,
-// with no such attribute value anywhere, is never pre-scanned at all. Any
-// error makes parseRaw redo the parse eagerly — and so does a document the
-// tokenizer re-reads in a declared encoding other than UTF-8 (its offsets
-// are then not src's), through errLazyAttrNorm.
+// over the whole source first, as it always did. Otherwise the tokenizer
+// does the pre-pass's work on the values it reads (tokenizer.normAttr: a
+// literal tab, LF or CR in a quoted attribute value becomes a space, byte
+// for byte as the pre-pass had it), and the source is never scanned or
+// copied for it. The one construct the pre-pass and the tokenizer delimit
+// differently is a directive: at the first one, the source from that token
+// on is normalized — the pre-pass starts afresh at every '<' it reaches
+// outside a construct, so normalizing the suffix there gives exactly the
+// suffix of normalizing the whole — and the token is read again from the
+// normalized source (TestLazyAttrNormMatchesEager compares the two paths
+// node for node, positions included, over the seeds and the W3C suites).
+// Any error makes parseRaw redo the parse eagerly — and so does a document
+// the tokenizer re-reads in a declared encoding other than UTF-8 (the
+// pre-pass ran over the undecoded bytes), through errLazyAttrNorm.
 func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook, eager bool) (*Node, error) {
 	// Undeclaring a prefix (xmlns:p="") is legal only in XML 1.1 (Namespaces
 	// 1.1); in a 1.0 document it breaks the Namespaces 1.0 constraint "No
@@ -454,6 +452,10 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 		}
 	}
 	tz := newTokenizer(downgradeXMLVersion(src), ents)
+	// On the lazy path the tokenizer normalizes the white space of the
+	// attribute values itself (tokenizer.normAttr), as the pre-pass would
+	// have before it; only a directive still makes the pre-pass run.
+	tz.normAttr = lazyAttrNorm
 	var idKinds map[string]map[string]uint8
 	var attrDefaults map[string]map[string]attlistDefault
 	var elemOnly map[string]bool
@@ -674,8 +676,11 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			}
 			return nil, &ParseError{Line: line, Col: col, Msg: msg}
 		}
-		if lazyAttrNorm && (kind == tokDirective || kind == tokStart && tz.attrWS) {
-			// See parseDecoded: from here on, the source is the normalized one.
+		if lazyAttrNorm && kind == tokDirective {
+			// See parseDecoded: from here on, the source is the normalized
+			// one (the tokenizer's own normalization, still on, then finds
+			// nothing left to replace). A start tag never restarts: its
+			// values come normalized from the tokenizer.
 			// Unless the tokenizer no longer reads src itself — an encoding
 			// declaration other than UTF-8 makes it re-read the rest decoded,
 			// so its offsets are not src's: then the eager parse decides.
@@ -695,7 +700,11 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 		switch kind {
 		case tokStart:
 			line, col := 1+nl, startOff-ls+1
-			top := open[len(open)-1].node
+			// The parent's frame is read once (four indexings of the open
+			// stack, a bounds check each, were one more per element):
+			// nothing below changes open before the push at the end.
+			par := &open[len(open)-1]
+			top := par.node
 			// The token is read from the tokenizer's own fields (they hold
 			// until its next call) instead of a copy made for every tag.
 			attrs := tz.attrs
@@ -718,8 +727,8 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// through this clone-before-first-write gate, so a shared frame is
 			// never mutated — a deeper element that itself needs to add a decl
 			// clones its own copy at that point instead.
-			frame := open[len(open)-1].frame
-			def := open[len(open)-1].def
+			frame := par.frame
+			def := par.def
 			cloned := false
 			var decls []*Node
 			// The DTD tables are nil without a DOCTYPE, and a lookup in a
@@ -784,8 +793,12 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// over the attributes of every element below.
 			// A tag that declared no namespace (the first pass found none)
 			// has no declaration to pass over here.
+			// The attributes are read in place (the stream reader does the
+			// same): a range over the values copied every 48-byte xml.Attr
+			// into its variable.
 			spaceAttr, hasSpace := "", false
-			for _, a := range attrs {
+			for i := range attrs {
+				a := &attrs[i]
 				if decls != nil && (a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns")) {
 					continue
 				}
@@ -841,6 +854,22 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				}
 			}
 			addChild(top, el)
+			// <x/>: the tokenizer yields the element's end tag as its next
+			// token (needClose, set at the end of the start tag, read at
+			// the top of its next call). The element is complete here — no
+			// children, so nothing a frame or the end tag would do — and
+			// the parser takes that token itself: no frame pushed and
+			// popped, no pass through the loop for a token that carries
+			// nothing. The tokenizer's own stream is unchanged (it is what
+			// the end tag is checked against encoding/xml by), and the
+			// depth check is the one the push would have made.
+			if tz.needClose {
+				tz.needClose = false
+				if len(open) > MaxDepth { // the element's depth, open[0] being the document node
+					return nil, errTooDeep
+				}
+				continue
+			}
 			// xml:space="preserve" forces true for this element and its
 			// descendants until overridden; any other explicit value
 			// (including "default") resets to false; absent, inherit the
@@ -849,7 +878,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// written prefix — "xml" is reserved and always bound to this
 			// URI, but matching the same way the rest of this engine already
 			// does keeps the two checks provably in agreement.
-			preserve := open[len(open)-1].preserve
+			preserve := par.preserve
 			if hasSpace {
 				preserve = spaceAttr == "preserve"
 			}
@@ -862,6 +891,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			}
 			fr := &open[len(open)-1]
 			fr.node, fr.frame, fr.def, fr.raw, fr.mark, fr.preserve = el, frame, def, tz.rawName, len(childBuf), preserve
+			tz.expectEnd = fr.raw       // the end tag that must come next (see tokenizer.expectEnd)
 			if len(open) > MaxDepth+1 { // open[0] is the document node
 				return nil, errTooDeep
 			}
@@ -885,6 +915,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			}
 			closeChildren(open[len(open)-1].node, open[len(open)-1].mark)
 			open = open[:len(open)-1]
+			tz.expectEnd = open[len(open)-1].raw // "" for the document frame: no end tag may follow
 
 		case tokText:
 			// Accumulate; the decision of whether/how this becomes a Node is

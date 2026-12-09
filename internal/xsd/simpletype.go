@@ -612,6 +612,14 @@ func checkPrimitiveLexical(prim xpath.AtomType, v string) error {
 			// decimal the cast cannot fail: the lexical check is complete here.
 			return nil
 		}
+		if handled, valid := dateLexicalFast(prim, v); handled {
+			// The common date and dateTime shapes, decided in place (see
+			// dateLexicalFast); the verdict is the general check's.
+			if !valid {
+				return invalidf("cvc-datatype-valid", "%q is not a valid %s", v, atomName(prim))
+			}
+			return nil
+		}
 		if handled, err := xpath.CheckDateTimeLexical(prim, v); handled {
 			// The cast's own verdict, without the two atomics it would build
 			// (every date in an instance passed through here).

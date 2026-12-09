@@ -137,10 +137,13 @@ type StreamReader struct {
 	// document. See Incomplete for what it is for.
 	incomplete map[*Node]bool
 
-	// primed holds the first event, read during construction so that a DOCTYPE
-	// refusal reaches the caller before it has acted on anything.
-	primed   StreamEvent
-	hasPrime bool
+	// primed holds events read ahead, as a stack (nPrimed deep): the first
+	// event, read during construction so that a DOCTYPE refusal reaches the
+	// caller before it has acted on anything, and the exit of an empty
+	// element, which advance yields without a second token (so an empty
+	// root element primes both, its exit below its entry).
+	primed  [2]StreamEvent
+	nPrimed int
 }
 
 type streamFrame struct {
@@ -210,11 +213,12 @@ func newStreamReaderChunk(r io.Reader, chunk int) (*StreamReader, error) {
 	// first event here means EVERY ErrStreamUnsupported arrives from this
 	// constructor, so a caller can fall back to a full parse without having
 	// already acted on a stream it then has to abandon.
-	ev, err := s.advance()
+	ev, err := s.Advance() // nothing is primed yet
 	if err != nil {
 		return nil, err
 	}
-	s.primed, s.hasPrime = ev, true
+	s.primed[s.nPrimed] = ev
+	s.nPrimed++
 	return s, nil
 }
 
@@ -277,14 +281,13 @@ func (s *StreamReader) stamp(n *Node) {
 
 // Advance reads forward until the next event, or EOF.
 func (s *StreamReader) Advance() (StreamEvent, error) {
-	if s.hasPrime {
-		s.hasPrime = false
-		return s.primed, nil
+	// The primed stack is read here, in the one function, rather than in
+	// a wrapper around the loop: the wrapper could not be inlined (the
+	// call alone is over the budget) and cost a frame per event.
+	if s.nPrimed != 0 {
+		s.nPrimed--
+		return s.primed[s.nPrimed], nil
 	}
-	return s.advance()
-}
-
-func (s *StreamReader) advance() (StreamEvent, error) {
 	for {
 		kind, err := s.tok.next()
 		if err == io.EOF {
@@ -318,10 +321,25 @@ func (s *StreamReader) advance() (StreamEvent, error) {
 			// or CDATA section; not the end tag of <x/>), which the window
 			// shows unless the tag ended exactly at its end — then, as for
 			// any other first child, the text node is its own allocation.
-			textNext := !tz.needClose && tz.pos < len(tz.s) && tz.s[tz.pos] != '<'
-			el, err := s.startElement(tz.name, tz.attrs, textNext)
+			// <x/>: the tokenizer yields the end tag as its next token
+			// (needClose). The element is complete here, so it is not
+			// pushed on the open chain at all (no frame to fill and zero,
+			// no end-tag token to read and compare); its exit event is
+			// primed for the next Advance, and SkipSubtree knows to drop
+			// the element instead of reading to its end tag.
+			empty := tz.needClose
+			textNext := !empty && tz.pos < len(tz.s) && tz.s[tz.pos] != '<'
+			el, err := s.startElement(tz.name, tz.attrs, textNext, empty)
 			if err != nil {
 				return StreamEvent{}, err
+			}
+			if empty {
+				tz.needClose = false
+				// Both events report the element's depth: with no frame
+				// pushed, that is the length of the open chain.
+				s.primed[0] = StreamEvent{Kind: StreamExit, Node: el, Depth: len(s.open)}
+				s.nPrimed = 1 // nothing else is primed: advance runs only when the stack is empty
+				return StreamEvent{Kind: StreamEnter, Node: el, Depth: len(s.open)}, nil
 			}
 			return StreamEvent{Kind: StreamEnter, Node: el, Depth: len(s.open) - 1}, nil
 
@@ -480,7 +498,9 @@ func streamHasExternalEntity(sub string) bool {
 	}
 }
 
-func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext bool) (*Node, error) {
+// empty says the element is <x/>: it is appended to its parent but not
+// pushed on the open chain, its exit being the caller's (see advance).
+func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext, empty bool) (*Node, error) {
 	// Intern the tag's own name before anything retains it: one string per
 	// distinct name, copied out of the tokenizer's window (see
 	// streamTokenizer), where the element and rawNames would otherwise keep
@@ -628,6 +648,9 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 		}
 	}
 	s.appendChild(parent.node, el)
+	if empty {
+		return el, nil
+	}
 	// The frame is filled in place (the popped slot is zero, see pop):
 	// appending the literal built it on the stack and copied it over.
 	if len(s.open) < cap(s.open) {
@@ -641,6 +664,7 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	}
 	fr := &s.open[len(s.open)-1]
 	fr.node, fr.frame, fr.def, fr.raw, fr.text = el, frame, def, raw, text
+	s.tok.tz.expectEnd = raw // the end tag that must come next (see tokenizer.expectEnd)
 	return el, nil
 }
 
@@ -756,6 +780,7 @@ func (s *StreamReader) endElement(raw string) (*Node, error) {
 func (s *StreamReader) pop() {
 	s.open[len(s.open)-1] = streamFrame{} // the frame's map may be the only reference to it
 	s.open = s.open[:len(s.open)-1]
+	s.tok.tz.expectEnd = s.open[len(s.open)-1].raw // "" for the document frame
 }
 
 // charData appends character data, returning the node to report — or nil when
@@ -932,6 +957,14 @@ func (s *StreamReader) Drop(n *Node) {
 // pass over an irrelevant subtree in bounded memory: dropping it after the
 // fact would mean materializing it first.
 func (s *StreamReader) SkipSubtree() error {
+	if s.nPrimed != 0 && s.primed[s.nPrimed-1].Kind == StreamExit {
+		// The last StreamEnter was an empty element's (see advance): it is
+		// built already and nothing is inside it, so its exit is taken
+		// here and the element dropped, as reading its end tag would.
+		s.nPrimed--
+		s.Drop(s.primed[s.nPrimed].Node)
+		return nil
+	}
 	if len(s.open) < 2 {
 		return errors.New("SkipSubtree: no element is open")
 	}

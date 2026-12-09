@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -328,13 +330,18 @@ func (t *idTable) check() error {
 // inlined test (idLike, recorded with the type's cache); every other value
 // goes through noteIDValuesSlow.
 func (s *Schema) noteIDValues(st *SimpleType, value string, bind, src *xmltree.Node) error {
-	if s.ids == nil || st == nil || st.cacheOK && !st.idLike {
+	// The ID table's presence is tested in the slow path: with it here the
+	// test was over the inlining budget (check -gcflags=-m).
+	if st == nil || st.cacheOK && !st.idLike {
 		return nil
 	}
 	return s.noteIDValuesSlow(st, value, bind, src)
 }
 
 func (s *Schema) noteIDValuesSlow(st *SimpleType, value string, bind, src *xmltree.Node) error {
+	if s.ids == nil {
+		return nil
+	}
 	switch st.variety {
 	case vAtomic:
 		prim := st.resolvePrim()
@@ -732,10 +739,14 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			}
 		}
 		typ = t
-	} else if alt, err := s.selectAlternativeType(decl, el); err != nil {
-		return err
-	} else if alt != nil {
-		typ = alt // XSD 1.1 conditional type assignment
+	} else if s.version == Version11 && len(decl.alternatives) > 0 {
+		// selectAlternativeType's own first test, made here so that the
+		// call is spared for every element without alternatives.
+		if alt, err := s.selectAlternativeType(decl, el); err != nil {
+			return err
+		} else if alt != nil {
+			typ = alt // XSD 1.1 conditional type assignment
+		}
 	}
 	if hasNil {
 		// cvc-elt.3.1: xsi:nil may APPEAR only on a nillable element — its
@@ -905,7 +916,9 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 // default or fixed value constraint on its declaration takes the constraint
 // value as its schema-normalized value.
 func effectiveSimpleText(decl *ElementDecl, el *xmltree.Node) string {
-	if decl != nil && !elementHasContent(el) {
+	// The content is looked at only for a declaration with a value
+	// constraint (few have one): without one the answer is the text.
+	if decl != nil && (decl.hasFixed || decl.hasDefault) && !elementHasContent(el) {
 		if decl.hasFixed {
 			return decl.fixed
 		}
@@ -1295,10 +1308,15 @@ type childModel struct {
 	// last (next): the children of a sequence arrive in that order, so the
 	// first comparison finds the next child. A hint only, so a wrong one
 	// costs comparisons, never the answer.
-	declList                [smallDeclList]declEntry
-	nDecls                  int // entries of declList in use; 0 when decls is larger (or empty)
-	next                    int // the entry decl compares first
-	last                    int // the entry declAgain found last
+	declList [smallDeclList]declEntry
+	nDecls   int // entries of declList in use; 0 when decls is larger (or empty)
+	next     int // the entry decl compares first
+	last     int // the entry declAgain found last
+	// uniqueDecls: every element particle of the model is the declaration
+	// decls holds for its name (no two particles of one name with different
+	// declarations), so the declaration the matcher matched a child by
+	// under its own name is decl's answer for that name (bigRun.decls).
+	uniqueDecls             bool
 	fixedsByName            map[xname][]string
 	skipWc, laxWc, strictWc []*wildcard
 	asserts                 []*assertion // the type's effective assertions (1.1)
@@ -1378,6 +1396,31 @@ func (s *Schema) listDecls(p *particle, cm *childModel) {
 	}
 }
 
+// checkMatchDecls (XSD_CHECK_DECLS=1) makes validateChildrenRec compare
+// every declaration the matcher recorded with the model's lookup of the
+// child's name, which it must equal; the conformance suites are run with it
+// on when the matcher or the model changes.
+var checkMatchDecls = os.Getenv("XSD_CHECK_DECLS") == "1"
+
+// uniqueDecls reports whether every element particle under p is the
+// declaration decls holds for its name (contentDecls keeps the last one).
+func uniqueDecls(p *particle, decls map[xname]*ElementDecl) bool {
+	if p == nil {
+		return true
+	}
+	switch t := p.term.(type) {
+	case *ElementDecl:
+		return decls[t.name] == t
+	case *modelGroup:
+		for _, sub := range t.particles {
+			if !uniqueDecls(sub, decls) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // childModelOf returns ct's childModel, from the per-call cache when there is
 // one.
 func (s *Schema) childModelOf(ct *ComplexType) *childModel {
@@ -1387,6 +1430,7 @@ func (s *Schema) childModelOf(ct *ComplexType) *childModel {
 	cm := &childModel{p: s.effectiveParticle(ct), oc: s.effectiveOpenContent(ct)}
 	cm.decls = map[xname]*ElementDecl{}
 	s.contentDecls(cm.p, cm.decls)
+	cm.uniqueDecls = len(cm.decls) > 0 && uniqueDecls(cm.p, cm.decls)
 	if n := len(cm.decls); n > 0 && n <= smallDeclList {
 		// In particle order (see declList), each name once, with the
 		// declaration the map holds for it.
@@ -1428,8 +1472,38 @@ func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*x
 	if cm == nil {
 		cm = s.childModelOf(ct)
 	}
+	// The matcher records the declaration it matched each child by
+	// (bigRun.decls) in a region of the per-call stack, which the loop
+	// below reads in place of decl's lookup of the same name; a child it
+	// did not record (another matcher decided, a substitution-group
+	// member) is looked up as before. The region outlives the children's
+	// own validation, which takes regions of its own above it, and is
+	// given back when this element is done.
+	if sc := s.scratchSpace(); sc != nil && cm.uniqueDecls && len(kids) > 0 {
+		base := len(sc.declStack)
+		sc.declStack = slices.Grow(sc.declStack, len(kids))[:base+len(kids)]
+		rec := sc.declStack[base:]
+		clear(rec)
+		err := s.validateChildrenRec(ct, el, kids, scopes, cm, rec)
+		sc.declStack = sc.declStack[:base]
+		return err
+	}
+	return s.validateChildrenRec(ct, el, kids, scopes, cm, nil)
+}
+
+// validateChildrenRec is validateChildrenIn given the region the matcher
+// records the children's declarations in (nil: none; see there).
+func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, scopes map[xname]*keyTable, cm *childModel, rec []*ElementDecl) error {
 	p, oc := cm.p, cm.oc
-	matched, ok := s.contentMatchesOpen(p, kids, oc)
+	var matched, ok bool
+	if rec != nil {
+		sc := &s.scratchBuf
+		sc.matchDecls = rec
+		matched, ok = s.contentMatchesOpen(p, kids, oc)
+		sc.matchDecls = nil
+	} else {
+		matched, ok = s.contentMatchesOpen(p, kids, oc)
+	}
 	if !ok {
 		return ErrUnsupported // pathological content model — no verdict
 	}
@@ -1469,7 +1543,16 @@ func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*x
 	pinned := kids // lazily copied; wildcard-attributed children get probed out
 	for i, kid := range kids {
 		nn := nameOf(kid)
-		if d, ok := cm.decl(nn); ok {
+		d, ok := (*ElementDecl)(nil), false
+		if rec != nil && rec[i] != nil {
+			d, ok = rec[i], true // the matcher's record (see validateChildrenIn)
+			if checkMatchDecls && cm.decls[nn] != d {
+				panic(fmt.Sprintf("xsd: recorded declaration of %v differs from the model's", nn))
+			}
+		} else {
+			d, ok = cm.decl(nn)
+		}
+		if ok {
 			// XSD 1.1 dynamic Element Declarations Consistent: once the
 			// like-named element particles are EXHAUSTED, a further same-named
 			// child is attributed to a non-skip wildcard — its governing type

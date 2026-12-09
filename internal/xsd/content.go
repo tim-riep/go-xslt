@@ -80,7 +80,18 @@ func allGroupOf(p *particle) *modelGroup {
 }
 
 func (s *Schema) effectiveAttrs(ct *ComplexType) ([]*attrUse, *wildcard) {
-	if _, ok := ct.baseType.(*ComplexType); !ok || ct.derivation == "" {
+	// A type that is not derived (most) answers from its own fields in
+	// the inlined test; the rest is a call (check -gcflags=-m: the type
+	// assertion alone put the whole function over the budget).
+	if ct.derivation == "" {
+		return ct.attrUses, ct.attrWildcard
+	}
+	return s.effAttrsDerived(ct)
+}
+
+// effAttrsDerived is effectiveAttrs for a type with a derivation method.
+func (s *Schema) effAttrsDerived(ct *ComplexType) ([]*attrUse, *wildcard) {
+	if _, ok := ct.baseType.(*ComplexType); !ok {
 		return ct.attrUses, ct.attrWildcard
 	}
 	var buf [8]*ComplexType
@@ -354,7 +365,7 @@ func (s *Schema) contentMatches(p *particle, kids []*xmltree.Node) (matched, ok 
 	// particle per element; for the common valid, deterministic case this
 	// skips all of it.
 	if s.particleDeterministic(p) {
-		r := &bigRun{s: s, kids: kids}
+		r := &bigRun{s: s, kids: kids, decls: s.matchDeclsFor(kids)}
 		if pos, ok := r.particle(p, 0); ok && pos == len(kids) {
 			return true, true
 		}
@@ -738,6 +749,16 @@ func (s *Schema) contentDecls(p *particle, out map[xname]*ElementDecl) {
 			s.contentDecls(sub, out)
 		}
 	}
+}
+
+// matchDeclsFor is the region a counting run over kids records the matched
+// declarations in (bigRun.decls): the one validateChildrenIn set for these
+// children, nil for any other run.
+func (s *Schema) matchDeclsFor(kids []*xmltree.Node) []*ElementDecl {
+	if sc := s.scratchSpace(); sc != nil && len(sc.matchDecls) == len(kids) {
+		return sc.matchDecls
+	}
+	return nil
 }
 
 func nameOf(n *xmltree.Node) xname { return xname{n.Name.Space, n.Name.Local} }

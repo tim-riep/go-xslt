@@ -1325,7 +1325,290 @@ libxslt's time to where it is now:
   keeping the current rule's remaining candidates when none does; the
   flag alone changes nothing.
 
-The sixth to eighteenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a nineteenth round, part A, on the XSLT runtime, the comparisons, the JSON
+  functions and the value model (part B, in parallel, took the readers, the
+  validator and the compiler), under the same harness and rule. A copy of an
+  element rebuilt its attributes through the setter that scans the
+  attributes copied so far for one of the same name; a source element's
+  names are distinct (either reader rejects a duplicate, every builder
+  replaces by name), so the copy appends (copying the whole document 1.5 %
+  fewer instructions). A template typed element(order)* that walks a list by
+  calling itself with subsequence($nodes, 2) tested every node of the
+  shrinking list against the type on every call — 500 at the first level,
+  499 at the next — for a value whose items are all items of a variable
+  bound to that very type; the check is skipped when the with-param's select
+  is a subset shape (the reference, under predicates, or under
+  subsequence/head/tail/reverse/remove) over a variable that lexically
+  resolves to a local variable with a select or a template's or function's
+  parameter of the same plain node type under the same default element
+  namespace, and the receiving parameter admits any number (deep recursion
+  38.3 % fewer instructions). The predicate shape @key = 'items' atomized
+  every node into an xs:untypedAtomic, cast each to xs:string, boxed the
+  literal into an atom and a slice and compared the atoms pairwise; a
+  general = or != between plain nodes and one string compares the strings
+  under the default collation, exactly the general path's answer, checked
+  against it over node kinds, strings and collations (the JSON round trip
+  10.3 % fewer instructions, 19 % fewer allocations). parse-json put each
+  member into a map grown from nothing — the insertion-order list allocated
+  four times for five members, the root node's slots twice, the list's log
+  once more; an object's members are read first, onto a stack on the
+  tokenizer, and the map made with room for them, its log allocated with it
+  (1.95 %, 6.8 % fewer allocations; map{…} is sized the same way).
+  json-to-xml gave every scalar member a one-pointer child list and a
+  one-pointer attribute list, two allocations of eight bytes; every node but
+  the root is one entry of its parent's list, so all the lists are carved
+  from one array of node count minus one pointers (4.3 %, 15.5 % fewer
+  allocations). xml-to-json and the JSON serializer kept a Go map of the
+  keys seen beside every object, a hash and a probe per member; an object of
+  up to eight members is checked by scanning its entries, the set built only
+  past that or at the first escaped key (4 %; the maps had never left the
+  stack). Atomic.Lexical ran a switch over the thirteen integer types, the
+  decimal and double tests and a switch over the ten string types before
+  reaching a string, the value most often asked; a 256-entry table built
+  from the same predicates gives the class in one lookup, and
+  unparsed-text's check that a resource holds only XML characters reads
+  eight bytes a word (the JSON round trip 2.55 %, regular expressions 0.25
+  %, key lookups and XSD 1.1 validation 0.15 %). A date/time's parts went
+  through strconv eight times for a date with a zone — Atoi for five parts,
+  ParseFloat for the seconds' range test, the exact decimal split, the
+  zone's two parts; the digit strings are read in one loop and the seconds
+  tested from the whole seconds and the digits (XSD 1.1 validation with its
+  date assertions 1.4 %, typed functions 0.7 %). The result tree's SERE0006
+  scan called itself for every child node; a leaf's value is scanned in the
+  parent's loop (copying the whole document 0.6 %, template dispatch and
+  streaming 0.17 %). A prefixed call's prefix was resolved twice per call
+  through the host, which walks the stylesheet element's ancestors for it,
+  once to recognize the schema namespace under another prefix and once to
+  canonicalize the standard function namespaces; it is resolved once
+  (xsl:iterate with a map 0.85 %, typed functions 0.7 %, key lookups 0.35 %,
+  sorting 0.3 %, HTML output 0.25 %), and the expression evaluator's depth
+  and scratch are restored on return instead of through a deferred function,
+  as the instruction's and the rule's were in the eighteenth round. A literal
+  result element set each of its attributes through the setter that scans
+  the attributes set so far for one of the same name and grows the list by
+  doubling — for an element of eight attributes, 28 comparisons and four
+  allocations of the list; a well-formed stylesheet element's attribute
+  names are distinct and only a namespaced one is renamed by an
+  xsl:namespace-alias (which can make it a no-namespace attribute of a
+  literal's name — the suite's namespace-alias-1909 caught the first form
+  of this change doing exactly that), so when every attribute written on
+  the element is in no namespace and no attribute set has put one on the
+  result, the nodes are appended into a list made to their number (HTML
+  output 5.4 % fewer instructions and 14.4 % fewer allocations, the 200
+  small transforms 2.2 % and 8.2 %, compiled once 2.2 % and 8.4 %,
+  streaming 1.7 % and 6.7 %). A continuation of part A the same evening
+  took the typed bindings and the static context. A typed parameter or
+  result was bound by looking its declared type's text up in the shared
+  cache of parsed types — a hash of the text and a hash-trie walk — once or
+  twice per binding, and the matching context came from a second map; the
+  run now remembers the parse and the context per declaring element, and
+  the general path decides whenever a schema is in scope, the text does not
+  parse or an element carries two texts (typed functions 2.6 % fewer
+  instructions, xsl:iterate with a map 1.55 % and with an array 1.6 %, deep
+  recursion 1.9 %, the 200 small transforms 1.8 % and 2 % compiled once,
+  number formatting 0.4 %; four allocations more per run, one per typed
+  declaration, where the old map allocated a context per node-typed one).
+  A call of an XSLT-defined function (key(), current(), …) looked its name
+  up in the signature catalogue twice, for the arity and for the
+  conversion; once now (within the counter's spread at a tenth of the
+  records, 4,000 key lookups). format-date removed a marker's whitespace
+  with strings.Map and a closure per character, shortened a month name to
+  its width through a rune slice and back (two allocations), and rebuilt
+  every name in title case in a Builder though the tables hold the names in
+  title case already; a marker of plain bytes is used as written, the name
+  is cut at the character's end, and a name already in title case is handed
+  back (typed functions 3.4 % fewer instructions and 5.2 % fewer
+  allocations). A prefixed call's prefix (map:put, xs:decimal, array:append)
+  was resolved by walking the stylesheet element's ancestors on every call;
+  the evaluation scratch remembers the last two prefixes resolved on the
+  element (xsl:iterate with a map 0.75 %, with an array 0.9 %, typed
+  functions and group-by with JSON output 0.5 %, the 200 small transforms
+  0.45 %). The static part of an expression's context — decimal formats,
+  the home document, the default namespace, collation and base — was
+  rebuilt for every evaluation written on another stylesheet element than
+  the last, which a recursion whose call, test and with-params alternate
+  elements does on every evaluation; when no module uses
+  xpath-default-namespace or default-collation, 1.0 compatibility is not in
+  force, there is one package and no schema was imported, the part is the
+  same for every element of a module but for the base, which is already
+  read off the element on demand, so a scratch whose module is the same
+  keeps it (deep recursion 1.5 % fewer instructions, the 200 small transforms 0.7 % and 0.65 % compiled once, group-by with JSON output 0.45 %, Muenchian grouping and number formatting 0.35 %, regular expressions 0.2 %; a nested evaluation has a scratch of its own, so a function call gains nothing here). Tried and dropped: testing four nodes an
+  iteration in subsequence's scan for a carrier node (deep recursion 0.96 %
+  MORE: the compiler's plain loop is the cheaper). Over the
+  whole of part A (both parts), against the version before the round: deep
+  recursion executes 40.7 % fewer instructions, the JSON round trip 22 %
+  (and allocates 37.9 % less often), typed functions 7.5 % (5.2 % fewer
+  allocations), the 200 small transforms 5.4 % (compiled once 5.65 %; 8.2 %
+  and 8.4 % fewer allocations), HTML output 5.5 % (14.4 % fewer
+  allocations), xsl:iterate with a map 3.4 % and with an array 2.5 %,
+  copying the whole document 2 %, group-by with JSON output and streaming
+  1.9 % (streaming 6.7 % fewer allocations), XSD 1.0 and 1.1 validation
+  1.6 %, number formatting 1.1 %, regular expressions 0.7 %, key lookups
+  0.27 %, sorting 0.24 %, template dispatch 0.17 %, and the string
+  functions, the XPath 1.0 predicates and compiling the DocBook stylesheets
+  within 0.04 %; Muenchian grouping read 0.08 % more (its key index is a
+  Go map, whose seed moves the count by 0.2 % between two runs of one
+  binary) and xsl:number with position()/last() 0.1 % more, the counter's
+  spread. No workload allocates more
+  — deep recursion counts nine allocations more of 168,851 (the memo of the
+  skipped check, and one parsed type per typed declaration), typed
+  functions, number formatting and regular expressions three or four more
+  of their hundreds of thousands — and every output is byte-identical. The map workloads'
+  counts follow the hash seed of the process: the JSON round trip, group-by
+  with JSON output, xsl:iterate with a map and the 200 small transforms
+  (which compile twenty times in this mode) read up to 1 % apart between two
+  runs of one binary, so their rows were judged by repeated runs. Tried and
+  dropped: moving Lexical's string case to the front of its chain of tests,
+  before the table (a numeric atom then paid two more compares: number
+  formatting 0.12 % more); nothing else was dropped.
+- a nineteenth round, part B, on the readers, the serializer and the
+  validator (part A, in parallel, took the evaluator), under the same
+  harness and rule. An empty element, <x/>, is one start tag, but the
+  tokenizer yields its end tag as a token of its own and the parser
+  pushed a frame for the element, went round its loop once more for that
+  token, compared the names and popped the frame; the element is complete
+  at its start tag, so the parser clears the tokenizer's flag and goes on
+  (copying the whole document: 1.6 % fewer instructions; XSD 1.0
+  validation 1.3 %; the string functions 1 %; key lookups and template
+  dispatch 0.8 %; compiling the DocBook stylesheets 0.6 %; XSD 1.1
+  validation and the 200 small transforms 0.5 %), and the streaming
+  reader does the same, not pushing the element on its open chain and
+  reading its exit event ahead (streaming 1.07 %). Every xs:date and
+  xs:dateTime of an instance went through the general date/time parser —
+  the grammar matched, every field through strconv, a time.Time built and
+  thrown away; the plain shapes (a four-digit year, whole seconds, "Z" or
+  no timezone) are decided from the bytes, with the general parser's
+  verdict, and everything else still goes to it (XSD 1.0 validation:
+  5.8 % fewer instructions; XSD 1.1 validation 1.75 %). The serializer
+  cleared a start-tag record for every element and filled two fields of
+  it through a pointer for the plain element, then tested the fields it
+  never sets; the plain start tag returns its two values and the plain
+  element keeps no record (copying the whole document 1.45 %; template
+  dispatch 0.6 %; the 200 small transforms compiled once 0.3 %; streaming
+  0.2 %). Every child of an element went through node's frame to reach
+  element or the text case, and a plain element's '>' and '/>' through a
+  call each; the plain path appends them in place, writes a text child in
+  place and hands a child element to element directly (copying the whole
+  document 0.83 %; template dispatch 0.4 %; the 200 small transforms
+  compiled once 0.34 %; HTML output 0.26 %), and escapes attribute values
+  and text with the scan in place, calling the replacer only for a value
+  that needs it (copying the whole document 0.45 %; template dispatch
+  0.23 %; the 200 small transforms compiled once 0.19 %). A multi-line
+  attribute value — the rule in a stylesheet — made the parser normalize
+  the rest of the source, copy it and scan the tag again, three passes
+  over the file; the tokenizer now writes a literal tab, LF or CR inside a
+  quoted attribute value as a space itself, byte for byte as the pre-pass
+  had it, and keeps the values it builds in a chunked arena (compiling
+  the DocBook stylesheets: 1.1 % fewer instructions, 95 fewer
+  allocations and 1.8 % fewer bytes; the 200 small transforms compiled
+  once 0.4 %; copying the whole document 0.1 %).
+  The parser indexed the top of its open stack four times per start tag,
+  a bounds check each; it takes the parent's frame once (XSD 1.0
+  validation 0.3 %; the 200 small transforms 0.25 %, compiled once
+  0.7 %). Over the whole part, against the version before it: XSD 1.0
+  validation executes 7.5 % fewer instructions, copying the whole
+  document 4.9 %, template dispatch 2.7 %, XSD 1.1 validation 2.3 %, the
+  XPath 1.0 predicates 2.1 %, sorting 1.9 %, regular expressions 1.9 %,
+  compiling the DocBook stylesheets 1.8 % (with 100 fewer allocations),
+  group-by with JSON output 1.6 %, Muenchian grouping 1.4 %, xsl:iterate
+  with a decimal map 1.3 %, streaming 1.3 %, xsl:iterate with an array
+  1.3 %, the string functions 1.2 %, key lookups 1.1 %, typed functions
+  1 %, deep recursion 0.7 %, the 200 small transforms compiled once
+  0.6 %, number formatting 0.5 %, HTML output 0.5 %, the 200 small
+  transforms 0.4 %, xsl:number with position()/last() 0.3 %, and the JSON
+  round trip, which parses no XML of note, is unchanged (0.4 % more in
+  the final table and 0.05 % more in a repeat, with equal allocations;
+  an A/A pair of one binary read 0.23 % apart the same night). No
+  workload executes more instructions
+  than before beyond the counter's spread, none allocates more (the
+  map-building workloads count a few allocations more or fewer from run
+  to run), and every output is byte-identical.
+  Tried and dropped: the escaper's scan unrolled by four, gathering four
+  bytes' classes per test (copying the whole document 0.19 % MORE, key
+  lookups 0.5 %: the values are short, as round 17 found for the result
+  tree's scan); choosing the attribute value scans' class tables once per
+  tag instead of per attribute (copying the whole document 0.24 % more,
+  streaming 0.38 %: two pointers live across the attribute loop spill).
+  A second part on the same area, with the same harness and rule, began
+  where the first stopped. The tokenizer appended every attribute as a
+  composite literal, building the 48-byte record and copying it into its
+  slot, and the parser ranged over the attributes by value, copying each
+  record again; the record's fields are stored in place when the reused
+  slice has room, and both readers read them by pointer (Muenchian
+  grouping 0.7 % fewer instructions; copying the whole document, the
+  XPath 1.0 predicates, sorting and regular expressions 0.5 %; XSD 1.0
+  validation, key lookups, streaming and group-by with JSON output
+  0.35 %). Both readers know which end tag must come next — the open
+  element's name as written, kept in their frames for the end-tag check
+  — and now tell the tokenizer; for `</` followed by exactly those bytes
+  and `>` it takes the tag by that one comparison instead of reading the
+  name, skipping space and reading the `>`, and the reader's own compare
+  of the same string answers by pointer (the XPath 1.0 predicates and
+  copying the whole document 3.6 % fewer instructions; streaming, XSD
+  1.0 validation, regular expressions and sorting 3.3 %; xsl:iterate
+  with an array 2.8 %; Muenchian grouping and group-by with JSON output
+  2.7 %; xsl:iterate with a decimal map 2.4 %; key lookups and the
+  string functions 2.1 %; template dispatch 2 %; deep recursion 1.5 %;
+  typed functions 1.35 %; compiling the DocBook stylesheets 1.3 %;
+  number formatting 1.1 %; the 200 small transforms, XSD 1.1 validation
+  0.9 %; HTML output 0.8 %; the 200 small transforms compiled once
+  0.6 %; xsl:number with position()/last() 0.5 %). The streaming
+  reader's Advance was a wrapper around the token loop that cannot be
+  inlined, so every event paid a frame for it; the primed check is now
+  the first statement of the one function (streaming 0.6 %). The
+  validator looked every child's declaration up by name after the
+  content-model matcher had just matched that very name against the same
+  declarations; the counting matcher records, per child, the declaration
+  it matched the child by, in a region of a per-call stack, and the
+  children's loop reads the record when every particle of the model is
+  the declaration of its name (XSD 1.0 validation 1.35 % fewer
+  instructions, XSD 1.1 validation 0.45 %; one allocation more per
+  validation call, the stack's). A simple-typed element's children were
+  walked for character content before its text was read, to decide
+  whether a default or fixed value applies — the walk is made only for a
+  declaration with a value constraint — and an element with no
+  attributes whose type has no attribute uses no longer builds the use
+  index (XSD 1.0 validation 0.9 %, XSD 1.1 0.2 %). Four per-element
+  tests were calls because each was just over the inliner's budget — the
+  ID-value test (the table's presence moved into its slow path), the
+  attribute-use scan (reshaped, the same comparisons in the same order),
+  the effective attributes of an underived type (the type assertion
+  moved out) and the first test of type-alternative selection (made at
+  the call site) — and are inlined (XSD 1.0 validation 2.25 %, XSD 1.1
+  0.75 %). The serializer's plain path appended a leaf's tag tail, text
+  and end tag with a load, a store and a flush-size test each; a leaf
+  holding one text node is completed in one local slice with one store
+  and one test when nothing is indented (copying the whole document
+  0.95 %; template dispatch 0.5 %; the 200 small transforms compiled
+  once 0.4 %; Muenchian grouping 0.25 %; compiling the DocBook
+  stylesheets, key lookups and group-by with JSON output 0.2 %). Over
+  this part, against the version before it: XSD 1.0 validation executes
+  7.9 % fewer instructions, copying the whole document 4.7 %, streaming
+  4 %, the XPath 1.0 predicates 3.9 %, regular expressions 3.7 %,
+  sorting 3.65 %, xsl:iterate with an array 3.5 %, group-by with JSON
+  output 3 %, Muenchian grouping 2.8 %, template dispatch 2.75 %,
+  xsl:iterate with a decimal map 2.5 %, the string functions 2.45 %, XSD
+  1.1 validation 2.4 %, key lookups and deep recursion 1.7 %, typed
+  functions 1.5 %, compiling the DocBook stylesheets 1.4 %, number
+  formatting 1.1 %, the 200 small transforms 1 % (compiled once, 1 %
+  too), HTML output 0.75 %, xsl:number with position()/last() 0.6 %, and
+  the JSON round trip, which parses no XML of note, is unchanged (0.12 %
+  less in one table, 0.04 % more in a repeat, equal allocations). No
+  workload executes more instructions than before beyond the counter's
+  spread (xsl:iterate with a decimal map read 0.4 % more in two tables
+  of the serializer change, which never runs for its text output, 0.15 %
+  and 0.03 % less in two more, and the two binaries' instruction
+  profiles of it agree to 0.003 %: the map workloads' counts vary by up
+  to half a percent from run to run), none allocates more but XSD
+  validation's one allocation per call, and every output is
+  byte-identical. Tried and dropped: locals for the streaming reader's
+  element name and attributes across the interning and allocation calls
+  (streaming 0.5 % MORE: as in rounds 17 to 19, values live across calls
+  spill); a start-tag name predictor on the parser's side (a net of at
+  most ten instructions per tag against a comparison that fails on every
+  sibling of another name, not measured).
+
+The sixth to nineteenth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

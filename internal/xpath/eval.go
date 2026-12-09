@@ -999,7 +999,7 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 		ok, err := evalQuant(n.Every, n.Binds, 0, ctx, n.Satisfies)
 		return ok, err
 	case *MapExpr:
-		m := NewMap()
+		m := NewMapSized(len(n.Keys))
 		for i := range n.Keys {
 			kv, err := evalExpr(n.Keys[i], ctx)
 			if err != nil {

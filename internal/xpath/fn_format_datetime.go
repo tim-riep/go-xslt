@@ -191,12 +191,7 @@ func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (Object,
 			}
 			// Whitespace inside a variable marker is ignored (§9.8.4.1:
 			// "[ f 0 0 0 ]", format-date-038's newline-split pattern).
-			marker := strings.Map(func(r rune) rune {
-				if unicode.IsSpace(r) {
-					return -1
-				}
-				return r
-			}, picture[i+1:j])
+			marker := stripMarkerSpace(picture[i+1 : j])
 			out, err := formatComponent(at, tm, marker, opts)
 			if err != nil {
 				return nil, err
@@ -421,7 +416,7 @@ func presentNumberOrName(comp rune, num int, name, mod string, wmin, wmax int, o
 			if wmin <= 3 && 3 <= wmax {
 				cut = 3
 			}
-			s = string([]rune(s)[:cut])
+			s = runePrefix(s, cut)
 		}
 		// §9.8.4.3: "If FN is shorter than the minimum width, then it is
 		// padded by appending spaces to the end of the name." That section
@@ -509,6 +504,39 @@ func effectiveWidths(mandatory, total, wmin, wmax int) (min, max int) {
 		max = min
 	}
 	return min, max
+}
+
+// stripMarkerSpace removes the whitespace (unicode.IsSpace) from a variable
+// marker: a marker of bytes between 0x21 and 0x7F, the usual one, has none
+// and is handed back as it is; any other goes through strings.Map as before
+// (TestStripMarkerSpaceMatchesMap).
+func stripMarkerSpace(marker string) string {
+	for i := 0; i < len(marker); i++ {
+		if c := marker[i]; c <= ' ' || c >= 0x80 {
+			return strings.Map(func(r rune) rune {
+				if unicode.IsSpace(r) {
+					return -1
+				}
+				return r
+			}, marker)
+		}
+	}
+	return marker
+}
+
+// runePrefix is string([]rune(s)[:n]) — the first n characters of s, n at
+// most their number — without the two allocations for a valid UTF-8 s: the
+// prefix is cut at the n-th character's end (TestRunePrefixMatchesRunes).
+func runePrefix(s string, n int) string {
+	if !utf8.ValidString(s) {
+		return string([]rune(s)[:n])
+	}
+	i := 0
+	for k := 0; k < n; k++ {
+		_, w := utf8.DecodeRuneInString(s[i:])
+		i += w
+	}
+	return s[:i]
 }
 
 func padRightSpaces(s string, min int) string {

@@ -397,11 +397,23 @@ Desktop GUI (**run from `desktop/`**):
   resolves without a declaration (no namespace and no default to
   undeclare; unprefixed, and its namespace is the default in scope and
   the first prefix it was bound to; or its own prefix bound to it) and
-  whose attributes are all in no namespace: it declines (false, `o` and
+  whose attributes are all in no namespace: it declines (`ok` false,
   `s.out` untouched) for anything else and `element` takes the general
   path, and `TestStartTagPlainMatchesGeneral` replays a walk writing
   every start tag both ways — a change to what `startTag` writes for such
-  an element is made there too, or makes it decline. `s.child` is stored
+  an element is made there too, or makes it decline. It returns the
+  plain element's name and end-tag indentation as VALUES (the only two
+  fields of `elemOpen` the general path sets for such an element; the test
+  checks the others stay zero), and `element`'s plain path keeps no
+  `elemOpen`: it appends the tag's `>`/`/>` itself, writes a text child
+  without a side struct in place (node's plainText case: escaped, never
+  raw) and hands a child element to `element` directly, so a change to
+  `node`'s text case under `plainText`, to `flushTagOpen`/`flushTagEmpty`
+  or to `closeTag` for a plain element is made in that path too. The
+  attribute values and text there are escaped with `needsEscape` inlined
+  (the `escapeAttrXML`/`escapeTextXML` calls written out); a scan
+  unrolled by four was measured slower on the short values of a
+  document (round 19B), like the word-at-a-time scans before it. `s.child` is stored
   only when `opts.Indent` is set (`element`, the document loop of `node`):
   startTag reads it only under that option. `closeTag` and the leaf path
   call `undeclare` only for a non-nil `saves`. A start tag's `>`/`/>` tail is
@@ -448,7 +460,14 @@ Desktop GUI (**run from `desktop/`**):
   the value of a short integer (at most 18 digits, always within int64),
   which `checkPrimitiveLexical` range-checks without `strconv.ParseInt`;
   a longer one is parsed as before (`TestIntegerLexMatchesParseInt`).
-  `validateChildrenIn` calls `validateElementAgainstIn` directly and
+  `dateLexicalFast` (datelex.go) decides the plain xs:date and
+  xs:dateTime shapes (four-digit year, whole seconds, "Z" or no
+  timezone) in `checkPrimitiveLexical` before xpath's general parser;
+  its verdict must stay `xpath.CheckDateTimeLexical`'s
+  (`TestDateLexicalFastMatchesXPath` compares them over every month, day
+  and time field value), so a change to xpath's `buildTime` rules
+  (`daysInMonth`, hour 24, year 0000) is mirrored there or makes it
+  decline. `validateChildrenIn` calls `validateElementAgainstIn` directly and
   stamps the location itself (the wrapper `validateElementAgainst` is for
   the other callers); the two must stay the same.
   In the tokenizer, `getcFast` is `mustgetc`'s inlined common case: a site
@@ -528,7 +547,30 @@ Desktop GUI (**run from `desktop/`**):
   value holds a tab, LF or CR: the parser's lazy whitespace pre-pass and
   the stream reader's attribute normalization both rely on it (the stream
   reader normalizes regardless under a DTD, whose defaulted attributes the
-  tokenizer never saw). Both readers read a token from the tokenizer's own
+  tokenizer never saw). On the parser's lazy path (no DOCTYPE, not
+  eager) the tokenizer does the pre-pass's work itself (`normAttr`): a
+  literal tab, LF or CR in a quoted attribute value becomes one space in
+  the value — byte for byte what the pre-pass left, so a CR LF pair is two
+  spaces and the LF is NOT counted as a line break — and the values it
+  builds live in `arena` (strings.Builder chunks grown once, never
+  beyond, so the strings cut from them stay valid). The parser then
+  restarts on the normalized rest of the source only at a directive;
+  `TestLazyAttrNormMatchesEager`/`…OnSuites` compare the lazy and eager
+  parses node for node, positions included, and a change to either
+  normalization is made in the other. The flag is off for every
+  comparison with encoding/xml (which normalizes nothing) and the stream
+  reader never sets it. The class tables (`dqClassNorm`/`sqClassNorm`,
+  tab and LF class 1) are chosen per attribute in `next`: chosen once
+  per tag they were two pointers live across the attribute loop, and the
+  spills cost more (round 19B). An empty element `<x/>` is complete at
+  its start token: the parser clears `tz.needClose` and takes the end
+  token itself (no frame pushed; the depth check is the push's), and the
+  stream reader does not push it, priming its exit event instead
+  (`primed` is a two-slot stack, since the constructor's first event may
+  sit above an empty root's exit; `SkipSubtree` drops a primed empty
+  element instead of reading to its end tag) — the tokenizer's own token
+  stream still has the end tag, which `FuzzTokenizer` and the suites
+  compare with encoding/xml. Both readers read a token from the tokenizer's own
   fields (`tz.name`, `tz.attrs`), which hold until its next call; nothing
   may call `next` while a token is still being consumed. The stream
   reader's `nameCache` in front of `nameIntern` holds interned strings
@@ -1088,6 +1130,147 @@ Desktop GUI (**run from `desktop/`**):
   (several alternatives, the default element namespace applied) must stay
   `Match`'s answer like `ElementName` (`TestElementNamesMatchLikeMatch`);
   xsl:number's `countNames` compares a plain count in place.
+- **Round 19A's shortcuts and their contracts.** `deepCopyNodes` appends a
+  copied element's attributes with `AppendAttrFrom` (no scan for a
+  duplicate name): a source element's attributes have distinct names —
+  both readers reject a duplicate, every builder replaces by name through
+  `SetAttr` — except a discrete-sequence collector's (`appendAttrItem`'s
+  NoAtomicMerge branch), which keeps `SetAttrFrom`; a new way of putting
+  several attributes of one name on an ELEMENT must set NoAtomicMerge on
+  it or the copy loses attributes. A with-param's value is bound to a
+  typed xsl:param WITHOUT the type check (`typedsubset.go`,
+  `coerceSupplied`) only when the select is a subset shape over a variable
+  reference (`xpath.Parsed.SubsetOfVar`: the reference itself, under
+  predicates, or under subsequence/head/tail/reverse/remove — a function
+  added there must hand out items of its first argument only), the
+  reference lexically resolves to a local xsl:variable WITH a select or a
+  template's/function's xsl:param (the only declarations whose value was
+  checked when bound: a body-form value is not, `evalVarDef`), the two
+  declared types are the same plain node type (`xpath.PlainNodeSeqType`)
+  under the same default element namespace, no schema is imported, and the
+  receiving occurrence is `*`; the walk declines through xsl:catch,
+  xsl:fallback and xsl:on-completion. A new binder of an UNCHECKED value to
+  a declaration with @as (or a construct whose scoping is not "preceding
+  siblings and their ancestors'") must be declined in `lexicalLocalDecl`
+  (`TestTypedSubsetDecision`). `plainStringGeneral` (compare.go) answers
+  `=`/`!=` between a set of `Untyped()` nodes and one string from the
+  strings under the default collation and must stay
+  `generalComparisonItems`' answer (`TestPlainStringGeneralMatchesGeneral`);
+  a change to how an untyped node atomizes or an untyped-vs-string pair
+  compares is mirrored there. `NewMapSized(n)` makes a map whose root is an
+  EMPTY hnode (bitmap 0, non-nil empty kids) with its order list and log
+  (`mapWithLog`) allocated with it: `find`/`assoc` take such a root, so a
+  new trie walk must too (never test `root == nil` for emptiness; use
+  `len(order)`). parse-json buffers an object's members on
+  `jsTokenizer.members` before making the map, which is valid only because
+  the text was validated first (no error can come between) and the members
+  are put in order; `duplicates="reject"` keeps the incremental path for
+  its error order. json-to-xml's `jsTreeBuilder` carves every attribute and
+  child list from one array of (`jsNodeCount` − 1) pointers: a node added
+  to `build` is added to `jsNodeCount` (the array runs short otherwise and
+  `list` falls back to make). An object's duplicate keys are found by
+  scanning its entries up to `jsSeenLinear` members, which is sound only
+  while every stored key is its decoded form: the set is built at the first
+  escaped key (`putRaw`) or past the bound. `Atomic.Lexical` dispatches on
+  `lexClass[uint8(a.T)]`, built from `lexClassOf`'s predicates
+  (`TestLexClassTableMatchesPredicates`): a new atomic type is classed
+  there, and a new `Lexical` branch gets a class. `allValidXMLChars` reads
+  eight bytes a word (all in 0x20..0x7F → valid) and byte by byte
+  otherwise, resuming words (`TestAllValidXMLCharsMatchesRunes`); it is for
+  a whole resource, not the short strings the other scans see. `buildTime`
+  reads its parts with `atoiDigits` (strconv's value for a digit string of
+  at most eighteen digits with a sign, strconv's value-or-zero otherwise)
+  and tests the seconds from the whole seconds and the digits, never
+  through a float (`TestAtoiDigitsMatchesAtoi`). `firstIllegalXML10Char`
+  scans a non-element child's value in the parent's loop and recurses for
+  elements only. `evalWithNodes` restores `eng.depth` and releases its
+  scratch on EVERY return, with no defer (round 18A's rule): a new return
+  path does both. `dispatchFunc` resolves a prefixed call's prefix once and
+  re-resolves "xs" only when the written prefix named the schema namespace,
+  which is what the two separate lookups decided. `execLitElement` appends
+  a literal result element's attribute nodes into a list of their number
+  (no `SetAttr` scan) only when every attribute WRITTEN on the stylesheet
+  element outside the XSLT namespace is in no namespace (`litAttrsNoNS`
+  reads `n.el.Attrs`, not the compiled names: an xsl:namespace-alias
+  renames a namespaced attribute and can make it a no-namespace one of a
+  literal's name, namespace-alias-1909) and the element has no attribute
+  yet (an attribute set's are set first and may share a name): the nodes,
+  their order and values are `SetAttr`'s. A new source of attributes on
+  such an element before that loop must leave `el.Attrs` non-empty or make
+  the test decline. Round 19A-2: `eng.asDecls` (replaces asCtxs) remembers,
+  per stylesheet element with a declared type, its parse
+  (`xpath.ParseDeclaredType`: the no-schema parse `CoerceToDeclaredTypeCtx`
+  under `asTypeCtx(el)` and `MatchesDeclaredTypeNoContext` make — the two
+  are `CoerceToSeqTypeCtx`/`SeqType.MatchesNoContext` after the parse) and
+  the matching context; `eng.coerceAs`/`coerceSupplied` take it only when
+  the element's remembered text is the one asked (one element, one type: a
+  second text, an unparsable one or a schema in scope leaves the decision
+  to the general `coerceAs`; `TestEngineCoerceAsMatchesGeneral`).
+  `SigCatalog.CheckCall` is `Has` + `Check` in one probe
+  (`TestCheckCallMatchesHasAndCheck`), callFunc's one lookup. format-date:
+  `stripMarkerSpace` uses a marker as written only when every byte is in
+  0x21..0x7F (else strings.Map), `runePrefix` cuts at a character's end only
+  for valid UTF-8 (else `[]rune`), and `titleCaseAlready` is
+  `titleCaseWords`' walk testing instead of writing — a change to one is
+  made in the other (`TestTitleCaseWordsMatchesBuilt`). `nsMemo` (two
+  slots on the evalScratch) is set on `evalEnv.ns` ONLY on eval's plain
+  path (`sc.el == el`); every other builder of an evalEnv leaves it nil; it
+  relies on a stylesheet element's in-scope namespaces never changing in a
+  run (`TestResolveNSMemoMatchesLookup`). `setStaticContext` keeps the
+  static part for another element of the same root (`sc.root`) under
+  `uniformStatic` (no xpath-default-namespace or default-collation, no 1.0
+  compatibility in force, one package, no imported schema), storing only
+  `BaseNode = el` when the stylesheet has a base: a NEW element-dependent
+  field of the static part is added to `uniformStatic`'s conditions or
+  stored in that skip path too (`TestUniformStaticContextMatchesFull`
+  compares a reused scratch with a fresh one for every element).
+- **Round 19B-2's shortcuts and their contracts.** The tokenizer's
+  `expectEnd` is the end tag the reader expects next, as written (the
+  open element's `rawName`): both readers set it at every push and pop
+  (the parser after its frame push and after the pop in `case tokEnd`,
+  the stream reader at the end of `startElement` and of `pop`), and it is
+  "" at the document level and for a tokenizer run on its own. In `next`,
+  `</` followed by exactly those bytes and `>` is taken by that one
+  comparison — the name's bytes are name bytes and `>` is not one, so
+  the general path would have read exactly them, consumed nothing more
+  and counted no line — and only when all of them are in the window; the
+  split name (`tz.name`) is NOT set for a tag taken this way, so no reader
+  may read it for an end tag. `TestEndTagHintMatchesPlain` drives the
+  tokenizer with the hint as the readers set it and compares every token,
+  position, line count and error with the plain run over the seeds and
+  all suite files; a change to what `next` does for `</` is made on both
+  paths or makes the hint decline. The tokenizer stores an attribute in
+  place when `t.attrs` has room (`at.Name, at.Value = an, v`), and both
+  readers range over the attributes by pointer; `Advance` holds the
+  stream reader's whole token loop with the primed check first (a wrapper
+  cannot be inlined into its caller). In the validator, the counting
+  matcher (`bigRun.decls`) records per child the element particle's
+  declaration when the child matched under its own name (not as a
+  substitution-group member), into a region of `validateScratch.declStack`
+  that `validateChildrenIn` takes for its children (`matchDecls`, handed
+  to the run by `matchDeclsFor` only when its length is the children's)
+  and gives back when the element is done; `validateChildrenRec` reads a
+  record only while `childModel.uniqueDecls` holds (every element
+  particle of the model is the declaration `decls` holds for its name, so
+  the record IS `decl(nn)`'s answer) and falls back to `decl` for a child
+  with none (the NFA decided, a member, a wildcard). `XSD_CHECK_DECLS=1`
+  compares the two for every child (`TestRecordedDeclsMatchModel`; run
+  the XSD suites with it after touching either). Four per-element tests
+  are inlined into their callers and checked with `-gcflags=-m`:
+  `noteIDValues` (the ID table's presence is tested in
+  `noteIDValuesSlow` — with it in the inlined test the cost was 82),
+  `attrUseIndex.lookup` (cost 80, reshaped, the same comparisons in the
+  same order), `effectiveAttrs` (an underived type inline, the type
+  assertion in `effAttrsDerived`) and `selectAlternativeType`'s first
+  test, made at its call site. `effectiveSimpleText` walks the children
+  only for a declaration with a value constraint, and `validateAttributes`
+  returns at once for no attributes and no uses. The serializer's plain
+  path completes a leaf with one text child and no side struct, when
+  nothing is indented, in one local slice (tail, escaped text, end tag)
+  with one store of `s.out` and one flush test: the bytes are the child
+  loop's — a change to the loop's text case (`escTextXML`,
+  `textXMLReplacer`) is made there too — and only the flush boundaries
+  may differ.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

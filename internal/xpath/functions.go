@@ -478,13 +478,12 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 // evaluated arguments. Resolution order: type constructors (xs:), core fn:,
 // math:, map:, array:, then the host FuncResolver (XSLT extension functions).
 func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, error) {
+	// A prefix is resolved once (the host's resolver walks the stylesheet
+	// element's ancestors for it) and read for both of the following.
+	//
 	// A non-lexical prefix that RESOLVES to the XMLSchema namespace names the
 	// same constructors as the conventional "xs" (assert024's xsd:QName).
-	if prefix != "" && prefix != "xs" && ctx != nil && ctx.NS != nil {
-		if uri, ok := ctx.NS.ResolveNS(prefix); ok && uri == "http://www.w3.org/2001/XMLSchema" {
-			prefix = "xs"
-		}
-	}
+	//
 	// A prefix bound to one of the standard function namespaces names exactly
 	// the same functions as the conventional prefix, however it is spelled
 	// (evaluate-004 binds "xfn" to the F&O namespace and calls xfn:tokenize).
@@ -492,8 +491,15 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 	// must still see the prefix as written, since it resolves that prefix in
 	// the stylesheet's own namespace scope.
 	sw := prefix
-	if sw != "" && sw != "fn" && ctx != nil && ctx.NS != nil {
-		if uri, ok := ctx.NS.ResolveNS(sw); ok {
+	if prefix != "" && ctx != nil && ctx.NS != nil {
+		uri, ok := ctx.NS.ResolveNS(prefix)
+		if ok && prefix != "xs" && uri == "http://www.w3.org/2001/XMLSchema" {
+			prefix, sw = "xs", "xs"
+			// The switch below goes by what "xs" itself is bound to, as
+			// it did when the two were separate lookups.
+			uri, ok = ctx.NS.ResolveNS("xs")
+		}
+		if ok && sw != "fn" {
 			switch uri {
 			case nsFn:
 				sw = "fn"

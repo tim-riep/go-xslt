@@ -1569,12 +1569,15 @@ type engine struct {
 	// argStack is the run's one stack for built-in call arguments
 	// (xpath.Context.ArgStack), handed to every evaluation scratch.
 	argStack *xpath.ArgStack
-	// asCtxs memoizes asTypeCtx per stylesheet element: the context a
-	// declared type is matched in is built from the element alone (its
-	// namespaces, xpath-default-namespace and schema), which a compiled
-	// stylesheet never changes, and it was allocated on every typed binding
-	// that needed one. It is only read (a function coercion may keep it).
-	asCtxs map[*xmltree.Node]*xpath.Context
+	// asDecls memoizes, per stylesheet element with a declared type, the
+	// type's parse and the context it is matched in (asDecl). The context is
+	// built from the element alone (its namespaces, xpath-default-namespace
+	// and schema), which a compiled stylesheet never changes, and was
+	// allocated on every typed binding that needed one; it is only read (a
+	// function coercion may keep it). The parse, with no schema in scope,
+	// follows from the type's text alone, and was looked up by that text on
+	// every binding.
+	asDecls map[*xmltree.Node]*asDecl
 	// patCtx is the minimal match Context of staticMatchCtx.
 	patCtx *xpath.Context
 	// pathBuf is the array a select or test of one predicate-free child or
@@ -2167,6 +2170,25 @@ type evalEnv struct {
 	// immediately before each dispatch, so a callee reads the focus of ITS own
 	// call site; it is nil for the sites that build an evalEnv outside eng.eval.
 	focusNode *xmltree.Node
+	// ns, when set, remembers the prefixes resolved on el (nsMemo, the
+	// evaluation scratch's): eng.eval's plain path sets it, every other
+	// builder of an env leaves it nil and resolves through the element.
+	ns *nsMemo
+}
+
+// nsMemo remembers the last two prefixes an evaluation scratch resolved on
+// a stylesheet element (evalEnv.ResolveNS) and what they resolved to. A
+// stylesheet element's in-scope namespaces never change during a run, so the
+// answer for (el, prefix) is the same whenever it is asked; the walk over
+// the element's ancestors was repeated for every prefixed call of every
+// evaluation (map:put, xs:decimal, …). The element is part of the memo:
+// another element starts it afresh.
+type nsMemo struct {
+	el  *xmltree.Node
+	n   int
+	pfx [2]string
+	uri [2]string
+	ok  [2]bool
 }
 
 // asTypeCtx builds the minimal xpath.Context needed to resolve a prefixed
@@ -2190,21 +2212,105 @@ func coerceAs(as string, v xpath.Object, el *xmltree.Node) (xpath.Object, bool) 
 	return xpath.CoerceToDeclaredTypeCtx(as, v, asTypeCtx(el))
 }
 
-// coerceAs is the package-level coerceAs with the matching context
-// remembered per run (asCtxs).
+// coerceAs is the package-level coerceAs with the type's parse and the
+// matching context remembered per run (asDecls): the same decision, with
+// the parse hoisted out of every binding (TestEngineCoerceAsMatchesGeneral).
 func (eng *engine) coerceAs(as string, v xpath.Object, el *xmltree.Node) (xpath.Object, bool) {
+	if d := eng.asDeclFor(as, el); d != nil {
+		if d.st.MatchesNoContext(v) {
+			return v, true
+		}
+		return xpath.CoerceToSeqTypeCtx(d.st, v, d.matchCtx(el))
+	}
 	if schemaForElement(el) == nil && xpath.MatchesDeclaredTypeNoContext(as, v) {
 		return v, true
 	}
-	ctx, ok := eng.asCtxs[el]
-	if !ok {
-		ctx = asTypeCtx(el)
-		if eng.asCtxs == nil {
-			eng.asCtxs = map[*xmltree.Node]*xpath.Context{}
+	return eng.coerceAsCtx(as, v, el)
+}
+
+// coerceSupplied is coerceAs for the value cp supplies to the typed
+// parameter p: a node set known to consist of items of p's type is bound
+// without the test (typedsubset.go).
+func (eng *engine) coerceSupplied(p, cp *VarDef, v xpath.Object) (xpath.Object, bool) {
+	d := eng.asDeclFor(p.as, p.el)
+	if d != nil {
+		if d.st.MatchesNoContext(v) {
+			return v, true
 		}
-		eng.asCtxs[el] = ctx
+	} else if schemaForElement(p.el) == nil && xpath.MatchesDeclaredTypeNoContext(p.as, v) {
+		return v, true
 	}
-	return xpath.CoerceToDeclaredTypeCtx(as, v, ctx)
+	if _, isNodes := v.(xpath.NodeSet); isNodes && eng.suppliedKnownToMatch(cp, p) {
+		return v, true
+	}
+	if d != nil {
+		return xpath.CoerceToSeqTypeCtx(d.st, v, d.matchCtx(p.el))
+	}
+	return eng.coerceAsCtx(p.as, v, p.el)
+}
+
+// coerceAsCtx is coerceAs after its context-free test.
+func (eng *engine) coerceAsCtx(as string, v xpath.Object, el *xmltree.Node) (xpath.Object, bool) {
+	d := eng.asDecls[el]
+	if d == nil {
+		d = &asDecl{}
+		if eng.asDecls == nil {
+			eng.asDecls = map[*xmltree.Node]*asDecl{}
+		}
+		eng.asDecls[el] = d
+	}
+	return xpath.CoerceToDeclaredTypeCtx(as, v, d.matchCtx(el))
+}
+
+// asDecl is what a run remembers of a declared type written on a stylesheet
+// element (engine.asDecls): its parse with no schema in scope, nil until
+// asDeclFor took it (or when only the context was wanted), with the text it
+// was parsed from, and the context it is matched in (matchCtx).
+type asDecl struct {
+	as  string
+	st  *xpath.SeqType
+	ctx *xpath.Context
+}
+
+// matchCtx is asTypeCtx(el), built when first needed.
+func (d *asDecl) matchCtx(el *xmltree.Node) *xpath.Context {
+	if d.ctx == nil {
+		d.ctx = asTypeCtx(el)
+	}
+	return d.ctx
+}
+
+// asDeclFor returns the remembered parse of the type as, written on el, or
+// nil when the general path decides: a schema is in scope (the parse depends
+// on it), the text does not parse, or el's remembered type is another text
+// (one element, one declared type is the rule; the memo keeps the first).
+// With no schema in scope the parse is xpath.ParseDeclaredType's, which is
+// what CoerceToDeclaredTypeCtx under asTypeCtx(el) and
+// MatchesDeclaredTypeNoContext parse for the text.
+func (eng *engine) asDeclFor(as string, el *xmltree.Node) *asDecl {
+	d := eng.asDecls[el]
+	if d != nil && d.st != nil {
+		if d.as == as {
+			return d
+		}
+		return nil
+	}
+	if el == nil || schemaForElement(el) != nil {
+		return nil
+	}
+	st := xpath.ParseDeclaredType(as)
+	if st == nil {
+		return nil
+	}
+	if d == nil {
+		d = &asDecl{}
+		if eng.asDecls == nil {
+			eng.asDecls = map[*xmltree.Node]*asDecl{}
+		}
+		eng.asDecls[el] = d
+	}
+	d.as, d.st = as, st
+	return d
 }
 
 func asTypeCtx(el *xmltree.Node) *xpath.Context {
@@ -2223,7 +2329,27 @@ func (e *evalEnv) ResolveNS(prefix string) (string, bool) {
 	if prefix == "" {
 		return "", true
 	}
-	return e.el.LookupPrefix(prefix)
+	m := e.ns
+	if m == nil {
+		return e.el.LookupPrefix(prefix)
+	}
+	if m.el != e.el {
+		m.el, m.n = e.el, 0
+	}
+	for i := 0; i < m.n; i++ {
+		if m.pfx[i] == prefix {
+			return m.uri[i], m.ok[i]
+		}
+	}
+	uri, ok := e.el.LookupPrefix(prefix)
+	i := m.n
+	if i == len(m.pfx) {
+		i = len(m.pfx) - 1 // a third prefix takes the second slot
+	} else {
+		m.n++
+	}
+	m.pfx[i], m.uri[i], m.ok[i] = prefix, uri, ok
+	return uri, ok
 }
 
 // ContextCaptured implements xpath.CaptureListener: a function item now holds
@@ -2366,6 +2492,7 @@ func (ov *evalOverride) none() bool {
 type evalScratch struct {
 	env    evalEnv
 	ctx    xpath.Context
+	ns     nsMemo // the prefixes resolved on el (env.ns on the plain path)
 	named  func(ns, local string, arity int) (*xpath.Function, bool)
 	lookup func(ns, local string, arity int) (*xpath.Function, bool)
 	args   *xpath.ArgStack // the run's built-in call argument stack (engine.argStack)
@@ -2375,6 +2502,28 @@ type evalScratch struct {
 	// built under an override or never. An evaluation on the same element
 	// reuses it and stores only the focus.
 	el *xmltree.Node
+	// root is el's tree root, and uniform says that the static part is the
+	// same for every element of one root (uniformStatic): then an
+	// evaluation on another element of the root reuses it too.
+	root    *xmltree.Node
+	uniform bool
+}
+
+// uniformStatic reports whether the static part of a context is a function
+// of the stylesheet element's ROOT alone, but for the static base, so that
+// setStaticContext may keep what it built for one element of a module for
+// every other: no module uses xpath-default-namespace or default-collation
+// (each a walk over the element's ancestors), 1.0 compatibility is not in
+// force (bcScope is per element), there is one package (decimalFormatsFor
+// is then the one set) and no schema has been imported in this process (a
+// schema adapter holds the element). What remains — HomeDoc, read off the
+// root — is the same for the whole module; the static base is left to be
+// read off the element on demand (BaseNode) whenever the stylesheet has a
+// base at all, two stores (TestUniformStaticContextMatchesFull).
+func (eng *engine) uniformStatic() bool {
+	ss := eng.sheet
+	return !ss.hasXPathDefaultNS && !ss.hasDefaultCollation &&
+		!(ss.hasBackwardsCompat && ss.feat.BackwardsCompatible) && !ss.multiPkg && !anySchemaImported.Load()
 }
 
 // checkoutEvalScratch takes a pair off the free list, or builds one.
@@ -2412,7 +2561,8 @@ func (eng *engine) checkoutEvalScratch() *evalScratch {
 // same flag for its detached assertion trees.
 func (sc *evalScratch) setConstants(eng *engine) {
 	sc.ctx = xpath.Context{Vars: &sc.env, NS: &sc.env, Funcs: &sc.env, ResolveNamedFunction: sc.named, ResolveLookupFunction: sc.lookup, Resolver: eng.resolver, Now: eng.now, RootlessTree: true, HostPrefixesOnly: true, Interrupt: eng.interrupt(), ArgStack: sc.args}
-	sc.el = nil
+	sc.el, sc.root = nil, nil
+	sc.uniform = eng.sheet != nil && eng.uniformStatic()
 }
 
 // releaseEvalScratch returns a pair to the free list, unless a function item
@@ -2458,13 +2608,14 @@ func (eng *engine) evalNodesScratch(p *xpath.Parsed, el *xmltree.Node, r rt) (ns
 // with nodes set, through EvalNodes (isNodes then says which result holds
 // the value), otherwise through Eval into v.
 func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov evalOverride, nodes, scratch bool) (ns xpath.NodeSet, v xpath.Object, isNodes bool, err error) {
+	// The depth and the scratch are restored on every return, not through a
+	// deferred function: a panic ends the run at the facades' recover and
+	// the engine is never read again (as in invokeRuleFast and execInstr).
 	eng.depth++
 	sc := eng.checkoutEvalScratch()
-	defer func() {
+	if eng.tooDeep() {
 		eng.depth--
 		eng.releaseEvalScratch(sc)
-	}()
-	if eng.tooDeep() {
 		return nil, nil, false, fmt.Errorf("err:XPDY0130: evaluation recursion too deep (possible non-terminating stylesheet)")
 	}
 	env := &sc.env
@@ -2472,6 +2623,12 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	ctx := &sc.ctx
 	if sc.el != el || !ov.none() {
 		eng.setStaticContext(sc, el, ov)
+	}
+	if sc.el == el {
+		// The plain path on a stylesheet element: prefixes resolve the
+		// same on every evaluation written on it. (Under an override the
+		// element may be of a tree still being built.)
+		env.ns = &sc.ns
 	}
 	// The context item for "." may come from either non-node-item carrier:
 	// r.item (xsl:for-each directly over a map/array/function item, r.node
@@ -2500,6 +2657,8 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	if err != nil && eng.errEl == nil {
 		eng.errEl = el
 	}
+	eng.depth--
+	eng.releaseEvalScratch(sc)
 	if eng.pendingErr != nil {
 		err, eng.pendingErr = eng.pendingErr, nil
 		return nil, nil, false, err
@@ -2519,7 +2678,18 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 // the next evaluation builds the part again; xsl:evaluate may pass a node of
 // a tree still being built.
 func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOverride) {
+	root := rootOfNode(el)
 	ctx := &sc.ctx
+	if sc.uniform && sc.el != nil && root == sc.root && ov.none() {
+		// Another element of the module the part was built for: the same
+		// part (uniformStatic), the static base read off this element on
+		// demand as the full path below leaves it.
+		if eng.sheet.hasXMLBase {
+			ctx.BaseURI, ctx.BaseNode = "", el
+		}
+		sc.el = el
+		return
+	}
 	var dns, base string
 	var baseNode *xmltree.Node
 	if eng.sheet.hasXPathDefaultNS {
@@ -2563,14 +2733,14 @@ func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOv
 	ctx.DecimalFormats = eng.sheet.decimalFormatsFor(el)
 	ctx.DefaultElemNS = dns
 	ctx.BaseURI, ctx.BaseNode = base, baseNode
-	ctx.HomeDoc = eng.homeDoc(rootOfNode(el))
+	ctx.HomeDoc = eng.homeDoc(root)
 	ctx.DefaultCollation = coll
 	ctx.SchemaTypes = schemaTypes
 	ctx.BC10 = bc10
 	if ov.none() {
-		sc.el = el
+		sc.el, sc.root = el, root
 	} else {
-		sc.el = nil
+		sc.el, sc.root = nil, nil
 	}
 }
 
@@ -3347,12 +3517,32 @@ func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error 
 	if err := eng.applyAttrSets(n.useSets, r, el); err != nil {
 		return err
 	}
-	for _, a := range n.attrs {
-		val, err := eng.evalAVT(a.value, n.el, r)
-		if err != nil {
-			return err
+	if len(el.Attrs) == 0 && len(n.attrs) > 0 && litAttrsNoNS(n.el) {
+		// The literal attributes have distinct names (the stylesheet is
+		// well-formed XML, and none was renamed by an xsl:namespace-alias,
+		// which could make two names one — namespace-alias-1909 aliases
+		// a:bar to bar beside a literal bar) and the element has none yet,
+		// so each is appended, into a list of their number, without
+		// SetAttr's scan of the ones set so far and the list's growth by
+		// doubling.
+		el.Attrs = make([]*xmltree.Node, 0, len(n.attrs))
+		for _, a := range n.attrs {
+			val, err := eng.evalAVT(a.value, n.el, r)
+			if err != nil {
+				return err
+			}
+			at := xmltree.NewAttribute(a.name, val)
+			at.Parent = el
+			el.Attrs = append(el.Attrs, at)
 		}
-		el.SetAttr(a.name, val)
+	} else {
+		for _, a := range n.attrs {
+			val, err := eng.evalAVT(a.value, n.el, r)
+			if err != nil {
+				return err
+			}
+			el.SetAttr(a.name, val)
+		}
 	}
 	out.Append(el)
 	// A literal result element's content is its OWN sequence constructor: an
@@ -3377,6 +3567,20 @@ func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error 
 	// a CHILD instruction has already had its turn, so an outer strip can
 	// override an inner strict exactly as the spec describes.
 	return eng.applyValidation(n.val, el)
+}
+
+// litAttrsNoNS reports whether every attribute of the literal result element
+// el, as written in the stylesheet, is in no namespace (the ones in the XSLT
+// namespace are not literal attributes). An xsl:namespace-alias renames only
+// a namespaced attribute, so such an element's literal attributes keep their
+// written names, which are distinct.
+func litAttrsNoNS(el *xmltree.Node) bool {
+	for _, a := range el.Attrs {
+		if a.Name.Space != "" && a.Name.Space != NS {
+			return false
+		}
+	}
+	return true
 }
 
 // stripEmptyLiteralText removes any zero-length, NON-ATOMIC text-node child
@@ -4124,7 +4328,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 				// its own): it is a type error (XTTE0590) if conversion
 				// fails (error-0590a: with-param select="current-date()"
 				// supplied for a param declared as="xs:integer").
-				cv, ok := eng.coerceAs(p.as, val, p.el)
+				cv, ok := eng.coerceSupplied(p, cp, val)
 				if !ok {
 					return nil, errAt(cp.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
 				}
@@ -5587,8 +5791,21 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		if n := len(node.Children); n > 0 {
 			el.Children = make([]*xmltree.Node, 0, n)
 		}
-		for _, a := range node.Attrs {
-			xmltree.CopyTypeInfo(el.SetAttrFrom(alloc, a.Name, a.Value), a)
+		// The original's attributes have distinct names — a parsed element's
+		// (either reader rejects a duplicate), or a built one's, where SetAttr
+		// replaced by name — so the copy appends each without SetAttrFrom's
+		// scan of the ones copied so far. The one element whose attributes
+		// were collected as ITEMS, several of a name among them, is a
+		// discrete-sequence collector (appendAttrItem's NoAtomicMerge
+		// branch): that one keeps the scan.
+		if node.NoAtomicMerge() {
+			for _, a := range node.Attrs {
+				xmltree.CopyTypeInfo(el.SetAttrFrom(alloc, a.Name, a.Value), a)
+			}
+		} else {
+			for _, a := range node.Attrs {
+				xmltree.CopyTypeInfo(el.AppendAttrFrom(alloc, a.Name, a.Value), a)
+			}
 		}
 		// xsl:copy-of/fn:copy-of retains the ORIGINAL node's base-uri only
 		// when this (outermost) copy is the raw, unwrapped result of an
@@ -7064,6 +7281,18 @@ func firstIllegalXML10Char(n *xmltree.Node) (rune, bool) {
 		}
 	}
 	for _, c := range n.Children {
+		// A child that is not an element has nothing below it: its value
+		// is scanned here, without a call per text node (most nodes of a
+		// result tree are text nodes under elements).
+		if c.Kind != xmltree.KindElement {
+			if c.Kind != xmltree.KindText && c.Kind != xmltree.KindComment && c.Kind != xmltree.KindPI {
+				continue
+			}
+			if r, ok := bad(c.Value); ok {
+				return r, true
+			}
+			continue
+		}
 		if r, ok := firstIllegalXML10Char(c); ok {
 			return r, true
 		}

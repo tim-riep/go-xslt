@@ -384,43 +384,100 @@ func (a *Atomic) TimeValue() (time.Time, bool) { return a.tmv(), a.hasTZ }
 
 // Lexical returns the canonical string representation of the atomic value.
 func (a *Atomic) Lexical() string {
-	switch {
-	case a.T == XSboolean:
+	// One table lookup decides the type's class: the chain of tests it
+	// replaced ran two switches over a dozen types each before reaching a
+	// string, the value most often asked for its lexical form.
+	switch lexClass[uint8(a.T)] {
+	case lexStr:
+		return a.s
+	case lexBool:
 		if a.b {
 			return "true"
 		}
 		return "false"
-	case isIntegerType(a.T):
+	case lexInt:
 		return a.formatInt()
-	case a.T == XSdecimal:
+	case lexDec:
 		if a.d == nil {
 			return formatDecFast(int64(math.Float64bits(a.f)), int(a.ds))
 		}
 		return formatDecimal(a.d)
-	case a.T == XSdouble || a.T == XSfloat:
-		if a.T == XSfloat {
-			return formatDouble(a.f, 32)
-		}
+	case lexDbl:
 		return formatDouble(a.f, 64)
-	case isStringType(a.T) || a.T == XSuntypedAtomic || a.T == XSanyURI:
-		return a.s
-	case a.T == XSqname || a.T == XSnotation:
+	case lexFlt:
+		return formatDouble(a.f, 32)
+	case lexQName:
 		// xs:NOTATION shares xs:QName's value space (XSD 1.0 Part 2 §3.2.19)
 		// and therefore its lexical form too.
 		if a.qnv().Prefix != "" {
 			return a.qnv().Prefix + ":" + a.qnv().Local
 		}
 		return a.qnv().Local
-	case a.T == XShexBinary:
+	case lexHex:
 		return strings.ToUpper(hexEncode(a.binv()))
-	case a.T == XSbase64Binary:
+	case lexB64:
 		return base64Encode(a.binv())
-	case isDurationType(a.T):
+	case lexDur:
 		return formatDuration(a.T, a.durv())
-	case isDateTimeType(a.T):
+	case lexDT:
 		return formatDateTime(a.T, a.tmv(), a.hasTZ)
 	}
 	return a.s
+}
+
+// The classes of Lexical's table, one per branch.
+const (
+	lexOther uint8 = iota
+	lexStr
+	lexBool
+	lexInt
+	lexDec
+	lexDbl
+	lexFlt
+	lexQName
+	lexHex
+	lexB64
+	lexDur
+	lexDT
+)
+
+// lexClass is each atomic type's Lexical class (lexClassOf), indexed by the
+// type as a byte so the lookup needs no bounds check.
+var lexClass = func() (t [256]uint8) {
+	for i := range t {
+		t[i] = lexClassOf(AtomType(int8(i)))
+	}
+	return t
+}()
+
+// lexClassOf is the class of t: the type predicates in the order the chain
+// of tests had them (they are disjoint, so the order is immaterial).
+func lexClassOf(t AtomType) uint8 {
+	switch {
+	case t == XSboolean:
+		return lexBool
+	case isIntegerType(t):
+		return lexInt
+	case t == XSdecimal:
+		return lexDec
+	case t == XSdouble:
+		return lexDbl
+	case t == XSfloat:
+		return lexFlt
+	case isStringType(t) || t == XSuntypedAtomic || t == XSanyURI:
+		return lexStr
+	case t == XSqname || t == XSnotation:
+		return lexQName
+	case t == XShexBinary:
+		return lexHex
+	case t == XSbase64Binary:
+		return lexB64
+	case isDurationType(t):
+		return lexDur
+	case isDateTimeType(t):
+		return lexDT
+	}
+	return lexOther
 }
 
 // formatDecimal renders an xs:decimal in canonical form (no exponent, minimal

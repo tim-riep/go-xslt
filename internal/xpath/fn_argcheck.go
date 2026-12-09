@@ -918,6 +918,29 @@ func (c *SigCatalog) Has(local string, n int) (known, arityOK bool) {
 	return true, s.hasArity(n)
 }
 
+// CheckCall is Has and Check in one lookup of local: known and arityOK as
+// Has reports them, and args converted as Check converts them (unchanged
+// when the function is unknown, has no form of this arity, takes no
+// arguments or ctx is in 1.0 compatibility mode).
+func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out []Object, known, arityOK bool, err error) {
+	if c == nil {
+		return args, false, false, nil
+	}
+	s := c.set[local]
+	if s == nil {
+		return args, false, false, nil
+	}
+	f := s.form(len(args))
+	if f == nil {
+		return args, true, false, nil
+	}
+	if len(args) == 0 || (ctx != nil && ctx.BC10) {
+		return args, true, true, nil
+	}
+	out, err = f.convert(local, args, ctx)
+	return out, true, true, err
+}
+
 // Names lists the catalogued function names, sorted.
 func (c *SigCatalog) Names() []string {
 	var out []string

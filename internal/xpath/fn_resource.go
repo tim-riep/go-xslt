@@ -220,6 +220,22 @@ func fnUnparsedTextAvailable(c *Context, a []Object) (Object, error) {
 // the rune as a range loop would (an invalid byte is U+FFFD, a character).
 func allValidXMLChars(s string) bool {
 	for i := 0; i < len(s); {
+		// Eight bytes a word while that many are left (the compiler reads
+		// the eight as one word): a word whose bytes are all between 0x20
+		// and 0x7F is eight XML characters; any other word — one holding a
+		// tab, a line feed, a carriage return, a control or a byte of a
+		// multi-byte character — is read byte by byte below, and the words
+		// resume after it. The text checked here is a whole resource, so
+		// the words carry it, unlike the short strings elsewhere.
+		if len(s)-i >= 8 {
+			w := s[i : i+8]
+			v := uint64(w[0]) | uint64(w[1])<<8 | uint64(w[2])<<16 | uint64(w[3])<<24 |
+				uint64(w[4])<<32 | uint64(w[5])<<40 | uint64(w[6])<<48 | uint64(w[7])<<56
+			if v&0x8080808080808080 == 0 && (v+0x6060606060606060)&0x8080808080808080 == 0x8080808080808080 {
+				i += 8
+				continue
+			}
+		}
 		if c := s[i]; c < utf8.RuneSelf {
 			if !xmlPlainByte[c] {
 				return false
