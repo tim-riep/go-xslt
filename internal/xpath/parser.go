@@ -524,10 +524,57 @@ func (p *parser) parseIntersectExcept() (Expr, error) {
 	return left, nil
 }
 
+// parseInstanceof parses the four non-chaining levels between
+// IntersectExceptExpr and ArrowExpr in one function: XPath 3.1 §3.13–§3.14
+// give CastExpr ::= ArrowExpr ("cast" "as" SingleType)?, then CastableExpr,
+// TreatExpr and InstanceofExpr each as the level below with ONE optional
+// operator, so an operand is followed by at most one of each, in the order
+// cast, castable, treat, instance — which is what the four tests below
+// take, one level's result being the next one's operand, exactly as the
+// four functions they replace did (TestNonChainingLevelsParseLikeStacked).
 func (p *parser) parseInstanceof() (Expr, error) {
-	left, err := p.parseTreat()
+	left, err := p.parseArrow()
 	if err != nil {
 		return nil, err
+	}
+	if t := p.cur(); t.kind != tOp && t.kind != tName {
+		return left, nil
+	}
+	if p.kwOp("cast") {
+		p.next()
+		if !p.isKeyword("as") {
+			return nil, fmt.Errorf("expected 'as' after 'cast'")
+		}
+		p.next()
+		st, err := p.parseSingleType()
+		if err != nil {
+			return nil, err
+		}
+		left = &CastExpr{X: left, Type: st}
+	}
+	if p.kwOp("castable") {
+		p.next()
+		if !p.isKeyword("as") {
+			return nil, fmt.Errorf("expected 'as' after 'castable'")
+		}
+		p.next()
+		st, err := p.parseSingleType()
+		if err != nil {
+			return nil, err
+		}
+		left = &CastExpr{X: left, Type: st, Castable: true}
+	}
+	if p.kwOp("treat") {
+		p.next()
+		if !p.isKeyword("as") {
+			return nil, fmt.Errorf("expected 'as' after 'treat'")
+		}
+		p.next()
+		st, err := p.parseSequenceType()
+		if err != nil {
+			return nil, err
+		}
+		left = &TreatExpr{X: left, Type: st}
 	}
 	if p.kwOp("instance") {
 		p.next()
@@ -540,66 +587,6 @@ func (p *parser) parseInstanceof() (Expr, error) {
 			return nil, err
 		}
 		return &InstanceOfExpr{X: left, Type: st}, nil
-	}
-	return left, nil
-}
-
-func (p *parser) parseTreat() (Expr, error) {
-	left, err := p.parseCastable()
-	if err != nil {
-		return nil, err
-	}
-	if p.kwOp("treat") {
-		p.next()
-		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'treat'")
-		}
-		p.next()
-		st, err := p.parseSequenceType()
-		if err != nil {
-			return nil, err
-		}
-		return &TreatExpr{X: left, Type: st}, nil
-	}
-	return left, nil
-}
-
-func (p *parser) parseCastable() (Expr, error) {
-	left, err := p.parseCast()
-	if err != nil {
-		return nil, err
-	}
-	if p.kwOp("castable") {
-		p.next()
-		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'castable'")
-		}
-		p.next()
-		st, err := p.parseSingleType()
-		if err != nil {
-			return nil, err
-		}
-		return &CastExpr{X: left, Type: st, Castable: true}, nil
-	}
-	return left, nil
-}
-
-func (p *parser) parseCast() (Expr, error) {
-	left, err := p.parseArrow()
-	if err != nil {
-		return nil, err
-	}
-	if p.kwOp("cast") {
-		p.next()
-		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'cast'")
-		}
-		p.next()
-		st, err := p.parseSingleType()
-		if err != nil {
-			return nil, err
-		}
-		return &CastExpr{X: left, Type: st}, nil
 	}
 	return left, nil
 }

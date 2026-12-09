@@ -87,3 +87,63 @@ func trimSpace(s string) string {
 	}
 	return s
 }
+
+// TestNonChainingLevelsParseLikeStacked pins the one-function form of the
+// cast/castable/treat/instance levels to the stacked grammar: each operator
+// applies at most once, in that order, the lower level's result being the
+// next one's operand, and an operator out of that order is left unconsumed
+// (a syntax error), as the four separate functions left it.
+func TestNonChainingLevelsParseLikeStacked(t *testing.T) {
+	var shape func(e Expr) string
+	shape = func(e Expr) string {
+		switch x := e.(type) {
+		case *InstanceOfExpr:
+			return "instance(" + shape(x.X) + ")"
+		case *TreatExpr:
+			return "treat(" + shape(x.X) + ")"
+		case *CastExpr:
+			if x.Castable {
+				return "castable(" + shape(x.X) + ")"
+			}
+			return "cast(" + shape(x.X) + ")"
+		default:
+			return "x"
+		}
+	}
+	ok := map[string]string{
+		"1":                        "x",
+		"1 cast as xs:integer":     "cast(x)",
+		"1 castable as xs:integer": "castable(x)",
+		"1 treat as xs:integer":    "treat(x)",
+		"1 instance of xs:integer": "instance(x)",
+		"1 cast as xs:integer castable as xs:integer":                                    "castable(cast(x))",
+		"1 cast as xs:integer treat as xs:integer instance of xs:integer":                "instance(treat(cast(x)))",
+		"1 castable as xs:integer instance of xs:boolean":                                "instance(castable(x))",
+		"1 cast as xs:integer castable as xs:integer treat as item() instance of item()": "instance(treat(castable(cast(x))))",
+		"(1 instance of xs:integer) cast as xs:string":                                   "cast(instance(x))",
+		"1 + 2 cast as xs:integer":                                                       "x",
+	}
+	for src, want := range ok {
+		pe, err := Parse(src)
+		if err != nil {
+			t.Errorf("%q: %v", src, err)
+			continue
+		}
+		if got := shape(pe.root); got != want {
+			t.Errorf("%q: %s, want %s", src, got, want)
+		}
+	}
+	for _, src := range []string{
+		"1 instance of xs:integer cast as xs:string",
+		"1 treat as xs:integer castable as xs:string",
+		"1 castable as xs:integer cast as xs:string",
+		"1 instance of xs:integer treat as xs:string",
+		"1 cast as xs:integer cast as xs:string",
+		"1 cast xs:integer",
+		"1 instance xs:integer",
+	} {
+		if _, err := Parse(src); err == nil {
+			t.Errorf("%q: parsed", src)
+		}
+	}
+}
