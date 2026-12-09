@@ -6365,7 +6365,11 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 				}
 			}
 		}
-		if elemOnly {
+		if byName {
+			// The name is compared in the walk itself: visit was called
+			// for every element of the tree to reject most by name.
+			walkElementsNamed(root, nameLocal, nameURI, visit)
+		} else if elemOnly {
 			walkElements(root, visit)
 		} else {
 			eng.walkAllNS(root, visit, withNS)
@@ -6408,6 +6412,30 @@ func walkElements(n *xmltree.Node, fn func(*xmltree.Node)) {
 		fn(n)
 	}
 	walkElementChildren(n, fn)
+}
+
+// walkElementsNamed is walkElements for the elements named local in the
+// namespace uri: the others are passed over in the loop, with no call for
+// them (TestWalkElementsNamedMatchesWalkElements).
+func walkElementsNamed(n *xmltree.Node, local, uri string, fn func(*xmltree.Node)) {
+	if n.Kind == xmltree.KindElement && n.Name.Local == local && n.Name.Space == uri {
+		fn(n)
+	}
+	walkElementChildrenNamed(n, local, uri, fn)
+}
+
+func walkElementChildrenNamed(n *xmltree.Node, local, uri string, fn func(*xmltree.Node)) {
+	for _, c := range n.Children {
+		if c.Kind != xmltree.KindElement {
+			continue
+		}
+		if c.Name.Local == local && c.Name.Space == uri {
+			fn(c)
+		}
+		if len(c.Children) > 0 {
+			walkElementChildrenNamed(c, local, uri, fn)
+		}
+	}
 }
 
 // walkElementChildren visits the element descendants of n in document
