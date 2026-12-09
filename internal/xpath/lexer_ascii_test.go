@@ -147,3 +147,32 @@ func TestNonChainingLevelsParseLikeStacked(t *testing.T) {
 		}
 	}
 }
+
+// TestUsesFunctionMemoMatchesWalk pins UsesFunction's "no unprefixed call
+// anywhere" memo to the walk it skips: for every pattern and name the
+// answer is exprUsesFunc's over the alternatives, asked in any order.
+func TestUsesFunctionMemoMatchesWalk(t *testing.T) {
+	pats := []string{"a", "a/b[c]", "@*|node()", "key('k', 'v')", "a[current-group()]", "*[fn:current-group()]",
+		"doc('x')//a", "a[count(b) > 1] | c[key('k', @x)]", "id('i')", "/a[position() = last()]", "$v//a"}
+	names := []string{"current-group", "current-grouping-key", "key", "count", "position", "id", "doc", "last"}
+	for _, src := range pats {
+		pat, err := ParsePattern(src)
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		for round := 0; round < 2; round++ {
+			for _, name := range names {
+				want := false
+				for _, alt := range pat.alts {
+					want = want || exprUsesFunc(alt, name)
+				}
+				for _, alt := range pat.exprAlts {
+					want = want || exprUsesFunc(alt, name)
+				}
+				if got := pat.UsesFunction(name); got != want {
+					t.Errorf("%s uses %s: %v, want %v", src, name, got, want)
+				}
+			}
+		}
+	}
+}
