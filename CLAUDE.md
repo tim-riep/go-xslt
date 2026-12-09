@@ -1331,6 +1331,57 @@ Desktop GUI (**run from `desktop/`**):
   into its scan; `TestSerializeCheckingCoversIllegalScan` (internal/xslt)
   pins "the walk finds a character ⇒ the report" on all three paths over
   random trees and fails when any scan is dropped.
+- **Round 21A's shortcuts and their contracts.** `sameErr` (transform.go)
+  tests the control signals (`*itrNext`, `itrBreak`) by type assertion
+  and compares a pointer type directly, before the reflect path with its
+  deferred recovery; its answer must stay the general rule's (identity
+  for one comparable dynamic type, false otherwise —
+  `TestSameErrMatchesGeneral` compares every pair of a set of errors), so
+  a new control signal that is not a pointer or a comparable struct gets
+  its own case. **A stylesheet function's arguments live on the
+  `ArgStack`** (`planHostArgs`, decided once per `FuncCall` in `fnPlan`
+  for a prefixed call written with none of the conventional prefixes;
+  `hostArgsOnStack` resolves the prefix per call and says yes for a
+  namespace outside fn/math/map/array/xs): the slice reaches
+  `dispatchFunc` → `Context.Funcs.ResolveFunc` → the XSLT `callFunc`,
+  so everything that branch hands the slice to must read it during the
+  call only — `callUserFunc` binds the VALUES and keys its memo by them,
+  `schemaTypeConstructor` atomizes one argument; a host resolver that
+  kept the slice (`Sequence(args)`, a closure over it) would see it
+  overwritten, and a new one must copy first or make `hostArgsOnStack`
+  decline (`TestUserFunctionArgsOnStack`). The XSD assertion contexts
+  have a stack but no `Funcs`, so they never take this path. **The free
+  scope frames are a list linked through the frames** (`scopeFrame.next`,
+  head `engine.frameSpare`): `recycleFrame` pushes under the `captureGen`
+  rule as before, `bindVar` pops; `next` is non-nil only on the list. A
+  template called WITH parameters (`invokeTemplateSupplied`) recycles its
+  frame like a function call; a rule and a parameterless call do not
+  (`invokeRuleFast`/`invokeTemplateBody`: the gen spill and the test cost
+  template dispatch 0.4 %, for frames that mostly never exist), which is
+  the one place the fast rule path and `invokeTemplateBody` deliberately
+  differ. `TestRecycledFramesKeepCapturedBindings` holds closures over
+  the parameters and locals of a 50-deep recursion and of recycled
+  function frames and fails when the gen check is dropped.
+- **Round 21B's shortcuts and their contracts.** `SimpleType.allValid`
+  (components.go, recorded by `cacheSimpleTypes` after the base, valid
+  with `cacheOK`) says `validateIn` may return nil without normalizing or
+  checking the value: an atomic type whose primitive is one
+  `stringFamilyPrim` names (the string-family case of
+  `checkPrimitiveLexical`: the two must stay the same list), with
+  `facets.none()`, no assertions, not `absentType` or `xsErrorType`, over
+  a base that is `allValid` or built in. It is sound only while
+  `checkIn`'s atomic branch rejects nothing else for such a type: a new
+  constraining facet must be visible in `facetSet.none()`, and a new
+  rejecting step in that branch (one that does not go through the
+  facets, the assertions or the lexical check) must be declined in the
+  flag's conditions. `TestAllValidMatchesCheck` compiles the shapes in
+  both versions, checks which carry the flag and runs every flagged
+  type's general path (the flag cleared on a copy) over odd values.
+  `collapseWhiteSpace`'s fast loop clears a byte above the space with one
+  comparison and switches on the C0 range: its verdict must stay the
+  two-class table's (`TestCollapseWhiteSpaceMatchesReference`, every byte
+  alone, doubled and between letters), so a change to what counts as
+  XML whitespace there is made in both.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

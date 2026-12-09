@@ -92,6 +92,11 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		if plan&planStackArgs != 0 && ctx != nil && ctx.ArgStack != nil {
 			stack = ctx.ArgStack
 			args = stack.push(len(n.Args))
+		} else if plan&planHostArgs != 0 && hostArgsOnStack(n, ctx) {
+			// A call of a stylesheet function: its arguments live on
+			// the stack too.
+			stack = ctx.ArgStack
+			args = stack.push(len(n.Args))
 		}
 	}
 	if stack == nil {
@@ -267,6 +272,32 @@ func (n *FuncCall) evalBareArgCall(ctx *Context) (Object, bool, error) {
 	return v, true, err
 }
 
+// hostArgsOnStack reports a prefixed call (planHostArgs: written with none
+// of the conventional prefixes) whose arguments may live on the Context's
+// ArgStack: the prefix resolves to a namespace that is none of
+// the standard function namespaces or the schema namespace, so dispatchFunc
+// takes the call to the host's resolver (Context.Funcs), and the one host
+// that gives its contexts a stack is the XSLT engine, whose resolver reads
+// the arguments of a stylesheet function during the call only — it binds
+// their VALUES to the parameters and keys a memo by them (callUserFunc),
+// and the constructor function of an imported type atomizes its one
+// argument. A braced EQName arrives as the URI itself, which resolves as
+// no prefix, and keeps its heap slice.
+func hostArgsOnStack(n *FuncCall, ctx *Context) bool {
+	if ctx == nil || ctx.ArgStack == nil || ctx.Funcs == nil || ctx.NS == nil {
+		return false
+	}
+	uri, ok := ctx.NS.ResolveNS(n.Prefix)
+	if !ok || uri == "" {
+		return false
+	}
+	switch uri {
+	case nsFn, nsMath, nsMap, nsArray, nsXS:
+		return false
+	}
+	return true
+}
+
 // argStackSafe lists the fn: built-ins whose implementations read their
 // argument slice during the call only — through arg, len, the argument
 // helpers and the conversion check, which copies the slice before changing a
@@ -301,6 +332,7 @@ const (
 	planSetFunc                      // fusedSetFunc answers the call
 	planFuseArgs                     // some argument bit is set
 	planStackArgs                    // the arguments may live on the Context's ArgStack (argStackSafe)
+	planHostArgs                     // a prefixed call outside the conventional prefixes: the arguments live on the stack when the prefix resolves to a host namespace (hostArgsOnStack)
 	planBareArg                      // the one argument is a one-step path passed as its bare node (bareArgCall)
 	// bit planArgShift+i: argument i is a path for an atomic parameter.
 	planArgShift = 8
@@ -322,6 +354,17 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 		// prefix is bound to (dispatchFunc), so its plan is kept.
 		if n.Prefix == "xs" && n.bareArgCall() {
 			plan |= planBareArg
+		}
+		switch n.Prefix {
+		case "xs", "map", "array", "math":
+			// The conventional prefixes, as written: bound to their own
+			// namespaces, the resolution would say no; bound to another,
+			// the call keeps its heap slice. (Deciding this per call cost
+			// iterate-map's map: calls 0.8 %.)
+		default:
+			if len(n.Args) > 0 {
+				plan |= planHostArgs
+			}
 		}
 		n.plan.Store(plan)
 		return plan

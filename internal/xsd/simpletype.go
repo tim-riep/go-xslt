@@ -22,6 +22,12 @@ func (st *SimpleType) validate(raw string) error { return st.validateIn(raw, nil
 // are the only place that can be read from. Every other facet ignores it, and
 // a nil node simply falls back to the lexical comparison this always did.
 func (st *SimpleType) validateIn(raw string, at *xmltree.Node) error {
+	if st.allValid {
+		// A facet-free string-family chain rejects nothing (see allValid):
+		// the whitespace normalization and the walk up the chain would
+		// only find that out.
+		return nil
+	}
 	if st.cacheOK {
 		// The cached whiteSpace as a constant: applyWhiteSpace's switch on
 		// the mode's name compared strings for every value validated.
@@ -419,13 +425,19 @@ var byteClass = func() (t [256]byte) {
 func collapseWhiteSpace(s string) string {
 	i := 0
 	for ; i < len(s); i++ {
-		switch byteClass[s[i]] {
-		case clSpace:
-			if i == 0 || i == len(s)-1 || s[i+1] == ' ' {
+		// Every byte above the space is clOther here (the table's other
+		// classes are the base64 scanner's), so one comparison clears it
+		// and only the C0 range looks closer: the same verdict as the
+		// table's two classes (TestCollapseWhiteSpaceMatchesReference).
+		if c := s[i]; c <= ' ' {
+			switch c {
+			case ' ':
+				if i == 0 || i == len(s)-1 || s[i+1] == ' ' {
+					goto slow
+				}
+			case '\t', '\r', '\n':
 				goto slow
 			}
-		case clBreak:
-			goto slow
 		}
 	}
 	return s
@@ -535,11 +547,22 @@ func checkQNamePrefixBound(v string, prim xpath.AtomType, at *xmltree.Node) erro
 // space. String-family types are handled directly (with approximate XML-name
 // productions); everything else defers to xpath.CastTo, which rejects invalid
 // numeric/date/duration/binary/URI/boolean lexicals.
+// stringFamilyPrim reports the primitives whose lexical space is every
+// string: checkPrimitiveLexical's first case, which allValid relies on.
+func stringFamilyPrim(prim xpath.AtomType) bool {
+	switch prim {
+	case xpath.XSstring, xpath.XSnormalizedString, xpath.XStoken,
+		xpath.XSanyAtomicType, xpath.XSuntypedAtomic:
+		return true
+	}
+	return false
+}
+
 func checkPrimitiveLexical(prim xpath.AtomType, v string) error {
 	switch prim {
 	case xpath.XSstring, xpath.XSnormalizedString, xpath.XStoken,
 		xpath.XSanyAtomicType, xpath.XSuntypedAtomic:
-		return nil // string family: every value is lexically valid
+		return nil // string family: every value is lexically valid (stringFamilyPrim)
 	case xpath.XSqname, xpath.XSnotation:
 		// QName/NOTATION: structural lexical check only ((NCName ':')? NCName with
 		// a permissive NCName reading — no namespace resolution, so an unbound
@@ -959,6 +982,15 @@ func (sch *Schema) cacheSimpleTypes() {
 			tt.noFacets, tt.yearZero = tt.facets.none(), yearZeroPrim(prim)
 			tt.idLike = tt.variety != vAtomic || prim == xpath.XSid || prim == xpath.XSidref || prim == xpath.XSentity
 			tt.primCache, tt.wsCache, tt.wsKind, tt.cacheOK = prim, ws, wsKindOf(ws), true
+			// allValid: checkIn can reject no value of this chain — an
+			// atomic type whose primitive's lexical space is every string
+			// (checkPrimitiveLexical's string family), with no constraining
+			// facet and no assertion at this step, over a base that is the
+			// same (the base was visited first). absentType and xsErrorType
+			// are rejections of their own.
+			tt.allValid = tt.variety == vAtomic && tt != absentType && tt != xsErrorType &&
+				tt.noFacets && len(tt.assertions) == 0 && stringFamilyPrim(prim) &&
+				(tt.base == nil || tt.base.allValid)
 		case *ComplexType:
 			visit(tt.baseType)
 			if tt.simpleType != nil {

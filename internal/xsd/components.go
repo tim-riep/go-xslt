@@ -74,8 +74,13 @@ type SimpleType struct {
 	// (an atomic ID, IDREF or ENTITY, or a list or union, which it resolves
 	// itself); valid when cacheOK.
 	idLike bool
-	facets facetSet
-	docs   []Documentation // CompileWithDocs only
+	// allValid (cacheOK only): validateIn can reject nothing — an atomic
+	// string-family chain with no facet or assertion at any step
+	// (cacheSimpleTypes; TestAllValidMatchesCheck), so the value is not
+	// even normalized.
+	allValid bool
+	facets   facetSet
+	docs     []Documentation // CompileWithDocs only
 
 	item    *SimpleType   // list
 	members []*SimpleType // union; never leads back to this type (closeUnion)

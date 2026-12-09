@@ -1699,8 +1699,73 @@ libxslt's time to where it is now:
   record check's switch, whether the model has fixed values (XSD 1.0
   validation 0.12 % MORE: values live across the loop's calls spill, as
   in the parser since round 17).
+- a twenty-first round, part A, on the XSLT runtime and the XPath
+  evaluator (part B, in parallel, took the readers, the serializer and
+  the validator), under the same harness and rule. Three mechanisms.
+  The identity test of an error an instruction propagated (`sameErr`,
+  kept for the error's stylesheet position) looked up both dynamic types
+  with reflect, asked whether the type is comparable and compared under a
+  deferred recover — for every xsl:next-iteration, through every
+  enclosing instruction of the xsl:iterate body; the control signals are
+  now tested by type assertion and a pointer type compared directly
+  (iterate-array 1.0 % fewer instructions, iterate-map 0.4 %). A
+  stylesheet function's argument slice was allocated per call; the
+  arguments of a prefixed call written with none of the conventional
+  prefixes now live on the evaluation's argument stack when the prefix
+  resolves to a namespace outside the standard ones (decided once per
+  call site, resolved per call: the XSLT engine reads them during the
+  call only), which is 5.5 % fewer allocations on the typed-functions
+  workload (725,367 → 685,367; 0.3 % fewer instructions) and 4.4 % fewer
+  on 200 transforms of the small document (238,418 → 227,896). The free
+  scope frames are a list linked through the frames themselves instead of
+  one spare slot, which kept a frame only across the unwinding of one
+  call, so a recursion 500 deep allocated a frame per level on every
+  descent; a template called with parameters recycles its frame like a
+  function call. The recursion workload allocates 11.6 % less (168,860 →
+  149,321; its instruction count, which varies 1 % between jobs of the
+  same build, read 0.5–1.0 % less), the typed functions a further 2.9 %
+  less (685,367 → 665,368; 0.6 % fewer instructions). No workload
+  executes more instructions than before beyond the counter's spread, none
+  allocates more, and every output is byte-identical. Tried and dropped:
+  deciding the argument-stack question per call — a switch on the
+  written prefix cost iterate-map's map: calls 0.8 %, a namespace lookup
+  0.6 %, so the decision moved into the call plan; recycling the frame of
+  every template rule and parameterless call — the generation read before
+  the call and the test after it cost template dispatch 0.4 % for frames
+  that mostly never exist.
 
-The sixth to twentieth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a twenty-first round, part B, on the validator (part A, in parallel,
+  took the XPath evaluator and the XSLT runtime), under the same harness
+  and rule. A simple type whose whole chain is an atomic string-family
+  primitive — xs:string, xs:normalizedString, xs:token, anySimpleType —
+  with no constraining facet and no assertion at any step can reject
+  nothing: every string is in the primitive's lexical space and no facet
+  looks at it. Such a type was still normalized for whiteSpace and walked
+  up its chain for every value (the identity check against the absent and
+  error types, the variety switch, the primitive lookup, the lexical
+  switch, the facet and assertion tests, once per step), 40-odd
+  instructions a value for the two string-typed elements and the
+  string-typed attribute of every record. The compiled schema now records
+  the fact once per type (`allValid`, with the other cached flags, the
+  base's flag read first), and validation of such a value is one load and
+  one return. The whiteSpace="collapse" scan over every other value
+  decides a byte above the space with one comparison and looks only at
+  the C0 range for the four whitespace bytes — the byte-class table it
+  read had two classes to compare, and its other classes belong to the
+  base64 scanner. XSD 1.0 validation of the 20,000-record document
+  executes 2.3 % fewer instructions, XSD 1.1 validation 0.7 %, with the
+  same allocations and the same verdicts; nothing else is on these paths
+  (the other twenty-one workloads within the counter's spread, every
+  output byte-identical). Two differential tests: one compiles schemas
+  with facet-free, constrained, patterned, enumerated, list, union,
+  asserted and NMTOKEN-, language-, anyURI- and decimal-based types in
+  both XSD versions, checks which carry the flag and runs every flagged
+  type's general path over odd values (empty, whitespace, control bytes,
+  colons, long) expecting no rejection; the other compares the collapse
+  scan with a plain implementation of the rule over every byte alone,
+  doubled and between letters, and over leading, trailing and inner runs.
+
+The sixth to twenty-first rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 
