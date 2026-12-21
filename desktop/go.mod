@@ -2,7 +2,7 @@ module github.com/tim-riep/go-xslt/desktop
 
 go 1.25.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/tim-riep/go-xslt v0.0.0
