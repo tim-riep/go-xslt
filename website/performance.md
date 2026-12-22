@@ -2005,7 +2005,11 @@ libxslt's time to where it is now:
   preceding-sibling::x satisfies $x/@k != @k`, `sort` with a key function,
   the *nearest* sibling with the same or another value, and *filters over
   the group of each item* (`key('g', @g)[@n > current()/@n]`). 8,000 items
-  took 0.3 to more than 8 s and take 0.03 to 0.13 s.
+  took 0.3 to more than 8 s and take 0.03 to 0.13 s. A test that writes
+  random expressions and evaluates them with and without everything a run
+  remembers now stands beside the aimed ones; it found an error of the rounds
+  before (a lookup within a predicate of another one) that had not been
+  released.
 
 The sixth to thirty-third rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table

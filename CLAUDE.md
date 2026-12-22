@@ -1666,6 +1666,16 @@ Desktop GUI (**run from `desktop/`**):
   sides, and `lookupRing` keeps up to 16 sets of candidates per filter.
   `withTest` must not touch a step that `Step.Fuse` holds a copy of. Tests:
   `TestRunValuesMatchEvaluation`, `TestLookupSetsInTurns`.
+- **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
+  writes random expressions and compares them, evaluated from one node after
+  the other in one run, with the evaluation under `disableLazy`. After a change
+  to anything an `ArgStack` remembers run it for a while
+  (`EXPR_GEN=30000 EXPR_SEED=n`, two seconds per 400): it found what the
+  suites and every aimed test had passed (`ArgStack.picked` is only the set
+  just returned if it IS that set, by its array: a lookup within a predicate
+  leaves its own). Each side parses its own tree, since the shorter way is
+  decided once per expression; a new shortcut gets a form in the generator,
+  and a mutation of it should be found.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
