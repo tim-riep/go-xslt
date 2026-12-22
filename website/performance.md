@@ -1981,7 +1981,18 @@ libxslt's time to where it is now:
   (`for $i in 1 to 4000 return item[$i]`) is evaluated once: 4,000 items took
   0.4 to more than 8 s and take 0.02 to 0.3 s.
 
-The sixth to thirtieth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a thirty-first round took rule sets for electronic invoices (Schematron
+  compiled to XSLT, which were linear already) and flat lists of heads and
+  their items, as an IDoc is one. *Everything up to the next head*
+  (`following-sibling::*[. << $next]`, `//*[. >> $a and . << $b]`,
+  `following-sibling::p[generate-id(preceding-sibling::h[1]) =
+  generate-id(current())]`, `[ancestor::chapter is $c]`), *`intersect` and
+  `except`* of sets in document order, a *path that turns round*
+  (`following-sibling::x[1]/preceding-sibling::y`) and *pages*
+  (`$rows[(position() - 1) idiv 10 = $page]`) are parts of a list found by
+  halving: 4,000 items took 0.05 to 3.1 s and take 0.004 to 0.03 s.
+
+The sixth to thirty-first rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

@@ -1636,6 +1636,19 @@ Desktop GUI (**run from `desktop/`**):
   type under `otherBucketKey`, and columns (lookupscan.go) decline it. Tests:
   `TestAlternativeFormsMatchEvaluation`, `TestMapMergeSharesLargeMaps`,
   `TestLookupsMatchWalk`.
+- **Round 31's shortcuts and their contracts** (internal/xpath; `disableLazy`).
+  A `lookupPlan` with `before`/`after` answers `. << $x`/`. >> $x` with a cut
+  of the candidates (`pickRange`, `xmltree.CountBefore`): never written to, so
+  a reverse axis copies before it turns the set round; `unless` is the focus-free
+  left side of an `or`. `ids` plans compare `generate-id` in place of `is` and
+  need numbered trees: the nodes of an unnumbered one share an id. `mergeSets`
+  needs `xmltree.Ascending` for both operands and returns a cut of the left one
+  where it can. `splitPath` divides a path before a step that is an `axisRun`'s,
+  used from ONE node only. `pageRange` (pagerange.go) takes integers of moderate
+  size and operations that grow with the position (+, -, * and idiv by a positive
+  one); anything else is evaluated per item. Tests: `TestLookupsMatchWalk`,
+  `TestMergeSetsMatchesMap`, `TestPageRangeMatchesEvaluation`,
+  `TestAlternativeFormsMatchEvaluation`.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
