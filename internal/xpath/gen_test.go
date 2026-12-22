@@ -49,17 +49,37 @@ func (g *exprGen) path(d int) string {
 	case 5:
 		s = "../"
 	}
-	for i := g.r.Intn(3); i >= 0; i-- {
+	for i := g.r.Intn(2); i >= 0; i-- {
 		s += g.step(d)
 		if i > 0 {
-			s += g.pick("/", "/", "/", "//")
+			s += g.pick("/", "/", "/", "/", "/", "//")
 		}
 	}
 	return s
 }
 
+// lookup is a set of nodes that compare in some way with a variable's.
+func (g *exprGen) lookup(d int) string {
+	s := g.pick("", "", "$all/", "$c/")
+	if s += g.pick("preceding-sibling::i", "following-sibling::i", "preceding::i", "following::i", "../i", "ancestor::i", "i/u"); g.r.Intn(3) == 0 {
+		s = g.pick("$all", "//i", "/r/i")
+	}
+	of := "$" + g.vars[g.r.Intn(len(g.vars))] + "/"
+	for i := g.r.Intn(3); i >= 0; i-- {
+		key := g.pick("@k", "@s", "@n", "u", "number(@k)", "string(@s)", "concat(@k, @s)", ".")
+		test := key + g.pick(" = ", " = ", " = ", " eq ", " != ", " < ", " >= ") + of + g.pick(key, "@k", "@s", "string(@k)")
+		if g.r.Intn(6) == 0 {
+			test = "not(" + test + ")"
+		}
+		s += "[" + test + "]"
+	}
+	return s + g.pick("", "", "[1]", "[last()]", "[2]", "[u]", "["+g.pred(d-1)+"]") + g.pick("", "", "/u", "/following-sibling::i[1]")
+}
+
 func (g *exprGen) set(d int) string {
-	switch g.r.Intn(12) {
+	switch g.r.Intn(16) {
+	case 12, 13, 14:
+		return g.lookup(d)
 	case 0:
 		return "$all"
 	case 1:
@@ -141,7 +161,11 @@ func (g *exprGen) bind() string {
 }
 
 func (g *exprGen) value(d int) string {
-	switch g.r.Intn(10) {
+	switch g.r.Intn(16) {
+	case 10, 11, 12, 13:
+		return g.pick("", "count", "exists", "string-join") + "(" + g.lookup(d) + "/@id)"
+	case 14:
+		return g.pick("sum", "max", "min") + "(" + g.lookup(d) + "/@n)"
 	case 0:
 		x := g.bind()
 		s := "for $" + x + " in " + g.set(d) + " return " + g.value(d-1)
@@ -191,7 +215,7 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 	text := func() string {
 		var b strings.Builder
 		b.WriteString("<r>")
-		for i := 0; i < 24; i++ {
+		for i := 0; i < 60; i++ {
 			fmt.Fprintf(&b, `<%s id="n%d" n="%s" k="%d" s="%s">`, "i", i, g1(r, "-0", "0", "1.5", "2", "1e2", "-3"), r.Intn(9), g1(r, "a", "b", "", "é", "10"))
 			for range r.Intn(3) {
 				fmt.Fprintf(&b, "<u>%d</u>", r.Intn(9))
@@ -212,24 +236,33 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 		typedTree(t, text(), map[string]AtomType{"k": XSinteger, "s": XSstring, "n": XSdouble, "u": XSinteger})}
 	errs, vals := 0, 0
 	for i := 0; i < n; i++ {
+		if i > 0 && i%1000 == 0 {
+			t.Log(i, "expressions")
+		}
 		g := &exprGen{r: r, vars: []string{"c"}}
-		src := g.value(2)
+		src := g.value(1 + r.Intn(4)/3)
 		p, err := Parse(src)
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		// (Whether an expression has a shorter way is decided once: a tree of
+		// its own for each.)
+		plain, err := Parse(src)
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
 		root := trees[r.Intn(len(trees))]
 		items := NodeSet(root.Children[0].Children)
 		stack := NewArgStack()
-		for k := 0; k < 14; k++ {
+		for k := 0; k < 20; k++ {
 			c, f := items[r.Intn(len(items))], items[r.Intn(len(items))]
 			if r.Intn(2) == 0 {
 				c = f
 			}
-			ev := func(s *ArgStack) string {
+			ev := func(p *Parsed, s *ArgStack) string {
 				polls := 0
 				stop := func() error { // (some would take minutes)
-					if polls++; polls > 2e4 {
+					if polls++; p == plain && polls > 300 {
 						return errors.New("too long")
 					}
 					return nil
@@ -252,9 +285,9 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 				return out.String()
 			}
 			disableLazy, disableEqIndex, disableLoopTest = true, true, true
-			want := ev(NewArgStack())
+			want := ev(plain, NewArgStack())
 			disableLazy, disableEqIndex, disableLoopTest = false, false, false
-			got := ev(stack)
+			got := ev(p, stack)
 			if want == "error" {
 				errs++
 				if got != want {
