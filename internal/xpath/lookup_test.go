@@ -46,7 +46,7 @@ func TestLookupsMatchWalk(t *testing.T) {
 			if f == "node" { // the node itself: the two %s make a predicate
 				f, keys = "%[1]s%[2]s", nil
 				for _, in := range []string{"//*[%s]", "$all[%s]", "//*[@id][%s]/@t", "$y/../*[%s]", "$y/preceding-sibling::*[%s and @t]", "$y/following-sibling::*[%s][1]", "/*/*[%s][last()]", "//a[%s and position() = 1]", "$all[%s][@t = '1']", "$y/preceding::*[@id and %s]", "//*[@t = '1' and %s]", "count(//*[%s]/a)"} {
-					for _, p := range []string{". is $x", "$x is .", ". is $x/a[1]", ". is $many", "generate-id() = generate-id($x)", "generate-id($x/a) = generate-id(.)", "generate-id(.) eq generate-id($x/..)", "count(. | $x) = 1", "count($x/a | .) = 1", "count(.|$x) = 2", ". is ()", "generate-id(@t) = generate-id($x/@t)", "generate-id() != generate-id($x)", ". is $n"} {
+					for _, p := range []string{". is $x", "$x is .", ". is $x/a[1]", ". is $many", "generate-id() = generate-id($x)", "generate-id($x/a) = generate-id(.)", "generate-id(.) eq generate-id($x/..)", "count(. | $x) = 1", "count($x/a | .) = 1", "count(.|$x) = 2", ". is ()", "generate-id(@t) = generate-id($x/@t)", "generate-id() != generate-id($x)", ". is $n", ". << $x", "$x << .", ". >> $x", ". << $x/a", ". >> $y and . << $x", "$y << . and . << $x and @t", "empty($x/@zz) or . << $x", "not($x/a) or . << $x/a[1]", ". << $many", ". << $x/@t", "$n = 1 or . is $x", ". << $n", "generate-id(a) = generate-id($x)", "generate-id(..) = generate-id($x/..)", "a[1] is $x/a[1]", "$x is a", ".. is $x/..", "generate-id(@t) = generate-id($x/@zz)", "generate-id(preceding-sibling::*[1]) = generate-id($x)", ". << $x/.. or . is $x"} {
 						keys = append(keys, fmt.Sprintf(in, p))
 					}
 				}

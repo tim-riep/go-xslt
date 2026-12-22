@@ -927,6 +927,13 @@ func selectRange(pred Expr, ctx *Context, n int, first Item) (lo, hi int, ok boo
 	if disableLazy {
 		shape = predOther
 	}
+	if shape == predOther && n >= 16 && !disableLazy {
+		if c, isComp := pred.(*CompareExpr); isComp {
+			if lo, hi, ok := pageRange(c, ctx, n); ok {
+				return lo, hi, true, nil
+			}
+		}
+	}
 	if shape == predOther || n == 0 {
 		return 1, 0, shape != predOther, nil
 	}

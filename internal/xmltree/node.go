@@ -4,6 +4,7 @@
 package xmltree
 
 import (
+	"sort"
 	"strings"
 	"unsafe"
 )
@@ -510,6 +511,19 @@ func Ascending(ns []*Node) bool {
 		}
 	}
 	return true
+}
+
+// Before reports whether n, a node of the same numbered tree as m, comes
+// before it.
+func (n *Node) Before(m *Node) bool { return n.order < m.order }
+
+// CountBefore is the number of nodes of ns, for which Ascending holds, that
+// come before n; ok is false when n is of another tree.
+func CountBefore(ns []*Node, n *Node) (count int, ok bool) {
+	if len(ns) == 0 || n.tree != ns[0].tree {
+		return 0, len(ns) == 0
+	}
+	return sort.Search(len(ns), func(i int) bool { return ns[i].order >= n.order }), true
 }
 
 // FindAscending reports whether n is in ns, for which Ascending holds.

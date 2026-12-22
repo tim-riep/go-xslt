@@ -62,6 +62,8 @@ const (
 
 	memoFocus     = 9 // a relative path: worth it from the focus of a long loop (ArgStack.loopNode)
 
+	memoSplit     = 10 // following-sibling::x[1]/preceding-sibling::y: from one node, a part of an axisRun
+
 	// memoPrefix is added when a step's name test is written with a prefix
 	// or a namespace, whose checks evalPathInto makes on every evaluation.
 	memoPrefix = 16
@@ -72,6 +74,39 @@ type memoSlot struct {
 	use  atomic.Uint32
 	look atomic.Pointer[lookupPlan] // set before use says memoLookup
 	up   atomic.Pointer[upPath]     // set before use says memoUp
+
+	split atomic.Pointer[splitPath] // set before use says memoSplit
+}
+
+// splitPath is a path in two: the tail is an axisRun's.
+type splitPath struct{ head, tail *PathExpr }
+
+func (n *PathExpr) splitPathOf(ctx *Context) *splitPath {
+	for i, s := range n.Steps {
+		if s.Postfix != nil {
+			return nil
+		}
+		if i == 0 {
+			continue
+		}
+		tail := &PathExpr{Steps: n.Steps[i:]}
+		if tail.isAxisRun(ctx) {
+			tail.memo.use.Store(memoRuns)
+			return &splitPath{head: &PathExpr{Steps: n.Steps[:i:i]}, tail: tail}
+		}
+	}
+	return nil
+}
+
+// evalFrom evaluates a path without a start from the node cn.
+func evalFrom(n *PathExpr, cn *xmltree.Node, ctx *Context) (NodeSet, Object, error) {
+	sub := scratchCtx(ctx)
+	*sub = *ctx
+	sub.captured = false
+	sub.Node, sub.CtxItem, sub.Pos, sub.Size = cn, cn, 1, 1
+	ns, v, err := evalPathNodes(n, sub)
+	ctx.ArgStack.giveCtx(sub)
+	return ns, v, err
 }
 
 // upPath is a path that goes up first: ../item[@ref = $id], ancestor::r//x.
@@ -241,6 +276,9 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 		u = memoLookup
 	} else if n.Start == nil && !n.Absolute && n.focusPath(ctx) {
 		u = memoFocus
+	} else if sp := n.splitPathOf(ctx); sp != nil && u != memoAlways {
+		n.memo.split.Store(sp)
+		u = memoSplit
 	}
 	return u
 }

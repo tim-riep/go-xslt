@@ -2037,6 +2037,26 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 					one, current, firstStep = nil, ns, p.at+1
 				}
 			}
+		} else if plain == memoSplit {
+			cn := one
+			if cn == nil && len(current) == 1 {
+				cn = current[0]
+			}
+			if cn != nil && ctx.ArgStack != nil && !disableLazy {
+				sp := n.memo.split.Load()
+				ns, v, err := evalFrom(sp.head, cn, ctx)
+				if err != nil {
+					return nil, nil, false, err
+				}
+				if v == nil {
+					if len(ns) == 1 {
+						if ns, v, done, err := rememberedPath(sp.tail, memoRuns, ctx, ns[0], nil, lim); done {
+							return ns, v, false, err
+						}
+					}
+					one, current, firstStep = nil, ns, len(sp.head.Steps)
+				}
+			}
 		} else if plain == memoPicked {
 			// What the filter gave may be a kept set.
 			if s := ctx.ArgStack; s != nil && lim == 0 && s.picked != nil && len(current) > 0 && len(s.picked.ns) == len(current) && &s.picked.ns[0] == &current[0] {
@@ -3015,6 +3035,9 @@ func evalIntersectExcept(n *IntersectExceptExpr, ctx *Context) (Object, error) {
 	rn, err := nodeSetOperand(r, n.Op)
 	if err != nil {
 		return nil, err
+	}
+	if xmltree.Ascending(ln) && xmltree.Ascending(rn) && !disableLazy {
+		return mergeSets(ln, rn, n.Op == "intersect"), nil
 	}
 	inR := map[*xmltree.Node]bool{}
 	for _, x := range rn {

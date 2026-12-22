@@ -35,6 +35,10 @@ type lookupPlan struct {
 	revers bool
 	node   bool       // key is the node itself: [. is $x], [generate-id() = generate-id($x)]
 	union  bool       // node, written [count(. | $x) = 1]: true for every node when $x is empty
+	before bool       // node, written [. << $x]
+	after  bool       // node, written [. >> $x]
+	ids    bool       // key and other are ids in place of the nodes compared with "is"
+	unless Expr       // [empty($x) or . << $x]: every node when this is true
 	scan   []scanComp // instead of key and other: comparisons read off columns
 	each   bool       // the predicates after the first are applied parent by parent
 
@@ -129,6 +133,13 @@ func lookupPlanOf(n *PathExpr, ctx *Context) *lookupPlan {
 // conjunction that begins with one.
 func comparisonPlan(pred Expr, ctx *Context) *lookupPlan {
 	p := &lookupPlan{exact: true}
+	if b, ok := pred.(*BinaryExpr); ok && b.Op == "or" && focusFree(b.L, ctx) {
+		if c, ok := b.R.(*CompareExpr); ok && p.sameNode(c, ctx) && !p.union {
+			p.unless = b.L
+			return p
+		}
+		return nil
+	}
 	if b, ok := pred.(*BinaryExpr); ok && (b.Op != "and" || exprPosUse(pred)&(posReads|posLast) != 0) {
 		return nil // (a position is one among all the candidates)
 	}
@@ -171,7 +182,7 @@ func (p *lookupPlan) addSecond(ctx *Context) {
 			p.decided = 1
 		}
 	}
-	if q := new(lookupPlan); q.compare(second, ctx) && !q.node {
+	if q := new(lookupPlan); q.compare(second, ctx) && p.node == q.node && (!p.node || p.unless == nil && (p.before || p.after) && (q.before || q.after)) {
 		p.also = q
 	} else {
 		p.decided = 0
@@ -187,7 +198,21 @@ func (p *lookupPlan) compare(pred Expr, ctx *Context) bool {
 	if ok && p.sameNode(c, ctx) {
 		return true
 	}
-	if !ok || c.genID || !(c.Kind == compGeneral && c.Op == "=" || c.Kind == compValue && c.Op == "eq") {
+	if ok && c.Kind == compNode && c.Op == "is" {
+		// ancestor::x is $y: generate-id of both, $y being one node.
+		p.other = c.R
+		if p.key = c.L; focusFree(c.L, ctx) {
+			p.key, p.other = c.R, c.L
+		}
+		if !readsNode(p.key, ctx) || !focusFree(p.other, ctx) {
+			return false
+		}
+		p.ids = true
+		p.key = newFuncCall("", "generate-id", []Expr{p.key})
+		p.other = newFuncCall("", "generate-id", []Expr{newFuncCall("", "exactly-one", []Expr{p.other})})
+		return true
+	}
+	if !ok || !(c.Kind == compGeneral && c.Op == "=" || c.Kind == compValue && c.Op == "eq") {
 		return false
 	}
 	p.value = c.Kind == compValue
@@ -223,6 +248,14 @@ func (p *lookupPlan) sameNode(c *CompareExpr, ctx *Context) bool {
 	l, r := c.L, c.R
 	switch {
 	case c.Kind == compNode && c.Op == "is":
+	case c.Kind == compNode:
+		_, dotLeft := l.(*ContextItemExpr)
+		_, dotRight := r.(*ContextItemExpr)
+		if dotLeft == dotRight {
+			return false
+		}
+		p.before = dotLeft == (c.Op == "<<")
+		p.after = !p.before
 	case c.genID && (c.Op == "=" || c.Op == "eq"):
 		id := func(e Expr) Expr {
 			if f := e.(*FuncCall); len(f.Args) == 1 {
@@ -255,7 +288,7 @@ func (p *lookupPlan) sameNode(c *CompareExpr, ctx *Context) bool {
 		l, r = r, l
 	}
 	if _, isDot := l.(*ContextItemExpr); !isDot || !focusFree(r, ctx) {
-		p.union = false
+		p.union, p.before, p.after = false, false, false
 		return false
 	}
 	p.key, p.other, p.node = l, r, true
@@ -733,6 +766,17 @@ func (e *lookupEntry) ready(p *lookupPlan, cands NodeSet, ctx *Context) bool {
 func (e *lookupEntry) answers() bool { return e.index != nil || e.cols != nil || e.order }
 
 func (e *lookupEntry) build(p *lookupPlan, from NodeSet, items []Item, ctx *Context) {
+	if p.ids || p.also != nil && p.also.ids {
+		// (The nodes of a tree not numbered yet have no ids of their own.)
+		for _, n := range from {
+			if n.Tree() == 0 {
+				return
+			}
+		}
+		if items != nil {
+			return
+		}
+	}
 	if p.node {
 		e.from, e.order = from, items == nil && xmltree.Ascending(from)
 	} else if p.scan != nil {
@@ -816,7 +860,21 @@ func (p *lookupPlan) pick(e *lookupEntry, lo, hi int, ctx *Context) (ns NodeSet,
 	if p.exact {
 		decided = 1
 	}
-	if e.order {
+	if e.order && (p.before || p.after) {
+		if ns, decided, done = p.pickRange(e.from[lo:min(hi, len(e.from))], ctx, decided); !done {
+			return nil, false, nil
+		}
+		if decided == len(p.preds) {
+			ctx.ArgStack.picked = nil
+			return ns, true, nil
+		}
+		if p.revers {
+			ns = append(NodeSet(nil), ns...) // (it is turned round below)
+		}
+	} else if e.order {
+		if all, ok := p.always(ctx); all || !ok {
+			return nil, false, nil
+		}
 		v, err := evalExpr(p.other, ctx)
 		if err != nil || itemCount(v) > 1 || p.union && itemCount(v) == 0 {
 			return nil, false, nil
@@ -918,6 +976,64 @@ func (p *lookupPlan) pick(e *lookupEntry, lo, hi int, ctx *Context) (ns NodeSet,
 		slices.Reverse(ns)
 	}
 	return ns, true, nil
+}
+
+// always evaluates p.unless; ok is false when it raises an error.
+func (p *lookupPlan) always(ctx *Context) (all, ok bool) {
+	if p.unless == nil {
+		return false, true
+	}
+	v, err := evalExpr(p.unless, ctx)
+	if err == nil {
+		all, err = EffectiveBoolErr(v)
+	}
+	return all, err == nil
+}
+
+// pickRange is the part of from, in document order, before or after the
+// plan's node (and that of a second such comparison), and how many leading
+// predicates that decides.
+func (p *lookupPlan) pickRange(from NodeSet, ctx *Context, decided int) (_ NodeSet, _ int, ok bool) {
+	all, ok := p.always(ctx)
+	if !ok || all {
+		return from[:len(from):len(from)], decided, ok
+	}
+	if from, ok = p.side(from, ctx); !ok {
+		return nil, 0, false
+	}
+	if p.also != nil && len(from) > 0 {
+		if part, ok := p.also.side(from, ctx); ok {
+			from, decided = part, p.decided
+		}
+	} else if p.also != nil {
+		decided = p.decided
+	}
+	return from[:len(from):len(from)], decided, true
+}
+
+func (p *lookupPlan) side(from NodeSet, ctx *Context) (_ NodeSet, ok bool) {
+	v, err := evalExpr(p.other, ctx)
+	if err != nil || itemCount(v) > 1 {
+		return nil, false
+	}
+	if itemCount(v) == 0 {
+		return nil, true
+	}
+	n, isNode := itemAt(v, 0).(*xmltree.Node)
+	if !isNode || n == nil || n.Kind == xmltree.KindNamespace || isCarrier(n) {
+		return nil, false
+	}
+	at, ok := xmltree.CountBefore(from, n)
+	if !ok {
+		return nil, false
+	}
+	if p.before {
+		return from[:at], true
+	}
+	if at < len(from) && from[at] == n {
+		at++
+	}
+	return from[at:], true
 }
 
 // pickEach is pick's end for children of several parents.
