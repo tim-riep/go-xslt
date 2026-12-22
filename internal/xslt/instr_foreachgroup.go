@@ -517,7 +517,7 @@ func (n *fegInstr) fegMatches(eng *engine, node *xmltree.Node) (bool, error) {
 	saved := eng.regexGroups
 	eng.regexGroups = nil
 	eng.patternDepth++
-	ok, err := n.pat.Match(node, &xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: xpathDefaultNS(env.el), Now: eng.now, SchemaTypes: schemaTypesFor(env.el)})
+	ok, err := n.pat.Match(node, &xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: xpathDefaultNS(env.el), Now: eng.now, SchemaTypes: schemaTypesFor(env.el), ArgStack: eng.patArgs()})
 	eng.patternDepth--
 	eng.regexGroups = saved
 	return ok, err

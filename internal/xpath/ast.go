@@ -183,6 +183,9 @@ type Step struct {
 	pnDNS   string
 	pnTest  plainNameTest
 	pnState atomic.Uint32
+	// predUse remembers what the predicates read of their position when the
+	// step is a pattern's (predPosUse); 0 until asked.
+	predUse atomic.Uint32
 }
 
 // SequenceExpr is a comma-separated sequence constructor: (a, b, c).

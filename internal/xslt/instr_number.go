@@ -53,6 +53,11 @@ type num2Number struct {
 	fmtStatic    *num2fmt
 	startStatic  []int64
 	startDefault bool
+
+	// countPure and fromPure say that whether a node matches @count or @from
+	// is a function of the node alone (Pattern.FocusOnly; true for an absent
+	// one), so that a count can go on from the node numbered last.
+	countPure, fromPure bool
 }
 
 func (*num2Number) instr() {}
@@ -98,6 +103,8 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 		}
 		n.from = p
 	}
+	n.countPure = n.count == nil || n.count.FocusOnly()
+	n.fromPure = n.from == nil || n.from.FocusOnly()
 	if v, ok := el.AttrLocal("level"); ok {
 		switch v {
 		case "single", "multiple", "any":
@@ -485,7 +492,7 @@ func (m *num2matcher) match(p *xpath.Pattern, static bool, node *xmltree.Node) (
 		env := &m.sc.env
 		ctx = &m.sc.ctx
 		*env = evalEnv{eng: eng, el: m.el, current: node}
-		*ctx = xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: m.dns, Now: eng.now, SchemaTypes: m.st}
+		*ctx = xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: m.dns, Now: eng.now, SchemaTypes: m.st, ArgStack: eng.patArgs()}
 	}
 	eng.patternDepth++
 	ok, err := p.Match(node, ctx)
@@ -562,7 +569,7 @@ func (n *num2Number) countSingle(m *num2matcher, node *xmltree.Node) (int64, err
 // (numSibCache), and counts on from the sibling after it when the next node
 // follows it — whenever the match is a function of the node alone: no
 // @count (the numbered node's kind and name, part of the entry), or a
-// @count that reads nothing of the dynamic context (countStatic). The
+// @count that reads nothing of the dynamic context (countPure). The
 // entry's sibling must still be the child at its position (a tree being
 // built only appends), else the walk starts over.
 func (n *num2Number) siblingIndex(m *num2matcher, node, target *xmltree.Node) (int64, error) {
@@ -573,7 +580,7 @@ func (n *num2Number) siblingIndex(m *num2matcher, node, target *xmltree.Node) (i
 	}
 	ch := node.Parent.Children
 	var e *numSibEntry
-	if n.count == nil || m.countStatic {
+	if n.countPure && !disableNumMemo {
 		e = m.eng.numSibEntry(n, node.Parent, target)
 		if e.sib != nil && e.pos < len(ch) && ch[e.pos] == e.sib {
 			if node == e.sib {
@@ -621,6 +628,7 @@ func (n *num2Number) siblingIndex(m *num2matcher, node, target *xmltree.Node) (i
 // no @count, among the nodes of the numbered node's kind and name — its
 // position among the parent's children and its index.
 type numSibEntry struct {
+	used   uint32 // numSibCache.clock when asked for last
 	n      *num2Number
 	parent *xmltree.Node
 	kind   xmltree.Kind
@@ -631,17 +639,19 @@ type numSibEntry struct {
 }
 
 // numSibCache holds a few entries (level="multiple" numbers a node and its
-// ancestors in turn, one parent each), replaced round-robin.
+// ancestors in turn, one parent each). The one not asked for longest makes
+// room: the items of one order after the other must not push out the entry of
+// the orders' own parent, which every one of them counts in too.
 type numSibCache struct {
-	ents [4]numSibEntry
-	next int
+	ents  [8]numSibEntry
+	clock uint32
 }
 
 const numSibKey = "number.siblings" // the cache's slot in engine.scratch
 
 // numSibEntry returns the cache entry for n, parent and target's kind and
-// name (read only when n has no @count): the one remembered, else a free
-// or the oldest slot, cleared.
+// name (read only when n has no @count): the one remembered, else the
+// slot not used longest, cleared.
 func (eng *engine) numSibEntry(n *num2Number, parent, target *xmltree.Node) *numSibEntry {
 	if eng.scratch == nil {
 		eng.scratch = map[string]any{}
@@ -656,16 +666,20 @@ func (eng *engine) numSibEntry(n *num2Number, parent, target *xmltree.Node) *num
 	if n.count == nil {
 		kind, name = target.Kind, target.Name
 	}
+	c.clock++
+	old := &c.ents[0]
 	for i := range c.ents {
 		e := &c.ents[i]
 		if e.n == n && e.parent == parent && e.kind == kind && e.name == name {
+			e.used = c.clock
 			return e
 		}
+		if e.used < old.used {
+			old = e
+		}
 	}
-	e := &c.ents[c.next]
-	c.next = (c.next + 1) % len(c.ents)
-	*e = numSibEntry{n: n, parent: parent, kind: kind, name: name}
-	return e
+	*old = numSibEntry{n: n, parent: parent, kind: kind, name: name, used: c.clock}
+	return old
 }
 
 // countMultiple builds the ancestor-or-self chain (root-first) of nodes matching
@@ -710,56 +724,175 @@ func (n *num2Number) countMultiple(m *num2matcher, node *xmltree.Node, buf []num
 
 // countAny counts, in document order, every node up to and including node that
 // matches @count, restarting the count after the most recent @from match.
+//
+// Numbering one node after the other in document order — the usual shape:
+// figures, footnotes, table rows — walked the document from its start for
+// each. When the match is a function of the node alone (countPure, fromPure)
+// the run remembers the last node numbered in the tree and its count
+// (num2AnyEntry) and goes on from there for a node after it.
 func (n *num2Number) countAny(m *num2matcher, node *xmltree.Node) (int64, error) {
-	root := node
-	for root.Parent != nil {
-		root = root.Parent
-	}
-	var order []*xmltree.Node
-	num2PreorderAll(root, &order)
-
-	var count int64
-	for _, nd := range order {
-		if nd.Kind == xmltree.KindAttribute && nd != node {
-			// The counted population is preceding::node() |
-			// ancestor-or-self::node(): another node's attributes are on
-			// neither axis, so only the numbered node itself can contribute
-			// as an attribute (number-1501).
-			continue
+	root := node.Root()
+	w := num2AnyWalk{n: n, m: m, node: node}
+	var e *num2AnyEntry
+	// An attribute is counted for itself alone, so it leaves nothing to go
+	// on from.
+	if n.countPure && n.fromPure && !disableNumMemo && !root.Streamed() && node.Kind != xmltree.KindAttribute && node.Kind != xmltree.KindNamespace {
+		e = m.eng.num2AnyEntry(n, root, node)
+		if e.last == node {
+			return e.count, nil
 		}
-		if from, err := n.matchesFrom(m, nd); err != nil {
-			return 0, err
-		} else if from {
-			count = 0
-		}
-		ok, err := n.matchesCount(m, nd, node)
-		if err != nil {
-			return 0, err
-		}
-		if ok {
-			count++
-		}
-		if nd == node {
-			return count, nil
+		if e.last != nil && e.last.Tree() == node.Tree() && e.last.Order() < node.Order() {
+			w.count = e.count
+			if done, err := w.after(e.last); err != nil {
+				return 0, err
+			} else if done {
+				e.last, e.count = node, w.count
+				return w.count, nil
+			}
+			w.count = 0
 		}
 	}
-	return count, nil
+	if _, err := w.tree(root); err != nil {
+		return 0, err
+	}
+	if e != nil {
+		e.last, e.count = node, w.count
+	}
+	return w.count, nil
 }
 
-// num2PreorderAll appends root and every descendant, of every node kind, in
-// document order: a node, then its attribute nodes, then its children
-// (recursively) — mirroring xmltree's own document-order assignment
-// (assignOrder). level="any" patterns can match any node kind (e.g.
-// count="node() | / | @*", number-1501/1502), not just elements, so the walk
-// must cover the root/document node and attributes too, not only elements.
-func num2PreorderAll(node *xmltree.Node, out *[]*xmltree.Node) {
-	*out = append(*out, node)
-	for _, a := range node.Attrs {
-		*out = append(*out, a)
+// disableNumMemo makes every xsl:number count from scratch; tests compare
+// both ways with it.
+var disableNumMemo bool
+
+// num2AnyEntry is one remembered count of level="any": the node instruction
+// n numbered last in the tree of root — for an instruction with no @count,
+// among the nodes of its kind and name — and its number.
+type num2AnyEntry struct {
+	used  uint32 // num2AnyCache.clock when asked for last
+	n     *num2Number
+	root  *xmltree.Node
+	kind  xmltree.Kind
+	name  xmltree.Name
+	last  *xmltree.Node
+	count int64
+}
+
+// num2AnyCache holds a few entries; the one not asked for longest makes room.
+type num2AnyCache struct {
+	ents  [4]num2AnyEntry
+	clock uint32
+}
+
+const num2AnyKey = "number.any" // the cache's slot in engine.scratch
+
+// num2AnyEntry returns the entry for n, root and node's kind and name (read
+// only when n has no @count), or the slot not used longest,
+// cleared.
+func (eng *engine) num2AnyEntry(n *num2Number, root, node *xmltree.Node) *num2AnyEntry {
+	if eng.scratch == nil {
+		eng.scratch = map[string]any{}
 	}
-	for _, c := range node.Children {
-		num2PreorderAll(c, out)
+	c, ok := eng.scratch[num2AnyKey].(*num2AnyCache)
+	if !ok {
+		c = new(num2AnyCache)
+		eng.scratch[num2AnyKey] = c
 	}
+	var kind xmltree.Kind
+	var name xmltree.Name
+	if n.count == nil {
+		kind, name = node.Kind, node.Name
+	}
+	c.clock++
+	old := &c.ents[0]
+	for i := range c.ents {
+		e := &c.ents[i]
+		if e.n == n && e.root == root && e.kind == kind && e.name == name {
+			e.used = c.clock
+			return e
+		}
+		if e.used < old.used {
+			old = e
+		}
+	}
+	*old = num2AnyEntry{n: n, root: root, kind: kind, name: name, used: c.clock}
+	return old
+}
+
+// num2AnyWalk counts the nodes that match @count in document order up to
+// node, from 0 again at each node that matches @from. Its walks report
+// whether they reached node.
+//
+// The counted population is preceding::node() | ancestor-or-self::node():
+// another node's attributes are on neither axis, so an attribute contributes
+// only when it is the numbered node itself (number-1501). Every other kind of
+// node does, the document node too (count="node() | / | @*", number-1502).
+type num2AnyWalk struct {
+	n     *num2Number
+	m     *num2matcher
+	node  *xmltree.Node
+	count int64
+}
+
+func (w *num2AnyWalk) visit(nd *xmltree.Node) (bool, error) {
+	if w.n.from != nil {
+		if from, err := w.n.matchesFrom(w.m, nd); err != nil {
+			return false, err
+		} else if from {
+			w.count = 0
+		}
+	}
+	ok, err := w.n.matchesCount(w.m, nd, w.node)
+	if err != nil {
+		return false, err
+	}
+	if ok {
+		w.count++
+	}
+	return nd == w.node, nil
+}
+
+// tree visits nd and its descendants: a node, then its attributes, then its
+// children, xmltree's document order (assignOrder).
+func (w *num2AnyWalk) tree(nd *xmltree.Node) (bool, error) {
+	if done, err := w.visit(nd); done || err != nil {
+		return done, err
+	}
+	if w.node.Kind == xmltree.KindAttribute && w.node.Parent == nd {
+		for _, a := range nd.Attrs {
+			if a == w.node {
+				return w.visit(a)
+			}
+		}
+	}
+	for _, c := range nd.Children {
+		if done, err := w.tree(c); done || err != nil {
+			return done, err
+		}
+	}
+	return false, nil
+}
+
+// after visits what follows nd in document order.
+func (w *num2AnyWalk) after(nd *xmltree.Node) (bool, error) {
+	for _, c := range nd.Children {
+		if done, err := w.tree(c); done || err != nil {
+			return done, err
+		}
+	}
+	for ; nd.Parent != nil; nd = nd.Parent {
+		sibs := nd.Parent.Children
+		at := xmltree.ChildIndex(sibs, nd)
+		if at < 0 {
+			return false, nil
+		}
+		for _, c := range sibs[at+1:] {
+			if done, err := w.tree(c); done || err != nil {
+				return done, err
+			}
+		}
+	}
+	return false, nil
 }
 
 // num2SameName is xsl:number's default @count (XSLT 3.0 §12.2): the same

@@ -735,10 +735,24 @@ func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
 	// not match the outer <a> — it only does if the collector root, where
 	// child::a selects nothing, is allowed to be the anchor).
 	top := effectiveRoot(n)
+	memo := !disableLazy && ctx.ArgStack != nil && !top.Streamed() && focusOnly(ex)
 	for a := n; a != nil; a = a.Parent {
+		if memo && a != n {
+			// The nodes an ancestor's evaluation selects are the same for
+			// every node below it.
+			if set, known := ctx.ArgStack.anchorSet(ex, a); known {
+				if set.holds(n) {
+					return true, nil
+				}
+				if a == top {
+					break
+				}
+				continue
+			}
+		}
 		sub := &Context{SchemaTypes: ctx.SchemaTypes, Node: a, CtxItem: a.RealItem(), Pos: 1, Size: 1, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs,
 			Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals,
-			PatternTop: top}
+			PatternTop: top, ArgStack: ctx.ArgStack}
 		v, err := evalExpr(ex, sub)
 		if err != nil {
 			if strings.Contains(err.Error(), "XTDE0640") {
@@ -746,10 +760,11 @@ func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
 			}
 			continue
 		}
-		for _, it := range Items(v) {
-			if m, ok := it.(*xmltree.Node); ok && m == n {
-				return true, nil
-			}
+		if memo && a != n {
+			ctx.ArgStack.keepAnchorSet(ex, a, v)
+		}
+		if ctx.startHolds(ex, v, n) {
+			return true, nil
 		}
 		if a == top {
 			break
@@ -782,12 +797,34 @@ func nodeInPatternStart(pe *PathExpr, target *xmltree.Node, ctx *Context) (bool,
 	if err != nil {
 		return false, err
 	}
+	return ctx.startHolds(pe.Start, v, target), nil
+}
+
+// startHolds reports whether n is one of the items of v, a pattern's leading
+// expression's value (startMemo).
+func (ctx *Context) startHolds(ex Expr, v Object, n *xmltree.Node) bool {
+	if ns, ok := v.(NodeSet); ok && len(ns) >= 16 && ctx.ArgStack != nil && !disableLazy {
+		return ctx.ArgStack.startSet(ex, ns).holds(n)
+	}
+	return holdsNode(v, n)
+}
+
+// holdsNode reports whether n is one of v's items.
+func holdsNode(v Object, n *xmltree.Node) bool {
+	if ns, ok := v.(NodeSet); ok {
+		for _, m := range ns {
+			if m == n {
+				return true
+			}
+		}
+		return false
+	}
 	for _, it := range Items(v) {
-		if m, ok := it.(*xmltree.Node); ok && m == target {
-			return true, nil
+		if m, ok := it.(*xmltree.Node); ok && m == n {
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 func matchStepRec(pe *PathExpr, i int, n *xmltree.Node, ctx *Context) (bool, error) {
@@ -909,6 +946,20 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	if len(step.Preds) == 0 {
 		return true, nil
 	}
+	if len(step.Preds) == 1 {
+		if match, done, err := matchSinglePred(step, n, ctx); done || err != nil {
+			return match, err
+		}
+	}
+	// Several predicates: which siblings they keep is remembered per parent
+	// when it depends on the siblings alone (keptMemo).
+	var memo *keptMemo
+	if !disableLazy && ctx.ArgStack != nil && n.Parent != nil && step.Axis == "child" && len(n.Parent.Children) > 16 && step.predPosUse()&posOnly != 0 {
+		var ok bool
+		if memo, ok = ctx.ArgStack.keptMemo(step, n.Parent); ok {
+			return memo.holds(n), nil
+		}
+	}
 	// Candidate list: the axis siblings passing the node test (n's proximity
 	// position is its index here).
 	var cands []*xmltree.Node
@@ -942,7 +993,7 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	// than a bare integer (match-022/023: "[(position() mod 2)=1][position()
 	// > 3]" — the second predicate's position() ranges over the six nodes
 	// the first one kept, not all of cands).
-	fastOK := len(step.Preds) <= 1
+	fastOK := len(step.Preds) <= 1 && memo == nil
 	for i := 0; fastOK && i < len(step.Preds); i++ {
 		pred := step.Preds[i]
 		sub := &Context{SchemaTypes: ctx.SchemaTypes, Node: n, CtxItem: n.RealItem(), Pos: pos, Size: len(cands), Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals, ArgStack: ctx.ArgStack}
@@ -982,6 +1033,10 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 			}
 		}
 		cands = kept
+	}
+	if memo != nil {
+		ch := n.Parent.Children
+		*memo = keptMemo{used: memo.used, step: step, parent: n.Parent, last: ch[len(ch)-1], nch: len(ch), kept: newNodeLookup(cands)}
 	}
 	for _, s := range cands {
 		if s == n {

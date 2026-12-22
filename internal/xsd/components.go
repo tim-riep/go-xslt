@@ -510,6 +510,7 @@ func (s *Schema) argStack() *xpath.ArgStack {
 	}
 	if sc.args == nil {
 		sc.args = xpath.NewArgStack()
+		sc.args.TreesReused() // the assertion tree's allocator is reset
 	}
 	return sc.args
 }

@@ -185,7 +185,7 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 		} else {
 			// A path of several steps (scratchPath): its last step's set
 			// is built in the scratch array the same way.
-			ns, v, inBuf, err = evalPathCountedInto(a.(*PathExpr), ctx, &ctx.ArgStack.nodes)
+			ns, v, inBuf, err = evalPathCountedInto(a.(*PathExpr), ctx, &ctx.ArgStack.nodes, 0)
 			done = true
 		}
 	}
@@ -247,7 +247,7 @@ func (n *FuncCall) evalBareArgCall(ctx *Context) (Object, bool, error) {
 		var v Object
 		var inBuf bool
 		var err error
-		if ns, v, inBuf, err = evalPathCountedInto(n.Args[0].(*PathExpr), ctx, &ctx.ArgStack.nodes); err != nil {
+		if ns, v, inBuf, err = evalPathCountedInto(n.Args[0].(*PathExpr), ctx, &ctx.ArgStack.nodes, 0); err != nil {
 			return nil, true, err
 		}
 		if !inBuf {
@@ -481,6 +481,11 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 	var v Object
 	var err error
 	isPath := false
+	// Only fn:count reads more of the set than whether it is empty.
+	lim := pathExists
+	if local == "count" {
+		lim = 0
+	}
 	// A single predicate-free step is built in the stack's scratch array:
 	// the set is only counted or tested here.
 	if ctx != nil && ctx.ArgStack != nil {
@@ -492,12 +497,15 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 		} else if sp := scratchPath(e); sp != nil {
 			// A path of several steps: its last step's set in the scratch
 			// array too (a postfix value comes back as v).
-			ns, v, _, err = evalPathCountedInto(sp, ctx, &ctx.ArgStack.nodes)
+			ns, v, _, err = evalPathCountedInto(sp, ctx, &ctx.ArgStack.nodes, lim)
 			isPath = true
 		}
 	}
 	if !isPath {
-		ns, v, isPath, err = evalNodes(e, ctx)
+		if p, ok := e.(*PathExpr); ok && ctx != nil {
+			ns, v, _, err = evalPathCountedInto(p, ctx, nil, lim)
+			isPath = true
+		}
 	}
 	if !isPath {
 		v, err = evalExpr(e, ctx)
@@ -1738,6 +1746,9 @@ func idLookup(c *Context, a []Object, identified bool) (Object, error) {
 		return nil, err
 	}
 	want := idTokenSet(a)
+	if idx := c.ArgStack.idIndexFor(root); idx != nil {
+		return idx.lookup(want, identified), nil
+	}
 	var out NodeSet
 	var walk func(n *xmltree.Node)
 	walk = func(n *xmltree.Node) {
@@ -1766,6 +1777,7 @@ func idLookup(c *Context, a []Object, identified bool) (Object, error) {
 		}
 	}
 	walk(root)
+	c.ArgStack.idSearched(root)
 	return out.normalize(), nil
 }
 
@@ -1784,6 +1796,9 @@ func fnIdref(c *Context, a []Object) (Object, error) {
 	want := map[string]bool{}
 	for _, it := range Items(arg(a, 0)) {
 		want[itemString(it)] = true
+	}
+	if idx := c.ArgStack.idIndexFor(root); idx != nil {
+		return idx.lookupRefs(want), nil
 	}
 	var out NodeSet
 	var walk func(n *xmltree.Node)
@@ -1804,6 +1819,7 @@ func fnIdref(c *Context, a []Object) (Object, error) {
 		}
 	}
 	walk(root)
+	c.ArgStack.idSearched(root)
 	return out.normalize(), nil
 }
 

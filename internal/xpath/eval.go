@@ -239,7 +239,18 @@ type ArgStack struct {
 	captures uint32
 	// ctxs are free scratch contexts for the per-item loops (takeCtx).
 	ctxs []*Context
+	// sibs remembers sibling positions for pattern predicates
+	// (siblingPosition); nil until one is asked for.
+	sibs *sibMemos
+	// ids remembers the documents fn:id and fn:idref searched last.
+	ids *idIndexes
+	// treesReused: see TreesReused.
+	treesReused bool
 }
+
+// TreesReused tells s that its host builds one tree after another from the
+// same nodes, so that nothing may be remembered by a node's address.
+func (s *ArgStack) TreesReused() { s.treesReused = true }
 
 // takeCtx lends a zero scratch context (a new one when none is free).
 func (s *ArgStack) takeCtx() *Context {
@@ -538,7 +549,7 @@ func (p *Parsed) EvalNodesInto(ctx *Context, buf NodeSet) (ns NodeSet, v Object,
 		if err := p.checkPrefixedVarRefs(ctx); err != nil {
 			return nil, nil, false, false, err
 		}
-		ns, v, inBuf, err = evalPathCountedInto(sp, ctx, &buf)
+		ns, v, inBuf, err = evalPathCountedInto(sp, ctx, &buf, 0)
 		if err != nil {
 			return nil, nil, false, false, err
 		}
@@ -1551,6 +1562,32 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 }
 
 func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
+	if p, ok := n.Primary.(*PathExpr); ok && ctx != nil {
+		// "(//item)[1]": the path need not be walked past the position.
+		if lit, ok := n.Preds[0].(*LiteralExpr); ok {
+			if num, ok := asPositionalInt(lit.Val); ok && num >= 1 {
+				ns, v, _, err := evalPathCountedInto(p, ctx, nil, num)
+				if err != nil {
+					return nil, err
+				}
+				if v == nil {
+					for _, pred := range n.Preds {
+						if ns, err = applyPredicate(ns, pred, ctx, true); err != nil {
+							return nil, err
+						}
+					}
+					return ns, nil
+				}
+				items := Items(v)
+				for _, pred := range n.Preds {
+					if items, err = applyPredicateToItems(items, pred, ctx); err != nil {
+						return nil, err
+					}
+				}
+				return FromItems(items), nil
+			}
+		}
+	}
 	v, err := evalExpr(n.Primary, ctx)
 	if err != nil {
 		return nil, err
@@ -1578,13 +1615,29 @@ func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
 
 func applyPredicateToItems(items []Item, pred Expr, ctx *Context) ([]Item, error) {
 	size := len(items)
+	if _, lit := pred.(*LiteralExpr); !lit && size > 0 {
+		lo, hi, ok, err := selectRange(pred, ctx, size, items[0])
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			if lo > hi {
+				return nil, nil
+			}
+			part := items[lo-1 : hi : hi]
+			if 2*len(part) < size {
+				part = append(make([]Item, 0, len(part)), part...)
+			}
+			return part, nil
+		}
+	}
 	// A numeric literal predicate selects one position, as in
 	// applyPredicateOrdered: "($m($k), 0)[1]" picks it without a context
 	// per item.
 	if lit, ok := pred.(*LiteralExpr); ok {
 		if num, ok := asPositionalInt(lit.Val); ok {
 			if num >= 1 && num <= size {
-				return items[num-1 : num], nil
+				return items[num-1 : num : num], nil
 			}
 			return nil, nil
 		}
@@ -1698,13 +1751,13 @@ func evalPathCounted(p *PathExpr, ctx *Context) (ns NodeSet, v Object, err error
 
 // evalPathCountedInto is evalPathCounted building the last step's set in
 // dst's array (evalPathInto). ctx is not nil.
-func evalPathCountedInto(p *PathExpr, ctx *Context, dst *NodeSet) (ns NodeSet, v Object, inBuf bool, err error) {
+func evalPathCountedInto(p *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet, v Object, inBuf bool, err error) {
 	ctx.evalDepth++
 	if ctx.evalDepth > maxEvalDepth {
 		ctx.evalDepth--
 		return nil, nil, false, fmt.Errorf("err:XPDY0001: expression nesting too deep")
 	}
-	ns, v, inBuf, err = evalPathInto(p, ctx, dst)
+	ns, v, inBuf, err = evalPathInto(p, ctx, dst, lim)
 	ctx.evalDepth--
 	return ns, v, inBuf, err
 }
@@ -1713,7 +1766,7 @@ func evalPathCountedInto(p *PathExpr, ctx *Context, dst *NodeSet) (ns NodeSet, v
 // ns is nil) when the last step is a postfix step whose items are not all
 // nodes, the one case a path's value is not a node set.
 func evalPathNodes(n *PathExpr, ctx *Context) (ns NodeSet, v Object, err error) {
-	ns, v, _, err = evalPathInto(n, ctx, nil)
+	ns, v, _, err = evalPathInto(n, ctx, nil, 0)
 	return ns, v, err
 }
 
@@ -1727,7 +1780,12 @@ func evalPathNodes(n *PathExpr, ctx *Context) (ns NodeSet, v Object, err error) 
 // of several steps. The steps before the last may evaluate predicates and
 // postfix expressions, which may use dst's array themselves; the last
 // step evaluates nothing while it is built.
-func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet) (ns NodeSet, v Object, inBuf bool, err error) {
+//
+// lim says how much of the set the caller reads: 0 all of it, pathExists
+// only whether there is a node in it (any one is returned), n > 0 its first
+// n nodes in document order (more may be returned). The last step then ends
+// its walk early where it can (lazyStep).
+func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet, v Object, inBuf bool, err error) {
 	// XPST0081 is STATIC: a name-test prefix with no binding is an error
 	// regardless of whether any node is selected (K2-NameTest-11/41/42, an
 	// empty input must still raise it). "xmlns" is never a legal name-test
@@ -1835,6 +1893,7 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet) (ns NodeSet, v Object
 		cur, nxt = bufs.takeNodes(), bufs.takeNodes()
 	}
 	inScratch := false // current is built in cur
+	var oneNode [1]*xmltree.Node
 	for i := 0; i < len(n.Steps); i++ {
 		step := n.Steps[i]
 		if step.Fuse != nil && ctx.PatternTop == nil {
@@ -1847,6 +1906,18 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet) (ns NodeSet, v Object
 			i++
 		}
 		last := i == len(n.Steps)-1
+		if last && lim != 0 && step.Postfix == nil {
+			from := current
+			if one != nil {
+				oneNode[0] = one
+				from = oneNode[:]
+			}
+			ns, inBuf, done, err := lastStepLimited(step, from, ctx, dst, lim)
+			if done || err != nil {
+				bufs.giveNodes(cur, nxt)
+				return ns, nil, inBuf, err
+			}
+		}
 		if one != nil {
 			cn := one
 			one = nil
@@ -1955,6 +2026,9 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet) (ns NodeSet, v Object
 		}
 		var pc prefixCache // one prefix resolution for this step across ALL its context nodes
 		direct := directStep(step, ctx)
+		if len(step.Preds) == 0 && len(current) > 1 {
+			current = essentialContexts(step.Axis, current)
+		}
 		if dst != nil && last && direct {
 			next := (*dst)[:0]
 			for _, cn := range current {
@@ -2071,6 +2145,14 @@ func appendStep(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *pre
 			return appendMatches(dst, axisNodes(step.Axis, cn), step, ctx, pc)
 		}
 	}
+	if len(step.Preds) == 1 && lazyStep(step, ctx) {
+		// "item[1]": the one node is appended without a set of its own.
+		if lit, ok := step.Preds[0].(*LiteralExpr); ok {
+			if num, ok := asPositionalInt(lit.Val); ok {
+				return axisRange(dst, step, cn, ctx, pc, num, num)
+			}
+		}
+	}
 	matched, err := evalStep(step, cn, ctx, pc)
 	if err != nil {
 		return nil, err
@@ -2176,11 +2258,15 @@ func evalPathPredicate(p *PathExpr, sub *Context) (ns NodeSet, v Object, err err
 				return ns, nil, err
 			}
 		} else if scratchPath(p) != nil {
-			ns, v, _, err = evalPathCountedInto(p, sub, &sub.ArgStack.nodes)
+			ns, v, _, err = evalPathCountedInto(p, sub, &sub.ArgStack.nodes, pathExists)
 			return ns, v, err
 		}
 	}
-	return evalPathCounted(p, sub)
+	if sub == nil {
+		return evalPathNodes(p, sub)
+	}
+	ns, v, _, err = evalPathCountedInto(p, sub, nil, pathExists)
+	return ns, v, err
 }
 
 // evalStepUnion evaluates L|R for two unionStep operands from the context
@@ -2422,6 +2508,20 @@ func appendMatches(dst, candidates NodeSet, step *Step, ctx *Context, pc *prefix
 // evalStep produces the nodes selected by step from context node cn.
 func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (NodeSet, error) {
 	var matched NodeSet
+	preds := step.Preds
+	if len(preds) > 0 {
+		// A first predicate that selects by position ends the walk there.
+		lazy, done, err := lazyPreds(step, cn, ctx, pc)
+		if err != nil {
+			return nil, err
+		}
+		if done > 0 {
+			if len(lazy) == 0 {
+				return nil, nil
+			}
+			return finishStep(step, lazy, preds[done:], ctx, false)
+		}
+	}
 	switch step.Axis {
 	case "descendant", "descendant-or-self":
 		// Fused walk+filter (collectDescendantsFiltered's doc comment) — the
@@ -2458,11 +2558,21 @@ func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (Node
 			return nil, err
 		}
 	}
-	// predicates
+	return finishStep(step, matched, preds, ctx, len(preds) > 0 && step.firstShape() == predOther)
+}
+
+// finishStep applies the predicates preds to a step's matched nodes, in axis
+// order, and puts what is left in document order. byValue says that the first
+// of them does not select by position (predOther).
+func finishStep(step *Step, matched NodeSet, preds []Expr, ctx *Context, byValue bool) (NodeSet, error) {
 	reverse := isReverseAxis(step.Axis)
-	for _, pred := range step.Preds {
+	for i, pred := range preds {
 		var err error
-		matched, err = applyPredicateOrdered(matched, pred, ctx, reverse)
+		if i == 0 && byValue {
+			matched, err = applyPredicateEach(matched, pred, ctx)
+		} else {
+			matched, err = applyPredicateOrdered(matched, pred, ctx, reverse)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -2507,6 +2617,24 @@ func applyPredicate(ns NodeSet, pred Expr, ctx *Context, _ bool) (NodeSet, error
 // kept for callers that pass a document-ordered set.
 func applyPredicateOrdered(ns NodeSet, pred Expr, ctx *Context, _ bool) (NodeSet, error) {
 	size := len(ns)
+	if _, lit := pred.(*LiteralExpr); !lit && size > 0 {
+		lo, hi, ok, err := selectRange(pred, ctx, size, ns[0])
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			if lo > hi {
+				return nil, nil
+			}
+			// Handed out as a cut of ns, capacity cut too, when that keeps
+			// most of it (as fn:subsequence does); else a copy.
+			part := ns[lo-1 : hi : hi]
+			if 2*len(part) < size {
+				part = append(make(NodeSet, 0, len(part)), part...)
+			}
+			return part, nil
+		}
+	}
 	// A numeric LITERAL predicate ("[1]", "[3]") selects one position and
 	// depends on nothing in the per-item context: pick it directly instead of
 	// building a context for and evaluating the literal against every item
@@ -2519,6 +2647,12 @@ func applyPredicateOrdered(ns NodeSet, pred Expr, ctx *Context, _ bool) (NodeSet
 			return nil, nil
 		}
 	}
+	return applyPredicateEach(ns, pred, ctx)
+}
+
+// applyPredicateEach evaluates pred on every node of ns in turn.
+func applyPredicateEach(ns NodeSet, pred Expr, ctx *Context) (NodeSet, error) {
+	size := len(ns)
 	var out NodeSet
 	pathPred, _ := pred.(*PathExpr)
 	// One scratch context serves every item: it is overwritten wholesale per

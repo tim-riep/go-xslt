@@ -484,6 +484,20 @@ type patState struct {
 	// modes (see modeKinds).
 	unnamed modeKinds
 	named   map[string]*modeKinds
+	// args is the argument stack of every context a pattern is matched in
+	// (patArgs), nil until one is.
+	args *xpath.ArgStack
+}
+
+// patArgs is the run's argument stack for matching patterns: besides the
+// scratch arrays it holds what the matcher remembers from one node to the
+// next (xpath's sibling positions), which a context without a stack forgets.
+func (eng *engine) patArgs() *xpath.ArgStack {
+	st := eng.patState()
+	if st.args == nil {
+		st.args = xpath.NewArgStack()
+	}
+	return st.args
 }
 
 // modeKinds is matchingTemplates' answer for every kind of node in a mode
@@ -664,7 +678,7 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, mode string, from in
 			env, ctx = &sc.env, &sc.ctx
 		}
 		*env = evalEnv{eng: eng, el: t.el, current: node}
-		*ctx = xpath.Context{Node: node, CtxItem: item, Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: eng.templateDefaultNS(t), Now: eng.now, SchemaTypes: schemaTypesFor(t.el)}
+		*ctx = xpath.Context{Node: node, CtxItem: item, Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: eng.templateDefaultNS(t), Now: eng.now, SchemaTypes: schemaTypesFor(t.el), ArgStack: eng.patArgs()}
 		eng.patternDepth++
 		ok, err := t.pattern.Match(node, ctx)
 		eng.patternDepth--

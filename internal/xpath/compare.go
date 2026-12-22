@@ -53,7 +53,7 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 				// A path of several steps: its last step's set in the
 				// scratch array (evalPathInto); lScratch stands for the
 				// evaluation having been done.
-				l.nodes, l.v, _, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes)
+				l.nodes, l.v, _, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes, 0)
 				l.isNodes = l.v == nil
 				lScratch = true
 			}
@@ -78,7 +78,7 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 					r.isNodes = true
 				}
 			} else if scratchPath(p) != nil {
-				r.nodes, r.v, _, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes)
+				r.nodes, r.v, _, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes, 0)
 				r.isNodes = r.v == nil
 				rScratch = true
 			}

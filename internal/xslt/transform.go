@@ -6424,7 +6424,7 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 					env, mctx = new(evalEnv), new(xpath.Context)
 				}
 				*env = evalEnv{eng: eng, el: kd.el, current: node}
-				*mctx = xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: dns, Now: eng.now, SchemaTypes: st}
+				*mctx = xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: dns, Now: eng.now, SchemaTypes: st, ArgStack: eng.patArgs()}
 				eng.patternDepth++
 				ok, err = kd.match.Match(node, mctx)
 				eng.patternDepth--
