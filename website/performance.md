@@ -1968,7 +1968,20 @@ libxslt's time to where it is now:
   0.07 s and 12 MB). That tree had also turned the atomic values of such a
   body under `as="item()*"` into text nodes; they keep their types now.
 
-The sixth to twenty-ninth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a thirtieth round looked at joins and lookups written in other ways.
+  *Joins with `some`* (`some $c in //customer satisfies $c/@id = $o/@ref`)
+  are answered in the form of a comparison or a filter, by its index.
+  *Lookups behind other predicates* (`//item[price][@id = $ref]`), *by the node
+  itself* (`[. is $x]`, `[generate-id() = generate-id($x)]`,
+  `[count(. | $x) = 1]`), *by a date, time or duration* and *by a token*
+  (`[contains-token(@class, $c)]`) use an index too. *The text of a large
+  element* asked for again and again (`contains(string(/), @word)`) is built
+  once, *`$json?*?price`* is gathered once, *`map:merge`* of a large map and a
+  small one shares the large one, and a relative path in a `for` over numbers
+  (`for $i in 1 to 4000 return item[$i]`) is evaluated once: 4,000 items took
+  0.4 to more than 8 s and take 0.02 to 0.3 s.
+
+The sixth to thirtieth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

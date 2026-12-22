@@ -1617,6 +1617,25 @@ Desktop GUI (**run from `desktop/`**):
   declared to return nodes takes the value as it is only without text nodes
   (`allTreeNodes`). Tests: `TestRememberedCallsMatchEvaluation`,
   `TestRememberedRanges`, `TestBodyValueMatchesTree`.
+- **Round 30's shortcuts and their contracts** (internal/xpath; `disableLazy`,
+  `disableEqIndex`). `QuantExpr.joinForm` (rewrite.go) finds a comparison or an
+  `exists(S[test])` with the value of a `some` over one variable; an error in
+  that form is never raised, the expression as written is evaluated instead. A
+  test taken into a predicate must not read the outer focus (`focusOperand`),
+  and a value comparison only goes into the filter form. `ArgStack.textOf` keeps
+  the string of ONE large node, for parameters declared `xs:string` only: an
+  `xs:anyAtomicType` one must see the untyped value. `memoFocus` paths are
+  remembered only while `ArgStack.loopNode` is their start (set by for/some/
+  every over `callMemoMin` items). `Map.share` freezes its source, and
+  `Map.behind` puts a large map after a small one (`use-first`). In a
+  `lookupPlan`, `lead` predicates before the comparison go into the candidates,
+  so they must be `yesNo`, `valueOnly` and without position; `node` plans answer
+  from the document order (`lookupEntry.order`), where `union`
+  (`count(. | $x) = 1`) is true of every node for an empty `$x`; a
+  `valueIndex` with `kinded` holds dates, times or durations of exactly one
+  type under `otherBucketKey`, and columns (lookupscan.go) decline it. Tests:
+  `TestAlternativeFormsMatchEvaluation`, `TestMapMergeSharesLargeMaps`,
+  `TestLookupsMatchWalk`.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
