@@ -1161,6 +1161,14 @@ var mapFuncs = map[string]coreFunc{
 		if err != nil {
 			return nil, err
 		}
+		if len(keys) <= 8 {
+			// Without looks through the list per entry.
+			drop := make([]mkey, len(keys))
+			for i, k := range keys {
+				drop[i] = mapKey(k)
+			}
+			return m.Without(drop), nil
+		}
 		drop := map[mkey]bool{}
 		for _, k := range keys {
 			drop[mapKey(k)] = true

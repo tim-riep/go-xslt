@@ -1899,9 +1899,21 @@ libxslt's time to where it is now:
   `key()` with a third argument filtered the whole entry list, a key with a
   collation set the collation up per value, and `xsl:evaluate` parsed the same
   text each time. On the workloads of the table nothing changed (0.994–1.005,
-  `recursion` 0.91).
+  `recursion` 0.91);
+- a twenty-fifth round took what that probe still listed. A recursion or loop
+  that goes through a long non-ASCII string by `substring` finds its
+  characters through an index of every 64th; `x[$i]` for one `$i` after the
+  other picks from a list of the parent's children; `fn:path` counts a
+  parent's children once; `innermost`, `outermost` and the `ancestor` axis
+  from many nodes are one pass; `xsl:number` over nodes in reverse or sorted
+  order numbers the whole list at once; a long value handed on to a parameter
+  with an `as` type is not tested again item by item; `map:remove` shares the
+  rest of the map as `map:put` does (4,000 removals 5.2 s → 0.02 s); and
+  `contains`, `substring-before` and their kin under a Unicode collation stop
+  at the first character that cannot belong to a match (6.7 s → 0.01 s for 20
+  kB of text).
 
-The sixth to twenty-fourth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+The sixth to twenty-fifth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

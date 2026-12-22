@@ -1437,6 +1437,21 @@ func fnSubstring(c *Context, a []Object) (Object, error) {
 	if len(a) >= 3 {
 		end = start + roundHalfUp(ToNumber(arg(a, 2)))
 	}
+	if len(str) >= textIndexMin && c != nil {
+		if x, at := c.ArgStack.textIndexOf(str); x != nil {
+			if math.IsNaN(start) || math.IsNaN(end) {
+				return "", nil
+			}
+			first := x.charAt(at)
+			n := float64(x.charAt(at+len(str)) - first)
+			lo := math.Min(math.Max(start, 1), n+1)
+			hi := math.Min(math.Max(end, 1), n+1)
+			if lo >= hi {
+				return "", nil
+			}
+			return x.s[x.byteAt(first+int(lo)-1):x.byteAt(first+int(hi)-1)], nil
+		}
+	}
 	if isASCII(str) {
 		// Every character is one byte: the positions are byte offsets and
 		// the result is a substring, not a rune slice decoded and encoded
@@ -1481,6 +1496,11 @@ func fnStringLength(c *Context, a []Object) (Object, error) {
 	// The ASCII prefix is counted a word at a time (asciiPrefix) and the
 	// rest by RuneCountInString, which counts an invalid byte as one
 	// character, as the rune conversion decoded it to one U+FFFD.
+	if len(s) >= textIndexMin && c != nil {
+		if x, at := c.ArgStack.textIndexOf(s); x != nil {
+			return NewInteger(int64(x.charAt(at+len(s)) - x.charAt(at))), nil
+		}
+	}
 	n := asciiPrefix(s)
 	return NewInteger(int64(n + utf8.RuneCountInString(s[n:]))), nil
 }

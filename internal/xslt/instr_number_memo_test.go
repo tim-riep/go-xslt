@@ -21,7 +21,7 @@ func TestNumberMemoMatchesFromScratch(t *testing.T) {
 		`<xsl:number count="a[@t=$v]"/>`, `<xsl:number level="any" count="*[position()=1]"/>`,
 		`<xsl:number level="any" count="*[@t=current()/@t]"/>`, `<xsl:number level="multiple" count="a|b" from="c" format="1.1"/>`,
 	}
-	orders := []string{"//node()|//@*", "reverse(//node()|//@*)", "for $n in //* return ($n, ($n/following::*)[3])", "//a, //b, //a"}
+	orders := []string{"//node()|//@*", "reverse(//node()|//@*)", "for $n in //* return ($n, ($n/following::*)[3])", "//a, //b, //a", "sort(//node(), (), function($n) {string($n/@t)})"}
 	for round := 0; round < 8; round++ {
 		var b strings.Builder
 		n := 0
@@ -45,7 +45,7 @@ func TestNumberMemoMatchesFromScratch(t *testing.T) {
 		}
 		b.WriteString("<r>")
 		for n < 60 {
-			elem(0)
+			elem(round % 2 * 6) // every other document is a long list
 		}
 		b.WriteString("</r>")
 		doc := b.String()

@@ -20,7 +20,7 @@ import (
 // Entries keep their insertion order: order lists every key once, where it
 // was first put. Replacing an entry's value keeps its place (and replaces
 // its key item, as before); there is no removal in place — map:remove
-// builds a new map.
+// (Without) makes a new map that shares the rest of the trie.
 //
 // Put changes the map itself, as a builder does before the map is handed
 // out. It may change trie nodes this map made in place, until the map is
@@ -367,6 +367,103 @@ func (m *Map) With(key Item, val Object) *Map {
 		kt: m.kt, vt: m.vt, keysOne: m.keysOne, valsOne: m.valsOne}
 	nm.Put(key, val)
 	return nm
+}
+
+// Without returns m without the entries of the given keys, sharing all of m
+// it can; m itself when it has none of them. m is frozen from now on. The
+// first or the last key leaves the insertion order by a cut; a key between
+// them, or several, by one copy of it.
+func (m *Map) Without(keys []mkey) *Map {
+	nm := m
+	for _, k := range keys {
+		h := mapHash(k)
+		if nm.root.find(h, k) == nil {
+			continue
+		}
+		if nm == m {
+			if !m.frozen.Load() {
+				m.frozen.Store(true)
+			}
+			nm = &Map{root: m.root, order: m.order, log: m.log,
+				kt: m.kt, vt: m.vt, keysOne: m.keysOne, valsOne: m.valsOne}
+		}
+		nm.root = nm.root.dissoc(nm, 0, h, k)
+	}
+	if nm == m {
+		return m
+	}
+	n := len(m.order)
+	if nm.root == nil {
+		return NewMap()
+	}
+	if len(keys) == 1 {
+		switch keys[0] {
+		case m.order[0].k:
+			// The room behind the list goes to the new map, which counts
+			// from its own first slot; a map that shared the old count
+			// finds the place after its end taken and copies.
+			nm.order = m.order[1:n:n]
+			if m.log != nil {
+				m.log.mu.Lock()
+				if m.log.n == n {
+					m.log.n++
+					nm.order = m.order[1:]
+				}
+				m.log.mu.Unlock()
+			}
+			nm.log = &mapLog{n: n - 1}
+			return nm
+		case m.order[n-1].k:
+			nm.order = m.order[:n-1]
+			return nm
+		}
+	}
+	order := make([]mapSlot, 0, n)
+	for _, s := range m.order {
+		if !slices.Contains(keys, s.k) {
+			order = append(order, s)
+		}
+	}
+	nm.order, nm.log = order, &mapLog{n: len(order)}
+	return nm
+}
+
+// dissoc returns the node without the entry of key k (hash h), which it has;
+// nil when nothing is left.
+func (n *hnode) dissoc(own *Map, shift uint, h uint64, k mkey) *hnode {
+	if n.coll != nil {
+		nn := &hnode{owner: own}
+		for _, e := range n.coll {
+			if e.k != k {
+				nn.coll = append(nn.coll, e)
+			}
+		}
+		if nn.coll == nil {
+			return nil
+		}
+		return nn
+	}
+	bit := uint32(1) << ((h >> shift) & 31)
+	idx := bits.OnesCount32(n.bitmap & (bit - 1))
+	if sub := n.kids[idx].sub; sub != nil {
+		if sub = sub.dissoc(own, shift+5, h, k); sub != nil {
+			nn := n.editable(own)
+			nn.kids[idx] = hkid{sub: sub}
+			if len(sub.kids) == 1 && sub.kids[0].sub == nil {
+				nn.kids[idx] = sub.kids[0] // an entry alone needs no subtree
+			} else if len(sub.coll) == 1 {
+				nn.kids[idx] = hkid{e: sub.coll[0]}
+			}
+			return nn
+		}
+	}
+	if len(n.kids) == 1 {
+		return nil
+	}
+	nn := n.editable(own)
+	nn.kids = slices.Delete(nn.kids, idx, idx+1)
+	nn.bitmap &^= bit
+	return nn
 }
 
 // Get returns the value for key (empty sequence if absent).

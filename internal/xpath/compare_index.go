@@ -100,7 +100,7 @@ func (n *CompareExpr) fastGeneralEq(l, r *operand, ctx *Context) (result, ok boo
 			return hit, true
 		}
 	}
-	idx := n.indexFor(long, ctx)
+	idx := n.indexFor(long, ctx, small.count())
 	if idx == nil {
 		return false, false
 	}
@@ -170,7 +170,11 @@ func (o *operand) nodeList() (NodeSet, bool) {
 	return ns, ok
 }
 
-func (n *CompareExpr) indexFor(long *operand, ctx *Context) *eqIndex {
+// eqIndexNow is the number of pairs from which a sequence is indexed the first
+// time it is seen: //i/@k = //i/@id compared each value with each.
+const eqIndexNow = 1 << 14
+
+func (n *CompareExpr) indexFor(long *operand, ctx *Context, others int) *eqIndex {
 	nodes, isNodes := long.nodeList()
 	var seq Sequence
 	if !isNodes {
@@ -198,7 +202,9 @@ func (n *CompareExpr) indexFor(long *operand, ctx *Context) *eqIndex {
 	}
 	if !c.holds(seq, nodes) {
 		*c = eqCache{seq: seq, nodes: nodes}
-		return nil
+		if n.Op == "!=" || others*max(len(seq), len(nodes)) < eqIndexNow {
+			return nil
+		}
 	}
 	if !c.decided {
 		c.decided, c.idx = true, buildEqIndex(seq, nodes)

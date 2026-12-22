@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"math"
+	"slices"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -176,6 +177,11 @@ func axisRange(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *pref
 	switch step.Axis {
 	case "child":
 		list = cn.Children
+		if lo >= tableMin && ctx != nil {
+			if part, ok := ctx.ArgStack.childAt(step, cn, ctx, &m, lo, hi); ok {
+				return append(dst, part...), nil
+			}
+		}
 	case "attribute":
 		list = cn.Attrs
 	case "following-sibling":
@@ -583,6 +589,9 @@ func predShapeOf(pred Expr) predShape {
 		if isPlainCall(n, "last") {
 			return predLast
 		}
+		if isPlainCall(n, "current") {
+			return predValue
+		}
 	case *BinaryExpr, *UnaryExpr:
 		return constShape(pred)
 	case *CompareExpr:
@@ -616,6 +625,9 @@ func constShape(e Expr) predShape {
 	case *FuncCall:
 		if isPlainCall(n, "last") {
 			return predLast
+		}
+		if isPlainCall(n, "current") {
+			return predValue
 		}
 	case *UnaryExpr:
 		return constShape(n.X)
@@ -812,6 +824,15 @@ func lazyPreds(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (mat
 	return matched, 1, err
 }
 
+// constPred reports whether pred compares or combines values that do not
+// read the focus ([$mode = 'all'], [$n/@from + 1]): it is evaluated once.
+func constPred(pred Expr, ctx *Context) bool {
+	if c, ok := pred.(*CompareExpr); ok {
+		return (c.Kind == compGeneral || c.Kind == compValue) && focusFree(c.L, ctx) && focusFree(c.R, ctx)
+	}
+	return focusFree(pred, ctx)
+}
+
 // selectRange is the part of a list of n items that predicate pred selects,
 // when pred selects by position (predShapeOf): items lo to hi (1-based, lo >
 // hi for none). ok is false when it must be evaluated per item. first is the
@@ -819,6 +840,9 @@ func lazyPreds(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (mat
 // predShapeOf admits but handed on so that an error is reported alike.
 func selectRange(pred Expr, ctx *Context, n int, first Item) (lo, hi int, ok bool, err error) {
 	shape := predShapeOf(pred)
+	if shape == predOther && n >= 16 && constPred(pred, ctx) {
+		shape = predValue
+	}
 	if disableLazy {
 		shape = predOther
 	}
@@ -866,6 +890,9 @@ func essentialContexts(axis string, ns NodeSet) NodeSet {
 		return ns
 	}
 	switch axis {
+	case "ancestor", "parent":
+		// Siblings have their ancestors in common.
+		return dropContexts(ns, func(kept, c *xmltree.Node) bool { return kept.Parent != nil && kept.Parent == c.Parent })
 	case "following-sibling":
 		// The first of each run of siblings.
 		return dropContexts(ns, siblingBefore)
@@ -915,6 +942,35 @@ func essentialContexts(axis string, ns NodeSet) NodeSet {
 		return ns[at : at+1]
 	}
 	return ns
+}
+
+// commonAncestors is an ancestor step from a set of nodes in document order,
+// in that order: each node's chain is climbed only as far as the node before
+// it has not been — an ancestor numbered before that node holds it as well.
+func commonAncestors(step *Step, ns NodeSet, ctx *Context, pc *prefixCache) (NodeSet, error) {
+	m, err := newStepMatcher(step, ctx, pc)
+	if err != nil {
+		return nil, err
+	}
+	var out NodeSet
+	prev := -1 // the nodes numbered before it are done
+	for _, n := range ns {
+		c, at := n, len(out)
+		if step.Axis == "ancestor" {
+			c = baseURIParent(n)
+		}
+		for ; c != nil && c.Order() >= prev; c = baseURIParent(c) {
+			if m.match(c) {
+				out = append(out, c)
+			}
+		}
+		slices.Reverse(out[at:])
+		prev = n.Order()
+		if step.Axis == "ancestor-or-self" {
+			prev++
+		}
+	}
+	return out, nil
 }
 
 // siblingBefore reports whether a and b are children of one parent, a

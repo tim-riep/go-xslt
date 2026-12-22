@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -582,6 +583,11 @@ func (n *num2Number) siblingIndex(m *num2matcher, node, target *xmltree.Node) (i
 	var e *numSibEntry
 	if n.countPure && !disableNumMemo {
 		e = m.eng.numSibEntry(n, node.Parent, target)
+		if len(e.upTo) == len(ch) {
+			if at := xmltree.ChildIndex(ch, node); at >= 0 {
+				return int64(e.upTo[at]), nil
+			}
+		}
 		if e.sib != nil && e.pos < len(ch) && ch[e.pos] == e.sib {
 			if node == e.sib {
 				return e.idx, nil // the same node again (every item's order ancestor)
@@ -601,7 +607,29 @@ func (n *num2Number) siblingIndex(m *num2matcher, node, target *xmltree.Node) (i
 					return idx, nil
 				}
 			}
-			// node precedes the remembered sibling: counted from the start.
+			// node precedes the remembered sibling: counted from the start —
+			// or, when the siblings come in reverse or sorted, for all of
+			// them at once (in a finished tree, whose child lists stay).
+			if e.back++; e.back > 2 && len(ch) >= numTableMin && node.Order() != 0 && !node.Root().Streamed() {
+				upTo := make([]int32, len(ch))
+				var idx int32
+				at := -1
+				for i, sib := range ch {
+					ok, err := n.matchesCount(m, sib, target)
+					if err != nil {
+						return 0, err
+					}
+					if ok {
+						idx++
+					}
+					if upTo[i] = idx; sib == node {
+						at = i
+					}
+				}
+				if e.upTo = upTo; at >= 0 {
+					return int64(upTo[at]), nil
+				}
+			}
 		}
 	}
 	var idx int64
@@ -636,7 +664,14 @@ type numSibEntry struct {
 	sib    *xmltree.Node
 	pos    int
 	idx    int64
+	back   int // how often a sibling before sib was asked for
+	// upTo, made for siblings numbered in no order, holds the index each
+	// child would get: the number of matching children up to it.
+	upTo []int32
 }
+
+// numTableMin is the number of children from which numSibEntry.upTo is made.
+const numTableMin = 32
 
 // numSibCache holds a few entries (level="multiple" numbers a node and its
 // ancestors in turn, one parent each). The one not asked for longest makes
@@ -741,6 +776,9 @@ func (n *num2Number) countAny(m *num2matcher, node *xmltree.Node) (int64, error)
 		if e.last == node {
 			return e.count, nil
 		}
+		if e.all != nil && e.tree == node.Tree() {
+			return e.at(node), nil
+		}
 		if e.last != nil && e.last.Tree() == node.Tree() && e.last.Order() < node.Order() {
 			w.count = e.count
 			if done, err := w.after(e.last); err != nil {
@@ -750,6 +788,18 @@ func (n *num2Number) countAny(m *num2matcher, node *xmltree.Node) (int64, error)
 				return w.count, nil
 			}
 			w.count = 0
+		} else if e.last != nil {
+			if e.back++; e.back == 3 && node.Tree() != 0 {
+				_, ok, err := e.fill(n, m, node, root, -1)
+				if err != nil {
+					return 0, err
+				}
+				if ok && len(e.all) > 0 {
+					e.tree = node.Tree()
+					return e.at(node), nil
+				}
+				e.all, e.starts = nil, nil
+			}
 		}
 	}
 	if _, err := w.tree(root); err != nil {
@@ -776,6 +826,48 @@ type num2AnyEntry struct {
 	name  xmltree.Name
 	last  *xmltree.Node
 	count int64
+	back  int // how often a node before last was numbered
+	// all, made for nodes numbered in no order, holds the document orders
+	// of every counted node of the tree, and the count begins anew at the
+	// starts; tree is the numbering they were made from.
+	all, starts []int
+	tree        uint64
+}
+
+// at is the number of node, from the lists.
+func (e *num2AnyEntry) at(node *xmltree.Node) int64 {
+	n := sort.SearchInts(e.all, node.Order()+1)
+	if i := sort.SearchInts(e.starts, node.Order()+1); i > 0 {
+		n -= sort.SearchInts(e.all, e.starts[i-1])
+	}
+	return int64(n)
+}
+
+// fill lists nd's subtree; last is the order of the node before nd. ok is
+// false for a tree not numbered throughout.
+func (e *num2AnyEntry) fill(n *num2Number, m *num2matcher, node, nd *xmltree.Node, last int) (at int, ok bool, err error) {
+	if nd.Order() <= last || nd.Tree() != node.Tree() {
+		return 0, false, nil
+	}
+	last = nd.Order()
+	if n.from != nil {
+		if from, err := n.matchesFrom(m, nd); err != nil {
+			return 0, false, err
+		} else if from {
+			e.starts = append(e.starts, last)
+		}
+	}
+	if ok, err := n.matchesCount(m, nd, node); err != nil {
+		return 0, false, err
+	} else if ok {
+		e.all = append(e.all, last)
+	}
+	for _, c := range nd.Children {
+		if last, ok, err = e.fill(n, m, node, c, last); !ok || err != nil {
+			return 0, false, err
+		}
+	}
+	return last, true, nil
 }
 
 // num2AnyCache holds a few entries; the one not asked for longest makes room.

@@ -267,6 +267,12 @@ type ArgStack struct {
 	lookups    map[*lookupPlan]*lookupEntry
 	lastPlan   *lookupPlan
 	lastLookup *lookupEntry
+	// text is the index of the long string characters were taken from last.
+	text *textIndex
+	// child is the last list of children x[$i] picked from, pathSibs the
+	// sibling positions fn:path found.
+	child    childTable
+	pathSibs pathSiblings
 	// treesReused: see TreesReused.
 	treesReused bool
 }
@@ -2048,6 +2054,15 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 		direct := directStep(step, ctx)
 		if len(step.Preds) == 0 && len(current) > 1 {
 			current = essentialContexts(step.Axis, current)
+			if (step.Axis == "ancestor" || step.Axis == "ancestor-or-self") && len(current) > 1 && !disableLazy && lazyStep(step, ctx) && xmltree.Ascending(current) {
+				up, err := commonAncestors(step, current, ctx, &pc)
+				if err != nil {
+					bufs.giveNodes(cur, nxt)
+					return nil, nil, false, err
+				}
+				current, inScratch = up, false
+				continue
+			}
 		}
 		if dst != nil && last && direct {
 			next := (*dst)[:0]

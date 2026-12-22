@@ -89,6 +89,10 @@ type sibMemo struct {
 	at     int
 	pos    int
 	size   int // -1 until counted
+	back   int // how often the count began anew for a child before sib
+	// before, made for a parent asked for its children in no order, holds
+	// the number of children up to each place that pass the test.
+	before []int32
 }
 
 // sibMemos are the few memos of an ArgStack. The one not asked for longest
@@ -122,12 +126,30 @@ func siblingPosition(step *Step, n *xmltree.Node, ctx *Context, size bool) (pos,
 	// list of the same length (a tree does not change once a pattern can
 	// see it; a streamed record's parent does).
 	i := 0
+	if e.before != nil && e.nch == len(sibs) {
+		if at := xmltree.ChildIndex(sibs, n); at >= 0 {
+			return int(e.before[at]), int(e.before[len(sibs)-1]), true, nil
+		}
+	}
 	if e.sib != nil && e.nch == len(sibs) && e.at < len(sibs) && sibs[e.at] == e.sib {
 		if e.sib == n {
 			pos = e.pos
 			i = -1
 		} else if e.sib.Order() < n.Order() {
 			i, pos = e.at+1, e.pos
+		} else if e.back++; e.back > 2 && len(sibs) >= tableMin && n.Order() != 0 && !unfinishedTree(n) {
+			// Children in reverse, or in a sorted order.
+			e.before = make([]int32, len(sibs))
+			k := int32(0)
+			for j, c := range sibs {
+				if m.match(c) {
+					k++
+				}
+				e.before[j] = k
+			}
+			if at := xmltree.ChildIndex(sibs, n); at >= 0 {
+				return int(e.before[at]), int(k), true, nil
+			}
 		}
 	} else {
 		e.size = -1

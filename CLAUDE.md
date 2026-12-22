@@ -1499,6 +1499,30 @@ Desktop GUI (**run from `desktop/`**):
   only in document order (`xmltree.Ascending`). Tests: `TestPathMemoMatchesWalk`,
   `TestAxisRunsMatchWalk`, `TestLookupsMatchWalk`, `TestEqIndexMatchesGeneral`,
   `TestGrowingValuesMatchCopies`, `TestKeyScopeMatchesFilter`.
+- **Round 25's shortcuts and their contracts.** All on the run's `ArgStack`,
+  under round 24's rules (finished trees, sets never written, `disableLazy`
+  off for the differential tests). `textIndex` (textindex.go) holds byte
+  offsets of every 64th character of the last long string `substring`/
+  `string-length` saw twice, and answers for any part of that string cut at
+  character boundaries; an invalid UTF-8 string has none (each bad byte is a
+  character there). `childTable`, `sibMemo.before`, `numSibEntry.upTo` and
+  `num2AnyEntry.all` hold a whole parent's (tree's) positions once a loop has
+  gone backwards or asked three times; the last is tied to the tree's
+  numbering (`tree`). `commonAncestors` needs contexts for which
+  `xmltree.Ascending` holds. `constPred` evaluates a predicate that reads no
+  focus once for the whole list (`focusFree`: never list a function there
+  whose result may differ between calls). `MatchMemo` (matchmemo.go; one per
+  `asDecl`, so per declared type) relies on items never changing type once
+  bound; it holds values of 64 items or more only. A comparison of two long
+  sequences is indexed at once from `eqIndexNow` pairs. `Map.Without` freezes
+  its source like `With`; removing the first key hands the room behind the
+  order list to the new map by raising the shared log's count.
+  `primaryKeys` must be additive where two ASCII characters meet: a language
+  joins `plainLangs` only with `TestPrimaryKeysAdd` passing for it, and a
+  collation comparing numbers or leaving characters out never does. Tests:
+  `TestRememberedPartsMatchWalk`, `TestCollatedSubstringsMatchScan`,
+  `TestMapWithoutMatchesList`, `TestMatchMemo`,
+  `TestNumberMemoMatchesFromScratch`.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

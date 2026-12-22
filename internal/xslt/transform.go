@@ -2249,6 +2249,9 @@ func coerceAs(as string, v xpath.Object, el *xmltree.Node) (xpath.Object, bool) 
 // the parse hoisted out of every binding (TestEngineCoerceAsMatchesGeneral).
 func (eng *engine) coerceAs(as string, v xpath.Object, el *xmltree.Node) (xpath.Object, bool) {
 	if d := eng.asDeclFor(as, el); d != nil {
+		if xpath.LongValue(v) {
+			return d.coerceLong(v, el)
+		}
 		if d.st.MatchesNoContext(v) {
 			return v, true
 		}
@@ -2266,7 +2269,13 @@ func (eng *engine) coerceAs(as string, v xpath.Object, el *xmltree.Node) (xpath.
 func (eng *engine) coerceSupplied(p, cp *VarDef, v xpath.Object) (xpath.Object, bool) {
 	d := eng.asDeclFor(p.as, p.el)
 	if d != nil {
+		if xpath.LongValue(v) && d.known.Holds(d.st, v) {
+			return v, true
+		}
 		if d.st.MatchesNoContext(v) {
+			if xpath.LongValue(v) {
+				d.known.Record(v)
+			}
 			return v, true
 		}
 	} else if schemaForElement(p.el) == nil && xpath.MatchesDeclaredTypeNoContext(p.as, v) {
@@ -2276,6 +2285,9 @@ func (eng *engine) coerceSupplied(p, cp *VarDef, v xpath.Object) (xpath.Object, 
 		return v, true
 	}
 	if d != nil {
+		if xpath.LongValue(v) {
+			return d.coerceLong(v, p.el)
+		}
 		return xpath.CoerceToSeqTypeCtx(d.st, v, d.matchCtx(p.el))
 	}
 	return eng.coerceAsCtx(p.as, v, p.el)
@@ -2302,6 +2314,25 @@ type asDecl struct {
 	as  string
 	st  *xpath.SeqType
 	ctx *xpath.Context
+	// known holds the last long value that matched st as it is.
+	known xpath.MatchMemo
+}
+
+// coerceLong is what coerceAs does with d for a long value: a value known to
+// match is not tested again, and one that matched is remembered.
+func (d *asDecl) coerceLong(v xpath.Object, el *xmltree.Node) (xpath.Object, bool) {
+	if d.known.Holds(d.st, v) {
+		return v, true
+	}
+	if d.st.MatchesNoContext(v) {
+		d.known.Record(v)
+		return v, true
+	}
+	out, asIs, ok := xpath.CoerceToSeqTypeSame(d.st, v, d.matchCtx(el))
+	if asIs {
+		d.known.Record(v)
+	}
+	return out, ok
 }
 
 // matchCtx is asTypeCtx(el), built when first needed.
