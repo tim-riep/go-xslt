@@ -127,13 +127,9 @@ type nodeExt struct {
 	// old "before all children" placement.
 	SeqIndex int
 
-	// Unparsed holds the unparsed (NDATA) general entities declared by a
-	// PARSED document's DTD, keyed by entity name — the information
-	// fn:unparsed-entity-uri / fn:unparsed-entity-public-id report. Set only
-	// on Document nodes, and carried over to a document node cloned by
-	// xsl:copy / xsl:copy-of / fn:copy-of / fn:snapshot, which per XSLT
-	// preserve the source document's unparsed entities.
-	Unparsed map[string]UnparsedEntity
+	// rare holds the two fields hardly any node has, so that they cost the
+	// others one word (the struct ends exactly on an allocation class).
+	rare *rareExt
 
 	// NS holds the namespace nodes DECLARED on this element. Declarations sit
 	// almost entirely on the document element (a UBL invoice has two, on the
@@ -239,6 +235,26 @@ type nodeExt struct {
 	NoDocURI bool
 }
 
+// rareExt is nodeExt.rare.
+type rareExt struct {
+	// Unparsed holds the unparsed (NDATA) general entities declared by a
+	// PARSED document's DTD, keyed by entity name — the information
+	// fn:unparsed-entity-uri / fn:unparsed-entity-public-id report. Set only
+	// on Document nodes, and carried over to a document node cloned by
+	// xsl:copy / xsl:copy-of / fn:copy-of / fn:snapshot, which per XSLT
+	// preserve the source document's unparsed entities.
+	Unparsed map[string]UnparsedEntity
+	// text is the growing buffer behind a long text value built from pieces
+	// (AppendText).
+	text *textBuf
+}
+
+// textBuf is the buffer of rareExt.text and the node whose Value it is.
+type textBuf struct {
+	owner *Node
+	b     []byte
+}
+
 // ext lazily allocates n's nodeExt on first write. Every setter below goes
 // through this; getters never allocate (nil ext just means every field below
 // is at its zero value, which every getter returns directly).
@@ -317,12 +333,12 @@ func (n *Node) SeqIndex() int {
 func (n *Node) SetSeqIndex(v int) { n.ext().SeqIndex = v }
 
 func (n *Node) Unparsed() map[string]UnparsedEntity {
-	if n.extPtr == nil {
+	if n.extPtr == nil || n.extPtr.rare == nil {
 		return nil
 	}
-	return n.extPtr.Unparsed
+	return n.extPtr.rare.Unparsed
 }
-func (n *Node) SetUnparsed(v map[string]UnparsedEntity) { n.ext().Unparsed = v }
+func (n *Node) SetUnparsed(v map[string]UnparsedEntity) { n.ext().rare = &rareExt{Unparsed: v} }
 
 func (n *Node) Raw() bool {
 	if n.extPtr == nil {

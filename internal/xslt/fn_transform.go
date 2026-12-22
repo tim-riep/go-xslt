@@ -667,7 +667,7 @@ func xfMergeAdjacentText(n *xmltree.Node) {
 	merged := make([]*xmltree.Node, 0, len(n.Children))
 	for _, c := range n.Children {
 		if plainText(c) && len(merged) > 0 && plainText(merged[len(merged)-1]) {
-			merged[len(merged)-1].Value += c.Value
+			merged[len(merged)-1].AppendText(c.Value)
 			continue
 		}
 		merged = append(merged, c)

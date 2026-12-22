@@ -178,7 +178,7 @@ func strbAppendFrag(out, frag *xmltree.Node) {
 		if ch.Kind == xmltree.KindText && !ch.Atomic() && !out.NoAtomicMerge() {
 			if n := len(out.Children); n > 0 {
 				if last := out.Children[n-1]; last.Kind == xmltree.KindText && !last.Atomic() && last.Raw() == ch.Raw() {
-					last.Value += ch.Value
+					last.AppendText(ch.Value)
 					continue
 				}
 			}

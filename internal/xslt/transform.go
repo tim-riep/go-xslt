@@ -5565,7 +5565,7 @@ func appendAtomicText(out *xmltree.Node, s string) {
 	if !out.NoAtomicMerge() {
 		if n := len(out.Children); n > 0 {
 			if last := out.Children[n-1]; last.Kind == xmltree.KindText && last.Atomic() {
-				last.Value += " " + s
+				last.AppendSpaced(s)
 				return
 			}
 		}
@@ -5607,7 +5607,7 @@ func appendLiteralText(out *xmltree.Node, s string, doe bool) {
 	if !out.NoAtomicMerge() {
 		if n := len(out.Children); n > 0 {
 			if last := out.Children[n-1]; last.Kind == xmltree.KindText && !last.Atomic() && last.Raw() == doe {
-				last.Value += s
+				last.AppendText(s)
 				return
 			}
 		}
@@ -5779,7 +5779,7 @@ func appendAtomicItem(out *xmltree.Node, it xpath.Item) error {
 	if !out.NoAtomicMerge() {
 		if n := len(out.Children); n > 0 {
 			if last := out.Children[n-1]; last.Kind == xmltree.KindText && last.Atomic() {
-				last.Value += " " + s
+				last.AppendSpaced(s)
 				last.SetTypeAnno(0)
 				return nil
 			}

@@ -3,7 +3,10 @@
 // (built on encoding/xml) and serializer.
 package xmltree
 
-import "strings"
+import (
+	"strings"
+	"unsafe"
+)
 
 // Kind enumerates the XDM node kinds we model.
 type Kind uint8
@@ -112,6 +115,10 @@ const (
 	// which the validator's search for one takes as its answer. Only the
 	// parser sets it (never the streaming reader or a constructed tree).
 	nodeFlagNoXSI uint8 = 1 << iota
+	// nodeFlagStreamed marks the document node of a StreamReader, whose
+	// tree changes while it is read: nothing computed from it may be
+	// remembered (Streamed).
+	nodeFlagStreamed
 )
 
 // XSINS is the XML Schema instance namespace.
@@ -483,6 +490,108 @@ func (n *Node) Tree() uint64 { return n.tree }
 // children — so that (//namespace::*)[1] is the document element's.
 func (n *Node) NewInheritedNamespace(prefix, uri string) *Node {
 	return &Node{Kind: KindNamespace, Name: Name{Local: prefix}, Value: uri, Parent: n, order: n.order}
+}
+
+// Streamed reports whether n is the document node of a StreamReader.
+func (n *Node) Streamed() bool { return n.flags&nodeFlagStreamed != 0 }
+
+// Ascending reports whether ns holds distinct nodes of one numbered tree in
+// document order, so that FindAscending can search it.
+func Ascending(ns []*Node) bool {
+	if len(ns) == 0 || ns[0].tree == 0 {
+		return false
+	}
+	for i := 1; i < len(ns); i++ {
+		if ns[i].tree != ns[0].tree || ns[i].order <= ns[i-1].order {
+			return false
+		}
+	}
+	return true
+}
+
+// FindAscending reports whether n is in ns, for which Ascending holds.
+func FindAscending(ns []*Node, n *Node) bool {
+	if n.tree != ns[0].tree {
+		return false
+	}
+	lo, hi := 0, len(ns)
+	for lo < hi {
+		m := int(uint(lo+hi) >> 1)
+		if ns[m].order < n.order {
+			lo = m + 1
+		} else {
+			hi = m
+		}
+	}
+	return lo < len(ns) && ns[lo] == n
+}
+
+// AppendText appends s to a text node's value. A long value is kept in a
+// buffer with room to grow (rareExt.text), so that a text built from many
+// pieces costs their length, not its square; the strings handed out before
+// share the buffer's front, which is never written again.
+func (n *Node) AppendText(s string) {
+	if len(n.Value)+len(s) < 512 {
+		n.Value += s
+		return
+	}
+	n.appendLongText("", s)
+}
+
+// AppendSpaced is AppendText(" " + s).
+func (n *Node) AppendSpaced(s string) {
+	if len(n.Value)+len(s) < 512 {
+		n.Value += " " + s
+		return
+	}
+	n.appendLongText(" ", s)
+}
+
+func (n *Node) appendLongText(sep, s string) {
+	e := n.ext()
+	var t *textBuf
+	if e.rare != nil {
+		t = e.rare.text
+	}
+	// The buffer is n's own only while n.Value is all of it: a copy of the
+	// node shares the side struct or carries a copy of it.
+	if t == nil || t.owner != n || len(t.b) != len(n.Value) || unsafe.StringData(n.Value) != unsafe.SliceData(t.b) {
+		t = &textBuf{owner: n, b: make([]byte, 0, 2*(len(n.Value)+len(sep)+len(s)))}
+		t.b = append(t.b, n.Value...)
+		e.rare = &rareExt{text: t}
+	}
+	t.b = append(append(t.b, sep...), s...)
+	n.Value = unsafe.String(unsafe.SliceData(t.b), len(t.b))
+}
+
+// ChildIndex returns n's position in sibs, its parent's child list, or -1.
+// The children of a numbered tree carry strictly increasing Order() indices,
+// so the position is found by binary search and confirmed by identity; a list
+// the search does not find n in (a tree built at run time, numbered 0
+// throughout) is scanned.
+func ChildIndex(sibs []*Node, n *Node) int {
+	if len(sibs) > 8 {
+		if o := n.Order(); o != 0 {
+			lo, hi := 0, len(sibs)
+			for lo < hi {
+				m := int(uint(lo+hi) >> 1)
+				if sibs[m].Order() < o {
+					lo = m + 1
+				} else {
+					hi = m
+				}
+			}
+			if lo < len(sibs) && sibs[lo] == n {
+				return lo
+			}
+		}
+	}
+	for i, c := range sibs {
+		if c == n {
+			return i
+		}
+	}
+	return -1
 }
 
 // Root walks up to the document/root node.

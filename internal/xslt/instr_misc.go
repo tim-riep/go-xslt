@@ -361,7 +361,7 @@ func appendIfPopulated(out *xmltree.Node, ch *xmltree.Node) {
 	if ch.Kind == xmltree.KindText && ch.Atomic() && ch.RealItem() == nil && !out.NoAtomicMerge() {
 		if n := len(out.Children); n > 0 {
 			if last := out.Children[n-1]; last.Kind == xmltree.KindText && last.Atomic() {
-				last.Value += " " + ch.Value
+				last.AppendSpaced(ch.Value)
 				last.SetTypeAnno(0)
 				return
 			}
