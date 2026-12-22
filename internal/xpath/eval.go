@@ -2030,7 +2030,8 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 					if p.at == len(n.Steps)-1 {
 						return ns, nil, false, nil
 					}
-					if set != nil && lim == 0 && p.restOnly {
+					// (A lookup in one of p's predicates leaves its own there.)
+					if set != nil && lim == 0 && p.restOnly && len(set.ns) == len(ns) && len(ns) > 0 && &set.ns[0] == &ns[0] {
 						if done, err := set.restOf(n.Steps[p.at+1:], ctx); done || err != nil {
 							return set.rest, set.restV, false, err
 						}

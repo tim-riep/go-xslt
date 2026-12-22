@@ -161,7 +161,26 @@ func (g *exprGen) bind() string {
 }
 
 func (g *exprGen) value(d int) string {
-	switch g.r.Intn(16) {
+	switch g.r.Intn(26) {
+	case 16, 17, 18:
+		ax := g.pick("preceding-sibling::", "following-sibling::", "preceding::", "following::") + g.pick("i", "*", "i[u]", "i/u", "i[@k > '3']")
+		of := g.pick("/@k", "/@n", "/@s", "", "/number(@n)", "/xs:integer(@k)", "/(@k * 2)", "/concat(@k, @s)", "/xs:decimal(@k)")
+		return g.pick("sum", "max", "min", "avg", "distinct-values", "string-join", "count", "sort", "reverse", "data") + "(" + ax + of + ")"
+	case 19, 20, 21:
+		x := g.bind()
+		s := g.pick("some", "every", "for") + " $" + x + " in " + g.lookup(d-1)
+		if strings.HasPrefix(s, "for") {
+			s += " return "
+		} else {
+			s += " satisfies "
+		}
+		s += g.pick("$"+x+"/@k = @k", "$"+x+"/@k != $c/@k", "$"+x+"/@k eq @k", "not($"+x+"/@s = @s)", "$"+x+"/@k = $c/@k and $"+x+"/@s = $c/@s", g.boolean(d-1))
+		g.vars = g.vars[:len(g.vars)-1]
+		return "(" + s + ")"
+	case 22, 23:
+		return "$m?*[" + g.pick("?k", "?s", "?n") + g.pick(" = ", " = ", " != ", " < ", " eq ") + g.pick("$c/@k", "number(@k)", "string(@s)", "$c/@s") + "]" + g.pick("", "[1]", "[2]", "[last()]", "[?k = 3]") + "?s"
+	case 24:
+		return "count($all[" + g.pick(". << $c", ". >> $c", ". is $c") + "]) + " + g.atom(d)
 	case 10, 11, 12, 13:
 		return g.pick("", "count", "exists", "string-join") + "(" + g.lookup(d) + "/@id)"
 	case 14:
@@ -202,6 +221,13 @@ func (g *exprGen) value(d int) string {
 // EXPR_SEED begins elsewhere.
 func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 	n, seed := 400, int64(1)
+	// Once wrong: a lookup inside a predicate of another one.
+	fixed := []string{
+		"/r/i[@k = $c/@k][empty($all[@k = '3']) or true()]/@id/string()",
+		"/r/i[concat(@k, @s) = $c/string(@k)][empty($all[@k = '3']) or true()]/@id/string()",
+		"//i[@s = $c/@s][count($all[@k = '3']) >= 0]/u/string()",
+		"count($all[@s = $c/@s][exists($all[@k = '3']/@id)]/@id)",
+	}
 	if v, err := strconv.Atoi(os.Getenv("EXPR_GEN")); err == nil {
 		n = v
 	}
@@ -234,6 +260,14 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 	}
 	trees := []*xmltree.Node{doc, lazyUnnumbered(doc),
 		typedTree(t, text(), map[string]AtomType{"k": XSinteger, "s": XSstring, "n": XSdouble, "u": XSinteger})}
+	jp, err := Parse("array{for $x in $a return map{'k': xs:integer($x/@k), 's': string($x/@s), 'n': $x/@n}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jp.Eval(&Context{Pos: 1, Size: 1, Vars: mapVars{"a": NodeSet(doc.Children[0].Children)}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	errs, vals := 0, 0
 	for i := 0; i < n; i++ {
 		if i > 0 && i%1000 == 0 {
@@ -241,6 +275,9 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 		}
 		g := &exprGen{r: r, vars: []string{"c"}}
 		src := g.value(1 + r.Intn(4)/3)
+		if i < 20*len(fixed) {
+			src = fixed[i%len(fixed)]
+		}
 		p, err := Parse(src)
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
@@ -267,7 +304,7 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 					}
 					return nil
 				}
-				v, err := p.Eval(&Context{Node: f, CtxItem: f, Pos: 1, Size: 1, ArgStack: s, Interrupt: stop, Vars: mapVars{"c": NodeSet{c}, "all": items}})
+				v, err := p.Eval(&Context{Node: f, CtxItem: f, Pos: 1, Size: 1, ArgStack: s, Interrupt: stop, Vars: mapVars{"c": NodeSet{c}, "all": items, "m": js}})
 				if err != nil {
 					return "error"
 				}
