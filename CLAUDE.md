@@ -1587,6 +1587,36 @@ Desktop GUI (**run from `desktop/`**):
   `TestLookupsMatchWalk`, `TestItemLookupsMatchWalk`,
   `TestPathMemoMatchesWalk`, `TestDecimalsCompareExactly`,
   `TestQuotientsCompareAsWritten`.
+- **Round 29's shortcuts and their contracts.** `callmemo.go` (internal/xpath;
+  `disableLazy`): a call of one of `memoCalls` — functions of ONE long value,
+  every other argument a literal — keeps its result under the identity of that
+  value (`valueID`: the array and the length; the memo holds the value, so no
+  other can have it), at the second sight and only for finished trees
+  (`unfinishedValue`); `index-of` keeps a `posIndex` instead, which answers
+  only where searched value and items are of one class (`atomKey`). A function
+  goes into `memoCalls` only if its result depends on the argument and the
+  codepoint collation alone, and never one usually called for short strings
+  (the test costs 0.4 % on such a workload). A loop is remembered when
+  `depWalk.closed` finds it reads its own items, at most `maxLoopVars` free
+  variables and functions of their arguments: a new expression kind is "not
+  closed" until it is listed there. `valueCall` lists the prefixed functions
+  that are functions of their arguments (math:*, some of map: and array:).
+  `ArgStack.held`/`picked` name a set a lookup keeps (`pickSet`), for which
+  results are kept per set and not only for the last one. `rangeOf` hands out
+  capacity-cut parts of one array and lengthens it behind its used end only.
+  `map:keys` of one map is one sequence (a map never changes once handed out).
+  An `upPath` from a variable (`$i/../item`) has the use the path would have
+  had without it in `other`, for a start that does not lead to one node.
+  `bodyvalue.go` (internal/xslt; `disableValueBody`): a body `valueShaped`
+  admits (variables, then at most one xsl:sequence with a select, perhaps in
+  an xsl:if/xsl:choose branch) is evaluated by `bodyValue`; an instruction
+  added there must write nothing to its output, which is nil. In a longer body
+  the FIRST xsl:sequence giving `longValueMin` nodes, none of them a text
+  node, stays out of the tree (`execValueBody`), and `joinValue` numbers the
+  part after it so that new nodes keep the order they were made in. A function
+  declared to return nodes takes the value as it is only without text nodes
+  (`allTreeNodes`). Tests: `TestRememberedCallsMatchEvaluation`,
+  `TestRememberedRanges`, `TestBodyValueMatchesTree`.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

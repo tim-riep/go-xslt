@@ -1952,7 +1952,23 @@ libxslt's time to where it is now:
   digit compared as equal, and `xs:dayTimeDuration('PT0.3S') div
   xs:dayTimeDuration('PT0.1S')` was not exactly 3.
 
-The sixth to twenty-eighth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a twenty-ninth round looked at what a loop computes again for every item.
+  *A function of a whole sequence* (`@price div sum(//item/@price)`,
+  `@n = max(../item/@n)`, `count(distinct-values(//item/@group))`,
+  `index-of($all, @id)`) is computed once and remembered with the sequence it
+  was made from, and so is a `for`, `some`, `every` or `!` over one that reads
+  nothing else: 4,000 items took 0.8 to 9.3 s and take 0.02 to 0.05 s.
+  *Conditional sums* in the manner of a spreadsheet's SUMIF
+  (`sum(//item[@group = $g]/@price)`) are kept per group (1.3 s → 0.03 s).
+  *Integer ranges* (`(1 to $n)[$i]`), parenthesized paths (`(a/b)[$i]`) and
+  `map:keys($map)` are made once, `map:merge` with `combine` gathers its values
+  before storing them, and a variable, parameter, function or template body
+  that holds variables and one `xsl:sequence`, or adds an element to a long
+  sequence, no longer goes through a temporary tree (5.2 s and 2.8 GB →
+  0.07 s and 12 MB). That tree had also turned the atomic values of such a
+  body under `as="item()*"` into text nodes; they keep their types now.
+
+The sixth to twenty-ninth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 
