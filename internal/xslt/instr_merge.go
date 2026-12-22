@@ -1,6 +1,7 @@
 package xslt
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -326,6 +327,18 @@ type mrgItem struct {
 	// (§15.6.2).
 	typed  []xpath.Item
 	source *mrgSource
+	nums   []float64 // keys as numbers, once compared as such (num)
+}
+
+// num is key ki as a number.
+func (it *mrgItem) num(ki int) float64 {
+	if it.nums == nil {
+		it.nums = make([]float64, len(it.keys))
+		for i, k := range it.keys {
+			it.nums[i] = xpath.ToNumber(k)
+		}
+	}
+	return it.nums[ki]
 }
 
 func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
@@ -677,30 +690,48 @@ func (eng *engine) mrgCollatorFor(k *mrgKey, r rt) (func(a, b string) int, strin
 // dedicated pass — separate from the (string-based) ordering comparator used
 // for the actual sort — so an incomparable pair is always caught, even though
 // the merge itself never touches xs:sort's shared string-comparison path.
+//
+// Values fall into classes comparable within themselves only
+// (xpath.ComparableClass), so it is enough to know which classes each source
+// has at each key: comparing every two items was quadratic.
 func mrgCheckComparable(items []*mrgItem) error {
-	for i := range items {
-		for j := i + 1; j < len(items); j++ {
-			a, b := items[i], items[j]
-			if a.source == b.source {
+	type at struct {
+		source *mrgSource
+		key    int
+	}
+	type found struct {
+		class byte
+		ok    bool
+	}
+	classes := map[at][]found{} // at most a handful each
+	for _, it := range items {
+		for ki, obj := range it.keyObjs {
+			vals := xpath.Items(obj)
+			if len(vals) != 1 {
 				continue
 			}
-			n := len(a.keyObjs)
-			if len(b.keyObjs) < n {
-				n = len(b.keyObjs)
+			a, err := xpath.AtomicFromItem(vals[0])
+			if err != nil {
+				continue
 			}
-			for ki := 0; ki < n; ki++ {
-				ai := xpath.Items(a.keyObjs[ki])
-				bi := xpath.Items(b.keyObjs[ki])
-				if len(ai) != 1 || len(bi) != 1 {
-					continue
-				}
-				aa, aerr := xpath.AtomicFromItem(ai[0])
-				bb, berr := xpath.AtomicFromItem(bi[0])
-				if aerr != nil || berr != nil {
-					continue
-				}
-				if _, comparable := xpath.CompareAtomic(aa, bb); !comparable {
-					return errAt(nil, "err:XTTE2230: xsl:merge key values from different input sequences are not comparable")
+			var f found
+			f.class, f.ok = xpath.ComparableClass(a)
+			p := at{it.source, ki}
+			if !slices.Contains(classes[p], f) {
+				classes[p] = append(classes[p], f)
+			}
+		}
+	}
+	for p, fs := range classes {
+		for q, gs := range classes {
+			if p.key != q.key || p.source == q.source {
+				continue
+			}
+			for _, f := range fs {
+				for _, g := range gs {
+					if !f.ok || !g.ok || f.class != g.class {
+						return errAt(nil, "err:XTTE2230: xsl:merge key values from different input sequences are not comparable")
+					}
 				}
 			}
 		}
@@ -844,6 +875,8 @@ func mrgLess(a, b *mrgItem, keys []*mrgKey, effDataType, effOrder []string, effC
 		var cmp int
 		if dataType == sortValueDataType && ki < len(a.typed) && ki < len(b.typed) {
 			cmp = compareAtomicKey(mrgTypedObj(a.typed[ki]), mrgTypedObj(b.typed[ki]))
+		} else if dataType == "number" {
+			cmp = compareNumberKey(a.num(ki), b.num(ki))
 		} else {
 			cmp = compareKey(a.keys[ki], b.keys[ki], dataType, caseOrder, coll)
 		}

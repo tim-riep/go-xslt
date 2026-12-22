@@ -2963,16 +2963,23 @@ func resolveDefaultCollation(v string) func(a, b string) int {
 	return nil
 }
 
-// canonKeyString returns s's canonical xsl:key index/lookup form under
+// canon returns s's canonical xsl:key index/lookup form under
 // collURI ("" = codepoint, s unchanged): two strings collate equal under the
 // collation iff their canonical forms are byte-identical, so a hash-map index
 // keyed by this form is collation-aware.
-func canonKeyString(s, collURI string) string {
+func (ks *keyState) canon(s, collURI string) string {
 	if collURI == "" {
 		return s
 	}
-	keyer, err := xpath.ResolveCollationKeyer(collURI)
-	if err != nil {
+	keyer, known := ks.keyers[collURI]
+	if !known {
+		keyer, _ = xpath.ResolveCollationKeyer(collURI)
+		if ks.keyers == nil {
+			ks.keyers = map[string]func(string) []byte{}
+		}
+		ks.keyers[collURI] = keyer
+	}
+	if keyer == nil {
 		return s
 	}
 	return string(keyer(s))
@@ -6180,6 +6187,12 @@ type keyState struct {
 	// every call there.
 	last [2]keyMemo
 	decl [2]keyDecl
+	// ascending says, per entry list keyScope was asked to search (by its
+	// first slot: a list never changes once the index is made), whether it can.
+	ascending map[**xmltree.Node]bool
+	// keyers holds the canonical-key function of each collation used (nil:
+	// there is none), whose tables take longer to set up than a lookup.
+	keyers map[string]func(string) []byte
 }
 
 // keyMemo is one remembered answer of keyIndexOn.
@@ -6464,7 +6477,7 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 				// @composite="yes": the use value's items together form ONE
 				// compound tuple key (key-096/097), not a multi-value key —
 				// the opposite of the composite="no" default just below.
-				k := canonKeyString(xpath.CompositeKeyString(xpath.Items(val)), kd.collURI)
+				k := ks.canon(xpath.CompositeKeyString(xpath.Items(val)), kd.collURI)
 				idx[k] = eng.keyAppend(idx[k], node, len(idx))
 				return
 			}
@@ -6473,7 +6486,7 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 			}
 			if isNodes {
 				for _, u := range useNodes {
-					k := canonKeyString(keyNodeString(u), kd.collURI)
+					k := ks.canon(keyNodeString(u), kd.collURI)
 					idx[k] = eng.keyAppend(idx[k], node, len(idx))
 				}
 			} else {
@@ -6488,7 +6501,7 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 				// @collation/@default-collation re-canonicalizes string-family
 				// keys so a case-insensitive lookup finds them (collations-0105).
 				for _, it := range xpath.Items(val) {
-					k := canonKeyString(xpath.KeyString(it), kd.collURI)
+					k := ks.canon(xpath.KeyString(it), kd.collURI)
 					idx[k] = eng.keyAppend(idx[k], node, len(idx))
 				}
 			}
@@ -6947,6 +6960,13 @@ const sortValueDataType = "\x00value"
 // sequence sorts before every non-empty key, in both ascending and
 // descending order, matching compareKey's NaN handling for "number".
 func compareAtomicKey(a, b xpath.Object) int {
+	// Two atomic values, as most keys are, need no sequence around them.
+	if aa, ok := a.(*xpath.Atomic); ok {
+		if ba, ok := b.(*xpath.Atomic); ok && aa != nil && ba != nil {
+			cmp, _ := xpath.CompareAtomic(aa, ba)
+			return cmp
+		}
+	}
 	ai, aErr := xpath.Atomize(a)
 	bi, bErr := xpath.Atomize(b)
 	aEmpty := aErr != nil || len(ai) == 0

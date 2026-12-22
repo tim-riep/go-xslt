@@ -1,7 +1,9 @@
 package xslt
 
 import (
+	"slices"
 	"sort"
+	"strconv"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -331,6 +333,7 @@ func (n *fegInstr) fegFormBy(eng *engine, pop []*xmltree.Node, coll func(a, b st
 	var groups []*fegGroup
 	var idx fegIndex
 	idx.coll = coll
+	var composite map[string][]*fegGroup // by tupleKey
 	size := len(pop)
 	for i, node := range pop {
 		var atoms []*xpath.Atomic
@@ -373,8 +376,14 @@ func (n *fegInstr) fegFormBy(eng *engine, pop []*xmltree.Node, coll func(a, b st
 		if n.composite {
 			// One composite key per item: the item joins exactly one group,
 			// even when its key sequence is empty or of varying length.
+			if !idx.narrow && slices.ContainsFunc(atoms, func(a *xpath.Atomic) bool { return a.T == xpath.XSfloat }) {
+				idx.narrow, composite = true, nil // as rebuild
+				for _, g := range groups {
+					composite = idx.addTuple(composite, g)
+				}
+			}
 			var target *fegGroup
-			for _, g := range groups {
+			for _, g := range composite[idx.tupleKey(atoms)] {
 				if sameFegKey(atoms, g.atoms, coll) {
 					target = g
 					break
@@ -383,6 +392,7 @@ func (n *fegInstr) fegFormBy(eng *engine, pop []*xmltree.Node, coll func(a, b st
 			if target == nil {
 				target = &fegGroup{atoms: atoms, key: fegKeyObject(atoms, true), hasKey: true}
 				groups = append(groups, target)
+				composite = idx.addTuple(composite, target)
 			}
 			target.nodes = append(target.nodes, node)
 			continue
@@ -418,16 +428,21 @@ func (n *fegInstr) fegFormBy(eng *engine, pop []*xmltree.Node, coll func(a, b st
 type fegIndex struct {
 	coll    func(a, b string) int
 	narrow  bool
-	buckets [2]map[string][]*fegGroup // numeric keys, then string-family ones
+	buckets [3]map[string][]*fegGroup // numeric keys, string-family ones, others
 	other   []*fegGroup               // keys of a class with no bucket key
+	// collated files the string-family keys under a collation.
+	collated *xpath.CollatedIndex[*fegGroup]
 }
 
 // bucketOf is the index of class's map in buckets.
 func bucketOf(class byte) int {
-	if class == 'n' {
+	switch class {
+	case 'n':
 		return 0
+	case 's':
+		return 1
 	}
-	return 1
+	return 2
 }
 
 func (x *fegIndex) cands(a *xpath.Atomic) ([]*fegGroup, int, string, bool) {
@@ -440,6 +455,13 @@ func (x *fegIndex) cands(a *xpath.Atomic) ([]*fegGroup, int, string, bool) {
 }
 
 func (x *fegIndex) find(a *xpath.Atomic) *fegGroup {
+	if x.coll != nil && xpath.GroupedAsString(a) {
+		if x.collated == nil {
+			return nil
+		}
+		g, _, _ := x.collated.Find(a.Lexical())
+		return g
+	}
 	cs, _, _, _ := x.cands(a)
 	for _, g := range cs {
 		if xpath.SameGroupingKey(a, g.key.(*xpath.Atomic), x.coll) {
@@ -447,6 +469,35 @@ func (x *fegIndex) find(a *xpath.Atomic) *fegGroup {
 		}
 	}
 	return nil
+}
+
+// tupleKey is a key two tuples of atomic values share whenever sameFegKey
+// finds them the same: their members' bucket keys, a member without one (a
+// string under a collation) standing for every such member.
+func (x *fegIndex) tupleKey(atoms []*xpath.Atomic) string {
+	var buf [64]byte
+	b := buf[:0]
+	for _, a := range atoms {
+		class, k, ok := xpath.GroupingBucketClass(a, x.coll, x.narrow)
+		if !ok {
+			b = append(b, '?')
+			continue
+		}
+		b = append(b, class)
+		b = strconv.AppendInt(b, int64(len(k)), 10)
+		b = append(b, ':')
+		b = append(b, k...)
+	}
+	return string(b)
+}
+
+func (x *fegIndex) addTuple(m map[string][]*fegGroup, g *fegGroup) map[string][]*fegGroup {
+	if m == nil {
+		m = map[string][]*fegGroup{}
+	}
+	k := x.tupleKey(g.atoms)
+	m[k] = append(m[k], g)
+	return m
 }
 
 // firstString is the group of a string-family key of lexical form s under
@@ -460,6 +511,15 @@ func (x *fegIndex) firstString(s string) *fegGroup {
 }
 
 func (x *fegIndex) add(g *fegGroup) {
+	if a := g.key.(*xpath.Atomic); x.coll != nil && xpath.GroupedAsString(a) {
+		if x.collated == nil {
+			x.collated = xpath.NewCollatedIndex[*fegGroup](x.coll)
+		}
+		if _, at, has := x.collated.Find(a.Lexical()); !has {
+			x.collated.Add(a.Lexical(), at, g)
+		}
+		return
+	}
 	cs, b, k, ok := x.cands(g.key.(*xpath.Atomic))
 	if !ok {
 		x.other = append(x.other, g)
@@ -475,7 +535,7 @@ func (x *fegIndex) add(g *fegGroup) {
 // far, in their creation order.
 func (x *fegIndex) rebuild(groups []*fegGroup) {
 	x.narrow = true
-	x.buckets, x.other = [2]map[string][]*fegGroup{}, nil
+	x.buckets, x.other = [3]map[string][]*fegGroup{}, nil
 	for _, g := range groups {
 		x.add(g)
 	}

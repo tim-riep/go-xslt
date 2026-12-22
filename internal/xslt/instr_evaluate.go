@@ -137,8 +137,12 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 	var parsed *xpath.Parsed
 	if schemaAware {
 		parsed, err = parseXPathFor(n.el, exprStr)
-	} else {
+	} else if n.nsCtx != nil {
+		// (What an expression remembers of itself depends on the namespaces
+		// it was evaluated with first.)
 		parsed, err = xpath.ParseWithheldSchema(exprStr)
+	} else {
+		parsed, err = eng.evParse(n, exprStr)
 	}
 	if err != nil {
 		return nil, errAt(n.el, "xsl:evaluate could not parse xpath %q: %v", exprStr, err)
@@ -259,6 +263,35 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 		v = cv
 	}
 	return v, nil
+}
+
+// maxEvParsed bounds the expressions kept for one instruction.
+const maxEvParsed = 256
+
+// evParse parses text for instruction n, or returns what it parsed before: a
+// loop mostly evaluates a few expressions over and over.
+func (eng *engine) evParse(n *evEvaluate, text string) (*xpath.Parsed, error) {
+	const key = "evaluate-parsed"
+	all, _ := eng.scratch[key].(map[*evEvaluate]map[string]*xpath.Parsed)
+	if p := all[n][text]; p != nil {
+		return p, nil
+	}
+	p, err := xpath.ParseWithheldSchema(text)
+	if err != nil {
+		return nil, err
+	}
+	if all == nil {
+		all = map[*evEvaluate]map[string]*xpath.Parsed{}
+		if eng.scratch == nil {
+			eng.scratch = map[string]any{}
+		}
+		eng.scratch[key] = all
+	}
+	if len(all[n]) >= maxEvParsed || all[n] == nil {
+		all[n] = map[string]*xpath.Parsed{}
+	}
+	all[n][text] = p
+	return p, nil
 }
 
 // evContextNode extracts a context node from the value of @context-item: a
