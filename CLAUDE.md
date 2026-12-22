@@ -1465,6 +1465,40 @@ Desktop GUI (**run from `desktop/`**):
   identity): strings handed out share its front, so its bytes below the
   length are never written; `nodeExt` stays at 128 bytes, its allocation
   class, and anything rare goes into `rareExt`.
+- **Round 24's shortcuts and their contracts** (internal/xpath: `pathmemo.go`,
+  `axisruns.go`, `lookup.go`, `compare_index.go`, `grow.go`, `valueclass.go`;
+  `disableLazy`/`disableEqIndex` turn them off for the differential tests).
+  All of them live on the run's `ArgStack` and rely on what round 23's do: a
+  tree an expression can reach does not change (`unfinishedTree`,
+  `TreesReused` and `PatternTop` decline), and a node set handed out is never
+  written — what they return are capacity-cut parts of lists they keep.
+  `PathExpr.memo.use` is decided once, on first use, from the expression and
+  the prefixes in scope: `memoNever`, `memoAlways`/`memoLargeSets` (the value
+  is a function of the start: `valueOnly` predicates), `memoRuns` (a part of
+  an `axisRun`), `memoLookup` (`lookupPlan`), plus the bit `memoPrefix` when a
+  name test has something to check (`checkStepNames`) — a new kind of step
+  error to raise before evaluation sets that bit or is not raised. An
+  expression evaluated under changing namespaces must not be shared
+  (`xsl:evaluate` caches its parsed texts only without `@namespace-context`).
+  `focusOnlyFuncs` lists what `valueOnly` may trust; `focusFree` (lookup.go)
+  is its counterpart for an operand that does not read the focus at all.
+  `yesNo` names the predicates that can never be numeric. An index answers
+  ONLY where the hash lookup is the comparison: `valueIndex`/`eqIndex` take
+  strings and untyped values under the codepoint collation and numbers that
+  are exact as doubles (`exactDouble`, `maxExactInt` = 2^53−1), and decline a
+  float, a date, a typed node, 1.0 compatibility and anything that could be
+  an error, which the ordinary evaluation then raises. `growBufs` lengthens a
+  value in place only when it is the very front (or back) of a buffer it
+  made, up to the buffer's used end (`within` + the slot's length); a slice
+  it handed out is capacity-cut. `dvBucketClass` must give two values
+  `dvEqual` finds equal the same key, `ComparableClass` must partition values
+  as `CompareAtomic`'s second result does, and `CollatedIndex` needs a
+  collation that is a total preorder (`TestValueClasses`,
+  `TestCollatedIndexMatchesScan`): a new atomic type goes into the first two.
+  `keyScope` searches an entry list for a subtree's part, which is contiguous
+  only in document order (`xmltree.Ascending`). Tests: `TestPathMemoMatchesWalk`,
+  `TestAxisRunsMatchWalk`, `TestLookupsMatchWalk`, `TestEqIndexMatchesGeneral`,
+  `TestGrowingValuesMatchCopies`, `TestKeyScopeMatchesFilter`.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

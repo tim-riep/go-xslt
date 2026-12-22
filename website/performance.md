@@ -1877,9 +1877,31 @@ libxslt's time to where it is now:
   unnumbered and parentless trees, 33 patterns in document order, backwards
   and shuffled, the ID index against the walk, 14 forms of `xsl:number` in
   four orders, and the text buffer against plain concatenation with copies
-  taken on the way.
+  taken on the way;
+- a twenty-fourth round continued with values that are asked for again and
+  again. *Lookups without a key*: `//item[@id = $ref]`, `$items[@sku =
+  current()/@sku]` or `preceding-sibling::x[@k = current()/@k]` evaluated in a
+  loop files its candidates by the compared value the second time and picks
+  from that index, as `xsl:key` does (4,000 lookups among 4,000 items: more
+  than 8 s → 0.03 s); the index answers only where a hash lookup *is* the
+  comparison, everything else is compared as before. *A comparison with a long
+  sequence* (`@id = $ids`, also `!=`, `<`, `>`) keeps an index of the sequence
+  for the run (6–8 s → 0.02 s), and *a path that depends on its start alone*
+  (`//item/@ref`, `$config//rule`) is walked once. *What the siblings before a
+  node have in common with those before the next one*: `sum(preceding-sibling::x/@amount)`,
+  `count(preceding-sibling::x)` and `not(@k = preceding-sibling::x/@k)` read a
+  part of one list with its running sums and first places. *Values built up in
+  a loop* — `($seq, $x)`, `$s || $x`, `$nodes | $n`, `array:join`,
+  `insert-before`, `tail`, `remove` — share the front they have in common
+  instead of copying it. In XSLT, `xsl:merge` checked every key against every
+  other (9 s → 0.03 s for 2 × 4,000 items), `xsl:for-each-group` with a
+  composite, date or collated key and `distinct-values` scanned all groups,
+  `key()` with a third argument filtered the whole entry list, a key with a
+  collation set the collation up per value, and `xsl:evaluate` parsed the same
+  text each time. On the workloads of the table nothing changed (0.994–1.005,
+  `recursion` 0.91).
 
-The sixth to twenty-third rounds were measured on Linux (a 4-core x86-64 virtual machine)
+The sixth to twenty-fourth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 
