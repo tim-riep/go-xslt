@@ -75,7 +75,7 @@ libxslt's time to where it is now:
   for a transform made of function calls).
 
 - a seventh round, with a committed A/B harness (`scripts/perfab`) that
-  runs 24 workloads on two builds — timed, and counted in instructions
+  runs 25 workloads on two builds — timed, and counted in instructions
   under cachegrind where the machine is too noisy to time — and passes a
   change only if no workload gets slower, bigger or different: `xsl:number` builds one evaluation
   context per numbering instead of one per candidate node (numbering 2,000
@@ -1911,9 +1911,32 @@ libxslt's time to where it is now:
   rest of the map as `map:put` does (4,000 removals 5.2 s → 0.02 s); and
   `contains`, `substring-before` and their kin under a Unicode collation stop
   at the first character that cannot belong to a match (6.7 s → 0.01 s for 20
-  kB of text).
+  kB of text);
+- a twenty-sixth round looked at large stylesheets and at documents with many
+  namespaces. *A mode with many template rules* finds the rules for a node
+  under its name, and among rules that all ask for a value of one attribute
+  (`*[@type = 'x']`, `*[contains(@class, ' topic/p ')]`, the DITA style) under
+  that value, instead of trying each: 1,000 names 3.6 s → 0.03 s, 1,000
+  attribute values 5.6 s → 0.13 s, and the new workload `rules` 1.97 s →
+  0.50 s with a third of the memory. *A copied element* had a node of its own
+  for every namespace in scope; it now shares them with its parent while the
+  two are the same. An identity transformation of a document with 20
+  namespaces takes 0.09 s instead of 0.45 s and 54 MB instead of 263 MB, one
+  with 8 namespaces 0.12 s instead of 0.28 s. Its comparison test found two old
+  errors, both corrected: an element whose default namespace was also given by
+  an attribute could be written with two `xmlns` attributes, and `name()` of a
+  node whose prefix is bound anew chose among the other prefixes at random;
+- a twenty-seventh round did the same for schemas. An enumeration (a code
+  list) is looked up instead of compared value by value (4,000 numbers: 6.5 s
+  → 0.007 s); a long `xs:choice` finds its branch by name and is checked for
+  unique particle attribution once rather than once per branch (7.1 s → 0.03
+  s); a member of a substitution group is recognised from its own affiliation
+  (2.2 s → 0.03 s); and an `xs:assert` over a large element uses the indexes
+  of the rounds before, which now know typed values: `every $i in i satisfies
+  count(i[@k = $i/@k]) = 1` over 4,000 items 12.7 s → 0.03 s, and the same for
+  schema-aware stylesheets.
 
-The sixth to twenty-fifth rounds were measured on Linux (a 4-core x86-64 virtual machine)
+The sixth to twenty-seventh rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 

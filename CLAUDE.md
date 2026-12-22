@@ -783,7 +783,7 @@ Desktop GUI (**run from `desktop/`**):
   nightly (fails on any number differing from the published one). `scripts/bench/main.go` benchmarks it
   against xsltproc/xmllint (`go run scripts/bench/main.go`).
   `go run ./scripts/perfab -a origin/main -b .` is the global A/B check every
-  performance change must pass: 24 workloads (`scripts/perfab/workloads/`,
+  performance change must pass: 25 workloads (`scripts/perfab/workloads/`,
   inputs from `scripts/internal/gendata`) on two builds, alternating, with a
   PASS only if no workload is slower, bigger or different (README there).
   On a noisy machine `-ir` judges instructions executed (cachegrind,
@@ -1523,6 +1523,43 @@ Desktop GUI (**run from `desktop/`**):
   `TestRememberedPartsMatchWalk`, `TestCollatedSubstringsMatchScan`,
   `TestMapWithoutMatchesList`, `TestMatchMemo`,
   `TestNumberMemoMatchesFromScratch`.
+- **Round 26's shortcuts and their contracts.** `ruleIndex` (ruleindex.go, one
+  per mode, made after `ruleIndexCalls` nodes) picks the rules worth trying
+  for a node by kind and local name (`Pattern.LastNames`: every name the last
+  step can match, or none claimed) and then by the value of one attribute
+  (`Pattern.AttrNeeds`: conditions a match IMPLIES, never ones it might not
+  need); `matchingTemplatesWalk` still matches each one, so a rule too many is
+  harmless and one missing is a bug — a new pattern shape declines in those
+  two functions (`TestRuleIndexMatchesWalk`).
+  *Shared namespaces* (xmltree/nscover.go): the copy that got a node for
+  every namespace in scope is marked as a cover (`MarkNSCover`); a copy below
+  it whose original has the same scope declares NONE and is marked "above"
+  (`MarkNSAbove`). `AddNS` on an element marked above gives it its own scope
+  first; whoever takes one out of its tree (`cloneTree`, a deep copy's
+  outermost element) must materialize it (`OwnScope`), and whoever asks what a
+  result element declares reads `ScopeDecls`, never `NSDecls`. Not shared under
+  copy-namespaces/inherit-namespaces="no", with attribute sets, or for a
+  source with an `NSBarrier`. `copiedNS` (in patState) remembers the scope of
+  the last source parent. `disableNSShare`/`disableRuleIndex` turn them off
+  for `TestSharedNamespacesMatchOwn` and the rule tests.
+- **Round 27's shortcuts and their contracts** (internal/xsd). `facetSet.enum`
+  (enumindex.go) and `modelGroup.byName` (`indexChoice`) are set by
+  `cacheSimpleTypes`, the last step of compile, and are nil on anything built
+  later, which is then scanned: a facet or a choice must not change after
+  that. `enumIndex` answers only for the primitive it was made for;
+  `GroupingBucketClass` must give values CompareAtomic finds equal the same
+  key. `matchesElementName` walks from the element UP its `substGroups` to the
+  head (1.1 allows several), the same relation as `substMembers`. In upa.go a
+  follow set is a list of shared lists (`upaFollows`), and the members of an
+  `xs:all` of three or more single elements share one including themselves.
+  `collector.path` counts siblings from the error before; `elementPath` stays
+  the plain walk. An assertion over `assertStackMin` nodes or more has an
+  `ArgStack` of its own — made per element, since the tree's nodes are reused
+  by the next one. In internal/xpath the value indexes (lookup.go,
+  compare_index.go, axisruns.go) take typed nodes through `Atomize`
+  (`typedSet`, `oneKey`): only strings and exact doubles are keys. Tests:
+  schemaindex_test.go in internal/xsd, and the typed trees (`typedTree`) in the
+  xpath differential tests.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
