@@ -1675,7 +1675,9 @@ Desktop GUI (**run from `desktop/`**):
   just returned if it IS that set, by its array: a lookup within a predicate
   leaves its own). Each side parses its own tree, since the shorter way is
   decided once per expression; a new shortcut gets a form in the generator,
-  and a mutation of it should be found.
+  and a mutation of it should be found. The longest comparison tests take every
+  third case (`sampled`); `XPATH_ALL=1` takes all: the package must stay far
+  below the ten minutes `go test` allows.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

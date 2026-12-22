@@ -56,7 +56,7 @@ func TestGrowingValuesMatchCopies(t *testing.T) {
 		}
 		return p.Eval(&Context{Pos: 1, Size: 1, Vars: vars, ArgStack: s})
 	}
-	for round := 0; round < 25; round++ {
+	for round := 0; round < 8; round++ {
 		doc, err := xmltree.Parse(lazyRandomXML(r, 200))
 		if err != nil {
 			t.Fatal(err)

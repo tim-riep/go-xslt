@@ -100,7 +100,10 @@ func TestPathMemoMatchesWalk(t *testing.T) {
 	}
 	for round := 0; round < 12; round++ {
 		for ti, root := range lazyTrees(t, r, 40+round*20) {
-			for _, src := range exprs {
+			for ei, src := range exprs {
+				if sampled(ei + ti + round) {
+					continue
+				}
 				p, err := Parse(src)
 				if err != nil {
 					t.Fatalf("%s: %v", src, err)

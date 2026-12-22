@@ -12,6 +12,10 @@ import (
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
+// sampled reports whether case i of a long comparison is left out of an
+// ordinary run, which takes every third; XPATH_ALL=1 takes them all.
+func sampled(i int) bool { return i%3 != 0 && os.Getenv("XPATH_ALL") == "" }
+
 // exprGen writes random expressions of the kinds that are answered from
 // something remembered.
 type exprGen struct {

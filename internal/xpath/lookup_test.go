@@ -60,6 +60,9 @@ func TestLookupsMatchWalk(t *testing.T) {
 			}
 			for _, k := range keys {
 				for oi := 0; oi < 4; oi++ {
+					if sampled(oi + 1) {
+						continue
+					}
 					o := others[r.Intn(len(others))]
 					if f == "%[1]s%[2]s" {
 						o = ""

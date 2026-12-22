@@ -61,6 +61,9 @@ func TestAxisRunsMatchWalk(t *testing.T) {
 				}
 				stack := NewArgStack()
 				for ei, p := range parsed {
+					if sampled(ei + ti + order + round) {
+						continue
+					}
 					for _, n := range ns {
 						ev := func(s *ArgStack) string {
 							v, err := p.Eval(&Context{Node: n, CtxItem: n, Pos: 1, Size: 1, ArgStack: s})

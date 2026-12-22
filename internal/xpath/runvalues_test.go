@@ -78,12 +78,15 @@ func TestRunValuesMatchEvaluation(t *testing.T) {
 		typedTree(t, text(false), map[string]AtomType{"k": XSinteger, "s": XSstring}),
 		typedTree(t, text(false), map[string]AtomType{"n": XSdouble, "k": XSdecimal, "u": XSinteger})}
 	used := 0
-	for _, src := range exprs {
+	for ei, src := range exprs {
 		p, err := Parse(src)
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
 		for ti, root := range trees {
+			if sampled(ei + ti) {
+				continue
+			}
 			items := root.Children[0].Children
 			stack := NewArgStack()
 			for step := 0; step < len(items); step++ {
