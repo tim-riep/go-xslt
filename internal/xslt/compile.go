@@ -483,6 +483,9 @@ type FuncDef struct {
 	// results). Both make the result a pure function of the arguments, so it
 	// is computed once per distinct argument tuple — see engine.funcMemo.
 	memoize bool
+	// valued marks a body whose value is computed without a temporary tree
+	// (valueShaped); wantsNodes is xpath.SeqTypeWantsNodes(as).
+	valued, wantsNodes bool
 }
 
 // instruction is one compiled template-body item.
@@ -3173,6 +3176,9 @@ func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 		return nil, err
 	}
 	fd.body = body
+	fd.valued = len(body) > 1 || len(body) == 1 && !isSequenceSelect(body[0])
+	fd.valued = fd.valued && valueShaped(body)
+	fd.wantsNodes = fd.as != "" && xpath.SeqTypeWantsNodes(fd.as)
 	return fd, nil
 }
 

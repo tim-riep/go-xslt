@@ -1135,7 +1135,16 @@ var mapFuncs = map[string]coreFunc{
 	},
 	"keys": func(c *Context, a []Object) (Object, error) {
 		if m, ok := firstItem(arg(a, 0)).(*Map); ok {
-			return FromItems(append([]Item{}, m.Keys()...)), nil
+			if c != nil && c.ArgStack != nil && m.Size() >= callMemoMin && !disableLazy {
+				// A map never changes, so its keys are one sequence, in
+				// which a loop's comparisons find what they look for
+				// (eqIndex).
+				if k := &c.ArgStack.keys; k.of != m {
+					k.of, k.v = m, FromItems(m.Keys())
+				}
+				return c.ArgStack.keys.v, nil
+			}
+			return FromItems(m.Keys()), nil
 		}
 		return Sequence{}, nil
 	},
@@ -1214,6 +1223,14 @@ var mapFuncs = map[string]coreFunc{
 			}
 		}
 		out := NewMap()
+		// The values combined under a key are gathered and stored once, at
+		// the end, with the last key item (as Put replaces it).
+		type combined struct {
+			key   Item
+			items []Item
+		}
+		var byKey map[mkey]*combined
+		var gathered []*combined
 		for _, it := range Items(arg(a, 0)) {
 			m, ok := it.(*Map)
 			if !ok {
@@ -1230,10 +1247,23 @@ var mapFuncs = map[string]coreFunc{
 				case "reject":
 					return nil, fmt.Errorf("err:FOJS0003: duplicate key on map:merge with duplicates=reject")
 				case "combine":
-					out.Put(k, FromItems(append(Items(out.Get(k)), Items(m.Get(k))...)))
+					mk := mapKey(k)
+					g := byKey[mk]
+					if g == nil {
+						if byKey == nil {
+							byKey = map[mkey]*combined{}
+						}
+						g = &combined{items: appendItems(nil, out.Get(k))}
+						byKey[mk] = g
+						gathered = append(gathered, g)
+					}
+					g.key, g.items = k, appendItems(g.items, m.Get(k))
 				}
 				// use-first: keep the existing entry.
 			}
+		}
+		for _, g := range gathered {
+			out.Put(g.key, FromItems(g.items))
 		}
 		return out, nil
 	},

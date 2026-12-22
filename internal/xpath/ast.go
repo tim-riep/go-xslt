@@ -99,6 +99,7 @@ type FilterExpr struct {
 	Primary Expr
 	Preds   []Expr
 	look    atomic.Pointer[lookupPlan] // decided on first use (lookupFilter)
+	prim    atomic.Uint32              // likewise (primaryMemo)
 }
 
 // testKind classifies a node test.
@@ -206,6 +207,7 @@ type VarBind struct {
 
 // ForExpr is "for $v in seq[, ...] return body".
 type ForExpr struct {
+	loopSlot
 	Binds []VarBind
 	Body  Expr
 }
@@ -218,6 +220,7 @@ type LetExpr struct {
 
 // QuantExpr is "some|every $v in seq[, ...] satisfies test".
 type QuantExpr struct {
+	loopSlot
 	Every     bool
 	Binds     []VarBind
 	Satisfies Expr
@@ -326,7 +329,10 @@ type ArrowExpr struct {
 }
 
 // SimpleMapExpr is "e1 ! e2 ! ...".
-type SimpleMapExpr struct{ Steps []Expr }
+type SimpleMapExpr struct {
+	loopSlot
+	Steps []Expr
+}
 
 // NamedFuncRef is "EQName#arity".
 type NamedFuncRef struct {

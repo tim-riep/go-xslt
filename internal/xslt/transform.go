@@ -3074,6 +3074,19 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 	// as="xs:QName" must keep the already-typed QName value, not round-trip
 	// it through text. Mirrors callUserFunc's identical single-instruction
 	// shortcut for xsl:function bodies.
+	if vd.as != "" && len(vd.body) > 0 && !disableValueBody && !isSequenceSelect(vd.body[0]) && valueShaped(vd.body) {
+		eng.tempOutputDepth++
+		v, err := eng.bodyValue(vd.body, r)
+		eng.tempOutputDepth--
+		if err != nil {
+			return nil, err
+		}
+		cv, ok := eng.coerceAs(vd.as, v, vd.el)
+		if !ok {
+			return nil, errAt(vd.el, "err:XTTE0570: supplied value of $%s does not match declared type %q", vd.name.Local, vd.as)
+		}
+		return cv, nil
+	}
 	if vd.as != "" && len(vd.body) == 1 {
 		if si, ok := vd.body[0].(*sequenceInstr); ok && si.sel != nil {
 			v, err := eng.eval(si.sel, si.el, r)
@@ -3104,7 +3117,14 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 	frag.SetBase(xpath.NodeBaseURI(vd.el, ""))
 	frag.SetEphemeral(true)
 	eng.tempOutputDepth++
-	err := eng.execSequence(vd.body, r, frag)
+	var long xpath.Object
+	var after *xmltree.Node
+	var err error
+	if vd.as != "" && len(vd.body) > 1 {
+		long, after, err = eng.execValueBody(vd.body, r, frag)
+	} else {
+		err = eng.execSequence(vd.body, r, frag)
+	}
 	eng.tempOutputDepth--
 	if err != nil {
 		return nil, err
@@ -3133,7 +3153,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 		return nil, errAt(vd.el, "err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
 	}
 	if vd.as != "" {
-		seq := fragAsSequence(frag)
+		seq := eng.joinValue(frag, long, after)
 		cv, ok := eng.coerceAs(vd.as, seq, vd.el)
 		if !ok {
 			return nil, errAt(vd.el, "err:XTTE0570: supplied value of $%s does not match declared type %q", vd.name.Local, vd.as)
@@ -4530,8 +4550,15 @@ func (eng *engine) bodyValue(body []instruction, r rt) (xpath.Object, error) {
 	if len(body) == 0 {
 		return xpath.Sequence{}, nil
 	}
-	if len(body) != 1 {
-		return eng.bodyValueTree(body, r)
+	for len(body) > 1 {
+		if _, isVar := body[0].(*localVar); !isVar || disableValueBody {
+			return eng.bodyValueTree(body, r)
+		}
+		// A variable adds nothing to the value.
+		if err := eng.execInstr(body[0], r, nil); err != nil {
+			return nil, err
+		}
+		body = body[1:]
 	}
 	in := body[0]
 	switch n := in.(type) {
@@ -4540,6 +4567,8 @@ func (eng *engine) bodyValue(body []instruction, r rt) (xpath.Object, error) {
 			return eng.bodyValueTree(body, r)
 		}
 	case *ifInstr, *chooseInstr, *callTemplate:
+	case *localVar:
+		return xpath.Sequence{}, eng.execInstr(in, r, nil)
 	default:
 		return eng.bodyValueTree(body, r)
 	}
@@ -4615,10 +4644,11 @@ func newValueFrag() *xmltree.Node {
 // temporary tree and read back as the sequence it constructed.
 func (eng *engine) bodyValueTree(body []instruction, r rt) (xpath.Object, error) {
 	frag := newValueFrag()
-	if err := eng.execSequence(body, r, frag); err != nil {
+	long, after, err := eng.execValueBody(body, r, frag)
+	if err != nil {
 		return nil, err
 	}
-	return fragAsSequence(frag), nil
+	return eng.joinValue(frag, long, after), nil
 }
 
 // templateLabel names a template for an error message: its name if named,

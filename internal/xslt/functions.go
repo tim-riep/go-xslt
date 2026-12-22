@@ -997,7 +997,21 @@ func (eng *engine) evalFuncBody(fd *FuncDef, r rt) (result xpath.Object, confide
 
 // evalFuncBodyRaw is evalFuncBody inside the temporary-output count.
 func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, confident bool, err error) {
-	if len(fd.body) == 1 {
+	var made xpath.Object // a valued body's value that has to go through the tree
+	if fd.valued && !disableValueBody {
+		v, err := eng.bodyValue(fd.body, r)
+		if err != nil {
+			return nil, false, err
+		}
+		if v == nil {
+			v = xpath.Sequence{}
+		}
+		if !fd.wantsNodes || allTreeNodes(v) {
+			return v, false, nil
+		}
+		made = v
+	}
+	if len(fd.body) == 1 && made == nil {
 		switch b := fd.body[0].(type) {
 		case *sequenceInstr:
 			if b.sel != nil { // body (content) form falls through to general handling
@@ -1162,13 +1176,17 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 	// along the way (function-0701: a declared as="xs:integer*" body mixing
 	// a leading non-content xsl:variable with a multi-item xsl:sequence tail
 	// must not silently collapse to one joined string).
-	wantsNodes := fd.as != "" && xpath.SeqTypeWantsNodes(fd.as)
+	wantsNodes := fd.wantsNodes
 	frag := &xmltree.Node{Kind: xmltree.KindDocument}
 	frag.SetKeepDocItems(true)
 	frag.SetNoAtomicMerge(!wantsNodes)
 	frag.SetEphemeral(true)
 	eng.tempOutputDepth++
-	err = eng.execSequence(fd.body, r, frag)
+	if made != nil {
+		err = emitSequenceValueRef(made, frag)
+	} else {
+		err = eng.execSequence(fd.body, r, frag)
+	}
 	eng.tempOutputDepth--
 	if err != nil {
 		return nil, false, err

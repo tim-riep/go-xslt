@@ -97,6 +97,17 @@ func (g *growBufs[T]) join(front, base, back []T) []T {
 	return full
 }
 
+// Join is the value of (front, long, back).
+func (s *ArgStack) Join(front []Item, long Object, back []Item) Object {
+	if s != nil {
+		if v, ok := s.joinSequence(front, long, back); ok {
+			return v
+		}
+	}
+	items := append(make([]Item, 0, len(front)+itemCount(long)+len(back)), front...)
+	return FromItems(append(appendItems(items, long), back...))
+}
+
 // joinSequence is the value of (front, base, back), base being the longest
 // part; ok is false when the general construction must make it.
 func (s *ArgStack) joinSequence(front []Item, base Object, back []Item) (Object, bool) {

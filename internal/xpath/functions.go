@@ -79,6 +79,11 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		if plan&planSetFunc != 0 {
 			return fusedSetFunc(n.Prefix, n.Local, n.Args[0], ctx)
 		}
+		if plan&planMemoCall != 0 {
+			if v, ok, err := n.evalMemoCall(ctx, plan&planStackArgs != 0); ok {
+				return v, err
+			}
+		}
 		if plan&planBareArg != 0 {
 			if v, ok, err := n.evalBareArgCall(ctx); ok {
 				return v, err
@@ -334,6 +339,7 @@ const (
 	planStackArgs                    // the arguments may live on the Context's ArgStack (argStackSafe)
 	planHostArgs                     // a prefixed call outside the conventional prefixes: the arguments live on the stack when the prefix resolves to a host namespace (hostArgsOnStack)
 	planBareArg                      // the one argument is a one-step path passed as its bare node (bareArgCall)
+	planMemoCall                     // a call whose result may be remembered (evalMemoCall)
 	// bit planArgShift+i: argument i is a path for an atomic parameter.
 	planArgShift = 8
 	planMaxArgs  = 32 - planArgShift
@@ -383,6 +389,9 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 	} else if f := sig.form(len(n.Args)); f != nil && len(n.Args) <= planMaxArgs {
 		if len(n.Args) > 0 && argStackSafe[n.Local] {
 			plan |= planStackArgs
+		}
+		if n.memoCall() {
+			plan |= planMemoCall
 		}
 		var scratch, pass uint32
 		for i, a := range n.Args {

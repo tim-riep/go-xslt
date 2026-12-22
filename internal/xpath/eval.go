@@ -252,6 +252,14 @@ type ArgStack struct {
 	memoBusy  *PathExpr
 	// eqs holds the index of the long operand each comparison saw last.
 	eqs map[*CompareExpr]*eqCache
+	// ints is the last long integer range, keys the last map:keys of a map.
+	ints intRange
+	keys struct {
+		of *Map
+		v  Object
+	}
+	// calls holds what the calls and loops of callmemo.go gave last.
+	calls map[callKey]*callMemo
 	// growItems, growNodes and growStrs are the arrays of the last long
 	// sequences and strings made (grow.go), plain the node set noCarriers
 	// answered for last.
@@ -269,6 +277,10 @@ type ArgStack struct {
 	lookups    map[*lookupPlan]*lookupEntry
 	lastPlan   *lookupPlan
 	lastLookup *lookupEntry
+	// picked is the kept set lookupStep answered from last, or nil; held the
+	// long value a path gave last that a memo keeps for later references too.
+	picked *pickSet
+	held   valueID
 	// text is the index of the long string characters were taken from last.
 	text *textIndex
 	// child is the last lists of children x[$i] picked from, pathSibs the
@@ -968,6 +980,9 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 			return nil, fmt.Errorf("err:XPDY0130: integer range too large (%s to %s)", from, to)
 		}
 		count := span.Int64()
+		if count >= rangeMemoMin-1 && count < rangeMemoMax && from.IsInt64() && to.IsInt64() && ctx.ArgStack != nil && !disableLazy {
+			return ctx.ArgStack.rangeOf(from.Int64(), int(count)+1), nil
+		}
 		items := make([]Item, 0, count+1)
 		if from.IsInt64() && to.IsInt64() {
 			lo := from.Int64()
@@ -999,7 +1014,7 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 		}
 		return evalExpr(n.Else, ctx)
 	case *ForExpr:
-		return evalFor(n.Binds, 0, ctx, n.Body)
+		return evalForExpr(n, ctx)
 	case *LetExpr:
 		cur := ctx
 		for _, b := range n.Binds {
@@ -1011,7 +1026,7 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 		}
 		return evalExpr(n.Body, cur)
 	case *QuantExpr:
-		ok, err := evalQuant(n.Every, n.Binds, 0, ctx, n.Satisfies)
+		ok, err := evalQuantExpr(n, ctx)
 		return ok, err
 	case *MapExpr:
 		m := NewMapSized(len(n.Keys))
@@ -1192,6 +1207,11 @@ func evalFor(binds []VarBind, i int, ctx *Context, body Expr) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	return evalForOver(binds, i, seqV, ctx, body)
+}
+
+// evalForOver is evalFor with the value of binding i's sequence.
+func evalForOver(binds []VarBind, i int, seqV Object, ctx *Context, body Expr) (Object, error) {
 	key := varKey(ctx, binds[i].Prefix, binds[i].Local)
 	var out []Item
 	// The items are read in place (itemAt; Items copied a node set), and the
@@ -1265,6 +1285,11 @@ func evalQuant(every bool, binds []VarBind, i int, ctx *Context, test Expr) (boo
 	if err != nil {
 		return false, err
 	}
+	return evalQuantOver(every, binds, i, seqV, ctx, test)
+}
+
+// evalQuantOver is evalQuant with the value of binding i's sequence.
+func evalQuantOver(every bool, binds []VarBind, i int, seqV Object, ctx *Context, test Expr) (bool, error) {
 	key := varKey(ctx, binds[i].Prefix, binds[i].Local)
 	// The scratch context and the binding are reused per item as in evalFor.
 	var sub *Context
@@ -1612,7 +1637,10 @@ func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
 			}
 		}
 	}
-	v, err := evalExpr(n.Primary, ctx)
+	v, done, err := n.primaryMemo(ctx)
+	if !done && err == nil {
+		v, err = evalExpr(n.Primary, ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1938,6 +1966,11 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 				use = n.memo.use.Load()
 			}
 		}
+		if use&^memoPrefix == memoUp {
+			if u := n.memo.up.Load(); u.other != 0 {
+				use = u.other | use&memoPrefix
+			}
+		}
 	}
 
 	firstStep := 0
@@ -1955,10 +1988,24 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 					return nil, nil, false, err
 				}
 				if done {
+					set := ctx.ArgStack.picked
 					if p.at == len(n.Steps)-1 {
 						return ns, nil, false, nil
 					}
+					if set != nil && lim == 0 && p.restOnly {
+						if done, err := set.restOf(n.Steps[p.at+1:], ctx); done || err != nil {
+							return set.rest, set.restV, false, err
+						}
+					}
 					one, current, firstStep = nil, ns, p.at+1
+				}
+			}
+		} else if plain == memoPicked {
+			// What the filter gave may be a kept set.
+			if s := ctx.ArgStack; s != nil && lim == 0 && s.picked != nil && len(current) > 0 && len(s.picked.ns) == len(current) && &s.picked.ns[0] == &current[0] {
+				set := s.picked
+				if done, err := set.restOf(n.Steps, ctx); done || err != nil {
+					return set.rest, set.restV, false, err
 				}
 			}
 		} else if ns, v, done, err := rememberedPath(n, use, ctx, one, current, lim); done {
@@ -3179,6 +3226,16 @@ func evalSimpleMap(n *SimpleMapExpr, ctx *Context) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	var m *callMemo
+	if longID(cur).at != nil && remembers(ctx) {
+		if d := n.depsOf(ctx, nil, nil, n.Steps); d.closed {
+			var v Object
+			var done bool
+			if v, m, done = loopMemo(n, d, cur, ctx); done {
+				return v, nil
+			}
+		}
+	}
 	for _, step := range n.Steps[1:] {
 		items := Items(cur)
 		var out []Item
@@ -3211,6 +3268,9 @@ func evalSimpleMap(n *SimpleMapExpr, ctx *Context) (Object, error) {
 		}
 		ctx.ArgStack.giveCtx(sub)
 		cur = FromItems(out)
+	}
+	if m != nil {
+		ctx.ArgStack.keep(m, cur)
 	}
 	return cur, nil
 }

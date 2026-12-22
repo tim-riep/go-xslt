@@ -58,10 +58,11 @@ const (
 	memoLookup    = 5 // candidates picked by a compared value (lookupPlan)
 	memoUp        = 6 // steps up to one node, then a path of one of these uses
 	memoChildren  = 7 // worth it from a node of many children
+	memoPicked    = 8 // $items[@k = $v]/@n: the rest is remembered with the kept set
 
 	// memoPrefix is added when a step's name test is written with a prefix
 	// or a namespace, whose checks evalPathInto makes on every evaluation.
-	memoPrefix = 8
+	memoPrefix = 16
 )
 
 // memoSlot is embedded in PathExpr: its pathMemoUse, once decided.
@@ -75,7 +76,8 @@ type memoSlot struct {
 // From every child it goes the same way after that, so what is remembered is
 // remembered for the rest of it, from the node it goes up to.
 type upPath struct {
-	steps int // those up
+	other uint32 // the use from a start that does not lead to one node, if any
+	steps int    // those up
 	rest  *PathExpr
 }
 
@@ -183,8 +185,13 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 	case nil:
 		ok = ok && n.Absolute
 	case *VarRef:
+	case *FilterExpr:
+		if ok && stepsOnly(n.Steps, ctx) && lookupPlanOf(n, ctx) == nil {
+			return memoPicked
+		}
+		ok = false
 	case *FuncCall:
-		ok = ok && st.Prefix == "" && (st.Local == "doc" || st.Local == "document" || st.Local == "root")
+		ok = ok && st.Prefix == "" && (st.Local == "doc" || st.Local == "document" || st.Local == "root" || st.Local == "current-group")
 	default:
 		ok = false
 	}
@@ -208,6 +215,14 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 	if ok {
 		if u = memoLargeSets; costly {
 			u = memoAlways
+		}
+		// $i/../item: what is below the one parent of many a $i.
+		if _, isVar := n.Start.(*VarRef); isVar {
+			if up := n.upPathOf(ctx); up != nil {
+				up.other = u
+				n.memo.up.Store(up)
+				u = memoUp
+			}
 		}
 	} else if up := n.upPathOf(ctx); up != nil {
 		n.memo.up.Store(up)
@@ -254,10 +269,34 @@ func rememberedPath(n *PathExpr, use uint32, ctx *Context, one *xmltree.Node, cu
 func valueOnly(e Expr, ctx *Context) bool {
 	return !walkExprs(e, func(x Expr) bool {
 		if v, call := x.(*FuncCall); call && v.Prefix != "" {
-			return !isSchemaConstructor(v, ctx)
+			return !valueCall(v, ctx)
 		}
 		return notFocusOnly(x)
 	})
+}
+
+// valueCall reports whether v, written with a prefix, calls a function whose
+// result is a function of its arguments alone.
+func valueCall(v *FuncCall, ctx *Context) bool {
+	if isSchemaConstructor(v, ctx) {
+		return true
+	}
+	if ctx == nil || v.Prefix == "" {
+		return false
+	}
+	uri, err := resolvePrefix(ctx, v.Prefix)
+	if err != nil {
+		return false
+	}
+	switch uri {
+	case nsMath:
+		return true
+	case nsMap:
+		return v.Local == "keys" || v.Local == "get" || v.Local == "contains" || v.Local == "size"
+	case nsArray:
+		return v.Local == "get" || v.Local == "size"
+	}
+	return false
 }
 
 // isSchemaConstructor reports whether v calls the constructor of an XML
@@ -277,7 +316,11 @@ func (s *ArgStack) pathMemo(n *PathExpr, ctx *Context, one *xmltree.Node, curren
 		return nil, nil, false, nil
 	}
 	if one == nil {
-		if _, isVar := n.Start.(*VarRef); !isVar || len(current) < memoLargeSet {
+		_, isVar := n.Start.(*VarRef)
+		if f, isCall := n.Start.(*FuncCall); isCall {
+			isVar = f.Local == "current-group"
+		}
+		if !isVar || len(current) < memoLargeSet {
 			return nil, nil, false, nil
 		}
 	}
