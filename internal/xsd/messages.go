@@ -60,10 +60,10 @@ func assertMessages(a *xmltree.Node) []assertMsg {
 }
 
 // assertionFailed builds the diagnostic for assertion a failing on el.
-func assertionFailed(a *assertion, el *xmltree.Node) *Error {
+func (s *Schema) assertionFailed(a *assertion, el *xmltree.Node) *Error {
 	e := invalidf("cvc-assertion", "assertion failed on %s", nameOf(el))
 	e.Line, e.Col = int(el.Line), int(el.Col)
-	e.Path = elementPath(el)
+	e.Path = s.coll.path(el)
 	e.msgs = a.msgs
 	return e
 }
@@ -105,20 +105,28 @@ func (e *Error) pickMessage(lang string) {
 
 // elementPath renders el's position as /Root[1]/Child[2] (local names, 1-based
 // index among same-named element siblings).
-func elementPath(el *xmltree.Node) string {
+func elementPath(el *xmltree.Node) string { return elementPathBy(el, countSameNamed) }
+
+// countSameNamed is n's place among the children of its parent of its name.
+func countSameNamed(n *xmltree.Node) int {
+	idx := 0
+	for _, sib := range n.Parent.Children {
+		if sib.Kind == xmltree.KindElement && sib.Name == n.Name {
+			idx++
+		}
+		if sib == n {
+			break
+		}
+	}
+	return idx
+}
+
+func elementPathBy(el *xmltree.Node, place func(*xmltree.Node) int) string {
 	var segs []string
 	for n := el; n != nil && n.Kind == xmltree.KindElement; n = n.Parent {
 		idx := 1
 		if n.Parent != nil {
-			idx = 0
-			for _, sib := range n.Parent.Children {
-				if sib.Kind == xmltree.KindElement && sib.Name == n.Name {
-					idx++
-				}
-				if sib == n {
-					break
-				}
-			}
+			idx = place(n)
 		}
 		segs = append(segs, n.Name.Local+"["+strconv.Itoa(idx)+"]")
 	}

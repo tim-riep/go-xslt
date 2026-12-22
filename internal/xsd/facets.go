@@ -241,6 +241,9 @@ func (f *facetSet) checkPatternEnumIn(v string, prim xpath.AtomType, at *xmltree
 	if f.hasEnum {
 		ok := false
 		qnamey := prim == xpath.XSqname || prim == xpath.XSnotation
+		if f.enum != nil && f.enum.prim == prim {
+			return f.enum.check(f, v, at)
+		}
 		for i, e := range f.enumeration {
 			if valueEqual(v, e, prim) {
 				ok = true
@@ -403,10 +406,15 @@ func (f *facetSet) checkDigits(v string) error {
 	return nil
 }
 
+// comparesByValue reports whether valueEqual casts values of prim.
+func comparesByValue(prim xpath.AtomType) bool {
+	return isNumericLike(prim) || isDateLike(prim) || isDurationLike(prim) || prim == xpath.XSboolean
+}
+
 // valueEqual compares two lexicals by *value* for value-based enumeration; for
 // non-comparable types it falls back to lexical equality.
 func valueEqual(v, e string, prim xpath.AtomType) bool {
-	if isNumericLike(prim) || isDateLike(prim) || isDurationLike(prim) || prim == xpath.XSboolean {
+	if comparesByValue(prim) {
 		a, ea := xpath.CastTo(xpath.NewString(v), prim)
 		b, eb := xpath.CastTo(xpath.NewString(e), prim)
 		if ea != nil || eb != nil {

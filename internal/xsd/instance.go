@@ -205,7 +205,7 @@ func (s *Schema) checkLateHints(root *xmltree.Node) *Error {
 			first := !hinted[h]
 			hinted[h] = true
 			if ns := h[0]; seen[ns] && first {
-				e := &Error{Line: int(el.Line), Col: int(el.Col), Path: elementPath(el),
+				e := &Error{Line: int(el.Line), Col: int(el.Col), Path: s.coll.path(el),
 					Message: fmt.Sprintf("a schema location hint for namespace %q comes after an element or attribute in that namespace (XSD 1.0 §4.3.2)", ns)}
 				return e
 			}
@@ -632,7 +632,7 @@ func idBindingParent(el *xmltree.Node) *xmltree.Node {
 // instance-validation *Error a Line/Col without touching each of the ~150
 // invalidf call sites individually. The deepest failing element stamps first;
 // an ancestor's defer then sees Line/Col already set and leaves it alone.
-func stampLoc(err *error, el *xmltree.Node) {
+func stampLoc(err *error, el *xmltree.Node, c *collector) {
 	if *err == nil {
 		return
 	}
@@ -642,13 +642,13 @@ func stampLoc(err *error, el *xmltree.Node) {
 			e.Line, e.Col = int(el.Line), int(el.Col)
 		}
 		if e.Path == "" {
-			e.Path = elementPath(el)
+			e.Path = c.path(el)
 		}
 	}
 }
 
 func (s *Schema) validateElement(el *xmltree.Node) (err error) {
-	defer stampLoc(&err, el)
+	defer stampLoc(&err, el, s.coll)
 	name := nameOf(el)
 	decl, ok := s.elements[name]
 	if !ok {
@@ -679,7 +679,7 @@ func (s *Schema) validateElementAgainst(decl *ElementDecl, el *xmltree.Node, sco
 	// through both the same way, with no error to stamp.
 	err := s.validateElementAgainstIn(decl, el, scopes, extraFixed...)
 	if err != nil {
-		stampLoc(&err, el)
+		stampLoc(&err, el, s.coll)
 	}
 	return err
 }
@@ -1596,7 +1596,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 			// child validated for a wrapper that does nothing without an error.
 			err := s.validateElementAgainstIn(d, kid, scopes, fixeds...)
 			if err != nil {
-				stampLoc(&err, kid)
+				stampLoc(&err, kid, s.coll)
 			}
 			if err != nil || s.collected() > snap {
 				// Attribution is by name, but the model may also offer a
