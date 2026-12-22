@@ -15,7 +15,7 @@ import (
 func TestLookupsMatchWalk(t *testing.T) {
 	keys := []string{"@t", "@id", "a", "text()", "string(@t)", "number(@t)", "@t + 1", "name()", "local-name()", ".", "b/@t", "xs:integer(@t)", "string-length(@id)", "count(*)", "(@t, @id)", "@zz", "xs:date('2020-01-01')", "(@t = '1')", "upper-case(@id)", "concat(@t, '-', @id)"}
 	others := []string{"$x", "$x/@t", "string($x/@t)", "number($x/@t)", "$n", "$n + 1", "$many", "$nums", "$mixed", "()", "'1'", "1", "1.0", "1e0", "xs:float(1)", "xs:date('2020-01-01')", "$x/a", "name($x)", "true()", "$x/@t/number()", "xs:untypedAtomic('2')", "xs:decimal('0.1')", "$x/@*"}
-	forms := []string{"//*[%s = %s]", "//a[%s = %s]/@id", "$all[%s = %s]", "$all[%s eq %s]", "/*/*[%s = %s]", "//b[%s eq %s]", "//*[%s = %s][1]", "//*[%s = %s and @t]", "//*[%s = %s][@id][*]/..", "$all[%s = %s][last()]", "$y/preceding-sibling::*[%s = %s]", "$y/following-sibling::a[%s = %s]/@t", "$y/preceding-sibling::*[%s = %s][1]", "$y/preceding::*[%s = %s][2]", "$y/following::a[%s = %s]", "count($y/preceding-sibling::*[%s = %s])", "exists(//a[%s = %s])", "(//*[%s = %s])[1]", "not($y/following-sibling::*[%s = %s])", "$y/*[%s = %s]", "/descendant::*[%s = %s][2]", "//*[%s = %s][position() < 3]"}
+	forms := []string{"//*[%s = %s]", "//a[%s = %s]/@id", "$all[%s = %s]", "$all[%s eq %s]", "/*/*[%s = %s]", "//b[%s eq %s]", "//*[%s = %s][1]", "//*[%s = %s and @t]", "//*[%s = %s][@id][*]/..", "$all[%s = %s][last()]", "$all[%s = %s and position() < 9]", "/*/*[%s = %s and last() > 9 and position() > 4]", "$y/preceding-sibling::*[%s = %s and position() < 3]", "//*[%s = %s and position() = 1]", "$y/../*[%s = %s]", "$y/../a[%s = %s][2]", "count($y/../../*/*[%s = %s])", "$y/ancestor::r/a[%s = %s]/@id", "$y/ancestor::*[1]/*[%s = %s]", "$all[%s > %s]", "//*[%s <= %s and @id]", "//*[%s != %s][2]", "$all[@id > 3 and %s lt %s and %[1]s != '2']", "$y/following-sibling::*[%s ge %s]", "$y/preceding-sibling::*[%s < %s][1]", "$all[starts-with(%s, %s)]", "//a[contains(%s, %s) and @t != $x/@t]", "$all[ends-with(%s, string(%s))]", "$all[%s > %s and position() < 9]", "$y/../*[%s ne %s][last()]", "$y/ancestor-or-self::*//a[%s = %s][last()]", "//a[%s = %s][1][@t]", "//*[%s = %s][last()][1]/@id", "$y/preceding-sibling::*[%s = %s]", "$y/following-sibling::a[%s = %s]/@t", "$y/preceding-sibling::*[%s = %s][1]", "$y/preceding::*[%s = %s][2]", "$y/following::a[%s = %s]", "count($y/preceding-sibling::*[%s = %s])", "exists(//a[%s = %s])", "(//*[%s = %s])[1]", "not($y/following-sibling::*[%s = %s])", "$y/*[%s = %s]", "/descendant::*[%s = %s][2]", "//*[%s = %s][position() < 3]"}
 	r := rand.New(rand.NewSource(9))
 	flat := "<r>"
 	for i := 0; i < 90; i++ {
@@ -64,7 +64,7 @@ func TestLookupsMatchWalk(t *testing.T) {
 						disableLazy, disableEqIndex = true, true
 						want := ev(NewArgStack())
 						disableLazy, disableEqIndex = false, false
-						if stops := regexp.MustCompile(`\)?\]\)?\[(1|2|position.*)\]$|^(exists|not)`); got != want && strings.HasPrefix(want, "err:") && stops.MatchString(src) {
+						if stops := regexp.MustCompile(`\)?\]\)?\[(1|2|position.*)\](\[@t\])?$|^(exists|not)`); got != want && strings.HasPrefix(want, "err:") && stops.MatchString(src) {
 							continue // the walk ended before the node with the error
 						}
 						if got != want {
@@ -97,4 +97,83 @@ func typedTree(t *testing.T, src string, types map[string]AtomType) *xmltree.Nod
 		}
 	}
 	return doc
+}
+
+// The same over the maps of an array and over values.
+func TestItemLookupsMatchWalk(t *testing.T) {
+	keys := []string{"?k", "?n", "string(?n)", ".", "?n + 1", "?m?k", "?l?1", "?*", "count(?l?*)", "@t", "position()"}
+	others := []string{"$s", "$i", "$u", "1", "'1'", "()", "$many", "$i + 1", "string($i)", "1.5", "xs:float(1)", "true()"}
+	forms := []string{"$a?*[%s = %s]", "$a?*[%s eq %s]", "$q[%s = %s]", "$a?*[%s = %s][1]", "$a?*[%s = %s and ?k]?k", "$a?*[%s = %s and position() < 40]", "$a?*[%s = %s][last()]", "$m?*[%s = %s]", "$w[%s = %s]", "$a?*[%s > %s]", "$a?*[?n lt 3 and %s != %s]", "$w[%s >= %s]", "$a?*[contains(%s, %s)]", "$q[%s ne %s][2]", "count($a?*)[%s = %s]"}
+	r := rand.New(rand.NewSource(5))
+	entry := func(clean bool) Object {
+		m := NewMap()
+		m.Put(NewString("k"), []Object{NewString("1"), "x", NewUntyped("2"), Sequence{NewString("1"), NewString("3")}, Sequence{}}[r.Intn(5)])
+		ns := []Object{NewInteger(1), NewInteger(2), 1.0, NewDouble(nan), NewUntyped("1"), NewString("1")}
+		if clean {
+			ns = ns[:4]
+		}
+		m.Put(NewString("n"), ns[r.Intn(len(ns))])
+		in := NewMap()
+		in.Put(NewString("k"), NewInteger(int64(r.Intn(3))))
+		m.Put(NewString("m"), in)
+		m.Put(NewString("l"), NewArray([]Object{NewInteger(int64(r.Intn(3))), "x"}[:1+r.Intn(2)]))
+		return m
+	}
+	compared := 0
+	for round := 0; round < 40; round++ {
+		var members []Object
+		var q Sequence
+		words := Sequence{}
+		big := NewMap()
+		for i := 0; i < 50; i++ {
+			e := entry(round%2 == 0)
+			members = append(members, e)
+			q = append(q, e)
+			big.Put(NewInteger(int64(i)), e)
+			words = append(words, []Item{"1", "x", NewString("2"), NewUntyped("1")}[r.Intn(4)])
+		}
+		if round%5 == 4 {
+			members[7] = NewInteger(1)
+		}
+		vars := []mapVars{}
+		for i := 0; i < 4; i++ {
+			vars = append(vars, mapVars{"a": NewArray(members), "q": q, "m": big, "w": words, "s": []Object{"1", "x", "2"}[i%3], "i": NewInteger(int64(i)), "u": NewUntyped("1"), "many": Sequence{"1", NewString("3")}})
+			vars[i]["a"] = vars[0]["a"]
+		}
+		for _, f := range forms {
+			for _, k := range keys {
+				o := others[r.Intn(len(others))]
+				src := fmt.Sprintf(f, k, o)
+				p, err := Parse(src)
+				if err != nil {
+					t.Fatalf("%s: %v", src, err)
+				}
+				stack := NewArgStack()
+				for i := 0; i < 8; i++ {
+					ev := func(s *ArgStack) string {
+						v, err := p.Eval(&Context{Pos: 1, Size: 1, ArgStack: s, Vars: vars[i%4], NS: memoNS{}})
+						if err != nil {
+							return err.Error()
+						}
+						out := ""
+						for _, it := range Items(v) {
+							out += fmt.Sprintf("%T%[1]v ", it)
+						}
+						return out
+					}
+					got := ev(stack)
+					disableLazy, disableLoopTest, disableEqIndex = true, true, true
+					want := ev(NewArgStack())
+					disableLazy, disableLoopTest, disableEqIndex = false, false, false
+					if got != want {
+						t.Fatalf("%s, evaluation %d: looked up %.300s, walked %.300s", src, i, got, want)
+					}
+					if !strings.HasPrefix(want, "err:") {
+						compared++
+					}
+				}
+			}
+		}
+	}
+	t.Log(compared, "compared")
 }

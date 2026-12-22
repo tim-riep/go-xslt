@@ -77,6 +77,8 @@ func TestEqIndexMatchesGeneral(t *testing.T) {
 
 // Two long operands, and paths compared with paths, over random trees.
 func TestPathMemoMatchesWalk(t *testing.T) {
+	defer func(n int) { memoChildrenMin = n }(memoChildrenMin)
+	memoChildrenMin = 2
 	r := rand.New(rand.NewSource(24))
 	exprs := []string{
 		"count(//a[@t = //b/@t])", "count(//a[@id = //b/@id])", "count(//*[@t != //b/@t])", "count(//*[@t < //c/@t])", "count(//a[not(@t = //b/@t)])",
@@ -90,6 +92,11 @@ func TestPathMemoMatchesWalk(t *testing.T) {
 		"for $x in 1 to 3 return //b/xs:integer(@t)", "for $x in 1 to 3 return //b[xs:integer(@t) = 1]/@id/string()", "for $x in 1 to 3 return //b/(@id, @t)", "for $x in 1 to 3 return //b/xs:date(@t)",
 		"for $x in 1 to 3 return //b/concat(@id, $x)", "for $x in 1 to 3 return //b/(@id/string(), 1.5e0, name(..))", "for $x in 1 to 3 return //b/position()", "for $x in 1 to 3 return //b/last()", "count(//*[xs:integer(@t) >= //b/xs:integer(@t)])",
 		"count(//a[@t = //b[@t = //c/@t]/@t])", "for $x in //a return $x/count(//b[. is current-none()])",
+	}
+	for _, up := range []string{"..", "../..", "ancestor::*", "ancestor::a", "parent::a", "parent::zz:b", "ancestor-or-self::node()", "ancestor::r/.."} {
+		for _, down := range []string{"*", "a", "b[@t = '1']", "a[2]", "a[last()]/@id", "*/b", "/a", "@id", "b/string(@t)", "a[position() = $x]", "text()", "a[b][1]"} {
+			exprs = append(exprs, "for $x in //* return $x/"+up+"/"+down+"/string()", "count(//*[count("+up+"/"+down+") > 1])", "count(//*["+up+"/"+down+"])")
+		}
 	}
 	for round := 0; round < 12; round++ {
 		for ti, root := range lazyTrees(t, r, 40+round*20) {

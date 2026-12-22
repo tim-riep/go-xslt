@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"math"
 	"math/big"
@@ -757,13 +758,53 @@ func (a *Atomic) ratValue() (*big.Rat, bool) {
 // rounding would corrupt 18-digit comparisons); otherwise it defers to the
 // regular value comparison.
 func CompareAtomic(a, b *Atomic) (int, bool) {
-	if ra, ok := a.ratValue(); ok {
-		if rb, ok := b.ratValue(); ok {
-			return ra.Cmp(rb), true
-		}
+	if isDecimalTower(a.T) && isDecimalTower(b.T) {
+		return compareExact(a, b, false), true
 	}
 	return atomicCompare(a, b)
 }
+
+// compareExact compares two values of the decimal tower, integers included,
+// by value: as doubles only where those are exact enough. A quotient whose
+// digits never end (1 div 3) is kept as a ratio; with printed it takes part as
+// the decimal it is written as, so that a value compares equal to its own
+// string cast back, as for any xs:decimal.
+func compareExact(a, b *Atomic, printed bool) int {
+	if fa, ok := exactDouble(a); ok {
+		if fb, ok := exactDouble(b); ok {
+			return cmp.Compare(fa, fb)
+		}
+	}
+	if ma, sa, ok := a.decFast(); ok {
+		if mb, sb, ok := b.decFast(); ok && sa == sb {
+			return cmp.Compare(ma, mb)
+		}
+	}
+	// Doubles this far apart are those of numbers in the same order, rounded
+	// to the digits written or not.
+	fa, fb := a.Float(), b.Float()
+	if d := math.Abs(fa - fb); d > 1e-17 && d > 1e-12*math.Max(math.Abs(fa), math.Abs(fb)) && !math.IsInf(d, 0) {
+		return cmp.Compare(fa, fb)
+	}
+	ra, _ := a.ratValue()
+	rb, _ := b.ratValue()
+	if printed {
+		ra, rb = asPrinted(ra), asPrinted(rb)
+	}
+	return ra.Cmp(rb)
+}
+
+// asPrinted is r as the decimal it is written as.
+func asPrinted(r *big.Rat) *big.Rat {
+	if _, exact := r.FloatPrec(); exact {
+		return r
+	}
+	p, _ := new(big.Rat).SetString(r.FloatString(repeatingDigits))
+	return p
+}
+
+// isDecimalTower reports whether t is xs:decimal or derived from it.
+func isDecimalTower(t AtomType) bool { return t == XSdecimal || isIntegerType(t) }
 
 func atomicCompare(a, b *Atomic) (int, bool) {
 	switch {
@@ -781,6 +822,8 @@ func atomicCompare(a, b *Atomic) (int, bool) {
 			}
 		}
 		return a.bigInt().Cmp(b.bigInt()), true
+	case isDecimalTower(a.T) && isDecimalTower(b.T):
+		return compareExact(a, b, true), true
 	case a.IsNumeric() && b.IsNumeric():
 		fa, fb := a.Float(), b.Float()
 		// Numeric promotion: a decimal/integer facing an xs:float is promoted

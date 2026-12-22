@@ -351,6 +351,9 @@ func (idx *eqIndex) addNumber(a *Atomic) bool {
 			idx.ints[v] = struct{}{}
 		}
 	} else {
+		if a.T == XSdecimal && !exactAsDouble(a) {
+			return false
+		}
 		idx.allInts = false
 	}
 	idx.addDouble(a.Float())
@@ -415,6 +418,9 @@ func (idx *eqIndex) compare(op string, a *Atomic) (hit, decided bool) {
 				return false, false
 			}
 			return idx.compareInt(op, v)
+		}
+		if a.T == XSdecimal && !exactAsDouble(a) {
+			return false, false
 		}
 		return idx.compareDouble(op, a.Float())
 	case isDateTimeType(a.T):

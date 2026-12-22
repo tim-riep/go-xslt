@@ -25,10 +25,10 @@ const (
 )
 
 // firstShape is predShapeOf the step's first predicate, remembered.
-func (s *Step) firstShape() predShape {
+func (s *Step) firstShape(ctx *Context) predShape {
 	u := posUse(s.predUse.Load())
 	if u == 0 {
-		u = s.predPosUse()
+		u = s.predPosUse(ctx)
 	}
 	return predShape(u >> posShape)
 }
@@ -36,7 +36,7 @@ func (s *Step) firstShape() predShape {
 // predPosUse is the union of what the step's one predicate reads, decided
 // once: the answer is a function of the expression, which no host rewrites
 // after its first evaluation.
-func (s *Step) predPosUse() posUse {
+func (s *Step) predPosUse(ctx *Context) posUse {
 	if u := posUse(s.predUse.Load()); u != 0 {
 		return u
 	}
@@ -49,7 +49,7 @@ func (s *Step) predPosUse() posUse {
 	if pure {
 		u |= posOnly
 	}
-	u |= posUse(predShapeOf(s.Preds[0])) << posShape
+	u |= posUse(predShapeOf(s.Preds[0], ctx)) << posShape
 	s.predUse.Store(uint32(u))
 	return u
 }
@@ -245,7 +245,7 @@ func matchSinglePred(step *Step, n *xmltree.Node, ctx *Context) (match, done boo
 		}
 		return false, false, nil
 	}
-	use := step.predPosUse()
+	use := step.predPosUse(ctx)
 	pos, size := 1, 1
 	if use&(posReads|posLast) != 0 {
 		var ok bool
@@ -348,6 +348,8 @@ func walkExprs(e Expr, visit func(Expr) bool) bool {
 		return all(v.X)
 	case *SimpleMapExpr:
 		return all(v.Steps...)
+	case *LookupExpr:
+		return all(v.Base, v.Key)
 	}
 	return true
 }
@@ -393,6 +395,9 @@ var focusOnlyFuncs = map[string]bool{
 	"string-join": true, "matches": true, "local-name": true, "name": true,
 	"namespace-uri": true, "node-name": true, "sum": true, "min": true, "max": true,
 	"abs": true, "floor": true, "ceiling": true, "round": true, "has-children": true,
+	"tokenize": true, "replace": true, "distinct-values": true, "avg": true, "reverse": true,
+	"head": true, "tail": true, "subsequence": true, "compare": true, "codepoint-equal": true,
+	"string-to-codepoints": true, "codepoints-to-string": true, "generate-id": true,
 }
 
 // keptMemo remembers the children of parent that a pattern step with

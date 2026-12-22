@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"strconv"
 	"time"
 )
 
@@ -387,7 +388,7 @@ func dateDurationArith(op string, a, b *Atomic) (Object, error) {
 			if ym {
 				num, den = new(big.Rat).SetInt64(int64(a.durv().Months)), new(big.Rat).SetInt64(int64(b.durv().Months))
 			} else {
-				num, den = new(big.Rat).SetFloat64(a.durv().Secs), new(big.Rat).SetFloat64(b.durv().Secs)
+				num, den = secondsRat(a.durv().Secs), secondsRat(b.durv().Secs)
 			}
 			if num == nil || den == nil {
 				return nil, fmt.Errorf("err:FOAR0002: duration division overflow")
@@ -472,6 +473,17 @@ func normDurSecs(s float64) float64 {
 		return s
 	}
 	return math.Round(s*1e9) / 1e9
+}
+
+// secondsRat is a number of seconds as the decimal it stands for: PT0.3S is
+// three tenths, which its double is not. Nil when there are too many for a
+// double to hold every whole second.
+func secondsRat(s float64) *big.Rat {
+	if math.Abs(s) > 1<<53 {
+		return nil
+	}
+	r, _ := new(big.Rat).SetString(strconv.FormatFloat(s, 'f', -1, 64))
+	return r
 }
 
 // dateDurationPairOK reports whether date/time type dt may be combined with

@@ -311,7 +311,7 @@ func walkAxis(axis string, cn *xmltree.Node, visit func(*xmltree.Node) bool) {
 // position alone, which axisRange does without evaluating it), and no
 // predicate of the step reads the size of the list it is evaluated on.
 func filterable(step *Step, ctx *Context) bool {
-	return lazyStep(step, ctx) && step.firstShape() == predOther && step.predPosUse()&posLast == 0
+	return lazyStep(step, ctx) && step.firstShape(ctx) == predOther && step.predPosUse(ctx)&posLast == 0
 }
 
 // filteredRange appends to dst the nodes filterable step selects from cn
@@ -328,6 +328,7 @@ func filteredRange(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *
 	pred := step.Preds[0]
 	pathPred, _ := pred.(*PathExpr)
 	var sub *Context
+	var test *loopTest
 	pos, found := 0, 0
 	walkAxis(step.Axis, cn, func(c *xmltree.Node) bool {
 		if !m.match(c) {
@@ -340,12 +341,25 @@ func filteredRange(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *
 		if sub == nil || sub.captured {
 			sub = scratchCtx(ctx)
 			*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: c, Pos: pos, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+		} else if test != nil && !test.dirty {
+			sub.Node, sub.Pos = c, pos
 		} else {
 			sub.reuseFrom(ctx)
 			sub.Node, sub.Pos = c, pos
 		}
+		if pos == loopTestMin && pathPred == nil {
+			test = newLoopTest(pred, ctx)
+		}
 		var keep bool
-		if keep, err = predHolds(pred, pathPred, sub); err != nil {
+		if test != nil {
+			test.dirty = isCarrier(c)
+		}
+		if test != nil && !test.dirty {
+			keep, err = test.holds(sub)
+		} else {
+			keep, err = predHolds(pred, pathPred, sub)
+		}
+		if err != nil {
 			return true
 		}
 		if keep {
@@ -360,6 +374,7 @@ func filteredRange(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *
 		return nil, err
 	}
 	if sub != nil {
+		ctx.ArgStack.giveLoop(test)
 		ctx.ArgStack.giveCtx(sub)
 	}
 	return dst, nil
@@ -575,25 +590,30 @@ const (
 	predOther   predShape = iota
 	predValue             // nothing: one value for every item ([3], [$n], [$n + 1])
 	predLast              // the context size alone ([last()], [last() - 1])
-	predPos               // position() compared with a predValue ([position() <= $n])
-	predPosLast           // position() compared with a predLast ([position() < last()])
+	predPos               // position() compared with a predValue ([position() <= $n], [position() = ($i to $j)]), or two such
+	predPosLast           // the same with a predLast ([position() < last()])
 )
 
-// predShapeOf classifies pred. Its answer is a function of the expression
-// alone.
-func predShapeOf(pred Expr) predShape {
+// predShapeOf classifies pred. Its answer is a function of the expression and
+// of the prefixes in scope.
+func predShapeOf(pred Expr, ctx *Context) predShape {
 	switch n := pred.(type) {
-	case *LiteralExpr, *VarRef:
-		return predValue
-	case *FuncCall:
-		if isPlainCall(n, "last") {
-			return predLast
+	case *BinaryExpr:
+		if n.Op == "or" {
+			return predOther
 		}
-		if isPlainCall(n, "current") {
-			return predValue
+		if n.Op == "and" {
+			// A range of positions: [position() > $a and position() <= $b].
+			l := predShapeOf(n.L, ctx)
+			if l != predPos && l != predPosLast {
+				return predOther
+			}
+			r := predShapeOf(n.R, ctx)
+			if r != predPos && r != predPosLast {
+				return predOther
+			}
+			return max(l, r)
 		}
-	case *BinaryExpr, *UnaryExpr:
-		return constShape(pred)
 	case *CompareExpr:
 		if n.Kind != compGeneral && n.Kind != compValue {
 			return predOther
@@ -605,20 +625,36 @@ func predShapeOf(pred Expr) predShape {
 			}
 			other = n.L
 		}
-		switch constShape(other) {
+		shape := predOther
+		if r, isRange := other.(*RangeExpr); isRange {
+			if n.Kind != compGeneral || n.Op != "=" {
+				return predOther
+			}
+			if shape = constShape(r.From, ctx); shape != predOther {
+				if to := constShape(r.To, ctx); to == predOther {
+					shape = predOther
+				} else {
+					shape = max(shape, to)
+				}
+			}
+		} else {
+			shape = constShape(other, ctx)
+		}
+		switch shape {
 		case predValue:
 			return predPos
 		case predLast:
 			return predPosLast
 		}
+		return predOther
 	}
-	return predOther
+	return constShape(pred, ctx)
 }
 
-// constShape is predValue or predLast for an expression of literals,
-// variables, last() and arithmetic, which has one value for every item a
-// predicate is evaluated on; predOther for any other.
-func constShape(e Expr) predShape {
+// constShape is predValue or predLast for an expression of last(),
+// arithmetic and what does not read the focus, which has one value for every
+// item a predicate is evaluated on; predOther for any other.
+func constShape(e Expr, ctx *Context) predShape {
 	switch n := e.(type) {
 	case *LiteralExpr, *VarRef:
 		return predValue
@@ -626,20 +662,25 @@ func constShape(e Expr) predShape {
 		if isPlainCall(n, "last") {
 			return predLast
 		}
-		if isPlainCall(n, "current") {
-			return predValue
-		}
 	case *UnaryExpr:
-		return constShape(n.X)
+		return constShape(n.X, ctx)
 	case *BinaryExpr:
 		switch n.Op {
 		case "+", "-", "*", "div", "idiv", "mod":
-			l, r := constShape(n.L), constShape(n.R)
-			if l == predOther || r == predOther {
+			l := constShape(n.L, ctx)
+			if l == predOther {
+				return predOther
+			}
+			r := constShape(n.R, ctx)
+			if r == predOther {
 				return predOther
 			}
 			return max(l, r)
 		}
+		return predOther
+	}
+	if focusFree(e, ctx) {
+		return predValue
 	}
 	return predOther
 }
@@ -657,8 +698,8 @@ const allPositions = math.MaxInt
 // context whose Size is the number of items when the shape reads it — and
 // returns the positions it selects, lo to hi: what evaluating it on every
 // item selects. ok is false when the value is one the caller must evaluate
-// per item after all (a position() comparison with anything but one integer
-// or double).
+// per item after all (a position() comparison with anything but one number or
+// one range of integers).
 func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, err error) {
 	if shape == predValue || shape == predLast {
 		v, err := evalExpr(pred, sub)
@@ -677,11 +718,42 @@ func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, e
 		}
 		return 1, 0, true, nil
 	}
+	if b, isAnd := pred.(*BinaryExpr); isAnd {
+		if lo, hi, ok, err = predRange(b.L, shape, sub); err != nil || !ok || lo > hi {
+			return lo, hi, ok, err
+		}
+		// (An error of the second comparison is raised only if an item
+		// passes the first.)
+		lo2, hi2, ok, err := predRange(b.R, shape, sub)
+		if err != nil || !ok {
+			return 0, 0, false, nil
+		}
+		return max(lo, lo2), min(hi, hi2), true, nil
+	}
 	n := pred.(*CompareExpr)
 	op, other := n.Op, n.R
 	if !isPlainCall(n.L, "position") {
 		// "$n >= position()" is "position() <= $n".
 		op, other = swapOp(n.Op), n.L
+	}
+	if r, isRange := other.(*RangeExpr); isRange {
+		var ends [2]int
+		for i, e := range [2]Expr{r.From, r.To} {
+			v, err := evalExpr(e, sub)
+			if err != nil {
+				return 0, 0, false, err
+			}
+			a, isAtom := v.(*Atomic)
+			if !isAtom || !isIntegerType(a.T) {
+				return 0, 0, false, nil
+			}
+			at, compact := a.intFast()
+			if !compact {
+				return 0, 0, false, nil
+			}
+			ends[i] = int(min(max(at, 0), 1<<52))
+		}
+		return max(ends[0], 1), ends[1], true, nil
 	}
 	v, err := evalExpr(other, sub)
 	if err != nil {
@@ -703,6 +775,15 @@ func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, e
 		} else if a.T == XSdouble {
 			f = a.Float()
 		} else {
+			return 0, 0, false, nil
+		}
+	case *xmltree.Node:
+		// (An untyped value beside a number is cast to xs:double.)
+		if a == nil || n.Kind != compGeneral || !a.Untyped() || !nodeAtomizesUntyped(a) {
+			return 0, 0, false, nil
+		}
+		var isNum bool
+		if f, isNum = doubleOfLexical(a.StringValue()); !isNum {
 			return 0, 0, false, nil
 		}
 	default:
@@ -766,7 +847,7 @@ func swapOp(op string) string {
 // evaluated the general way.
 func lazyPreds(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (matched NodeSet, done int, err error) {
 	pred := step.Preds[0]
-	shape := step.firstShape()
+	shape := step.firstShape(ctx)
 	if shape == predOther {
 		if len(step.Preds) > 1 {
 			if lit, ok := step.Preds[1].(*LiteralExpr); ok {
@@ -839,7 +920,7 @@ func constPred(pred Expr, ctx *Context) bool {
 // focus the predicate would see on the first item; it is read by nothing
 // predShapeOf admits but handed on so that an error is reported alike.
 func selectRange(pred Expr, ctx *Context, n int, first Item) (lo, hi int, ok bool, err error) {
-	shape := predShapeOf(pred)
+	shape := predShapeOf(pred, ctx)
 	if shape == predOther && n >= 16 && constPred(pred, ctx) {
 		shape = predValue
 	}

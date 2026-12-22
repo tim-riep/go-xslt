@@ -954,7 +954,7 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	// Several predicates: which siblings they keep is remembered per parent
 	// when it depends on the siblings alone (keptMemo).
 	var memo *keptMemo
-	if !disableLazy && ctx.ArgStack != nil && n.Parent != nil && step.Axis == "child" && len(n.Parent.Children) > 16 && step.predPosUse()&posOnly != 0 {
+	if !disableLazy && ctx.ArgStack != nil && n.Parent != nil && step.Axis == "child" && len(n.Parent.Children) > 16 && step.predPosUse(ctx)&posOnly != 0 {
 		var ok bool
 		if memo, ok = ctx.ArgStack.keptMemo(step, n.Parent); ok {
 			return memo.holds(n), nil

@@ -255,6 +255,8 @@ type ArgStack struct {
 	// growItems, growNodes and growStrs are the arrays of the last long
 	// sequences and strings made (grow.go), plain the node set noCarriers
 	// answered for last.
+	loops     []*loopTest // free ones (newLoopTest)
+	wild      wildMemo
 	growItems *growBufs[Item]
 	growNodes *growBufs[*xmltree.Node]
 	growStrs  *strBufs
@@ -1508,6 +1510,18 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	if n.Wild && ctx != nil {
+		switch b := baseV.(type) {
+		case *Array:
+			if v, ok := ctx.ArgStack.wildOf(b); ok {
+				return v, nil
+			}
+		case *Map:
+			if v, ok := ctx.ArgStack.wildOf(b); ok {
+				return v, nil
+			}
+		}
+	}
 	// The key specifier may yield a sequence of keys ("?(1 to 2)"); each key is
 	// applied to every map/array in the base sequence.
 	var keys []Item
@@ -1558,6 +1572,14 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 			// Lookup requires a map or array on the left; anything else (node,
 			// atomic, function) is a type error.
 			return nil, fmt.Errorf("err:XPTY0004: lookup operator '?' requires a map or array, got %T", it)
+		}
+	}
+	if n.Wild && ctx != nil && len(out) >= lookupMin {
+		switch b := baseV.(type) {
+		case *Array, *Map:
+			v := FromItems(out[:len(out):len(out)])
+			ctx.ArgStack.keepWild(b, v)
+			return v, nil
 		}
 	}
 	return FromItems(out), nil
@@ -1611,6 +1633,11 @@ func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
 	// General sequence: filter items, modelling the context item as a node
 	// (atomics are wrapped in a synthetic text node so "." works).
 	items := Items(v)
+	if len(items) >= lookupMin && ctx != nil && n.look.Load() != noLookup {
+		if picked, done, err := lookupItems(n, items, ctx); done {
+			return FromItems(picked), err
+		}
+	}
 	for _, pred := range n.Preds {
 		items, err = applyPredicateToItems(items, pred, ctx)
 		if err != nil {
@@ -1651,6 +1678,10 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context) ([]Item, error
 	}
 	var out []Item
 	pathPred, _ := pred.(*PathExpr)
+	var test *loopTest
+	if size >= loopTestMin && pathPred == nil {
+		test = newLoopTest(pred, ctx)
+	}
 	// One scratch context serves every item, as in applyPredicateOrdered:
 	// overwritten per item, replaced only once an evaluation captured it.
 	sub := scratchCtx(ctx)
@@ -1666,9 +1697,11 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context) ([]Item, error
 		if fresh {
 			*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
 			fresh = false
-		} else {
+		} else if test == nil || test.dirty {
 			sub.reuseFrom(ctx)
 			sub.Pos = pos
+		} else {
+			sub.Node, sub.CtxItem, sub.Pos = nil, nil, pos
 		}
 		switch it.(type) {
 		case *xmltree.Node:
@@ -1679,6 +1712,19 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context) ([]Item, error
 			// silently succeeded — K-NodeRootFunc-2, K2-NameTest) and broke
 			// predicate lookups over maps/arrays (Lookup-001).
 			sub.CtxItem = it
+		}
+		if test != nil {
+			test.dirty = sub.Node != nil && isCarrier(sub.Node) // (then evaluated below)
+		}
+		if test != nil && !test.dirty {
+			keep, err := test.holds(sub)
+			if err != nil {
+				return nil, err
+			}
+			if keep {
+				out = append(out, it)
+			}
+			continue
 		}
 		// A path predicate: an existence test, as in applyPredicateOrdered.
 		var v Object
@@ -1719,6 +1765,7 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context) ([]Item, error
 			out = append(out, it)
 		}
 	}
+	ctx.ArgStack.giveLoop(test)
 	ctx.ArgStack.giveCtx(sub)
 	return out, nil
 }
@@ -1879,8 +1926,22 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 		}
 	}
 
+	if use&^memoPrefix == memoUp && !disableLazy && ctx.PatternTop == nil {
+		cn := one
+		if cn == nil && len(current) == 1 {
+			cn = current[0]
+		}
+		if cn != nil && !isCarrier(cn) {
+			u := n.memo.up.Load()
+			if top := u.climb(n, cn, ctx); top != nil {
+				n, one, current = u.rest, top, nil
+				use = n.memo.use.Load()
+			}
+		}
+	}
+
 	firstStep := 0
-	if plain := use &^ memoPrefix; plain != memoNever && (plain != memoLargeSets || len(current) >= memoLargeSet) {
+	if plain := use &^ memoPrefix; plain != memoNever && plain != memoUp && (plain != memoLargeSets || len(current) >= memoLargeSet) {
 		// The run may have the set, or a list it is a part of.
 		if plain == memoLookup {
 			cn := one
@@ -2593,7 +2654,7 @@ func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (Node
 			return nil, err
 		}
 	}
-	return finishStep(step, matched, preds, ctx, len(preds) > 0 && step.firstShape() == predOther)
+	return finishStep(step, matched, preds, ctx, len(preds) > 0 && step.firstShape(ctx) == predOther)
 }
 
 // finishStep applies the predicates preds to a step's matched nodes, in axis
@@ -2690,6 +2751,10 @@ func applyPredicateEach(ns NodeSet, pred Expr, ctx *Context) (NodeSet, error) {
 	size := len(ns)
 	var out NodeSet
 	pathPred, _ := pred.(*PathExpr)
+	var test *loopTest
+	if size >= loopTestMin && pathPred == nil {
+		test = newLoopTest(pred, ctx)
+	}
 	// One scratch context serves every item: it is overwritten wholesale per
 	// item, and replaced by a fresh one only when an evaluation CAPTURED it
 	// (Context.captured — a function item holding the pointer could otherwise
@@ -2707,10 +2772,25 @@ func applyPredicateEach(ns NodeSet, pred Expr, ctx *Context) (NodeSet, error) {
 		if fresh {
 			*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: node, Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
 			fresh = false
+		} else if test != nil && !test.dirty {
+			sub.Node, sub.Pos = node, pos
 		} else {
 			// Between two items only the focus changes (reuseFrom).
 			sub.reuseFrom(ctx)
 			sub.Node, sub.Pos = node, pos
+		}
+		if test != nil {
+			test.dirty = isCarrier(node) // (then evaluated below)
+		}
+		if test != nil && !test.dirty {
+			keep, err := test.holds(sub)
+			if err != nil {
+				return nil, err
+			}
+			if keep {
+				out = append(out, node)
+			}
+			continue
 		}
 		// A path predicate ([@b], [item]) is an existence test: its node
 		// set is never a position (asPositionalInt), so only its effective
@@ -2753,6 +2833,7 @@ func applyPredicateEach(ns NodeSet, pred Expr, ctx *Context) (NodeSet, error) {
 			out = append(out, node)
 		}
 	}
+	ctx.ArgStack.giveLoop(test)
 	ctx.ArgStack.giveCtx(sub)
 	return out, nil
 }

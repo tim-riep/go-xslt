@@ -164,7 +164,9 @@ func TestLazyStepsMatchGeneral(t *testing.T) {
 	preds := []string{"", "[1]", "[2]", "[last()]", "[last()-1]", "[position()=2]", "[position()<3]", "[position()>=2]",
 		"[position()!=1]", "[2<position()]", "[position()<last()]", "[position()=last()]", "[position()=$two]", "[$two]",
 		"[$half]", "[position()<$half]", "[$none]", "[$yes]", "[$node]", "[$str]", "[1][1]", "[2][self::a]", "[self::a][1]", "[@t][last()]",
-		"[position()=(1,3)]", "[@t='1'][1]", "[@t][2]", "[@t=1][2][1]", "[@t][1][self::a]", "[position()=(1,2)][2]", "[number(@t)]", "[(position()=2, 1)[1]]", "[count(../*)>1][1]", "[0]", "[-1]", "[1.0]", "[$two+1]", "[position() le $two]", "[position()=$dec]", "[last()>1]", "[$seq]"}
+		"[position()=(1,3)]", "[@t='1'][1]", "[@t][2]", "[@t=1][2][1]", "[@t][1][self::a]", "[position()=(1,2)][2]", "[number(@t)]", "[(position()=2, 1)[1]]", "[count(../*)>1][1]", "[0]", "[-1]", "[1.0]", "[$two+1]", "[position() le $two]", "[position()=$dec]", "[last()>1]", "[$seq]",
+		"[position()=(1 to 2)]", "[position()=(2 to 1)]", "[position()=($two to last())]", "[(0 to $two)=position()]", "[position()=($two to $none)]", "[position()=($half to 3)]", "[position()=(-3 to 99999999999)]", "[position()>1 and position()<4]",
+		"[position() ge $two and position() lt last()]", "[position()>9 and position()<$str]", "[position()<$node]", "[position()=$num]", "[position()>=$num and $two>=position()]", "[position()>1 and position()!=2]", "[position()<=count($seq)]", "[position()=string-length('ab')]", "[position()>1 and @t]"}
 	var exprs []string
 	for _, a := range axes {
 		for _, n := range tests {
@@ -185,11 +187,12 @@ func TestLazyStepsMatchGeneral(t *testing.T) {
 		}
 		parsed[i] = p
 	}
+	num := &xmltree.Node{Kind: xmltree.KindAttribute, Value: "2"}
 	r := rand.New(rand.NewSource(2))
 	for round := 0; round < 2; round++ {
 		for ti, root := range lazyTrees(t, r, 16) {
 			vars := lazyVars{"two": NewInteger(2), "half": NewDouble(2.5), "none": Sequence(nil), "yes": true, "node": NodeSet{root},
-				"str": "", "dec": lazyDecimal(t, "2.0"), "seq": Sequence{NewInteger(1), NewInteger(2)}}
+				"str": "", "num": NodeSet{num}, "dec": lazyDecimal(t, "2.0"), "seq": Sequence{NewInteger(1), NewInteger(2)}}
 			for ni, n := range lazyAllNodes(root) {
 				if ni%2 == 1 && round == 0 {
 					continue

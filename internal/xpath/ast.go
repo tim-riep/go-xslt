@@ -44,6 +44,7 @@ type FuncCall struct {
 	// with nothing to check) — the same value on every evaluation, so the
 	// test need not be repeated (sigForm.argsPass).
 	pass atomic.Uint32
+	loop atomic.Uint32 // loopForm of contains, starts-with and ends-with
 }
 
 // newFuncCall builds a function call node over its arguments, counting the
@@ -272,9 +273,10 @@ const (
 
 // CompareExpr is a (non-chaining) comparison.
 type CompareExpr struct {
-	Kind   compKind
-	Op     string
-	L, R   Expr
+	Kind compKind
+	Op   string
+	L, R Expr
+	loopForm
 	eqSlot // index cache for "x = $long" (compare_index.go)
 	// genID: both operands are fn:generate-id calls and Op tests equality,
 	// decided by the parser (generateIDComparison).

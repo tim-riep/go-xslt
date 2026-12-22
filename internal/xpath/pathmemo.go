@@ -41,6 +41,10 @@ const maxMemoNodes = 1 << 21
 // path again (memoLargeSets) costs more than remembering it.
 const memoLargeSet = 16
 
+// memoChildrenMin is the number of children of the node an upPath goes up to
+// from which the rest of it is remembered.
+var memoChildrenMin = 32
+
 // maxMemoExprs bounds the expressions an ArgStack remembers something for:
 // xsl:evaluate and fn:transform parse new ones for as long as a run lasts.
 const maxMemoExprs = 1024
@@ -52,6 +56,8 @@ const (
 	memoLargeSets = 3 // worth it only from a start set of some size
 	memoRuns      = 4 // a part of an axisRun from each single node
 	memoLookup    = 5 // candidates picked by a compared value (lookupPlan)
+	memoUp        = 6 // steps up to one node, then a path of one of these uses
+	memoChildren  = 7 // worth it from a node of many children
 
 	// memoPrefix is added when a step's name test is written with a prefix
 	// or a namespace, whose checks evalPathInto makes on every evaluation.
@@ -62,6 +68,95 @@ const (
 type memoSlot struct {
 	use  atomic.Uint32
 	look atomic.Pointer[lookupPlan] // set before use says memoLookup
+	up   atomic.Pointer[upPath]     // set before use says memoUp
+}
+
+// upPath is a path that goes up first: ../item[@ref = $id], ancestor::r//x.
+// From every child it goes the same way after that, so what is remembered is
+// remembered for the rest of it, from the node it goes up to.
+type upPath struct {
+	steps int // those up
+	rest  *PathExpr
+}
+
+// upPathOf returns n's upPath, when there is something to remember for it.
+func (n *PathExpr) upPathOf(ctx *Context) *upPath {
+	ups := 0
+	for ; ups < len(n.Steps); ups++ {
+		s := n.Steps[ups]
+		if s.Postfix != nil || s.Fuse != nil || len(s.Preds) > 0 || s.Test.TypedElem || s.Test.Kind != testNode && s.Test.Kind != testName ||
+			s.Axis != "parent" && s.Axis != "ancestor" && s.Axis != "ancestor-or-self" {
+			break
+		}
+	}
+	if ups == 0 || ups == len(n.Steps) || n.Absolute {
+		return nil
+	}
+	rest := &PathExpr{Steps: n.Steps[ups:]}
+	first := rest.Steps[0]
+	if first.Postfix != nil || !first.downward() {
+		return nil
+	}
+	use := uint32(memoChildren)
+	if p := lookupPlanOf(rest, ctx); p != nil {
+		rest.memo.look.Store(p)
+		use = memoLookup
+	} else {
+		if first.Axis == "attribute" {
+			return nil
+		}
+		for _, s := range rest.Steps {
+			if s.Postfix != nil && !valueOnly(s.Postfix, ctx) {
+				return nil
+			}
+			for _, p := range s.Preds {
+				if _, lit := p.(*LiteralExpr); !lit && !valueOnly(p, ctx) {
+					return nil
+				}
+			}
+		}
+	}
+	rest.memo.use.Store(use)
+	return &upPath{steps: ups, rest: rest}
+}
+
+func (s *Step) downward() bool {
+	switch s.Axis {
+	case "child", "attribute", "descendant", "descendant-or-self":
+		return true
+	}
+	return false
+}
+
+// climb returns the one node the steps up lead to from cn, or nil when there
+// is none or several.
+func (u *upPath) climb(n *PathExpr, cn *xmltree.Node, ctx *Context) *xmltree.Node {
+	for _, s := range n.Steps[:u.steps] {
+		m, err := newStepMatcher(s, ctx, nil)
+		if err != nil {
+			return nil
+		}
+		c := cn
+		if s.Axis != "ancestor-or-self" {
+			c = baseURIParent(cn)
+		}
+		cn = nil
+		for ; c != nil; c = baseURIParent(c) {
+			if m.match(c) {
+				if cn != nil {
+					return nil
+				}
+				cn = c
+			}
+			if s.Axis == "parent" {
+				break
+			}
+		}
+		if cn == nil {
+			return nil
+		}
+	}
+	return cn
 }
 
 // pathMemoUse says whether the value of n may be remembered.
@@ -114,6 +209,9 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 		if u = memoLargeSets; costly {
 			u = memoAlways
 		}
+	} else if up := n.upPathOf(ctx); up != nil {
+		n.memo.up.Store(up)
+		u = memoUp
 	} else if p := lookupPlanOf(n, ctx); p != nil {
 		n.memo.look.Store(p)
 		u = memoLookup
@@ -139,6 +237,10 @@ func rememberedPath(n *PathExpr, use uint32, ctx *Context, one *xmltree.Node, cu
 		return ns, nil, done, nil
 	case memoAlways:
 		return ctx.ArgStack.pathMemo(n, ctx, one, current, lim)
+	case memoChildren:
+		if one != nil && len(one.Children) >= memoChildrenMin {
+			return ctx.ArgStack.pathMemo(n, ctx, one, nil, lim)
+		}
 	case memoLargeSets:
 		if len(current) >= memoLargeSet {
 			return ctx.ArgStack.pathMemo(n, ctx, one, current, lim)
@@ -161,6 +263,9 @@ func valueOnly(e Expr, ctx *Context) bool {
 // isSchemaConstructor reports whether v calls the constructor of an XML
 // Schema type whose result is a function of the argument alone.
 func isSchemaConstructor(v *FuncCall, ctx *Context) bool {
+	if ctx == nil {
+		return false
+	}
 	uri, err := resolvePrefix(ctx, v.Prefix)
 	return err == nil && uri == nsXS && v.Local != "QName" && v.Local != "NOTATION"
 }
@@ -199,10 +304,21 @@ func (s *ArgStack) pathMemo(n *PathExpr, ctx *Context, one *xmltree.Node, curren
 	if s.memoNodes >= maxMemoNodes || (one != nil && unfinishedTree(one)) || (one == nil && unfinishedTree(current[0])) {
 		return nil, nil, false, nil
 	}
+	from := ctx
+	if one != nil && n.Start == nil && !n.Absolute {
+		// The rest of an upPath: it starts at the node gone up to.
+		from = scratchCtx(ctx)
+		*from = *ctx
+		from.captured = false
+		from.Node, from.CtxItem, from.Pos, from.Size = one, one, 1, 1
+	}
 	busy := s.memoBusy
 	s.memoBusy = n
-	ns, v, _, err = evalPathInto(n, ctx, nil, lim)
+	ns, v, _, err = evalPathInto(n, from, nil, lim)
 	s.memoBusy = busy
+	if from != ctx {
+		s.giveCtx(from)
+	}
 	if err != nil {
 		return nil, nil, true, err
 	}
