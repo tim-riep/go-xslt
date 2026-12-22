@@ -60,9 +60,9 @@ const (
 	memoChildren  = 7 // worth it from a node of many children
 	memoPicked    = 8 // $items[@k = $v]/@n: the rest is remembered with the kept set
 
-	memoFocus     = 9 // a relative path: worth it from the focus of a long loop (ArgStack.loopNode)
+	memoFocus = 9 // a relative path: worth it from the focus of a long loop (ArgStack.loopNode)
 
-	memoSplit     = 10 // following-sibling::x[1]/preceding-sibling::y: from one node, a part of an axisRun
+	memoSplit = 10 // following-sibling::x[1]/preceding-sibling::y: from one node, a part of an axisRun
 
 	// memoPrefix is added when a step's name test is written with a prefix
 	// or a namespace, whose checks evalPathInto makes on every evaluation.

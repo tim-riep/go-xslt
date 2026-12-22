@@ -3,6 +3,7 @@ package xslt
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -34,6 +35,8 @@ type sdSourceDocument struct {
 	// was written EXPLICITLY here: §24.4 keeps the ambient
 	// [xsl:]default-validation away from this instruction (vkSourceDoc).
 	val *valRequest
+	// plan is strbPlanFor's answer (nil in it: cannot be streamed), once asked.
+	plan atomic.Pointer[*strbPlan]
 }
 
 func (*sdSourceDocument) instr() {}

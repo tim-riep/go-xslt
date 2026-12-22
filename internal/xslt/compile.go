@@ -287,23 +287,25 @@ type Stylesheet struct {
 	// packages is the host-supplied library-package registry this stylesheet
 	// was compiled with; fn:transform's package-based invocation resolves
 	// against the same set (transform-005/006).
-	packages    []PackageSource
-	templates   []*Template
-	named       map[string]*Template
-	namedClark  map[string]*Template // expanded-QName key, for XTSE0660 duplicate detection only
-	output      Output
-	globals     []*VarDef
-	strip       []spaceTest // xsl:strip-space element name-tests
-	preserve    []spaceTest // xsl:preserve-space element name-tests
-	keys        []*KeyDef
-	functions   map[string]*FuncDef                       // by funcKey(name, arity) — see funcKey
-	modes       map[string]*ModeDef                       // mode name ("" = unnamed) -> EFFECTIVE declaration (populated by resolveModeDecls)
-	modeDecls   map[string][]*ModeDef                     // every raw xsl:mode declaration, by name, before precedence resolution
-	attrSets    map[string][]attrSetDecl                  // xsl:attribute-set name -> its declarations, in document order
-	decFmts     map[string]xpath.DecimalFormat            // xsl:decimal-format name ("" = default) — final, resolved values (checkDecimalFormatConflicts)
-	decFmtsPkg  map[string]map[string]xpath.DecimalFormat // per-package formats when several packages take part (scope.go)
-	decFmtDecls map[string][]decFmtDecl                   // every raw declaration seen, by name, before precedence resolution
-	charMaps    map[string]*xmltree.Node                  // xsl:character-map declarations by name (resolved lazily)
+	packages []PackageSource
+	// accumulators are the compiled xsl:accumulator declarations.
+	accumulators []*acc2Def
+	templates    []*Template
+	named        map[string]*Template
+	namedClark   map[string]*Template // expanded-QName key, for XTSE0660 duplicate detection only
+	output       Output
+	globals      []*VarDef
+	strip        []spaceTest // xsl:strip-space element name-tests
+	preserve     []spaceTest // xsl:preserve-space element name-tests
+	keys         []*KeyDef
+	functions    map[string]*FuncDef                       // by funcKey(name, arity) — see funcKey
+	modes        map[string]*ModeDef                       // mode name ("" = unnamed) -> EFFECTIVE declaration (populated by resolveModeDecls)
+	modeDecls    map[string][]*ModeDef                     // every raw xsl:mode declaration, by name, before precedence resolution
+	attrSets     map[string][]attrSetDecl                  // xsl:attribute-set name -> its declarations, in document order
+	decFmts      map[string]xpath.DecimalFormat            // xsl:decimal-format name ("" = default) — final, resolved values (checkDecimalFormatConflicts)
+	decFmtsPkg   map[string]map[string]xpath.DecimalFormat // per-package formats when several packages take part (scope.go)
+	decFmtDecls  map[string][]decFmtDecl                   // every raw declaration seen, by name, before precedence resolution
+	charMaps     map[string]*xmltree.Node                  // xsl:character-map declarations by name (resolved lazily)
 	// NoNextMatch reports that no module of the stylesheet — used packages
 	// and overrides included, since one compiler compiles them all — holds
 	// an xsl:next-match or xsl:apply-imports instruction: nothing can ever

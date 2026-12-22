@@ -3,7 +3,6 @@ package xslt
 import (
 	"errors"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -105,21 +104,16 @@ type strbStep struct {
 	local string
 }
 
-// strbRegistry caches the plan per compiled xsl:source-document. Planning
-// depends only on the compiled body and its stylesheet, both fixed for the life
-// of the instruction, so the result is stable; a package-level sync.Map keeps
-// it out of the Stylesheet struct, exactly as instr_accumulator.go does.
-var strbRegistry sync.Map // map[*sdSourceDocument]*strbPlan (nil value = "cannot stream")
-
 // strbPlanFor returns the streaming plan for a source-document body, or nil
-// when this executor cannot run it.
+// when this executor cannot run it. Planning depends only on the compiled body
+// and its stylesheet, both fixed for the life of the instruction, so the
+// instruction keeps it (shared by concurrent runs, which plan alike).
 func strbPlanFor(eng *engine, sd *sdSourceDocument) *strbPlan {
-	if v, ok := strbRegistry.Load(sd); ok {
-		p, _ := v.(*strbPlan)
-		return p
+	if p := sd.plan.Load(); p != nil {
+		return *p
 	}
 	p := strbBuildPlan(eng, sd)
-	strbRegistry.Store(sd, p)
+	sd.plan.Store(&p)
 	return p
 }
 

@@ -1695,12 +1695,7 @@ func strmCheckStreamableFunctions(ss *Stylesheet, modes map[string]bool) error {
 // declared streamable="yes": every rule's match pattern must be motionless, and
 // the initial value and every rule's value must be grounded and motionless.
 func strmCheckStreamableAccumulators(ss *Stylesheet, modes map[string]bool) error {
-	v, ok := acc2Registry.Load(ss)
-	if !ok {
-		return nil
-	}
-	defs, _ := v.([]*acc2Def)
-	for _, def := range defs {
+	for _, def := range ss.accumulators {
 		if def == nil || !def.streamable {
 			continue
 		}

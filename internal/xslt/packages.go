@@ -310,15 +310,16 @@ const defaultPackageVersion = "1.0"
 // @package-version, for a host registration that gave only the file. Parsing
 // is cheap relative to the compile that follows and the result is cached.
 func pkgIdentity(path string) (name, version string, ok bool) {
+	stamp := fileStamps([]string{path})
 	pkgIdentityMu.Lock()
-	if id, hit := pkgIdentityCache[path]; hit {
+	if id, hit := pkgIdentityCache[path]; hit && id.stamp == stamp {
 		pkgIdentityMu.Unlock()
 		return id.name, id.version, id.ok
 	}
 	pkgIdentityMu.Unlock()
 	name, version, ok = readPkgIdentity(path)
 	pkgIdentityMu.Lock()
-	pkgIdentityCache[path] = pkgIdent{name, version, ok}
+	pkgIdentityCache[path] = pkgIdent{name, version, ok, stamp}
 	pkgIdentityMu.Unlock()
 	return name, version, ok
 }
@@ -326,6 +327,7 @@ func pkgIdentity(path string) (name, version string, ok bool) {
 type pkgIdent struct {
 	name, version string
 	ok            bool
+	stamp         string // fileStamps when it was read
 }
 
 var (

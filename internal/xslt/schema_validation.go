@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -936,9 +937,11 @@ func sourceSchema(paths []string) *xsd.Schema {
 		return nil
 	}
 	key := strings.Join(paths, "\x00")
+	stamp := fileStamps(paths)
 	if v, ok := sourceSchemaCache.Load(key); ok {
-		s, _ := v.(*xsd.Schema)
-		return s
+		if c := v.(stampedSchema); c.stamp == stamp {
+			return c.schema
+		}
 	}
 	var (
 		docs []string
@@ -962,11 +965,32 @@ func sourceSchema(paths []string) *xsd.Schema {
 	}
 	// A failed compile is cached as nil too: it will fail identically next
 	// time, and retrying it per case is pure cost.
-	sourceSchemaCache.Store(key, sch)
+	sourceSchemaCache.Store(key, stampedSchema{stamp, sch})
 	return sch
 }
 
-var sourceSchemaCache sync.Map // joined paths -> *xsd.Schema (nil when it would not compile)
+var sourceSchemaCache sync.Map // joined paths -> stampedSchema
+
+type stampedSchema struct {
+	stamp  string      // fileStamps of the documents when they were read
+	schema *xsd.Schema // nil when it would not compile
+}
+
+// fileStamps tells one state of the named files from another by their size and
+// time of change: a cache kept for the life of a process must not answer with
+// a file that was replaced since.
+func fileStamps(paths []string) string {
+	var b []byte
+	for _, p := range paths {
+		if fi, err := os.Stat(p); err == nil {
+			b = strconv.AppendInt(b, fi.Size(), 36)
+			b = append(b, '@')
+			b = strconv.AppendInt(b, fi.ModTime().UnixNano(), 36)
+		}
+		b = append(b, ' ')
+	}
+	return string(b)
+}
 
 // markUnassessed gives xs:anyType to every element a successful validation
 // episode left without a type — §24.4.1.1's "If no validation is performed for
