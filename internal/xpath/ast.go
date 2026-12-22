@@ -221,6 +221,7 @@ type LetExpr struct {
 // QuantExpr is "some|every $v in seq[, ...] satisfies test".
 type QuantExpr struct {
 	loopSlot
+	quantForm
 	Every     bool
 	Binds     []VarBind
 	Satisfies Expr

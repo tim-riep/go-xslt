@@ -104,6 +104,7 @@ func newColumns(comps []scanComp, from NodeSet, items []Item, ctx *Context) []co
 	cols := make([]column, len(comps))
 	for i, c := range comps {
 		x, strs, nums, ok := gatherValues(from, items, c.key, ctx)
+		ok = ok && !x.kinded
 		if !ok || x.multi || len(strs) > 0 && len(nums) > 0 {
 			return nil
 		}

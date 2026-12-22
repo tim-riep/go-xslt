@@ -360,13 +360,47 @@ func singleAtomType(o Object) (AtomType, bool) {
 // With returns a new map: m with the entry key→val set, sharing all of m it
 // can. m is frozen from now on (see Map).
 func (m *Map) With(key Item, val Object) *Map {
+	nm := m.share()
+	nm.Put(key, val)
+	return nm
+}
+
+// behind is front with the entries of m, the larger map, whose keys front has
+// not: map:merge((front, m)). m is frozen from now on.
+func (m *Map) behind(front *Map) *Map {
+	nm := m.share()
+	nm.log = &mapLog{}
+	nm.order = make([]mapSlot, 0, len(m.order)+len(front.order))
+	nm.order = append(nm.order, front.order...)
+	replaced := false
+	for _, s := range front.order {
+		e := front.root.find(s.h, s.k)
+		var old *hentry
+		nm.root, old = nm.root.assoc(nm, 0, &hentry{h: e.h, k: e.k, key: e.key, val: e.val})
+		replaced = replaced || old != nil
+		nm.summarize(e.key, e.val, false)
+	}
+	if !replaced {
+		nm.order = append(nm.order, m.order...)
+	} else {
+		for _, s := range m.order {
+			if front.root.find(s.h, s.k) == nil {
+				nm.order = append(nm.order, s)
+			}
+		}
+	}
+	nm.log.n = len(nm.order)
+	return nm
+}
+
+// share is a new map with m's entries, for its maker to Put into. m is frozen
+// from now on.
+func (m *Map) share() *Map {
 	if !m.frozen.Load() {
 		m.frozen.Store(true)
 	}
-	nm := &Map{root: m.root, order: m.order, log: m.log,
+	return &Map{root: m.root, order: m.order, log: m.log,
 		kt: m.kt, vt: m.vt, keysOne: m.keysOne, valsOne: m.valsOne}
-	nm.Put(key, val)
-	return nm
 }
 
 // Without returns m without the entries of the given keys, sharing all of m

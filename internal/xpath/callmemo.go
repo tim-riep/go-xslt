@@ -532,6 +532,15 @@ func evalQuantExpr(n *QuantExpr, ctx *Context) (bool, error) {
 	if !remembers(ctx) {
 		return evalQuant(n.Every, n.Binds, 0, ctx, n.Satisfies)
 	}
+	if alt := n.alternative(ctx); alt != nil {
+		if v, err := evalExpr(alt, ctx); err == nil {
+			if ok, isBool := v.(bool); isBool {
+				return ok, nil
+			}
+		}
+		// (An error is raised, or not, by the expression as written.)
+		return evalQuant(n.Every, n.Binds, 0, ctx, n.Satisfies)
+	}
 	d := n.depsOf(ctx, n.Binds, n.Satisfies, nil)
 	if !d.closed {
 		return evalQuant(n.Every, n.Binds, 0, ctx, n.Satisfies)
@@ -623,8 +632,7 @@ func (n *FilterExpr) primaryMemo(ctx *Context) (v Object, done bool, err error) 
 	use := n.prim.Load()
 	if use == 0 {
 		use = 1
-		if p, ok := n.Primary.(*PathExpr); ok && ctx != nil && p.Start == nil && !p.Absolute && p.pathMemoUse(ctx) == memoNever && len(p.Steps) > 0 && p.Steps[0].Postfix == nil && p.Steps[0].downward() && stepsOnly(p.Steps, ctx) &&
-			(p.Steps[0].Axis != "attribute" || len(p.Steps) > 1) {
+		if p, ok := n.Primary.(*PathExpr); ok && ctx != nil && p.pathMemoUse(ctx) == memoFocus {
 			use = 2
 		}
 		n.prim.Store(use)

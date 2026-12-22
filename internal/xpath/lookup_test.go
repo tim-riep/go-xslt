@@ -13,9 +13,10 @@ import (
 // Paths and filters that pick nodes by a compared value, for one reference
 // after the other, against the ordinary evaluation.
 func TestLookupsMatchWalk(t *testing.T) {
-	keys := []string{"@t", "@id", "a", "text()", "string(@t)", "number(@t)", "@t + 1", "name()", "local-name()", ".", "b/@t", "xs:integer(@t)", "string-length(@id)", "count(*)", "(@t, @id)", "@zz", "xs:date('2020-01-01')", "(@t = '1')", "upper-case(@id)", "concat(@t, '-', @id)"}
-	others := []string{"$x", "$x/@t", "string($x/@t)", "number($x/@t)", "$n", "$n + 1", "$many", "$nums", "$mixed", "()", "'1'", "1", "1.0", "1e0", "xs:float(1)", "xs:date('2020-01-01')", "$x/a", "name($x)", "true()", "$x/@t/number()", "xs:untypedAtomic('2')", "xs:decimal('0.1')", "$x/@*"}
-	forms := []string{"//*[%s = %s]", "//a[%s = %s]/@id", "$all[%s = %s]", "$all[%s eq %s]", "/*/*[%s = %s]", "//b[%s eq %s]", "//*[%s = %s][1]", "//*[%s = %s and @t]", "//*[%s = %s][@id][*]/..", "$all[%s = %s][last()]", "$all[%s = %s and position() < 9]", "/*/*[%s = %s and last() > 9 and position() > 4]", "$y/preceding-sibling::*[%s = %s and position() < 3]", "//*[%s = %s and position() = 1]", "$y/../*[%s = %s]", "$y/../a[%s = %s][2]", "count($y/../../*/*[%s = %s])", "$y/ancestor::r/a[%s = %s]/@id", "$y/ancestor::*[1]/*[%s = %s]", "$all[%s > %s]", "//*[%s <= %s and @id]", "//*[%s != %s][2]", "$all[@id > 3 and %s lt %s and %[1]s != '2']", "$y/following-sibling::*[%s ge %s]", "$y/preceding-sibling::*[%s < %s][1]", "$all[starts-with(%s, %s)]", "//a[contains(%s, %s) and @t != $x/@t]", "$all[ends-with(%s, string(%s))]", "$all[%s > %s and position() < 9]", "$y/../*[%s ne %s][last()]", "$y/ancestor-or-self::*//a[%s = %s][last()]", "//a[%s = %s][1][@t]", "//*[%s = %s][last()][1]/@id", "$y/preceding-sibling::*[%s = %s]", "$y/following-sibling::a[%s = %s]/@t", "$y/preceding-sibling::*[%s = %s][1]", "$y/preceding::*[%s = %s][2]", "$y/following::a[%s = %s]", "count($y/preceding-sibling::*[%s = %s])", "exists(//a[%s = %s])", "(//*[%s = %s])[1]", "not($y/following-sibling::*[%s = %s])", "$y/*[%s = %s]", "/descendant::*[%s = %s][2]", "//*[%s = %s][position() < 3]"}
+	keys := []string{"@t", "@id", "a", "text()", "string(@t)", "number(@t)", "@t + 1", "name()", "local-name()", ".", "b/@t", "xs:integer(@t)", "string-length(@id)", "count(*)", "(@t, @id)", "@zz", "xs:date('2020-01-01')", "(@t = '1')", "upper-case(@id)", "concat(@t, '-', @id)", "xs:date(concat('2020-01-0', 1 + count(a)))", "xs:dayTimeDuration(concat('PT', string-length(@id), 'S'))", "xs:dateTime(concat('2020-01-01T0', count(a), ':00:00Z'))"}
+	others := []string{"$x", "$x/@t", "string($x/@t)", "number($x/@t)", "$n", "$n + 1", "$many", "$nums", "$mixed", "()", "'1'", "1", "1.0", "1e0", "xs:float(1)", "xs:date('2020-01-02')", "xs:date(concat('2020-01-0', 1 + count($x/a)))", "xs:dayTimeDuration('PT1S')", "xs:dateTime('2020-01-01T02:00:00+01:00')", "xs:date('2020-01-01')", "$x/a", "name($x)", "true()", "$x/@t/number()", "xs:untypedAtomic('2')", "xs:decimal('0.1')", "$x/@*"}
+	forms := []string{"//*[%s = %s]", "//a[%s = %s]/@id", "$all[%s = %s]", "$all[%s eq %s]", "/*/*[%s = %s]", "//b[%s eq %s]", "//*[%s = %s][1]", "//*[%s = %s and @t]", "//*[%s = %s][@id][*]/..", "$all[%s = %s][last()]", "$all[%s = %s and position() < 9]", "/*/*[%s = %s and last() > 9 and position() > 4]", "$y/preceding-sibling::*[%s = %s and position() < 3]", "//*[%s = %s and position() = 1]", "$y/../*[%s = %s]", "$y/../a[%s = %s][2]", "count($y/../../*/*[%s = %s])", "$y/ancestor::r/a[%s = %s]/@id", "$y/ancestor::*[1]/*[%s = %s]", "$all[%s > %s]", "//*[%s <= %s and @id]", "//*[%s != %s][2]", "$all[@id > 3 and %s lt %s and %[1]s != '2']", "$y/following-sibling::*[%s ge %s]", "$y/preceding-sibling::*[%s < %s][1]", "$all[starts-with(%s, %s)]", "//a[contains(%s, %s) and @t != $x/@t]", "$all[ends-with(%s, string(%s))]", "$all[%s > %s and position() < 9]", "$y/../*[%s ne %s][last()]", "$y/ancestor-or-self::*//a[%s = %s][last()]", "//a[%s = %s][1][@t]", "//*[%s = %s][last()][1]/@id", "$y/preceding-sibling::*[%s = %s]", "$y/following-sibling::a[%s = %s]/@t", "$y/preceding-sibling::*[%s = %s][1]", "$y/preceding::*[%s = %s][2]", "$y/following::a[%s = %s]", "count($y/preceding-sibling::*[%s = %s])", "exists(//a[%s = %s])", "(//*[%s = %s])[1]", "not($y/following-sibling::*[%s = %s])", "$y/*[%s = %s]", "/descendant::*[%s = %s][2]", "//*[%s = %s][position() < 3]",
+		"//*[@id][%s = %s]", "//*[a][not(b)][%s = %s and @t][2]", "$all[a][%s = %s]", "/*/*[@t = '1' or a][%s = %s][last()]", "//*[2][%s = %s]", "$y/../*[a][%s = %s]/@id", "//*[@id][. = %s][@id = %s]"}
 	r := rand.New(rand.NewSource(9))
 	flat := "<r>"
 	for i := 0; i < 90; i++ {
@@ -40,10 +41,29 @@ func TestLookupsMatchWalk(t *testing.T) {
 				elems = append(elems, n)
 			}
 		}
-		for _, f := range forms {
+		keys := keys
+		for _, f := range append(forms, "node", "token") {
+			if f == "node" { // the node itself: the two %s make a predicate
+				f, keys = "%[1]s%[2]s", nil
+				for _, in := range []string{"//*[%s]", "$all[%s]", "//*[@id][%s]/@t", "$y/../*[%s]", "$y/preceding-sibling::*[%s and @t]", "$y/following-sibling::*[%s][1]", "/*/*[%s][last()]", "//a[%s and position() = 1]", "$all[%s][@t = '1']", "$y/preceding::*[@id and %s]", "//*[@t = '1' and %s]", "count(//*[%s]/a)"} {
+					for _, p := range []string{". is $x", "$x is .", ". is $x/a[1]", ". is $many", "generate-id() = generate-id($x)", "generate-id($x/a) = generate-id(.)", "generate-id(.) eq generate-id($x/..)", "count(. | $x) = 1", "count($x/a | .) = 1", "count(.|$x) = 2", ". is ()", "generate-id(@t) = generate-id($x/@t)", "generate-id() != generate-id($x)", ". is $n"} {
+						keys = append(keys, fmt.Sprintf(in, p))
+					}
+				}
+			} else if f == "token" {
+				f, keys = "%[1]s%[2]s", nil
+				for _, in := range []string{"//*[%s]", "$all[%s]/@id", "$y/../a[%s][2]", "//*[@t = '1' and %s]", "//*[%s and @t = '1']", "$y/preceding-sibling::*[%s]"} {
+					for _, p := range []string{"contains-token(@t, $x/@t)", "contains-token(@id, string($n))", "contains-token(@t, '')", "contains-token(@t, ' 1 ')", "contains-token(@t, ())", "contains-token(@*, '1')", "contains-token(@t, $x/@zz)", "contains-token(., $x/@id)"} {
+						keys = append(keys, fmt.Sprintf(in, p))
+					}
+				}
+			}
 			for _, k := range keys {
 				for oi := 0; oi < 4; oi++ {
 					o := others[r.Intn(len(others))]
+					if f == "%[1]s%[2]s" {
+						o = ""
+					}
 					src := fmt.Sprintf(f, k, o)
 					if r.Intn(3) == 0 {
 						src = fmt.Sprintf(f, o, k)

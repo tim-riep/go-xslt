@@ -251,7 +251,11 @@ type ArgStack struct {
 	memoNodes int
 	memoBusy  *PathExpr
 	// eqs holds the index of the long operand each comparison saw last.
-	eqs map[*CompareExpr]*eqCache
+	eqs      map[*CompareExpr]*eqCache
+	lastText textMemo
+	// loopNode is the focus of the last long loop (for, some, every), at
+	// which the loop's body evaluates every relative path again (memoFocus).
+	loopNode *xmltree.Node
 	// ints is the last long integer range, keys the last map:keys of a map.
 	ints intRange
 	keys struct {
@@ -1222,6 +1226,9 @@ func evalForOver(binds []VarBind, i int, seqV Object, ctx *Context, body Expr) (
 	n := itemCount(seqV)
 	if n > 1 {
 		out = make([]Item, 0, min(n, 16))
+		if n >= callMemoMin && ctx.ArgStack != nil {
+			ctx.ArgStack.loopNode = ctx.Node
+		}
 	}
 	// One scratch context per loop (a copy of ctx, as withLocal makes),
 	// overwritten per item and replaced only once an evaluation captured it
@@ -1297,6 +1304,9 @@ func evalQuantOver(every bool, binds []VarBind, i int, seqV Object, ctx *Context
 	stack := ctx.ArgStack
 	var gen uint32
 	n := itemCount(seqV)
+	if n >= callMemoMin && stack != nil {
+		stack.loopNode = ctx.Node
+	}
 	for idx := 0; idx < n; idx++ {
 		it := itemAt(seqV, idx)
 		if err := ctx.poll(); err != nil {
@@ -1557,6 +1567,22 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 		}
 		keys = Items(kv)
 	}
+	// $list?*?name again, of the same maps.
+	var m *callMemo
+	if _, lit := n.Key.(*LiteralExpr); lit && !n.Wild {
+		if id := longID(baseV); id.at != nil && remembers(ctx) {
+			s := ctx.ArgStack
+			if c := s.callMemoOf(n, id); c.id == id {
+				if c.kept {
+					return c.v, nil
+				}
+				m = c
+			} else {
+				s.memoNodes -= c.size
+				*c = callMemo{id: id, arg: baseV}
+			}
+		}
+	}
 	var out []Item
 	for _, it := range Items(baseV) {
 		switch v := it.(type) {
@@ -1598,6 +1624,11 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 			// atomic, function) is a type error.
 			return nil, fmt.Errorf("err:XPTY0004: lookup operator '?' requires a map or array, got %T", it)
 		}
+	}
+	if m != nil {
+		v := FromItems(out[:len(out):len(out)])
+		ctx.ArgStack.keep(m, v)
+		return v, nil
 	}
 	if n.Wild && ctx != nil && len(out) >= lookupMin {
 		switch b := baseV.(type) {
@@ -1974,7 +2005,13 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 	}
 
 	firstStep := 0
-	if plain := use &^ memoPrefix; plain != memoNever && plain != memoUp && (plain != memoLargeSets || len(current) >= memoLargeSet) {
+	if plain := use &^ memoPrefix; plain == memoFocus {
+		if one != nil && ctx.ArgStack != nil && ctx.ArgStack.loopNode == one && !disableLazy {
+			if ns, v, done, err := ctx.ArgStack.pathMemo(n, ctx, one, nil, lim); done {
+				return ns, v, false, err
+			}
+		}
+	} else if plain != memoNever && plain != memoUp && (plain != memoLargeSets || len(current) >= memoLargeSet) {
 		// The run may have the set, or a list it is a part of.
 		if plain == memoLookup {
 			cn := one

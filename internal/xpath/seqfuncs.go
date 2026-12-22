@@ -1231,7 +1231,18 @@ var mapFuncs = map[string]coreFunc{
 		}
 		var byKey map[mkey]*combined
 		var gathered []*combined
-		for _, it := range Items(arg(a, 0)) {
+		maps := Items(arg(a, 0))
+		if len(maps) > 1 {
+			// map:merge(($map, map{...})): what follows is put into a map
+			// that shares all of the first (as map:put's result does).
+			if m, ok := maps[0].(*Map); ok && m.Size() >= callMemoMin && !disableLazy {
+				out, maps = m.share(), maps[1:]
+			} else if last, isMap := maps[1].(*Map); ok && isMap && len(maps) == 2 && dup == "use-first" && last.Size() >= max(callMemoMin, 4*m.Size()) && !disableLazy {
+				// map:merge((map{...}, $map))
+				return last.behind(m), nil
+			}
+		}
+		for _, it := range maps {
 			m, ok := it.(*Map)
 			if !ok {
 				continue

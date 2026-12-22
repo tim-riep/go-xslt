@@ -33,6 +33,8 @@ type lookupPlan struct {
 	exact  bool      // the first predicate is the comparison and nothing else
 	preds  []Expr
 	revers bool
+	node   bool       // key is the node itself: [. is $x], [generate-id() = generate-id($x)]
+	union  bool       // node, written [count(. | $x) = 1]: true for every node when $x is empty
 	scan   []scanComp // instead of key and other: comparisons read off columns
 	each   bool       // the predicates after the first are applied parent by parent
 
@@ -66,6 +68,11 @@ func lookupPlanOf(n *PathExpr, ctx *Context) *lookupPlan {
 		if p == nil {
 			p = scanPlan(s.Preds[0], ctx)
 		}
+		lead := 0 // x[u][@id = $ref]: the candidates are x[u]
+		for p == nil && lead+1 < len(s.Preds) && yesNo(s.Preds[lead]) && exprPosUse(s.Preds[lead])&(posReads|posLast) == 0 && valueOnly(s.Preds[lead], ctx) {
+			lead++
+			p = comparisonPlan(s.Preds[lead], ctx)
+		}
 		if p == nil {
 			for _, pr := range s.Preds {
 				if _, lit := pr.(*LiteralExpr); !lit && !valueOnly(pr, ctx) {
@@ -79,24 +86,24 @@ func lookupPlanOf(n *PathExpr, ctx *Context) *lookupPlan {
 		}
 		if i > 0 && s.Axis == "child" {
 			// A position is one among the children of the same parent.
-			p.each = len(s.Preds) > 1
+			p.each = len(s.Preds) > lead+1
 		} else if i > 0 {
 			// Several context nodes may have nodes among the candidates: a
 			// position would be counted for each on its own.
-			for _, pr := range s.Preds[1:] {
+			for _, pr := range s.Preds[lead+1:] {
 				if !yesNo(pr) || exprPosUse(pr)&(posReads|posLast) != 0 {
 					return nil
 				}
 			}
 		}
-		p.at, p.preds = i, s.Preds
+		p.at, p.preds = i, s.Preds[lead:]
 		p.addSecond(ctx)
 		p.restOnly = stepsOnly(n.Steps[i+1:], ctx)
-		bare := &Step{Axis: s.Axis, AxisExplicit: s.AxisExplicit, Test: s.Test}
+		bare := &Step{Axis: s.Axis, AxisExplicit: s.AxisExplicit, Test: s.Test, Preds: s.Preds[:lead:lead]}
 		switch s.Axis {
 		case "child", "descendant", "descendant-or-self":
 		case "preceding-sibling", "following-sibling", "preceding", "following":
-			if i > 0 {
+			if i > 0 || lead > 0 {
 				return nil
 			}
 			p.run = &PathExpr{Steps: []*Step{bare}}
@@ -164,7 +171,7 @@ func (p *lookupPlan) addSecond(ctx *Context) {
 			p.decided = 1
 		}
 	}
-	if q := new(lookupPlan); q.compare(second, ctx) {
+	if q := new(lookupPlan); q.compare(second, ctx) && !q.node {
 		p.also = q
 	} else {
 		p.decided = 0
@@ -173,7 +180,13 @@ func (p *lookupPlan) addSecond(ctx *Context) {
 
 // compare makes pred p's comparison, when it is one with a value from outside.
 func (p *lookupPlan) compare(pred Expr, ctx *Context) bool {
+	if f, ok := pred.(*FuncCall); ok {
+		return p.token(f, ctx)
+	}
 	c, ok := pred.(*CompareExpr)
+	if ok && p.sameNode(c, ctx) {
+		return true
+	}
 	if !ok || c.genID || !(c.Kind == compGeneral && c.Op == "=" || c.Kind == compValue && c.Op == "eq") {
 		return false
 	}
@@ -186,6 +199,66 @@ func (p *lookupPlan) compare(pred Expr, ctx *Context) bool {
 	default:
 		return false
 	}
+	return true
+}
+
+// token makes contains-token(@class, $token) a comparison: the tokens of
+// one string with the trimmed token (one with a space inside equals none).
+func (p *lookupPlan) token(f *FuncCall, ctx *Context) bool {
+	if f.Prefix != "" || f.Local != "contains-token" || len(f.Args) != 2 || !focusFree(f.Args[1], ctx) {
+		return false
+	}
+	path, ok := f.Args[0].(*PathExpr)
+	if !ok || path.Start != nil || path.Absolute || len(path.Steps) != 1 || path.Steps[0].Axis != "attribute" || path.Steps[0].Postfix != nil || len(path.Steps[0].Preds) > 0 || path.Steps[0].Test.AnyName || path.Steps[0].Test.WildNS {
+		return false
+	}
+	p.key = newFuncCall("", "tokenize", []Expr{path})
+	p.other = newFuncCall("", "normalize-space", []Expr{newFuncCall("", "exactly-one", []Expr{f.Args[1]})})
+	return true
+}
+
+// sameNode makes [. is $x] or [generate-id() = generate-id($x)] the plan's
+// comparison.
+func (p *lookupPlan) sameNode(c *CompareExpr, ctx *Context) bool {
+	l, r := c.L, c.R
+	switch {
+	case c.Kind == compNode && c.Op == "is":
+	case c.genID && (c.Op == "=" || c.Op == "eq"):
+		id := func(e Expr) Expr {
+			if f := e.(*FuncCall); len(f.Args) == 1 {
+				return f.Args[0]
+			}
+			return &ContextItemExpr{}
+		}
+		l, r = id(l), id(r)
+	case c.Kind != compNode && (c.Op == "=" || c.Op == "eq"):
+		lit, ok := r.(*LiteralExpr)
+		if !ok || ToNumber(lit.Val) != 1 {
+			return false
+		}
+		if _, isString := lit.Val.(string); isString {
+			return false
+		}
+		f, ok := l.(*FuncCall)
+		if !ok || f.Prefix != "" || f.Local != "count" || len(f.Args) != 1 {
+			return false
+		}
+		u, ok := f.Args[0].(*UnionExpr)
+		if !ok {
+			return false
+		}
+		l, r, p.union = u.L, u.R, true
+	default:
+		return false
+	}
+	if _, isDot := l.(*ContextItemExpr); !isDot {
+		l, r = r, l
+	}
+	if _, isDot := l.(*ContextItemExpr); !isDot || !focusFree(r, ctx) {
+		p.union = false
+		return false
+	}
+	p.key, p.other, p.node = l, r, true
 	return true
 }
 
@@ -273,6 +346,11 @@ type valueIndex struct {
 	untyped bool // every value is untyped: they are numbers beside a number
 	multi   bool // some candidate has more than one value
 	tried   bool // nums was looked at
+
+	// kind is the one type of the values when they are dates, times or
+	// durations: strs is then of what they compare as (otherBucketKey).
+	kind   AtomType
+	kinded bool
 }
 
 // newValueIndex evaluates key on every candidate; nil when the values are not
@@ -297,6 +375,7 @@ func newValueIndex(from NodeSet, items []Item, key Expr, ctx *Context) *valueInd
 // is neither a string (or untyped) nor a number.
 func gatherValues(from NodeSet, items []Item, key Expr, ctx *Context) (x *valueIndex, strs []string, nums []float64, ok bool) {
 	x = &valueIndex{from: from, items: items, untyped: true}
+	kinds := 0 // the values of type x.kind
 	sub := scratchCtx(ctx)
 	*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: 1, Size: 1, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
 	defer ctx.ArgStack.giveCtx(sub)
@@ -346,6 +425,10 @@ func gatherValues(from NodeSet, items []Item, key Expr, ctx *Context) (x *valueI
 						strs = append(strs, it.Lexical())
 					} else if f, ok := exactDouble(it); ok {
 						nums = append(nums, f)
+					} else if key, ok := instantKey(it); ok && (!x.kinded || it.T == x.kind) {
+						x.kind, x.kinded, x.untyped = it.T, true, false
+						kinds++
+						strs = append(strs, key)
 					} else {
 						return nil, nil, nil, false
 					}
@@ -363,7 +446,15 @@ func gatherValues(from NodeSet, items []Item, key Expr, ctx *Context) (x *valueI
 		}
 		x.multi = x.multi || len(x.at) > before+1
 	}
-	return x, strs, nums, true
+	return x, strs, nums, !x.kinded || kinds == len(strs) && len(nums) == 0
+}
+
+// instantKey is the value a date, a time or a duration compares as.
+func instantKey(a *Atomic) (string, bool) {
+	if isDateTimeType(a.T) || isDurationType(a.T) {
+		return otherBucketKey(a)
+	}
+	return "", false
 }
 
 // size is the number of candidates.
@@ -493,6 +584,18 @@ func (x *valueIndex) locate(it Item, value bool) (at int32, next []int32, numeri
 	var str string
 	var num float64
 	untyped := false
+	if x.kinded {
+		a, isAtom := it.(*Atomic)
+		if !isAtom || a.T != x.kind {
+			return -1, nil, false, false
+		}
+		key, _ := instantKey(a)
+		at, has := x.strs[key]
+		if !has {
+			at = -1
+		}
+		return at, x.next, false, true
+	}
 	switch it := it.(type) {
 	case string:
 		str = it
@@ -574,9 +677,10 @@ type lookupEntry struct {
 	dns   string
 	seen  int
 	built bool
+	order bool        // instead of index, for a plan of a node: from is in document order
 	index *valueIndex // nil when built: no index can answer
 	cols  []column    // instead of index, for a plan that scans
-	from  NodeSet     // the candidates of cols
+	from  NodeSet     // the candidates of cols and order
 
 	second *valueIndex // of the plan's second comparison
 	tried  bool        // second was looked at
@@ -626,10 +730,12 @@ func (e *lookupEntry) ready(p *lookupPlan, cands NodeSet, ctx *Context) bool {
 }
 
 // answers reports whether there is something to answer from.
-func (e *lookupEntry) answers() bool { return e.index != nil || e.cols != nil }
+func (e *lookupEntry) answers() bool { return e.index != nil || e.cols != nil || e.order }
 
 func (e *lookupEntry) build(p *lookupPlan, from NodeSet, items []Item, ctx *Context) {
-	if p.scan != nil {
+	if p.node {
+		e.from, e.order = from, items == nil && xmltree.Ascending(from)
+	} else if p.scan != nil {
 		e.from, e.cols = from, newColumns(p.scan, from, items, ctx)
 		for _, c := range e.cols {
 			ctx.ArgStack.memoNodes += c.size
@@ -710,7 +816,21 @@ func (p *lookupPlan) pick(e *lookupEntry, lo, hi int, ctx *Context) (ns NodeSet,
 	if p.exact {
 		decided = 1
 	}
-	if e.cols != nil {
+	if e.order {
+		v, err := evalExpr(p.other, ctx)
+		if err != nil || itemCount(v) > 1 || p.union && itemCount(v) == 0 {
+			return nil, false, nil
+		}
+		if itemCount(v) == 1 {
+			n, isNode := itemAt(v, 0).(*xmltree.Node)
+			if !isNode || n == nil || n.Kind == xmltree.KindNamespace || isCarrier(n) {
+				return nil, false, nil
+			}
+			if part := e.from[lo:min(hi, len(e.from))]; len(part) > 0 && xmltree.FindAscending(part, n) {
+				ns = NodeSet{n}
+			}
+		}
+	} else if e.cols != nil {
 		ok := scanColumns(p.scan, e.cols, lo, hi, ctx, func(i int) { ns = append(ns, e.from[i]) })
 		if !ok {
 			return nil, false, nil

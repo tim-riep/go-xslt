@@ -215,6 +215,11 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 		// ToString/ToBool/ToNumber, Items, Atomize and the item helpers
 		// read it as the one-node set, and an implementation that tests
 		// for a NodeSet handles the node (fnStringJoin, XSLT's key()).
+		// (As a string only where the parameter is one: anyAtomicType
+		// tells it from the node's untyped value.)
+		if p.atom == XSstring && longText(ns[0]) {
+			return ctx.ArgStack.textOf(ns[0]), nil
+		}
 		return ns[0], nil
 	}
 	if inBuf {
@@ -2717,6 +2722,22 @@ func fnString(c *Context, a []Object) (Object, error) {
 			return nil, fmt.Errorf("err:XPDY0002: fn:string() has no context item")
 		}
 		return ToString(argOrContext(c, a)), nil
+	}
+	// One node without a typed value, most often.
+	var n *xmltree.Node
+	switch v := a[0].(type) {
+	case *xmltree.Node:
+		n = v
+	case NodeSet:
+		if len(v) == 1 {
+			n = v[0]
+		}
+	}
+	if n != nil && n.Untyped() && n.RealItem() == nil {
+		if c != nil && longText(n) {
+			return c.ArgStack.textOf(n), nil
+		}
+		return n.StringValue(), nil
 	}
 	switch firstItem(a[0]).(type) {
 	case *Map, *Array, *Function:

@@ -60,6 +60,8 @@ const (
 	memoChildren  = 7 // worth it from a node of many children
 	memoPicked    = 8 // $items[@k = $v]/@n: the rest is remembered with the kept set
 
+	memoFocus     = 9 // a relative path: worth it from the focus of a long loop (ArgStack.loopNode)
+
 	// memoPrefix is added when a step's name test is written with a prefix
 	// or a namespace, whose checks evalPathInto makes on every evaluation.
 	memoPrefix = 16
@@ -86,6 +88,9 @@ func (n *PathExpr) upPathOf(ctx *Context) *upPath {
 	ups := 0
 	for ; ups < len(n.Steps); ups++ {
 		s := n.Steps[ups]
+		if isPlainCall(s.Postfix, "root") {
+			continue
+		}
 		if s.Postfix != nil || s.Fuse != nil || len(s.Preds) > 0 || s.Test.TypedElem || s.Test.Kind != testNode && s.Test.Kind != testName ||
 			s.Axis != "parent" && s.Axis != "ancestor" && s.Axis != "ancestor-or-self" {
 			break
@@ -134,6 +139,10 @@ func (s *Step) downward() bool {
 // is none or several.
 func (u *upPath) climb(n *PathExpr, cn *xmltree.Node, ctx *Context) *xmltree.Node {
 	for _, s := range n.Steps[:u.steps] {
+		if s.Postfix != nil { // root()
+			cn = effectiveRoot(cn)
+			continue
+		}
 		m, err := newStepMatcher(s, ctx, nil)
 		if err != nil {
 			return nil
@@ -230,8 +239,16 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 	} else if p := lookupPlanOf(n, ctx); p != nil {
 		n.memo.look.Store(p)
 		u = memoLookup
+	} else if n.Start == nil && !n.Absolute && n.focusPath(ctx) {
+		u = memoFocus
 	}
 	return u
+}
+
+// focusPath reports whether n selects what it does from the focus node
+// downwards, by its steps alone.
+func (n *PathExpr) focusPath(ctx *Context) bool {
+	return len(n.Steps) > 0 && n.Steps[0].Postfix == nil && n.Steps[0].downward() && (n.Steps[0].Axis != "attribute" || len(n.Steps) > 1) && stepsOnly(n.Steps, ctx)
 }
 
 // rememberedPath answers path n, evaluated from one or current, from what the
