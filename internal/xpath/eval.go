@@ -244,6 +244,29 @@ type ArgStack struct {
 	sibs *sibMemos
 	// ids remembers the documents fn:id and fn:idref searched last.
 	ids *idIndexes
+	// paths holds the paths evaluated twice from one start (pathMemo),
+	// memoNodes the size of their sets, memoBusy the one being evaluated
+	// for its memo.
+	paths     map[*PathExpr]*pathMemo
+	memoNodes int
+	memoBusy  *PathExpr
+	// eqs holds the index of the long operand each comparison saw last.
+	eqs map[*CompareExpr]*eqCache
+	// growItems, growNodes and growStrs are the arrays of the last long
+	// sequences and strings made (grow.go), plain the node set noCarriers
+	// answered for last.
+	growItems *growBufs[Item]
+	growNodes *growBufs[*xmltree.Node]
+	growStrs  *strBufs
+	plain     NodeSet
+	ordered   NodeSet // the same for inOrder
+	// runs holds the lists preceding-sibling:: and its kin are parts of.
+	runs *axisRuns
+	// lookups holds the indexes of the predicates that pick candidates by a
+	// value, lastLookup the one used last, that of lastPlan.
+	lookups    map[*lookupPlan]*lookupEntry
+	lastPlan   *lookupPlan
+	lastLookup *lookupEntry
 	// treesReused: see TreesReused.
 	treesReused bool
 }
@@ -717,6 +740,9 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
+		if u, ok := argStackOf(ctx).joinOrdered(ls, rs); ok {
+			return u, nil
+		}
 		// One exactly sized allocation (the two chained appends grew the
 		// result twice for "@*|node()", the most evaluated union there is).
 		u := make(NodeSet, 0, len(ls)+len(rs))
@@ -761,27 +787,7 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 	case *CompareExpr:
 		return evalCompareExpr(n, ctx)
 	case *StringConcatExpr:
-		var b strings.Builder
-		for _, part := range n.Parts {
-			v, err := evalExpr(part, ctx)
-			if err != nil {
-				return nil, err
-			}
-			// Each operand is xs:anyAtomicType?: atomization rejects a
-			// function item (op-concat-18, FOTY0013) and more than one
-			// item is XPTY0004.
-			items, err := Atomize(v)
-			if err != nil {
-				return nil, err
-			}
-			if len(items) > 1 {
-				return nil, fmt.Errorf("err:XPTY0004: '||' operand is a sequence of %d items", len(items))
-			}
-			if len(items) == 1 {
-				b.WriteString(itemString(items[0]))
-			}
-		}
-		return NewString(b.String()), nil
+		return evalStringConcat(n, ctx)
 	case *IntersectExceptExpr:
 		return evalIntersectExcept(n, ctx)
 	case *InstanceOfExpr:
@@ -926,17 +932,7 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 	case *Placeholder:
 		return nil, fmt.Errorf("argument placeholder '?' outside a function call")
 	case *SequenceExpr:
-		// Room for one item per part: a part that is itself a sequence
-		// grows it as before.
-		items := make([]Item, 0, len(n.Items))
-		for _, it := range n.Items {
-			v, err := evalExpr(it, ctx)
-			if err != nil {
-				return nil, err
-			}
-			items = appendItems(items, v)
-		}
-		return FromItems(items), nil
+		return evalSequence(n, ctx)
 	case *RangeExpr:
 		fromV, err := evalExpr(n.From, ctx)
 		if err != nil {
@@ -1593,6 +1589,11 @@ func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
 		return nil, err
 	}
 	if ns, ok := v.(NodeSet); ok {
+		if len(ns) >= lookupMin && ctx != nil && n.look.Load() != noLookup {
+			if picked, done, err := lookupFilter(n, ns, ctx); done {
+				return picked, err
+			}
+		}
 		for _, pred := range n.Preds {
 			ns, err = applyPredicate(ns, pred, ctx, true)
 			if err != nil {
@@ -1790,20 +1791,13 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 	// regardless of whether any node is selected (K2-NameTest-11/41/42, an
 	// empty input must still raise it). "xmlns" is never a legal name-test
 	// prefix (K2-NameTest-43..46).
-	for _, step := range n.Steps {
-		p := step.Test.Prefix
-		if step.Test.Braced && step.Test.URI == "http://www.w3.org/2000/xmlns/" {
-			// The xmlns namespace can never be the namespace of a name test
-			// (eqname-910: XQST0070).
-			return nil, nil, false, fmt.Errorf("err:XQST0070: the xmlns namespace URI cannot be used in a name")
-		}
-		if p == "" || step.Test.URI != "" {
-			continue
-		}
-		if p == "xmlns" {
-			return nil, nil, false, fmt.Errorf("err:XPST0081: xmlns is not a valid namespace prefix")
-		}
-		if _, err := resolvePrefix(ctx, p); err != nil {
+	// (A path without a prefix or a namespace has nothing to check.)
+	use := n.memo.use.Load()
+	if use == 0 && ctx != nil {
+		use = n.pathMemoUse(ctx)
+	}
+	if use&memoPrefix != 0 {
+		if err := checkStepNames(n, ctx); err != nil {
 			return nil, nil, false, err
 		}
 	}
@@ -1879,6 +1873,32 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 		}
 	}
 
+	firstStep := 0
+	if plain := use &^ memoPrefix; plain != memoNever && (plain != memoLargeSets || len(current) >= memoLargeSet) {
+		// The run may have the set, or a list it is a part of.
+		if plain == memoLookup {
+			cn := one
+			if cn == nil && len(current) == 1 {
+				cn = current[0]
+			}
+			if cn != nil {
+				p := n.memo.look.Load()
+				ns, done, err := lookupStep(n, p, ctx, cn, lim)
+				if err != nil {
+					return nil, nil, false, err
+				}
+				if done {
+					if p.at == len(n.Steps)-1 {
+						return ns, nil, false, nil
+					}
+					one, current, firstStep = nil, ns, p.at+1
+				}
+			}
+		} else if ns, v, done, err := rememberedPath(n, use, ctx, one, current, lim); done {
+			return ns, v, false, err
+		}
+	}
+
 	// The node set of a step that another step follows is read by that step
 	// and dropped, so it is built in an array the evaluation scratch lends
 	// (two, taken in turns: the one being read and the one being built —
@@ -1894,7 +1914,7 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 	}
 	inScratch := false // current is built in cur
 	var oneNode [1]*xmltree.Node
-	for i := 0; i < len(n.Steps); i++ {
+	for i := firstStep; i < len(n.Steps); i++ {
 		step := n.Steps[i]
 		if step.Fuse != nil && ctx.PatternTop == nil {
 			// "//name": one descendant:: step in place of descendant-or-self::
@@ -3131,4 +3151,113 @@ func pathStepResult(items []Item) (Object, error) {
 		ns = append(ns, it.(*xmltree.Node))
 	}
 	return ns.normalize(), nil
+}
+
+// evalSequence evaluates (a, b, …).
+func evalSequence(n *SequenceExpr, ctx *Context) (Object, error) {
+	// Room for one item per part: a part that is itself a sequence
+	// grows it as before.
+	items := make([]Item, 0, len(n.Items))
+	for i, it := range n.Items {
+		v, err := evalExpr(it, ctx)
+		if err != nil {
+			return nil, err
+		}
+		switch x := v.(type) {
+		case nil:
+		case Sequence:
+			if len(x) >= growMin {
+				return evalLongSequence(n, i, items, v, ctx)
+			}
+			items = append(items, x...)
+		case NodeSet:
+			if len(x) >= growMin {
+				return evalLongSequence(n, i, items, v, ctx)
+			}
+			items = appendItems(items, v)
+		default:
+			items = append(items, v)
+		}
+	}
+	return FromItems(items), nil
+}
+
+// evalLongSequence goes on with evalSequence from part i, whose value long
+// is a long one, after the items in front: what is joined to it need not be
+// a copy of it (joinSequence).
+func evalLongSequence(n *SequenceExpr, i int, front []Item, long Object, ctx *Context) (Object, error) {
+	var items []Item // what follows long
+	for _, it := range n.Items[i+1:] {
+		v, err := evalExpr(it, ctx)
+		if err != nil {
+			return nil, err
+		}
+		if itemCount(v) > itemCount(long) {
+			front = append(appendItems(front, long), items...)
+			long, items = v, nil
+			continue
+		}
+		items = appendItems(items, v)
+	}
+	if ctx != nil && ctx.ArgStack != nil {
+		if v, ok := ctx.ArgStack.joinSequence(front, long, items); ok {
+			return v, nil
+		}
+	}
+	return FromItems(append(appendItems(front, long), items...)), nil
+}
+
+// evalStringConcat evaluates a || b || ….
+func evalStringConcat(n *StringConcatExpr, ctx *Context) (Object, error) {
+	var b strings.Builder
+	first := "" // a long first part, not in b
+	for i, part := range n.Parts {
+		v, err := evalExpr(part, ctx)
+		if err != nil {
+			return nil, err
+		}
+		// Each operand is xs:anyAtomicType?: atomization rejects a
+		// function item (op-concat-18, FOTY0013) and more than one
+		// item is XPTY0004.
+		items, err := Atomize(v)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) > 1 {
+			return nil, fmt.Errorf("err:XPTY0004: '||' operand is a sequence of %d items", len(items))
+		}
+		if len(items) == 1 {
+			if str := itemString(items[0]); i == 0 && len(str) >= growMinStr {
+				first = str
+			} else {
+				b.WriteString(str)
+			}
+		}
+	}
+	if first != "" && ctx != nil {
+		return NewString(ctx.ArgStack.appendString(first, b.String())), nil
+	}
+	return NewString(first + b.String()), nil
+}
+
+// checkStepNames reports a step of path n whose name test cannot be resolved.
+func checkStepNames(n *PathExpr, ctx *Context) error {
+	for _, step := range n.Steps {
+		p := step.Test.Prefix
+		if step.Test.Braced && step.Test.URI == "http://www.w3.org/2000/xmlns/" {
+			// The xmlns namespace can never be the namespace of a name test
+			// (eqname-910: XQST0070).
+			return fmt.Errorf("err:XQST0070: the xmlns namespace URI cannot be used in a name")
+		}
+		if p == "" || step.Test.URI != "" {
+			continue
+		}
+		if p == "xmlns" {
+			return fmt.Errorf("err:XPST0081: xmlns is not a valid namespace prefix")
+		}
+		if _, err := resolvePrefix(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }

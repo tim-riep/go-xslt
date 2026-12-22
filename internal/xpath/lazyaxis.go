@@ -857,9 +857,9 @@ func selectRange(pred Expr, ctx *Context, n int, first Item) (lo, hi int, ok boo
 
 // essentialContexts returns the context nodes a predicate-free step on axis
 // needs to be evaluated from: ns less nodes whose result is contained in that
-// of another one kept. The step's result is a set, put in document order afterwards, so leaving out such a
-// context changes nothing but the work: the following siblings of every item
-// of a list are those of its first. ns itself is returned when nothing can be
+// of another one kept. The step's result is a set, put in document order
+// afterwards, so leaving out such a context changes nothing but the work: the
+// following siblings of every item of a list are those of its first. ns itself is returned when nothing can be
 // left out; it is never written to.
 func essentialContexts(axis string, ns NodeSet) NodeSet {
 	if len(ns) < 2 || disableLazy {

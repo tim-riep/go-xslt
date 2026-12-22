@@ -114,10 +114,10 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 	//
 	// A bucket is sound exactly when two eq-equal values always land in the
 	// same one, and the type matrix dvEqual applies (cmpTypeError) makes that
-	// provable for the two classes below; collisions merely make a bucket
-	// bigger and change nothing. Everything else — dates, durations, booleans,
-	// QNames, binary, and strings under a real collation, where two different
-	// strings CAN be equal — stays on the linear list it was always on.
+	// provable for the classes of dvBucketClass; collisions merely make a
+	// bucket bigger and change nothing. Strings under a real collation, where
+	// two different strings CAN be equal, are searched in its order instead
+	// (CollatedIndex).
 	//
 	// A comparison involving an xs:float happens in FLOAT space, so xs:decimal
 	// 1.2 and xs:float 1.2 are eq while their xs:double values differ
@@ -134,9 +134,21 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 	}
 	buckets := map[string][]*Atomic{}
 	var other []*Atomic // the classes with no sound bucket key
+	var collated *CollatedIndex[struct{}]
+	if coll != nil {
+		collated = NewCollatedIndex[struct{}](coll)
+	}
 	var out []Item
 	for _, it := range atoms {
 		x := it.(*Atomic)
+		if collated != nil && GroupedAsString(x) {
+			s := x.Lexical()
+			if _, at, has := collated.Find(s); !has {
+				collated.Add(s, at, struct{}{})
+				out = append(out, x)
+			}
+			continue
+		}
 		key, bucketed := dvBucketKey(x, coll, narrow)
 		cands := other
 		if bucketed {
@@ -200,8 +212,11 @@ func dvBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class by
 	case coll == nil && isComparableAsString(x):
 		// Under the codepoint collation two string-family values are eq iff
 		// their lexical forms are identical. With a real collation they need
-		// not be, so that case is left unbucketed.
+		// not be, so that case is left unbucketed (CollatedIndex).
 		return 's', x.Lexical(), true
+	}
+	if key, ok := otherBucketKey(x); ok {
+		return 'o', key, true
 	}
 	return 0, "", false
 }
@@ -286,20 +301,27 @@ func fnSubsequence(c *Context, a []Object) (Object, error) {
 	if first > last {
 		return Sequence{}, nil
 	}
-	if ns, ok := src.(NodeSet); ok {
+	return itemRange(c, src, int(first)-1, int(last)), nil
+}
+
+// itemRange is the items lo to hi (exclusive) of src as a value; there is at
+// least one.
+func itemRange(c *Context, src Object, lo, hi int) Object {
+	switch v := src.(type) {
+	case NodeSet:
 		// A node set is cut without boxing every node into an item and
 		// unboxing the kept ones again (Items/FromItems), unless a carrier
 		// node is among the kept ones: those unwrap to the items they stand
 		// for, which is what the general path below does.
-		part := ns[int(first)-1 : int(last)]
-		for _, nd := range part {
-			// A carrier is always a text node (SetRealItem's two sites), so
-			// an element is passed without reading its extension record.
-			if nd != nil && nd.Kind == xmltree.KindText && nd.RealItem() != nil {
-				return FromItems(Items(src)[int(first)-1 : int(last)]), nil
-			}
+		part := v[lo:hi]
+		var s *ArgStack
+		if c != nil {
+			s = c.ArgStack
 		}
-		if 2*len(part) >= len(ns) {
+		if !s.noCarriers(part) {
+			return FromItems(Items(part))
+		}
+		if 2*len(part) >= len(v) {
 			// The kept part is handed out as a cut of the argument's own
 			// array, its capacity cut so that an append copies: a node set
 			// is never written in place once handed out (key()'s lookup
@@ -309,13 +331,15 @@ func fnSubsequence(c *Context, a []Object) (Object, error) {
 			// call (subsequence($nodes, 2)) copied the rest of the list on
 			// every call, the bulk of what it allocated. A small cut of a
 			// large set is copied, so it does not keep the set alive.
-			return part[:len(part):len(part)], nil
+			return part[:len(part):len(part)]
 		}
 		out := make(NodeSet, len(part))
 		copy(out, part)
-		return out, nil
+		return out
+	case Sequence:
+		return FromItems(v[lo:hi:hi])
 	}
-	return FromItems(Items(src)[int(first)-1 : int(last)]), nil
+	return FromItems(Items(src)[lo:hi])
 }
 
 // fnIndexOf implements fn:index-of under eq semantics: untypedAtomic compares
@@ -1273,8 +1297,31 @@ var arrayFuncs = map[string]coreFunc{
 		return FromItems(out), nil
 	},
 	"join": func(c *Context, a []Object) (Object, error) {
+		arrays := Items(arg(a, 0))
+		if len(arrays) > 0 {
+			// A long array lengthened by short ones shares its members, as
+			// array:append's result does.
+			if ar, ok := arrays[0].(*Array); ok && ar.Size() >= growMin {
+				rest := 0
+				for _, it := range arrays[1:] {
+					if more, ok := it.(*Array); ok {
+						rest += more.Size()
+					}
+				}
+				if 4*rest <= ar.Size() {
+					for _, it := range arrays[1:] {
+						if more, ok := it.(*Array); ok {
+							for _, m := range more.Members() {
+								ar = ar.Append(m)
+							}
+						}
+					}
+					return ar, nil
+				}
+			}
+		}
 		var members []Object
-		for _, it := range Items(arg(a, 0)) {
+		for _, it := range arrays {
 			if ar, ok := it.(*Array); ok {
 				members = append(members, ar.Members()...)
 			}

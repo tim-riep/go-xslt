@@ -90,12 +90,14 @@ type PathExpr struct {
 	// (a PredicatePattern with an empty predicate list), whose default
 	// priority is -1 (XSLT 3.0 §6.5). Never set by expression parsing.
 	dotPattern bool
+	memo       memoSlot
 }
 
 // FilterExpr is a primary expression with trailing predicates.
 type FilterExpr struct {
 	Primary Expr
 	Preds   []Expr
+	look    atomic.Pointer[lookupPlan] // decided on first use (lookupFilter)
 }
 
 // testKind classifies a node test.

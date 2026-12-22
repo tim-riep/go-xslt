@@ -961,22 +961,30 @@ var coreFuncs = func() map[string]coreFunc {
 		"subsequence":     fnSubsequence,
 		"index-of":        fnIndexOf,
 		"head": func(c *Context, a []Object) (Object, error) {
-			items := Items(arg(a, 0))
-			if len(items) == 0 {
+			src := arg(a, 0)
+			if itemCount(src) == 0 {
 				return Sequence{}, nil
 			}
-			return FromItems(items[:1]), nil
+			return itemRange(c, src, 0, 1), nil
 		},
 		"tail": func(c *Context, a []Object) (Object, error) {
-			items := Items(arg(a, 0))
-			if len(items) <= 1 {
+			src := arg(a, 0)
+			n := itemCount(src)
+			if n <= 1 {
 				return Sequence{}, nil
 			}
-			return FromItems(items[1:]), nil
+			return itemRange(c, src, 1, n), nil
 		},
 		"min": func(c *Context, a []Object) (Object, error) { return fnMinMax(c, "min", a) },
 		"max": func(c *Context, a []Object) (Object, error) { return fnMinMax(c, "max", a) },
-		"avg": func(c *Context, a []Object) (Object, error) { return aggregate(arg(a, 0), "avg", nil, nil) },
+		"avg": func(c *Context, a []Object) (Object, error) {
+			if ns, isNodes := arg(a, 0).(NodeSet); isNodes && c != nil && c.ArgStack != nil && c.ArgStack.runs != nil {
+				if sum, ok := c.ArgStack.runningSum(ns); ok {
+					return NewDouble(sum / float64(len(ns))), nil
+				}
+			}
+			return aggregate(arg(a, 0), "avg", nil, nil)
+		},
 
 		// higher-order functions
 		"for-each":      fnForEach,
@@ -1301,6 +1309,9 @@ func fnConcat(c *Context, a []Object) (Object, error) {
 			}
 		}
 		add(ToString(x))
+	}
+	if len(parts) > 1 && len(parts[0]) >= growMinStr && c != nil {
+		return c.ArgStack.appendString(parts[0], joinParts(parts[1:], total-len(parts[0]), "")), nil
 	}
 	return joinParts(parts, total, ""), nil
 }
@@ -1627,6 +1638,11 @@ func indexRune(rs []rune, r rune) int {
 }
 
 func fnSum(c *Context, a []Object) (Object, error) {
+	if ns, isNodes := arg(a, 0).(NodeSet); isNodes && c != nil && c.ArgStack != nil && c.ArgStack.runs != nil {
+		if sum, ok := c.ArgStack.runningSum(ns); ok {
+			return NewDouble(sum), nil
+		}
+	}
 	return aggregate(arg(a, 0), "sum", arg(a, 1), nil)
 }
 

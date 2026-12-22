@@ -346,15 +346,18 @@ func holdsFuncItem(e Expr) bool {
 // read nothing else. The value of such an expression on a node of a finished
 // tree never changes.
 func focusOnly(e Expr) bool {
-	return !walkExprs(e, func(x Expr) bool {
-		switch v := x.(type) {
-		case *VarRef, *NamedFuncRef, *ForExpr, *LetExpr, *QuantExpr, *Placeholder:
-			return true
-		case *FuncCall:
-			return v.Prefix != "" || !focusOnlyFuncs[v.Local]
-		}
-		return false
-	})
+	return !walkExprs(e, notFocusOnly)
+}
+
+// notFocusOnly is the test of one expression node for focusOnly.
+func notFocusOnly(x Expr) bool {
+	switch v := x.(type) {
+	case *VarRef, *NamedFuncRef, *ForExpr, *LetExpr, *QuantExpr, *Placeholder:
+		return true
+	case *FuncCall:
+		return v.Prefix != "" || !focusOnlyFuncs[v.Local]
+	}
+	return false
 }
 
 // focusOnlyFuncs are the built-in functions focusOnly admits: each reads its

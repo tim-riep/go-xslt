@@ -34,8 +34,8 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 	var err error
 	// An operand that is one predicate-free child or attribute step is
 	// built in the stack's scratch array (evalStepScratch): both operands
-	// are read within this call and nothing below keeps them (the index of
-	// fastGeneralEq is only ever built over a Sequence). The left operand
+	// are read within this call and nothing below keeps them (fastGeneralEq
+	// indexes no operand marked scratch). The left operand
 	// takes the array only when the right is a literal, which evaluates
 	// nothing while the left set is live; the right takes it when the left
 	// did not.
@@ -47,13 +47,13 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 				l.nodes, lScratch, err = evalStepScratch(st, ctx, ctx.ArgStack.nodes)
 				if lScratch && err == nil {
 					keepScratch(ctx, l.nodes)
-					l.isNodes = true
+					l.isNodes, l.scratch = true, true
 				}
 			} else if scratchPath(p) != nil {
 				// A path of several steps: its last step's set in the
 				// scratch array (evalPathInto); lScratch stands for the
 				// evaluation having been done.
-				l.nodes, l.v, _, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes, 0)
+				l.nodes, l.v, l.scratch, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes, 0)
 				l.isNodes = l.v == nil
 				lScratch = true
 			}
@@ -75,10 +75,10 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 				r.nodes, rScratch, err = evalStepScratch(st, ctx, ctx.ArgStack.nodes)
 				if rScratch && err == nil {
 					keepScratch(ctx, r.nodes)
-					r.isNodes = true
+					r.isNodes, r.scratch = true, true
 				}
 			} else if scratchPath(p) != nil {
-				r.nodes, r.v, _, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes, 0)
+				r.nodes, r.v, r.scratch, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes, 0)
 				r.isNodes = r.v == nil
 				rScratch = true
 			}
@@ -117,8 +117,8 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		}
 		return valueComparisonAtoms(n.Op, la, ln, ra, rn, ctx)
 	default:
-		if l.isLongSequence() || r.isLongSequence() {
-			if v, ok := n.fastGeneralEq(l.object(), r.object(), ctx); ok {
+		if l.longLen() > 0 || r.longLen() > 0 {
+			if v, ok := n.fastGeneralEq(&l, &r, ctx); ok {
 				return v, nil
 			}
 		}
@@ -229,6 +229,7 @@ type operand struct {
 	v       Object
 	nodes   NodeSet
 	isNodes bool
+	scratch bool // nodes lives in a scratch array, whose address says nothing of its content
 }
 
 // object is the operand as an Object (boxing a node set).
@@ -264,16 +265,6 @@ func (o *operand) nodeSet() (NodeSet, bool) {
 		return o.nodes, true
 	}
 	return ToNodeSet(o.v)
-}
-
-// isLongSequence reports whether the operand is a Sequence fastGeneralEq
-// could index (a node set never is).
-func (o *operand) isLongSequence() bool {
-	if o.isNodes {
-		return false
-	}
-	s, ok := o.v.(Sequence)
-	return ok && len(s) >= eqIndexMin
 }
 
 // rangeComparison evaluates a general comparison one of whose operands is a

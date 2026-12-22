@@ -59,7 +59,7 @@ func TestFastGeneralEqIsTaken(t *testing.T) {
 		ctx := &Context{Pos: 1, Size: 1}
 		l, _ := evalExpr(ce.L, ctx)
 		r, _ := evalExpr(ce.R, ctx)
-		if _, ok := ce.fastGeneralEq(l, r, ctx); ok != tc.want {
+		if _, ok := ce.fastGeneralEq(&operand{v: l}, &operand{v: r}, ctx); ok != tc.want {
 			t.Errorf("%s: index used = %v, want %v", tc.expr, ok, tc.want)
 		}
 	}
