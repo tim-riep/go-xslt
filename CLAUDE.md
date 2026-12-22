@@ -783,7 +783,7 @@ Desktop GUI (**run from `desktop/`**):
   nightly (fails on any number differing from the published one). `scripts/bench/main.go` benchmarks it
   against xsltproc/xmllint (`go run scripts/bench/main.go`).
   `go run ./scripts/perfab -a origin/main -b .` is the global A/B check every
-  performance change must pass: 23 workloads (`scripts/perfab/workloads/`,
+  performance change must pass: 24 workloads (`scripts/perfab/workloads/`,
   inputs from `scripts/internal/gendata`) on two builds, alternating, with a
   PASS only if no workload is slower, bigger or different (README there).
   On a noisy machine `-ir` judges instructions executed (cachegrind,
@@ -1424,6 +1424,47 @@ Desktop GUI (**run from `desktop/`**):
   The cache holds no strong reference to a tree (`TestRegistriesReleaseStylesheets`),
   and `TestFeaturesAtCacheMatchesRegistry` compares it with the registry's
   own answer across alternating modules and a re-registration.
+- **Round 23's shortcuts and their contracts** (`lazyaxis.go`,
+  `patternpos.go`, `idindex.go` in internal/xpath; `disableLazy` turns all
+  of them off for the differential tests, `disableNumMemo` those of
+  xsl:number). `lazyStep` admits a step whose node test can raise no error
+  and needs no candidate it does not reach (names, node(), text(),
+  comment(); no `TypedElem`, no `PatternTop`): only such a step may stop
+  early, and a new `NodeTest` field that changes a match makes it decline or
+  goes into `stepMatcher.match` (which must stay `matchTestC`'s answer).
+  `evalPathInto`'s `lim` says how much the reader reads (0 all, `pathExists`
+  whether there is one, n the first n in document order): a reader that
+  looks at more than that passes 0, and a carrier node ends the shortcut
+  (its boolean value depends on being alone). `predShapeOf` classifies a
+  predicate by what it reads of the focus; `selectRange`/`predRange`
+  evaluate a positional one ONCE, so a shape is admitted only if its value
+  is the same for every item. `Step.predUse` caches both `exprPosUse` (may
+  the predicates call position()/last(), by any name: a function reference
+  or an unknown expression kind counts as yes) and the first shape, decided
+  on first use, after every rewrite. `filteredRange` stops at the wanted
+  survivor, so an error a later node's predicate would raise is not raised
+  (XPath 3.1 §2.3.4). `siblings` hands out the tree's own child list for
+  following-sibling (read-only, like child). `essentialContexts` may drop a
+  context node only where another one kept has a superset of its result, and
+  checks the order itself: a path's start set is in no particular order.
+  The pattern memos live on the run's pattern-matching ArgStack
+  (`eng.patArgs()`, given to EVERY context a pattern is matched with):
+  `sibMemo` (a position counted on), `keptMemo` and `anchorSet` (what a
+  step's or an expression pattern's `focusOnly` predicates keep below one
+  parent or anchor; `focusOnlyFuncs` lists functions of the arguments, the
+  focus and the static context ONLY), `startMemo` (a set seen twice under
+  the same array is searched, so the array must not be rewritten — the
+  key() rule). They, the ID index and xsl:number's `num2AnyEntry` assume a
+  finished tree: a `StreamReader`'s document (`Node.Streamed`) is never
+  remembered by the ones that depend on more than a child list, and a host
+  that reuses nodes for one tree after another calls
+  `ArgStack.TreesReused` (the XSD assertion trees). The small caches evict
+  the entry not used longest, not round-robin: `level="multiple"` pushed
+  out its own ancestors' entries. `Node.AppendText`/`AppendSpaced` grow a
+  long text value in a buffer (`rareExt.text`, owned by one node, checked by
+  identity): strings handed out share its front, so its bytes below the
+  length are never written; `nodeExt` stays at 128 bytes, its allocation
+  class, and anything rare goes into `rareExt`.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

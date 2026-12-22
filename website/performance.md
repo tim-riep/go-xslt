@@ -75,7 +75,7 @@ libxslt's time to where it is now:
   for a transform made of function calls).
 
 - a seventh round, with a committed A/B harness (`scripts/perfab`) that
-  runs 23 workloads on two builds — timed, and counted in instructions
+  runs 24 workloads on two builds — timed, and counted in instructions
   under cachegrind where the machine is too noisy to time — and passes a
   change only if no workload gets slower, bigger or different: `xsl:number` builds one evaluation
   context per numbering instead of one per candidate node (numbering 2,000
@@ -1836,8 +1836,50 @@ libxslt's time to where it is now:
   that namespace; the other asks the feature cache for alternating
   modules, through child elements and after a re-registration, against
   the registry's own answer.
+- a twenty-third round went looking for something else: not instructions on
+  the paths the workloads take, but constructs no workload covers whose
+  cost grows faster than their input. A probe runs some 230 small
+  stylesheets, one per function, axis or instruction, on a document and on
+  one four times as large, and lists every one that takes more than its
+  share of the time or the memory. The axes came first.
+  `following-sibling::*[1]` listed all following siblings before taking the
+  first; so did `preceding-sibling::x[last()]`, `(//x)[1]` and
+  `child::x[position() <= $n]` with their lists, and `exists(…)`, a path in
+  a predicate or `not(…)` built the whole set to learn whether it was empty.
+  A step whose test cannot fail is now walked only as far as the reader
+  needs: to the position a predicate names (a literal, `last()`, a
+  variable, `position()` compared with either), to the first node that
+  satisfies `[@type = 'a']` for an existence test or `[@type = 'a'][1]`.
+  `following::` and `preceding::` are walked from the context node instead
+  of listing the document and filtering it, and a step applied to many
+  context nodes leaves out the ones whose result another one's contains
+  (the following siblings of a list are those of its first member).
+  Template patterns with a predicate evaluated it with the node's position
+  among its siblings, listed again for every node matched: a predicate that
+  never asks for `position()` or `last()` no longer gets one, one that does
+  has it counted on from the sibling matched before, and
+  `match="$nodes"`, `match="key(…)"` and `match="a except b"` look a node
+  up in a set they remember instead of building or reading it for each.
+  `xsl:number level="any"` goes on from the node numbered last instead of
+  from the start of the document, and the sibling counts of
+  `level="multiple"` are no longer pushed out of their small cache by the
+  many parents one level down. `fn:id`, `fn:element-with-id` and
+  `fn:idref` walk a document once and index it the second time. Text
+  written in many pieces (a CSV or any other `method="text"` output, a
+  long value built by a loop) grew by copying all of it for each piece;
+  long text now grows in a buffer. The result on the 23 existing workloads:
+  `xsl:number` with positions executes 70 % fewer instructions, key lookups
+  1.7 % fewer, the others stay within the counter's spread with the same
+  allocations. A twenty-fourth workload, `siblings`, holds the shapes above
+  over 2,000 records: 39.9 billion instructions before, 0.12 billion after.
+  Every shortcut has a switch that turns it off, and tests compare both
+  ways: 12 axes with 41 predicates from every node of random parsed,
+  unnumbered and parentless trees, 33 patterns in document order, backwards
+  and shuffled, the ID index against the walk, 14 forms of `xsl:number` in
+  four orders, and the text buffer against plain concatenation with copies
+  taken on the way.
 
-The sixth to twenty-second rounds were measured on Linux (a 4-core x86-64 virtual machine)
+The sixth to twenty-third rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 
