@@ -1560,6 +1560,33 @@ Desktop GUI (**run from `desktop/`**):
   (`typedSet`, `oneKey`): only strings and exact doubles are keys. Tests:
   schemaindex_test.go in internal/xsd, and the typed trees (`typedTree`) in the
   xpath differential tests.
+- **Round 28's shortcuts and their contracts** (internal/xpath). `loopTest`
+  (looptest.go; `disableLoopTest`) is a predicate prepared for one loop: an
+  operand that is `focusFree` is evaluated once per loop, at the first item
+  that asks; anything it does not know is evaluated as written, and it must
+  then set `dirty` (`t.value`), because the loops reset the scratch context
+  only after an item that was evaluated with it. An operand of
+  `eqIndexMin` values or more is left to the index of the comparison as
+  written. A carrier node is always left
+  to the ordinary evaluation. `predShapeOf`/`constShape` take the context,
+  since a range's bounds may be any focus-free operand. An `upPath`
+  (pathmemo.go) splits leading predicate-free `parent`/`ancestor` steps off;
+  the rest has a memo of its own and is evaluated from the node gone up to
+  (`pathMemo` makes the context for it). `lookupItems`/`wildMemo` do for the
+  items of `$array?*` what `lookupFilter` does for nodes: arrays and maps never
+  change once handed out, and what `?*` gave is capacity-cut. `scanPlan`
+  (lookupscan.go) stops collecting comparisons at the first conjunct that is
+  not one, so no error before it is passed over; a column holds one string or
+  one exact double per candidate, or there is none. A positional predicate
+  after a lookup is applied parent by parent for the child axis (`each`) and
+  never inside an `and`. `compareExact` is the one comparison of two values of
+  the decimal tower; eq, <, sort and max compare a quotient without an end as
+  the 18 digits it is written with (`asPrinted`), `CompareAtomic`
+  (distinct-values, grouping, facets) as the ratio it is; every index declines a decimal that is not exact as a
+  double (`exactAsDouble`). Tests: `TestLoopTestsMatchEvaluation`,
+  `TestLookupsMatchWalk`, `TestItemLookupsMatchWalk`,
+  `TestPathMemoMatchesWalk`, `TestDecimalsCompareExactly`,
+  `TestQuotientsCompareAsWritten`.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

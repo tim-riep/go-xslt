@@ -1934,9 +1934,25 @@ libxslt's time to where it is now:
   (2.2 s → 0.03 s); and an `xs:assert` over a large element uses the indexes
   of the rounds before, which now know typed values: `every $i in i satisfies
   count(i[@k = $i/@k]) = 1` over 4,000 items 12.7 s → 0.03 s, and the same for
-  schema-aware stylesheets.
+  schema-aware stylesheets;
+- a twenty-eighth round looked at predicates. *A predicate in a loop* is
+  prepared once: what does not depend on the node is evaluated a single time,
+  and for each node only the attribute, child or map entry is read. *An
+  ordering or a prefix test* (`$rows[@price > $x]`, `$rows[number(@from) le $d
+  and number(@to) ge $d]`, `//item[starts-with(@code, $p)]`) reads the values
+  from columns written down once, instead of from the nodes: ranking 4,000
+  rows by counting the smaller ones more than 8 s → 0.24 s, a tax table looked
+  up by range the same. *A path that goes up first* (`../item[@id = $ref]`,
+  `count(../i)`) is looked up or remembered from the parent, so a tree written
+  by parent references takes 0.014 s instead of more than 8 s; *the maps of a
+  JSON array* are looked up like nodes (`$json?*[?id = $ref]`: 4,000 joined
+  with 4,000, more than 8 s → 0.03 s); and a range of positions (`[position()
+  = (11 to 20)]`) goes straight to its part. Its tests found an old error,
+  corrected: two `xs:decimal` values that differ only after the seventeenth
+  digit compared as equal, and `xs:dayTimeDuration('PT0.3S') div
+  xs:dayTimeDuration('PT0.1S')` was not exactly 3.
 
-The sixth to twenty-seventh rounds were measured on Linux (a 4-core x86-64 virtual machine)
+The sixth to twenty-eighth rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 
