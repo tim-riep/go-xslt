@@ -166,7 +166,7 @@ func remembers(ctx *Context) bool {
 }
 
 // memoCall reports whether n is a call evalMemoCall answers.
-func (n *FuncCall) memoCall() bool {
+func (n *FuncCall) memoCall(ctx *Context) bool {
 	if n.Prefix != "" || len(n.Args) == 0 {
 		return false
 	}
@@ -187,7 +187,17 @@ func (n *FuncCall) memoCall() bool {
 		return false
 	}
 	for _, a := range n.Args[1:] {
-		if _, lit := a.(*LiteralExpr); !lit {
+		switch a := a.(type) {
+		case *LiteralExpr:
+		case *SequenceExpr:
+			if len(a.Items) > 0 {
+				return false
+			}
+		case *InlineFunc: // sort($items, (), function($i) {$i/@n})
+			if w := (depWalk{ctx: ctx}); !w.closed(a.Body, a.Params, false) || len(w.vars) > 0 {
+				return false
+			}
+		default:
 			return false
 		}
 	}
@@ -228,6 +238,22 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 			}
 			arg = ns
 		}
+	} else if seq, isSeq := n.Args[0].(*SequenceExpr); isSeq && (n.Local == "min" || n.Local == "max") && s.runs != nil {
+		// max((0, preceding-sibling::x/@n)): what the run knows of the path
+		// stands in for its nodes.
+		var all Sequence
+		for _, e := range seq.Items {
+			if arg, err = evalExpr(e, ctx); err != nil {
+				return nil, true, err
+			}
+			if longID(arg).at != nil {
+				if v, ok := s.runResult(n.Local, arg, "", ctx); ok {
+					arg = v
+				}
+			}
+			all = appendItems(all, arg)
+		}
+		arg = all
 	} else if arg, err = evalExpr(n.Args[0], ctx); err != nil {
 		return nil, true, err
 	}
@@ -236,6 +262,19 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 	var id valueID
 	if ns, isNodes := arg.(NodeSet); !isNodes || len(ns) >= callMemoMin {
 		id = longID(arg)
+	}
+	if id.at != nil && s.runs != nil {
+		sep, known := "", len(n.Args) == 1
+		if !known && len(n.Args) == 2 && n.Local == "string-join" {
+			if lit, isLit := n.Args[1].(*LiteralExpr); isLit {
+				sep, known = lit.Val.(string)
+			}
+		}
+		if known {
+			if v, ok := s.runResult(n.Local, arg, sep, ctx); ok {
+				return v, true, nil
+			}
+		}
 	}
 	if id.at != nil {
 		m = s.callMemoOf(n, id)
@@ -259,9 +298,13 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 	}
 	args[0] = arg
 	for i, a := range n.Args[1:] {
-		args[i+1] = a.(*LiteralExpr).Val
+		if lit, isLit := a.(*LiteralExpr); isLit {
+			args[i+1] = lit.Val
+		} else if err == nil {
+			args[i+1], err = evalExpr(a, ctx)
+		}
 	}
-	if !(f.allSkip || f.argsPass(args, n.pass.Load())) {
+	if err == nil && !(f.allSkip || f.argsPass(args, n.pass.Load())) {
 		args, err = checkSig(sig, nsFn, n.Local, args, ctx)
 	}
 	if err == nil {
@@ -534,7 +577,7 @@ func evalQuantExpr(n *QuantExpr, ctx *Context) (bool, error) {
 	}
 	if alt := n.alternative(ctx); alt != nil {
 		if v, err := evalExpr(alt, ctx); err == nil {
-			if ok, isBool := v.(bool); isBool {
+			if ok, err := EffectiveBoolErr(v); err == nil {
 				return ok, nil
 			}
 		}

@@ -44,6 +44,14 @@ type axisRun struct {
 	first, last map[string]int32 // the first and last place of each string value
 	indexed     bool
 	class       byte // of the keys (oneKey)
+
+	// runvalues.go
+	vals      []*runValues
+	folds     []runFold
+	sep, text string  // string-join of the nodes with sep
+	ends      []int32 // where text ends for the first i+1 nodes
+	distincts []Item  // the distinct values, in the order they appear
+	upTo      []int32 // how many of them the first i+1 nodes have
 }
 
 type axisRuns struct {

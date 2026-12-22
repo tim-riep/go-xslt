@@ -28,11 +28,28 @@ func (n *QuantExpr) alternative(ctx *Context) Expr {
 }
 
 func (n *QuantExpr) joinForm(ctx *Context) Expr {
-	if n.Every || len(n.Binds) != 1 {
+	if len(n.Binds) != 1 {
 		return nil
 	}
 	b := n.Binds[0]
 	y := varName{b.Prefix, b.Local}
+	if n.Every {
+		// "every $y in S satisfies not(T)" is "not(some $y in S satisfies T)".
+		if f, ok := n.Satisfies.(*FuncCall); ok && f.Prefix == "" && f.Local == "not" && len(f.Args) == 1 {
+			some := &QuantExpr{Binds: n.Binds, Satisfies: f.Args[0]}
+			if e := some.joinForm(ctx); e != nil {
+				return newFuncCall("", "not", []Expr{e})
+			}
+			return nil
+		}
+		if c, ok := n.Satisfies.(*CompareExpr); ok && (c.Kind == compGeneral && c.Op == "!=" || c.Kind == compValue && c.Op == "ne") {
+			if test := focusForm(c, y, ctx); test != nil {
+				not := newFuncCall("", "not", []Expr{test})
+				return newFuncCall("", "empty", []Expr{withTest(b.Seq, not)})
+			}
+		}
+		return nil
+	}
 	if c, ok := n.Satisfies.(*CompareExpr); ok && c.Kind == compGeneral {
 		if l := pathFrom(c.L, y, b.Seq); l != nil && !walkVarRefs(c.R, y, nil) {
 			return &CompareExpr{Kind: c.Kind, Op: c.Op, L: l, R: c.R}
@@ -42,9 +59,24 @@ func (n *QuantExpr) joinForm(ctx *Context) Expr {
 		}
 	}
 	if test := focusForm(n.Satisfies, y, ctx); test != nil {
-		return newFuncCall("", "exists", []Expr{&FilterExpr{Primary: b.Seq, Preds: []Expr{test}}})
+		return newFuncCall("", "exists", []Expr{withTest(b.Seq, test)})
 	}
 	return nil
+}
+
+// withTest is seq[test], test being boolean and reading no position: a
+// path's last step takes it in (not a step that Step.Fuse holds a copy of).
+func withTest(seq, test Expr) Expr {
+	if p, ok := seq.(*PathExpr); ok && len(p.Steps) > 0 {
+		last := len(p.Steps) - 1
+		if s := p.Steps[last]; s.Postfix == nil && s.Fuse == nil && (last == 0 || p.Steps[last-1].Fuse == nil) {
+			steps := append(make([]*Step, 0, last+1), p.Steps[:last]...)
+			preds := append(append(make([]Expr, 0, len(s.Preds)+1), s.Preds...), test)
+			steps = append(steps, &Step{Axis: s.Axis, AxisExplicit: s.AxisExplicit, Test: s.Test, Preds: preds})
+			return &PathExpr{Start: p.Start, Absolute: p.Absolute, Steps: steps}
+		}
+	}
+	return &FilterExpr{Primary: seq, Preds: []Expr{test}}
 }
 
 // pathFrom is e, the variable y or a path from it, with seq in place of y;

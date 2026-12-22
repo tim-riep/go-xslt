@@ -281,6 +281,7 @@ type ArgStack struct {
 	lookups    map[*lookupPlan]*lookupEntry
 	lastPlan   *lookupPlan
 	lastLookup *lookupEntry
+	lookupSets map[*lookupPlan]*lookupRing
 	// picked is the kept set lookupStep answered from last, or nil; held the
 	// long value a path gave last that a memo keeps for later references too.
 	picked *pickSet
@@ -2035,6 +2036,16 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 						}
 					}
 					one, current, firstStep = nil, ns, p.at+1
+				}
+			}
+		} else if plain == memoRunValues {
+			cn := one
+			if cn == nil && len(current) == 1 {
+				cn = current[0]
+			}
+			if cn != nil && ctx.ArgStack != nil {
+				if v, done := ctx.ArgStack.runValuesPart(n.memo.split.Load(), ctx, cn, lim); done {
+					return nil, v, false, nil
 				}
 			}
 		} else if plain == memoSplit {

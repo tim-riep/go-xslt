@@ -174,9 +174,10 @@ type scanTest struct {
 }
 
 // scanColumns calls hit with the places from lo up to hi of the candidates
-// that pass every comparison; ok is false, and hit has not been called, when
+// that pass every comparison, from the last with back, until hit returns
+// false; ok is false, and hit has not been called, when
 // the ordinary evaluation has to decide.
-func scanColumns(comps []scanComp, cols []column, lo, hi int, ctx *Context, hit func(i int)) (ok bool) {
+func scanColumns(comps []scanComp, cols []column, lo, hi int, back bool, ctx *Context, hit func(i int) bool) (ok bool) {
 	var tests [maxScanComps]scanTest
 	none := false
 	for i, c := range comps {
@@ -235,7 +236,11 @@ func scanColumns(comps []scanComp, cols []column, lo, hi int, ctx *Context, hit 
 	hi = min(hi, cols[0].size)
 	tail := tests[1:len(comps)]
 	first := &tests[0]
-	for i := lo; i < hi; i++ {
+	for n := hi - lo; n > 0; n-- {
+		i := hi - n
+		if back {
+			i = lo + n - 1
+		}
 		if !first.holds(i) {
 			continue
 		}
@@ -246,8 +251,8 @@ func scanColumns(comps []scanComp, cols []column, lo, hi int, ctx *Context, hit 
 				break
 			}
 		}
-		if all {
-			hit(i)
+		if all && !hit(i) {
+			break
 		}
 	}
 	return true

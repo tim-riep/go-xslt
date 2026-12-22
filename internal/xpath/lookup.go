@@ -34,6 +34,7 @@ type lookupPlan struct {
 	preds  []Expr
 	revers bool
 	node   bool       // key is the node itself: [. is $x], [generate-id() = generate-id($x)]
+	sole   bool       // written [not(@k != $x)]: @k = $x where both are one value
 	union  bool       // node, written [count(. | $x) = 1]: true for every node when $x is empty
 	before bool       // node, written [. << $x]
 	after  bool       // node, written [. >> $x]
@@ -107,7 +108,7 @@ func lookupPlanOf(n *PathExpr, ctx *Context) *lookupPlan {
 		switch s.Axis {
 		case "child", "descendant", "descendant-or-self":
 		case "preceding-sibling", "following-sibling", "preceding", "following":
-			if i > 0 || lead > 0 {
+			if i > 0 || lead > 0 && !(&PathExpr{Steps: []*Step{bare}}).isAxisRun(ctx) {
 				return nil
 			}
 			p.run = &PathExpr{Steps: []*Step{bare}}
@@ -124,6 +125,10 @@ func lookupPlanOf(n *PathExpr, ctx *Context) *lookupPlan {
 			steps = append(append(steps, n.Steps[:i]...), bare)
 		}
 		p.cands = &PathExpr{Steps: steps}
+		if i > 0 && p.cands.isAxisRun(ctx) { // preceding-sibling::x/y[. = $v]
+			p.run = p.cands
+			p.run.memo.use.Store(memoRuns)
+		}
 		return p
 	}
 	return nil
@@ -182,7 +187,7 @@ func (p *lookupPlan) addSecond(ctx *Context) {
 			p.decided = 1
 		}
 	}
-	if q := new(lookupPlan); q.compare(second, ctx) && p.node == q.node && (!p.node || p.unless == nil && (p.before || p.after) && (q.before || q.after)) {
+	if q := new(lookupPlan); q.compare(second, ctx) && !q.sole && p.node == q.node && (!p.node || p.unless == nil && (p.before || p.after) && (q.before || q.after)) {
 		p.also = q
 	} else {
 		p.decided = 0
@@ -192,6 +197,17 @@ func (p *lookupPlan) addSecond(ctx *Context) {
 // compare makes pred p's comparison, when it is one with a value from outside.
 func (p *lookupPlan) compare(pred Expr, ctx *Context) bool {
 	if f, ok := pred.(*FuncCall); ok {
+		if f.Prefix == "" && f.Local == "not" && len(f.Args) == 1 {
+			if c, ok := f.Args[0].(*CompareExpr); ok && (c.Kind == compGeneral && c.Op == "!=" || c.Kind == compValue && c.Op == "ne") && !c.genID {
+				p.sole = true
+				op := "="
+				if c.Kind == compValue {
+					op = "eq"
+				}
+				return p.compare(&CompareExpr{Kind: c.Kind, Op: op, L: c.L, R: c.R}, ctx) && !p.node
+			}
+			return false
+		}
 		return p.token(f, ctx)
 	}
 	c, ok := pred.(*CompareExpr)
@@ -709,11 +725,14 @@ type lookupEntry struct {
 	items []Item        // those that are not all nodes, compared alike
 	dns   string
 	seen  int
+	used  int // lookupRing.clock when it was asked for last
 	built bool
 	order bool        // instead of index, for a plan of a node: from is in document order
 	index *valueIndex // nil when built: no index can answer
 	cols  []column    // instead of index, for a plan that scans
 	from  NodeSet     // the candidates of cols and order
+
+	lists map[int32]*valueList // of values looked up by a place in the list
 
 	second *valueIndex // of the plan's second comparison
 	tried  bool        // second was looked at
@@ -735,6 +754,9 @@ func (s *ArgStack) lookupOf(p *lookupPlan, node *xmltree.Node, nodes NodeSet, it
 		}
 		s.lastPlan, s.lastLookup = p, e
 	}
+	if len(nodes) >= lookupMin && e.seen > 0 && (len(e.nodes) != len(nodes) || &e.nodes[0] != &nodes[0]) {
+		e = s.otherLookup(p, nodes, dns)
+	}
 	if e.seen == 0 || e.node != node || e.dns != dns || len(e.nodes) != len(nodes) || len(nodes) > 0 && &e.nodes[0] != &nodes[0] ||
 		len(e.items) != len(items) || len(items) > 0 && &e.items[0] != &items[0] {
 		if e.index != nil {
@@ -744,10 +766,59 @@ func (s *ArgStack) lookupOf(p *lookupPlan, node *xmltree.Node, nodes NodeSet, it
 			s.memoNodes -= c.size
 		}
 		s.memoNodes -= e.size
-		*e = lookupEntry{node: node, nodes: nodes, items: items, dns: dns}
+		*e = lookupEntry{used: e.used, node: node, nodes: nodes, items: items, dns: dns}
 	}
 	e.seen++
 	return e
+}
+
+// maxLookupSets is how many sets of candidates one plan has entries for, and
+// maxLookupNodes how many nodes the sets have together, beside one.
+const (
+	maxLookupSets  = 16
+	maxLookupNodes = 1 << 20
+)
+
+// otherLookup returns the entry of p for nodes in place of the last one's: a
+// filter over the group of each item, key('k', @k)[@n > current()/@n], comes
+// back to the few groups there are.
+func (s *ArgStack) otherLookup(p *lookupPlan, nodes NodeSet, dns string) *lookupEntry {
+	ring := s.lookupSets[p]
+	if ring == nil {
+		if s.lookupSets == nil || len(s.lookupSets) >= maxMemoExprs {
+			s.lookupSets = map[*lookupPlan]*lookupRing{}
+		}
+		ring = new(lookupRing)
+		ring.ents = append(ring.ents, s.lastLookup)
+		s.lookupSets[p] = ring
+	}
+	ring.clock++
+	var e *lookupEntry
+	for _, o := range ring.ents {
+		if len(o.nodes) == len(nodes) && &o.nodes[0] == &nodes[0] && o.dns == dns {
+			e = o
+			break
+		}
+		if e == nil || o.used < e.used {
+			e = o
+		}
+	}
+	total := len(nodes)
+	for _, o := range ring.ents {
+		total += len(o.nodes)
+	}
+	if len(ring.ents) < maxLookupSets && total <= maxLookupNodes && (len(e.nodes) != len(nodes) || &e.nodes[0] != &nodes[0]) {
+		e = new(lookupEntry)
+		ring.ents = append(ring.ents, e)
+	}
+	e.used = ring.clock
+	s.lookups[p], s.lastLookup = e, e
+	return e
+}
+
+type lookupRing struct {
+	ents  []*lookupEntry
+	clock int
 }
 
 // ready builds e's index over the candidates; false when there is none.
@@ -889,7 +960,8 @@ func (p *lookupPlan) pick(e *lookupEntry, lo, hi int, ctx *Context) (ns NodeSet,
 			}
 		}
 	} else if e.cols != nil {
-		ok := scanColumns(p.scan, e.cols, lo, hi, ctx, func(i int) { ns = append(ns, e.from[i]) })
+		one := p.firstOnly(decided)
+		ok := scanColumns(p.scan, e.cols, lo, hi, p.revers && one, ctx, func(i int) bool { ns = append(ns, e.from[i]); return !one })
 		if !ok {
 			return nil, false, nil
 		}
@@ -898,6 +970,28 @@ func (p *lookupPlan) pick(e *lookupEntry, lo, hi int, ctx *Context) (ns NodeSet,
 		v, err := evalExpr(p.other, ctx)
 		if err != nil {
 			return nil, false, nil // (raised by the ordinary evaluation if a node asks for it)
+		}
+		if p.sole && (x.multi || len(x.at) != x.size() || itemCount(v) != 1) {
+			return nil, false, nil
+		}
+		if p.run != nil && p.also == nil && e.seen > 2 {
+			if part, ok := e.partOf(v, p.value, lo, hi, ctx); ok {
+				if n := len(part); n > 0 && p.firstOnly(decided) {
+					if decided++; p.revers {
+						part = part[n-1:]
+					} else {
+						part = part[:1:1]
+					}
+				}
+				if decided == len(p.preds) || len(part) == 0 {
+					ctx.ArgStack.picked = nil
+					return part, true, nil
+				}
+				if ns = part; p.revers {
+					ns = append(NodeSet(nil), part...)
+				}
+				return p.finish(ns, ctx, decided)
+			}
 		}
 		var set *pickSet
 		key, keyed := [2]int64{0, -2}, false
@@ -961,6 +1055,12 @@ func (p *lookupPlan) pick(e *lookupEntry, lo, hi int, ctx *Context) (ns NodeSet,
 			return set.ns, true, nil
 		}
 	}
+	return p.finish(ns, ctx, decided)
+}
+
+// finish applies the predicates not decided yet to ns, which is in document
+// order; it is pick's own for a reverse axis.
+func (p *lookupPlan) finish(ns NodeSet, ctx *Context, decided int) (_ NodeSet, done bool, err error) {
 	ctx.ArgStack.picked = nil // (evaluating other may have set it)
 	if p.revers {
 		slices.Reverse(ns)
@@ -976,6 +1076,71 @@ func (p *lookupPlan) pick(e *lookupEntry, lo, hi int, ctx *Context) (ns NodeSet,
 		slices.Reverse(ns)
 	}
 	return ns, true, nil
+}
+
+// valueList is the candidates with one value, in order.
+type valueList struct {
+	places []int32
+	nodes  NodeSet
+}
+
+// partOf returns the candidates from place lo up to hi that have the value v,
+// a part of a list kept for it: x[@k = $k] before or after each of many nodes
+// takes two searches, however many have the value.
+func (e *lookupEntry) partOf(v Object, value bool, lo, hi int, ctx *Context) (NodeSet, bool) {
+	x := e.index
+	v, ok := typedOf(v)
+	if !ok || itemCount(v) != 1 || value && x.multi {
+		return nil, false
+	}
+	first, next, numeric, ok := x.locate(itemAt(v, 0), value)
+	if !ok || first < 0 {
+		return nil, ok
+	}
+	key := first << 1
+	if numeric {
+		key |= 1
+	}
+	l := e.lists[key]
+	if l == nil {
+		s := ctx.ArgStack
+		if s.memoNodes >= maxMemoNodes {
+			return nil, false
+		}
+		l = new(valueList)
+		for at := first; at >= 0; at = next[at] {
+			i := x.at[at]
+			if n := len(l.places); n == 0 || l.places[n-1] != i {
+				l.places = append(l.places, i)
+				l.nodes = append(l.nodes, x.from[i])
+			}
+		}
+		if e.lists == nil {
+			e.lists = map[int32]*valueList{}
+		}
+		e.lists[key] = l
+		e.size += 2 * len(l.places)
+		s.memoNodes += 2 * len(l.places)
+	}
+	from, _ := slices.BinarySearch(l.places, int32(lo))
+	to := len(l.places)
+	if hi < len(x.from) {
+		to, _ = slices.BinarySearch(l.places, int32(hi))
+	}
+	return l.nodes[from:to:to], true
+}
+
+// firstOnly reports whether the predicate after the decided ones is [1].
+func (p *lookupPlan) firstOnly(decided int) bool {
+	if decided == 0 || decided >= len(p.preds) || p.each {
+		return false
+	}
+	lit, ok := p.preds[decided].(*LiteralExpr)
+	if !ok {
+		return false
+	}
+	_, isStr := lit.Val.(string)
+	return !isStr && ToNumber(lit.Val) == 1
 }
 
 // always evaluates p.unless; ok is false when it raises an error.
@@ -1149,7 +1314,7 @@ func lookupItems(n *FilterExpr, items []Item, ctx *Context) (picked []Item, done
 		}
 	}
 	if e.cols != nil {
-		if !scanColumns(p.scan, e.cols, 0, len(items), ctx, func(i int) { picked = append(picked, items[i]) }) {
+		if !scanColumns(p.scan, e.cols, 0, len(items), false, ctx, func(i int) bool { picked = append(picked, items[i]); return true }) {
 			return nil, false, nil
 		}
 	} else {
@@ -1158,7 +1323,7 @@ func lookupItems(n *FilterExpr, items []Item, ctx *Context) (picked []Item, done
 			return nil, false, nil // (raised by the ordinary evaluation)
 		}
 		places, ok := e.index.find(v, p.value)
-		if !ok {
+		if !ok || p.sole {
 			return nil, false, nil
 		}
 		for _, i := range places {

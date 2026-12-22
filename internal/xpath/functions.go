@@ -395,7 +395,7 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 		if len(n.Args) > 0 && argStackSafe[n.Local] {
 			plan |= planStackArgs
 		}
-		if n.memoCall() {
+		if n.memoCall(ctx) {
 			plan |= planMemoCall
 		}
 		var scratch, pass uint32

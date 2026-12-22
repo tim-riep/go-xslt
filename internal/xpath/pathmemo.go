@@ -64,6 +64,8 @@ const (
 
 	memoSplit = 10 // following-sibling::x[1]/preceding-sibling::y: from one node, a part of an axisRun
 
+	memoRunValues = 11 // preceding-sibling::x/number(@n): the values of a part of an axisRun
+
 	// memoPrefix is added when a step's name test is written with a prefix
 	// or a namespace, whose checks evalPathInto makes on every evaluation.
 	memoPrefix = 16
@@ -224,6 +226,14 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 	ok := len(n.Steps) > 0
 	if ok && !n.Absolute && n.isAxisRun(ctx) {
 		return memoRuns
+	}
+	if last := len(n.Steps) - 1; last > 0 && !n.Absolute && n.Steps[last].Postfix != nil {
+		p := n.Steps[last].Postfix
+		if head := (&PathExpr{Steps: n.Steps[:last:last]}); head.isAxisRun(ctx) && valueOnly(p, ctx) && exprPosUse(p)&(posReads|posLast) == 0 {
+			head.memo.use.Store(memoRuns)
+			n.memo.split.Store(&splitPath{head: head, tail: &PathExpr{Steps: n.Steps[last:]}})
+			return memoRunValues
+		}
 	}
 	switch st := n.Start.(type) {
 	case nil:

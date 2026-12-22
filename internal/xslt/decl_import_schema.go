@@ -31,7 +31,7 @@ import (
 //
 // STORAGE / CONCURRENCY NOTE
 // --------------------------
-// Same shape, and the same reason, as instr_accumulator.go's acc2Registry:
+// Same shape, and the same reason, as the feature registry (features.go):
 // the INSTRAPI contract keeps new state out of the Stylesheet struct, so the
 // compiled schema lives in a package-level sync.Map. It is keyed by each
 // stylesheet MODULE's own document node rather than by the *Stylesheet
