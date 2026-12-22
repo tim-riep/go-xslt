@@ -22,7 +22,10 @@ func (s *ArgStack) childAt(step *Step, cn *xmltree.Node, ctx *Context, m *stepMa
 	if s == nil || disableLazy || s.treesReused || ctx.PatternTop != nil {
 		return nil, false
 	}
-	t := &s.child
+	t := &s.child[0]
+	if t.step != step {
+		s.child[0], s.child[1] = s.child[1], s.child[0]
+	}
 	if t.step != step || t.parent != cn || t.dns != ctx.DefaultElemNS {
 		*t = childTable{step: step, parent: cn, dns: ctx.DefaultElemNS}
 	}

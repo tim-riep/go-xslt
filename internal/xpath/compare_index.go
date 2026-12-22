@@ -106,8 +106,22 @@ func (n *CompareExpr) fastGeneralEq(l, r *operand, ctx *Context) (result, ok boo
 	}
 	found := false
 	if ns, isNodes := small.nodeList(); isNodes {
+		typed, ok := typedSet(ns)
+		if !ok {
+			return false, false
+		}
+		for _, it := range typed {
+			hit, decided := idx.compare(op, it.(*Atomic))
+			if !decided {
+				return false, false
+			}
+			found = found || hit
+		}
+		if typed != nil {
+			return found, true
+		}
 		for _, nd := range ns {
-			if nd == nil || !nd.Untyped() {
+			if nd == nil {
 				return false, false
 			}
 			hit, decided := idx.compareString(op, nd.StringValue(), nodeAtomizesUntyped(nd))
@@ -222,10 +236,15 @@ func (c *eqCache) holds(seq Sequence, nodes NodeSet) bool {
 // buildEqIndex indexes a sequence (or a node set), or returns nil when its
 // values are not all of one family.
 func buildEqIndex(seq Sequence, nodes NodeSet) *eqIndex {
+	if typed, ok := typedSet(nodes); !ok || typed != nil && len(typed) == 0 {
+		return nil
+	} else if typed != nil {
+		seq, nodes = typed, nil
+	}
 	if len(nodes) > 0 {
 		idx := &eqIndex{strs: make(map[string]struct{}, len(nodes)), untyped: true}
 		for _, n := range nodes {
-			if n == nil || !n.Untyped() {
+			if n == nil {
 				return nil
 			}
 			idx.untyped = idx.untyped && nodeAtomizesUntyped(n)

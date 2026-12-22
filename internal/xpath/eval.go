@@ -269,9 +269,9 @@ type ArgStack struct {
 	lastLookup *lookupEntry
 	// text is the index of the long string characters were taken from last.
 	text *textIndex
-	// child is the last list of children x[$i] picked from, pathSibs the
+	// child is the last lists of children x[$i] picked from, pathSibs the
 	// sibling positions fn:path found.
-	child    childTable
+	child    [2]childTable // i[$n] beside i[$n - 1]
 	pathSibs pathSiblings
 	// treesReused: see TreesReused.
 	treesReused bool

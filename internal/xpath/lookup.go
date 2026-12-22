@@ -231,11 +231,14 @@ func newValueIndex(from NodeSet, key Expr, ctx *Context) *valueIndex {
 			return nil
 		}
 		before := len(x.at)
-		if ns, isNodes := v.(NodeSet); isNodes {
+		ns, isNodes := v.(NodeSet)
+		if typed, ok := typedSet(ns); !ok {
+			return nil
+		} else if typed != nil {
+			v, isNodes = typed, false
+		}
+		if isNodes {
 			for _, k := range ns {
-				if k == nil || !k.Untyped() {
-					return nil
-				}
 				x.untyped = x.untyped && nodeAtomizesUntyped(k)
 				strs = append(strs, k.StringValue())
 				x.at = append(x.at, int32(i))
@@ -334,10 +337,36 @@ func (x *valueIndex) numbers() bool {
 	return x.nums != nil
 }
 
+// typedSet is a set with nodes that have a typed value as the sequence of the
+// values, nil for a set of untyped nodes; ok is false when there is an error.
+func typedSet(ns NodeSet) (seq Sequence, ok bool) {
+	for _, n := range ns {
+		if n == nil || n.Untyped() {
+			continue
+		}
+		items, err := Atomize(ns)
+		if err != nil {
+			return nil, false
+		}
+		if items == nil {
+			items = []Item{}
+		}
+		return Sequence(items), true
+	}
+	return nil, true
+}
+
 // find returns the places in from, in order, of the candidates one of whose
 // values equals one of v's; ok is false when the ordinary comparison has to
 // decide.
 func (x *valueIndex) find(v Object, value bool) (places []int32, ok bool) {
+	if ns, isNodes := v.(NodeSet); isNodes {
+		if typed, ok := typedSet(ns); !ok {
+			return nil, false
+		} else if typed != nil {
+			v = typed
+		}
+	}
 	count := itemCount(v)
 	if value && (count > 1 || x.multi) {
 		return nil, false

@@ -40,7 +40,10 @@ func TestAxisRunsMatchWalk(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		trees = append(trees, doc, lazyUnnumbered(doc))
+		trees = append(trees, doc, lazyUnnumbered(doc),
+			typedTree(t, flat+"</r>", map[string]AtomType{"t": XSinteger, "id": XSstring}),
+			typedTree(t, flat+"</r>", map[string]AtomType{"t": XSdouble, "id": XSncname, "a": XSstring}),
+			typedTree(t, flat+"</r>", map[string]AtomType{"t": XSfloat}))
 		for ti, root := range trees {
 			nodes := lazyAllNodes(root)
 			for order := 0; order < 3; order++ {

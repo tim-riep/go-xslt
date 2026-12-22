@@ -1,6 +1,8 @@
 package xpath
 
 import (
+	"encoding/binary"
+	"math"
 	"sort"
 	"unsafe"
 
@@ -41,6 +43,7 @@ type axisRun struct {
 	summed      bool
 	first, last map[string]int32 // the first and last place of each string value
 	indexed     bool
+	class       byte // of the keys (oneKey)
 }
 
 type axisRuns struct {
@@ -305,26 +308,60 @@ func (s *ArgStack) runOf(ns NodeSet) (r *axisRun, at int) {
 	return nil, 0
 }
 
-// holdsString reports whether one of the nodes n from place at on compares
-// equal to s; decided is false when the list does not say.
-func (r *axisRun) holdsString(at, n int, s string) (hit, decided bool) {
+// oneKey is the value of nd as what its class compares by for =: 's' and the
+// string, or 'n' and the double; ok is false for anything else, several
+// values or none among them.
+func oneKey(nd *xmltree.Node) (class byte, key string, ok bool) {
+	if nd.Untyped() {
+		return 's', nd.StringValue(), true
+	}
+	items, err := Atomize(nd)
+	if err != nil || len(items) != 1 {
+		return 0, "", false
+	}
+	a, isAtom := items[0].(*Atomic)
+	switch {
+	case !isAtom:
+	case isComparableAsString(a):
+		return 's', a.Lexical(), true
+	default:
+		if f, ok := exactDouble(a); ok && !math.IsNaN(f) {
+			return 'n', doubleKey(f), true
+		}
+	}
+	return 0, "", false
+}
+
+func doubleKey(f float64) string {
+	if f == 0 {
+		f = 0 // (-0 equals 0)
+	}
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], math.Float64bits(f))
+	return string(b[:])
+}
+
+// holds reports whether one of the nodes n from place at on compares equal to
+// the value with class and key s; decided is false when the list does not say.
+func (r *axisRun) holds(at, n int, class byte, s string) (hit, decided bool) {
 	if !r.indexed {
 		r.indexed = true
 		r.first = make(map[string]int32, len(r.nodes))
 		r.last = make(map[string]int32, len(r.nodes))
 		for i, nd := range r.nodes {
-			if !nd.Untyped() {
+			c, v, ok := oneKey(nd)
+			if !ok || i > 0 && c != r.class {
 				r.first = nil
 				break
 			}
-			v := nd.StringValue()
+			r.class = c
 			if _, has := r.first[v]; !has {
 				r.first[v] = int32(i)
 			}
 			r.last[v] = int32(i)
 		}
 	}
-	if r.first == nil {
+	if r.first == nil || class != r.class {
 		return false, false
 	}
 	first, has := r.first[s]
@@ -342,26 +379,29 @@ func (r *axisRun) holdsString(at, n int, s string) (hit, decided bool) {
 }
 
 // partEquals answers small = long, long being a part of a list, for values
-// that compare as strings by their characters.
+// that compare as strings by their characters, or as doubles.
 func (s *ArgStack) partEquals(small *operand, long NodeSet) (result, ok bool) {
 	r, at := s.runOf(long)
 	if r == nil {
 		return false, false
 	}
-	one := func(v string) bool {
-		hit, decided := r.holdsString(at, len(long), v)
+	one := func(class byte, v string) bool {
+		hit, decided := r.holds(at, len(long), class, v)
 		result = result || hit
 		return decided
 	}
 	if ns, isNodes := small.nodeList(); isNodes {
 		for _, nd := range ns {
-			if nd == nil || !nd.Untyped() || !one(nd.StringValue()) {
+			if nd == nil {
+				return false, false
+			}
+			if c, v, ok := oneKey(nd); !ok || !one(c, v) {
 				return false, false
 			}
 		}
 		return result, true
 	}
-	if v, isStr := plainStringItem(small.object()); !isStr || !one(v) {
+	if v, isStr := plainStringItem(small.object()); !isStr || !one('s', v) {
 		return false, false
 	}
 	return result, true

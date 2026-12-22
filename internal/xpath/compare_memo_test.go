@@ -5,8 +5,6 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
-
-	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
 // Every general comparison of a long operand of every family with single
@@ -16,13 +14,10 @@ func TestEqIndexMatchesGeneral(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("<r>")
 	for i := 0; i < 90; i++ {
-		fmt.Fprintf(&b, `<i n="%d" s="k%d" d="2024-01-%02d" m="%s"/>`, i%70, i, i%28+1, []string{"1", "x", ""}[i%3])
+		fmt.Fprintf(&b, `<i n="%d" s="k%d" d="2024-01-%02d" m="%s" tn="%[1]d" ts="k%[2]d" td="2024-01-%02[3]d" tf="%[1]d.5"/>`, i%70, i, i%28+1, []string{"1", "x", ""}[i%3])
 	}
 	b.WriteString("<!--7--></r>")
-	doc, err := xmltree.Parse(b.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := typedTree(t, b.String(), map[string]AtomType{"tn": XSinteger, "ts": XSstring, "td": XSdate, "tf": XSfloat})
 	long := map[string]string{
 		"ints": "1 to 80 ! (. * 3)", "bigints": "(1 to 80, 9007199254740993, -9007199254740993)",
 		"hugeint": "(1 to 80, 99999999999999999999)", "decs": "(1 to 80) ! (. div 4)", "dbls": "(1 to 80) ! xs:double(. div 7)",
@@ -34,12 +29,13 @@ func TestEqIndexMatchesGeneral(t *testing.T) {
 		"dts": "(1 to 80) ! (xs:dateTime('2024-01-01T00:00:00.5') + xs:dayTimeDuration('PT1H') * .)", "greg": "(1 to 80) ! xs:gYear(string(1950 + .))",
 		"bools": "(1 to 80) ! (. mod 2 = 0)", "durs": "(1 to 80) ! xs:dayTimeDuration('P1D')", "mixed": "(1 to 80, 'a')", "qn": "(1 to 80) ! xs:QName('a')",
 		"attrs": "//@n", "attrss": "//@s", "attrsd": "//@d", "attrsm": "//@m", "elems": "//i", "comm": "(//i, //comment())", "all": "//node()",
+		"tn": "//@tn", "ts": "//@ts", "td": "//@td", "tf": "//@tf", "tnun": "//(@tn, @n)", "tntf": "//(@tn, @tf)",
 	}
 	small := []string{"7", "3", "0", "500", "-1", "7.0", "1.5", "0.25", "7e0", "1e400", "-0e0", "xs:double('NaN')", "xs:double('INF')", "xs:float('7')", "xs:float('1.1')",
 		"9007199254740993", "9007199254740992", "9007199254740992e0", "9007199254740993.0", "-9007199254740993", "9223372036854775807", "99999999999999999999", "9007199254740994",
 		"'7'", "'b'", "''", "'k5'", "'zz'", "xs:untypedAtomic('7')", "xs:untypedAtomic(' 7.0 ')", "xs:untypedAtomic('q')", "xs:untypedAtomic('2024-01-05')", "xs:untypedAtomic('')", "xs:untypedAtomic('NaN')", "xs:anyURI('7')", "xs:NCName('b')",
 		"xs:date('2024-01-05')", "xs:date('2024-01-05Z')", "xs:date('2030-01-05')", "xs:date('1999-01-05')", "xs:dateTime('2024-01-01T05:00:00.5')", "xs:time('01:00:00')", "xs:gYear('1960')", "xs:gMonth('--01')",
-		"true()", "xs:dayTimeDuration('P1D')", "xs:QName('a')", "()", "(7, 'b')", "('b', '7')", "(500, 7.5)", "(xs:untypedAtomic('7'), 8)", "//i[8]/@n", "//i[8]/@s", "//i[position() < 4]/@d", "//i[1]", "//comment()", "//none",
+		"true()", "xs:dayTimeDuration('P1D')", "xs:QName('a')", "()", "(7, 'b')", "('b', '7')", "(500, 7.5)", "(xs:untypedAtomic('7'), 8)", "//i[8]/@n", "//i[8]/@s", "//i[position() < 4]/@d", "//i[1]", "//i[8]/@tn", "//i[8]/@ts", "//i[8]/@td", "//i[8]/@tf", "//i[8]/(@n, @tn)", "//i[position() < 4]/@tn", "//comment()", "//none",
 		"xs:hexBinary('00')", "[7, 8]", "map{}"}
 	ops := []string{"=", "!=", "<", "<=", ">", ">="}
 	taken := 0

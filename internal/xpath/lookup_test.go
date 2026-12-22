@@ -26,8 +26,13 @@ func TestLookupsMatchWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 	nested := lazyTrees(t, r, 120)[0]
+	typed := []*xmltree.Node{
+		typedTree(t, flat+"</r>", map[string]AtomType{"t": XSinteger, "id": XSinteger}), // @t of some only
+		typedTree(t, regexp.MustCompile(`t="(x|1.0|NaN|)"`).ReplaceAllString(flat, `t="7"`)+"</r>", map[string]AtomType{"t": XSinteger, "id": XSstring, "a": XSdecimal}),
+		typedTree(t, regexp.MustCompile(`t="(x|)"`).ReplaceAllString(flat, `t="7"`)+"</r>", map[string]AtomType{"t": XSdouble, "id": XSfloat, "b": XSstring}),
+	}
 	compared := 0
-	for _, root := range []*xmltree.Node{doc, lazyUnnumbered(doc), nested} {
+	for _, root := range append(typed, doc, lazyUnnumbered(doc), nested) {
 		nodes := lazyAllNodes(root)
 		var elems NodeSet
 		for _, n := range nodes {
@@ -72,4 +77,24 @@ func TestLookupsMatchWalk(t *testing.T) {
 		}
 	}
 	t.Log(compared, "compared")
+}
+
+// typedTree parses src and annotates the attributes and elements of the names
+// in types whose values the type has.
+func typedTree(t *testing.T, src string, types map[string]AtomType) *xmltree.Node {
+	t.Helper()
+	doc, err := xmltree.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range lazyAllNodes(doc) {
+		for _, x := range append([]*xmltree.Node{n}, n.Attrs...) {
+			if ty, ok := types[x.Name.Local]; ok {
+				if _, err := CastTo(NewUntyped(x.StringValue()), ty); err == nil {
+					x.SetTypeAnno(int32(ty))
+				}
+			}
+		}
+	}
+	return doc
 }
