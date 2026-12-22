@@ -503,7 +503,7 @@ var instrRegistry = map[string]func(c *compiler, el *xmltree.Node) (instruction,
 type litElement struct {
 	name    xmltree.Name
 	attrs   []litAttr
-	ns      []*xmltree.Node
+	ns      []nsBinding // the namespaces it declares
 	body    []instruction
 	useSets []string
 	el      *xmltree.Node // the stylesheet element itself, for its in-scope namespaces (avt-2101)
@@ -513,6 +513,9 @@ type litElement struct {
 	// noInheritNS is xsl:inherit-namespaces="no" (XSLT 3.0 §11.1.3): the
 	// element children of the new element do not inherit its namespaces.
 	noInheritNS bool
+	// shareNS says that the element may leave its declarations to one above
+	// it with the same ones, or serve those below it (engine.shareScope).
+	shareNS bool
 }
 type litAttr struct {
 	name  xmltree.Name
@@ -1560,6 +1563,10 @@ type compiler struct {
 	// ambientResultNamespaces' list of in-scope bindings, reused per call.
 	exclDecl  map[*xmltree.Node]map[string]bool
 	nsScratch []nsBinding
+	nsFrom    *xmltree.Node // the declaring element nsScratch is the scope of
+	// lreBinds are the namespaces of the literal result element compiled
+	// last, lreScratch the list they are gathered in.
+	lreBinds, lreScratch []nsBinding
 	// feat are the optional capabilities this compile claims.
 	feat    Features
 	baseDir string
@@ -1878,9 +1885,8 @@ func applyOutputAttr(o *Output, el *xmltree.Node, name, v string) {
 // checkDupGlobal raises XTSE0630 for two global variables/params with the same
 // expanded name at the same import precedence.
 func (c *compiler) checkDupGlobal(ss *Stylesheet, vd *VarDef, el *xmltree.Node) error {
-	key := clarkName(vd.name)
 	for _, g := range ss.globals {
-		if clarkName(g.name) == key && g.importPrec == c.importPrec {
+		if g.name.Local == vd.name.Local && g.name.Space == vd.name.Space && g.importPrec == c.importPrec {
 			return errAt(el, "err:XTSE0630: duplicate global variable $%s at the same import precedence", vd.name.Local)
 		}
 	}
@@ -3435,36 +3441,52 @@ func isExtensionElement(el *xmltree.Node) bool {
 // (post-alias) name or one of its attribute names — those survive exclusion
 // below (namespace-0913/0914: even under exclude-result-prefixes="#all",
 // nothing else would supply the binding an element's own QName needs).
-func (c *compiler) ambientResultNamespaces(el *xmltree.Node, already []*xmltree.Node, nsAlias map[string]xmltree.Name, usedURIs map[string]bool, neededPrefix map[string]string, excl map[string]bool) []*xmltree.Node {
+func (c *compiler) ambientResultNamespaces(out []nsBinding, el *xmltree.Node, already []*xmltree.Node, nsAlias map[string]xmltree.Name, usedURIs map[string]bool, neededPrefix map[string]string, excl map[string]bool) []nsBinding {
 	// The in-scope bindings, nearest declaration first per prefix, gathered
 	// into the compiler's scratch list and sorted by prefix (deterministic
 	// output order) — where a map was built and its keys copied out and
 	// sorted for every literal result element. The two or three bindings
 	// el declares itself (already) are scanned, not indexed.
-	scope := c.nsScratch[:0]
-	for cur := el; cur != nil; cur = cur.Parent {
-		for _, ns := range cur.NSDecls() {
-			seen := false
-			for _, b := range scope {
-				if b.pfx == ns.Name.Local {
-					seen = true
-					break
+	// (Elements without a declaration of their own below the same declaring
+	// element have the same ones: the list stays for the next of them.)
+	from := el
+	for from != nil && len(from.NSDecls()) == 0 {
+		if from.NSBarrier() { // inherit-namespaces="no"
+			return out
+		}
+		from = from.Parent
+	}
+	if from == nil {
+		return out
+	}
+	if c.nsFrom != from {
+		scope := c.nsScratch[:0]
+		var seen map[string]bool
+		for cur := from; cur != nil; cur = cur.Parent {
+			for _, ns := range cur.NSDecls() {
+				pfx := ns.Name.Local
+				if len(scope) == 16 {
+					seen = map[string]bool{}
+					for _, b := range scope {
+						seen[b.pfx] = true
+					}
 				}
+				if seen != nil && seen[pfx] || seen == nil && slices.ContainsFunc(scope, func(b nsBinding) bool { return b.pfx == pfx }) {
+					continue
+				}
+				if seen != nil {
+					seen[pfx] = true
+				}
+				scope = append(scope, nsBinding{pfx: pfx, uri: ns.Value})
 			}
-			if !seen {
-				scope = append(scope, nsBinding{pfx: ns.Name.Local, uri: ns.Value})
+			if cur.NSBarrier() {
+				break
 			}
 		}
-		if cur.NSBarrier() {
-			break // inherit-namespaces="no"
-		}
+		slices.SortFunc(scope, func(a, b nsBinding) int { return strings.Compare(a.pfx, b.pfx) })
+		c.nsFrom, c.nsScratch = from, scope
 	}
-	c.nsScratch = scope[:0]
-	if len(scope) == 0 {
-		return nil
-	}
-	slices.SortFunc(scope, func(a, b nsBinding) int { return strings.Compare(a.pfx, b.pfx) })
-	var out []*xmltree.Node
+	scope := c.nsScratch
 	for _, b := range scope {
 		pfx, uri := b.pfx, b.uri
 		if uri == "" || uri == NS {
@@ -3506,7 +3528,7 @@ func (c *compiler) ambientResultNamespaces(el *xmltree.Node, already []*xmltree.
 		if _, aliased := nsAlias[uri]; aliased {
 			continue
 		}
-		out = append(out, &xmltree.Node{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: pfx}, Value: uri})
+		out = append(out, b)
 	}
 	return out
 }
@@ -3593,14 +3615,23 @@ func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) 
 		}
 		nsNodes = kept
 	}
-	nsNodes = append(nsNodes, c.ambientResultNamespaces(el, nsNodes, nsAlias, usedURIs, neededPrefix, excl)...)
+	binds := c.lreScratch[:0]
+	for _, ns := range nsNodes {
+		binds = append(binds, nsBinding{ns.Name.Local, ns.Value})
+	}
+	binds = c.ambientResultNamespaces(binds, el, nsNodes, nsAlias, usedURIs, neededPrefix, excl)
+	c.lreScratch = binds
+	// Most elements of a stylesheet have the same: one list for them.
+	if !slices.Equal(binds, c.lreBinds) {
+		c.lreBinds = slices.Clone(binds)
+	}
 	leVal, err := compileValidation(el, vkElement)
 	if err != nil {
 		return nil, err
 	}
 	le := &litElement{
 		name:    name,
-		ns:      nsNodes,
+		ns:      c.lreBinds,
 		useSets: attrSetNames(el),
 		el:      el,
 		val:     leVal,
@@ -3608,6 +3639,10 @@ func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) 
 	if v, ok := el.Attr(NS, "inherit-namespaces"); ok && !xsltBool(v) {
 		le.noInheritNS = true
 	}
+	le.shareNS = len(le.ns) > 0 && !le.noInheritNS && len(le.useSets) == 0 &&
+		// (a default namespace that is not that of the unprefixed name does
+		// not get into the output: Node.foreignDefault)
+		(name.Prefix != "" || !slices.ContainsFunc(le.ns, func(b nsBinding) bool { return b.pfx == "" && b.uri != name.Space }))
 	for _, a := range el.Attrs {
 		// Skip attributes in the XSLT namespace on literal result elements.
 		if a.Name.Space == NS {
@@ -3949,9 +3984,25 @@ func noInheritNamespaces(el *xmltree.Node) bool {
 // names — actually requires; every other declaration it carried is dropped
 // (copy-0614/0615/0622/0623: an unused "s" prefix must not survive the copy).
 func pruneCopiedNamespaces(n *xmltree.Node) {
+	ownScopes(n)
+	pruneScopes(n)
+}
+
+func pruneScopes(n *xmltree.Node) {
 	pruneOwnNamespaces(n)
 	for _, c := range n.Children {
-		pruneCopiedNamespaces(c)
+		pruneScopes(c)
+	}
+}
+
+// ownScopes makes the elements of a copy that get their namespaces from one
+// above them declare them, before that one's declarations are pruned.
+func ownScopes(n *xmltree.Node) {
+	for _, c := range n.Children {
+		ownScopes(c)
+	}
+	if n.NSAbove() {
+		n.OwnScope(n)
 	}
 }
 

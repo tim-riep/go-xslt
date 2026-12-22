@@ -934,6 +934,11 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		if normalizePfx && ns.Name.Local != "" && htmlFamilyNS[ns.Value] {
 			continue // prefixed binding for XHTML/SVG/MathML: removed
 		}
+		if ns.Name.Local == "" && ns.Value != "" && n.foreignDefault(ns.Value) {
+			// The name declares or undeclares the default namespace below:
+			// the two would be the same attribute twice.
+			continue
+		}
 		if ns.Value == "" {
 			// A namespace UNDECLARATION (xmlns:p=""). Only XML 1.1 can
 			// express one, and only when undeclare-prefixes is on; at 1.0 it
@@ -974,7 +979,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 					continue
 				}
 				seen[pfx] = true
-				if ns.Value == "" || pfx == "xml" || (normalizePfx && pfx != "" && htmlFamilyNS[ns.Value]) {
+				if ns.Value == "" || pfx == "xml" || pfx == "" && n.foreignDefault(ns.Value) || (normalizePfx && pfx != "" && htmlFamilyNS[ns.Value]) {
 					continue
 				}
 				if cur, ok := s.prefixes[pfx]; ok && cur == ns.Value {

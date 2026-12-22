@@ -119,6 +119,9 @@ const (
 	// tree changes while it is read: nothing computed from it may be
 	// remembered (Streamed).
 	nodeFlagStreamed
+	// nodeFlagNSCover and nodeFlagNSAbove: see NSCover.
+	nodeFlagNSCover
+	nodeFlagNSAbove
 )
 
 // XSINS is the XML Schema instance namespace.

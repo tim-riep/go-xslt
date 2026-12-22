@@ -1218,12 +1218,19 @@ func fnName(c *Context, a []Object) (Object, error) {
 		// normal case for a constructed element with no explicit xmlns
 		// node, and must still report its compile-time prefix.
 		if uri, ok := n.LookupPrefix(n.Name.Prefix); ok && uri != n.Name.Space {
+			// The first of the prefixes bound to its namespace in the order
+			// of their names: a map's would differ from run to run. (An
+			// element may do with the default one, an attribute may not.)
+			best := ""
 			for p, u := range n.InScopeNamespaces() {
-				if u == n.Name.Space {
-					return p + ":" + n.Name.Local, nil
+				if u == n.Name.Space && p != "" && (best == "" || p < best) {
+					best = p
 				}
 			}
-			return n.Name.Local, nil
+			if best == "" {
+				return n.Name.Local, nil
+			}
+			return best + ":" + n.Name.Local, nil
 		}
 		return n.Name.Prefix + ":" + n.Name.Local, nil
 	}

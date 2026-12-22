@@ -458,6 +458,9 @@ func (n *Node) AddNS(ns ...*Node) {
 	if len(ns) == 0 {
 		return
 	}
+	if n.flags&nodeFlagNSAbove != 0 {
+		n.OwnScope(n)
+	}
 	e := n.ext()
 	e.NS = append(e.NS, ns...)
 }
