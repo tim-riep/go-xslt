@@ -1649,6 +1649,23 @@ Desktop GUI (**run from `desktop/`**):
   one); anything else is evaluated per item. Tests: `TestLookupsMatchWalk`,
   `TestMergeSetsMatchesMap`, `TestPageRangeMatchesEvaluation`,
   `TestAlternativeFormsMatchEvaluation`.
+- **Rounds 32 and 33: contracts.** Nothing keyed by a `*Stylesheet` or an
+  instruction may live in a package-level map with strong keys: accumulators
+  are `Stylesheet.accumulators`, a streaming plan is `sdSourceDocument.plan`
+  (`TestDiscardedStylesheetsAreCollected`); a cache by file path compares
+  `fileStamps` (`TestStampedCachesSeeChangedFiles`). In internal/xpath,
+  `runvalues.go` keeps folds (`foldPart`: sum, min, max from a run's start or
+  to its end), joined text and distinct values on the `axisRun`, so what a
+  part gives must be what `aggregateGeneral` gives added up in that order:
+  only values of ONE type, never xs:float, and no sum of doubles from the
+  tail. `runValues` are a last step's values on a run's nodes, for a
+  `valueOnly` expression without position. `lookupEntry.partOf` hands out a
+  cut of a list kept per value (never written; a reverse axis copies it for
+  further predicates), `firstOnly` stops at the first survivor when `[1]`
+  follows, `sole` (`not(@k != $x)`) holds only for exactly one value on both
+  sides, and `lookupRing` keeps up to 16 sets of candidates per filter.
+  `withTest` must not touch a step that `Step.Fuse` holds a copy of. Tests:
+  `TestRunValuesMatchEvaluation`, `TestLookupSetsInTurns`.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —

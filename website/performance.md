@@ -1992,7 +1992,22 @@ libxslt's time to where it is now:
   (`$rows[(position() - 1) idiv 10 = $page]`) are parts of a list found by
   halving: 4,000 items took 0.05 to 3.1 s and take 0.004 to 0.03 s.
 
-The sixth to thirty-first rounds were measured on Linux (a 4-core x86-64 virtual machine)
+- a thirty-second round looked for memory a long-running service keeps: a
+  discarded stylesheet with an `xsl:accumulator`, or with a streamed
+  `xsl:source-document`, was held for the life of the process, and is
+  collected now. Two hundred compilations and runs of every workload leave
+  the live heap where it was.
+
+- a thirty-third round took what is computed over everything before (or
+  after) each item: *high-water marks and running totals of an expression*
+  (`max((0, preceding-sibling::x/@n))`, `sum(preceding-sibling::x/(@qty *
+  @price))`), the *values seen so far*, *joined text*, `every $x in
+  preceding-sibling::x satisfies $x/@k != @k`, `sort` with a key function,
+  the *nearest* sibling with the same or another value, and *filters over
+  the group of each item* (`key('g', @g)[@n > current()/@n]`). 8,000 items
+  took 0.3 to more than 8 s and take 0.03 to 0.13 s.
+
+The sixth to thirty-third rounds were measured on Linux (a 4-core x86-64 virtual machine)
 against the previous version rather than against libxslt, so the table
 above is unchanged; its XSLT 1.0 workloads moved by less than the noise.
 
