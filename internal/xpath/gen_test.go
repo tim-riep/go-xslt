@@ -1,0 +1,275 @@
+package xpath
+
+import (
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
+)
+
+// exprGen writes random expressions of the kinds that are answered from
+// something remembered.
+type exprGen struct {
+	r    *rand.Rand
+	vars []string // bound variables: each a node
+}
+
+func (g *exprGen) pick(s ...string) string { return s[g.r.Intn(len(s))] }
+
+func (g *exprGen) step(d int) string {
+	axis := g.pick("", "", "", "", "preceding-sibling::", "following-sibling::", "preceding::", "following::", "ancestor::", "descendant::", "parent::", "self::", "ancestor-or-self::", "descendant-or-self::")
+	test := g.pick("i", "i", "i", "g", "u", "*", "node()", "text()")
+	if axis == "" && g.r.Intn(4) == 0 {
+		return g.pick("@k", "@n", "@s", "@id", "@*", "..", ".")
+	}
+	s := axis + test
+	for d > 0 && g.r.Intn(3) == 0 {
+		s += "[" + g.pred(d-1) + "]"
+		d--
+	}
+	return s
+}
+
+func (g *exprGen) path(d int) string {
+	s := ""
+	switch g.r.Intn(9) {
+	case 0:
+		s = "/r/"
+	case 1:
+		s = "//"
+	case 2, 3:
+		s = "$" + g.vars[g.r.Intn(len(g.vars))] + "/"
+	case 4:
+		s = "$all/"
+	case 5:
+		s = "../"
+	}
+	for i := g.r.Intn(3); i >= 0; i-- {
+		s += g.step(d)
+		if i > 0 {
+			s += g.pick("/", "/", "/", "//")
+		}
+	}
+	return s
+}
+
+func (g *exprGen) set(d int) string {
+	switch g.r.Intn(12) {
+	case 0:
+		return "$all"
+	case 1:
+		return "(" + g.path(d) + ")[" + g.pred(d-1) + "]"
+	case 2:
+		return "$all[" + g.pred(d-1) + "]"
+	case 3:
+		return "(" + g.set(d-1) + g.pick(" | ", " intersect ", " except ") + g.set(d-1) + ")"
+	case 4:
+		return "$" + g.vars[g.r.Intn(len(g.vars))]
+	case 5:
+		return g.pick("subsequence", "remove") + "(" + g.set(d-1) + ", 2)"
+	}
+	return g.path(d)
+}
+
+func (g *exprGen) atom(d int) string {
+	switch g.r.Intn(12) {
+	case 0:
+		return g.pick("'3'", "3", "1.5", "'a'", "''", "0", "xs:date('2024-01-02')")
+	case 1:
+		return "count(" + g.set(d-1) + ")"
+	case 2:
+		return "string(" + g.step(0) + "[1])"
+	case 3:
+		return "number(" + g.pick("@k", "@n", "@s") + ")"
+	case 4:
+		return "concat(@k, '-', @s)"
+	case 5:
+		return "generate-id(" + g.pick("", "..", "$c", "(.//i)[1]") + ")"
+	case 6:
+		return "position()"
+	}
+	return g.pick("", "", "$"+g.vars[g.r.Intn(len(g.vars))]+"/") + g.pick("@k", "@n", "@s", "@id", "u", "../@k", ".")
+}
+
+func (g *exprGen) pred(d int) string {
+	if d < 0 {
+		return g.pick("1", "last()", "@k", "u", "@k = '3'", "position() < 3")
+	}
+	switch g.r.Intn(16) {
+	case 0:
+		return g.pick("1", "2", "last()", "position() < 3", "position() = last() - 1", "count($c/*) + 1")
+	case 1:
+		return g.set(d - 1)
+	case 2:
+		return "not(" + g.pred(d-1) + ")"
+	case 3:
+		return g.boolean(d-1) + g.pick(" and ", " or ") + g.boolean(d-1)
+	case 4:
+		return g.pick("starts-with", "contains") + "(@id, " + g.pick("'n1'", "string($c/@k)") + ")"
+	}
+	return g.boolean(d)
+}
+
+func (g *exprGen) boolean(d int) string {
+	switch g.r.Intn(12) {
+	case 0:
+		return g.pick("exists", "empty", "not") + "(" + g.set(d-1) + ")"
+	case 1:
+		return g.pick(". is $c", ". << $c", "$c << .", "generate-id() = generate-id($c)", "count(. | $c) = 1")
+	case 2:
+		return "deep-equal(" + g.atom(d-1) + ", " + g.atom(d-1) + ")"
+	case 3:
+		x := g.bind()
+		s := g.pick("some", "every") + " $" + x + " in " + g.set(d-1) + " satisfies " + g.boolean(d-1)
+		g.vars = g.vars[:len(g.vars)-1]
+		return "(" + s + ")"
+	case 4:
+		return "not(" + g.boolean(d-1) + ")"
+	}
+	return g.atom(d) + g.pick(" = ", " = ", " = ", " != ", " < ", " >= ", " eq ", " ne ", " gt ") + g.atom(d)
+}
+
+func (g *exprGen) bind() string {
+	x := "v" + strconv.Itoa(len(g.vars))
+	g.vars = append(g.vars, x)
+	return x
+}
+
+func (g *exprGen) value(d int) string {
+	switch g.r.Intn(10) {
+	case 0:
+		x := g.bind()
+		s := "for $" + x + " in " + g.set(d) + " return " + g.value(d-1)
+		g.vars = g.vars[:len(g.vars)-1]
+		return "(" + s + ")"
+	case 1:
+		return g.boolean(d)
+	case 2:
+		return g.pick("max", "min") + "((0, " + g.set(d) + "/@n))"
+	case 3:
+		return "index-of(" + g.set(d) + "/@k, " + g.atom(d) + ")"
+	case 4:
+		return "(" + g.set(d) + ")/" + g.pick("number(@k)", "string(@s)", "xs:integer(@k)", "(@k * 2)", "concat(@k, @s)", "position()")
+	case 5:
+		x := g.bind()
+		s := "let $" + x + " := " + g.set(d) + " return " + g.value(d-1)
+		g.vars = g.vars[:len(g.vars)-1]
+		return "(" + s + ")"
+	}
+	f := g.pick("count", "sum", "max", "min", "avg", "distinct-values", "string-join", "exists", "sort", "reverse", "data")
+	v := g.set(d)
+	switch f {
+	case "sum", "avg", "max", "min", "distinct-values", "string-join":
+		if g.r.Intn(4) > 0 {
+			v = "(" + v + ")" + g.pick("/@n", "/@k", "/@s", "/number(@n)", "/xs:integer(@k)")
+		}
+	}
+	return f + "(" + v + ")"
+}
+
+// Random expressions, each evaluated from one node after the other in one
+// run, give what each evaluation gives with nothing remembered: values, order
+// and types, and an error where there was one. EXPR_GEN=n tries n expressions,
+// EXPR_SEED begins elsewhere.
+func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
+	n, seed := 400, int64(1)
+	if v, err := strconv.Atoi(os.Getenv("EXPR_GEN")); err == nil {
+		n = v
+	}
+	if v, err := strconv.Atoi(os.Getenv("EXPR_SEED")); err == nil {
+		seed = int64(v)
+	}
+	oldMin, oldStr := callMemoMin, callMemoMinStr
+	callMemoMin, callMemoMinStr = 2, 2
+	defer func() { callMemoMin, callMemoMinStr = oldMin, oldStr }()
+	r := rand.New(rand.NewSource(seed))
+	text := func() string {
+		var b strings.Builder
+		b.WriteString("<r>")
+		for i := 0; i < 24; i++ {
+			fmt.Fprintf(&b, `<%s id="n%d" n="%s" k="%d" s="%s">`, "i", i, g1(r, "-0", "0", "1.5", "2", "1e2", "-3"), r.Intn(9), g1(r, "a", "b", "", "é", "10"))
+			for range r.Intn(3) {
+				fmt.Fprintf(&b, "<u>%d</u>", r.Intn(9))
+			}
+			if r.Intn(6) == 0 {
+				fmt.Fprintf(&b, `<g k="%d"><i id="m%d" n="1" k="%d" s="b"/>t</g>`, r.Intn(9), i, r.Intn(9))
+			}
+			b.WriteString("</i>")
+		}
+		b.WriteString("</r>")
+		return b.String()
+	}
+	doc, err := xmltree.Parse(text())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trees := []*xmltree.Node{doc, lazyUnnumbered(doc),
+		typedTree(t, text(), map[string]AtomType{"k": XSinteger, "s": XSstring, "n": XSdouble, "u": XSinteger})}
+	errs, vals := 0, 0
+	for i := 0; i < n; i++ {
+		g := &exprGen{r: r, vars: []string{"c"}}
+		src := g.value(2)
+		p, err := Parse(src)
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		root := trees[r.Intn(len(trees))]
+		items := NodeSet(root.Children[0].Children)
+		stack := NewArgStack()
+		for k := 0; k < 14; k++ {
+			c, f := items[r.Intn(len(items))], items[r.Intn(len(items))]
+			if r.Intn(2) == 0 {
+				c = f
+			}
+			ev := func(s *ArgStack) string {
+				polls := 0
+				stop := func() error { // (some would take minutes)
+					if polls++; polls > 2e4 {
+						return errors.New("too long")
+					}
+					return nil
+				}
+				v, err := p.Eval(&Context{Node: f, CtxItem: f, Pos: 1, Size: 1, ArgStack: s, Interrupt: stop, Vars: mapVars{"c": NodeSet{c}, "all": items}})
+				if err != nil {
+					return "error"
+				}
+				var out strings.Builder
+				for _, it := range Items(v) {
+					switch it := it.(type) {
+					case *xmltree.Node:
+						fmt.Fprintf(&out, "%p|", it)
+					case *Atomic:
+						fmt.Fprintf(&out, "%v:%s|", it.T, itemString(it))
+					default:
+						fmt.Fprintf(&out, "%T:%s|", it, itemString(it))
+					}
+				}
+				return out.String()
+			}
+			disableLazy, disableEqIndex, disableLoopTest = true, true, true
+			want := ev(NewArgStack())
+			disableLazy, disableEqIndex, disableLoopTest = false, false, false
+			got := ev(stack)
+			if want == "error" {
+				errs++
+				if got != want {
+					break // (an error a shorter way does not meet need not be raised)
+				}
+			} else {
+				vals++
+			}
+			if got != want {
+				t.Errorf("expression %d, evaluation %d: %s\n remembered %.300s\n evaluated  %.300s", i, k, src, got, want)
+				break
+			}
+		}
+	}
+	t.Logf("%d values, %d errors", vals, errs)
+}
+
+func g1(r *rand.Rand, s ...string) string { return s[r.Intn(len(s))] }
