@@ -498,7 +498,11 @@ func (s *Schema) annotateAssertTypeSlow(el *xmltree.Node, st *SimpleType) {
 	// xsl:prefix-list-or-all, a union of the xs:list xsl:prefix-list with an
 	// enumeration of "#all".
 	if st.variety == vUnion {
-		m := acceptingUnionMember(st, el.StringValue(), el)
+		text, supplied := s.suppliedText[el]
+		if !supplied {
+			text = el.StringValue()
+		}
+		m := acceptingUnionMember(st, text, el)
 		if m == nil {
 			return
 		}
@@ -816,12 +820,17 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	// must have that exact value (compared in the type's value space). When the
 	// content model holds several same-named declarations with different fixed
 	// values, matching any of them is enough (positional ambiguity we don't resolve).
-	// cvc-elt.5.2.2.1: an element with a fixed value and mixed content must have
-	// no element children at all — the fixed value IS the whole content.
+	// cvc-elt.5.2.2.1: an element with a fixed value must have no element
+	// children at all, whatever its type (an element-only one can govern it
+	// through xsi:type or a type alternative).
 	if decl.hasFixed && hasChildElements(el) {
-		if ct, ok := typ.(*ComplexType); ok && ct.kind == contentMixed {
-			return invalidf("cvc-elt.5.2.2.1", "element %s has a fixed value and must have no element children", decl.name.Local)
-		}
+		return invalidf("cvc-elt.5.2.2.1", "element %s has a fixed value and must have no element children", decl.name.Local)
+	}
+	// cvc-elt.5.1.1: where the value constraint supplies the content and
+	// xsi:type the type, the one must be a valid default for the other. (A
+	// type alternative is no instance-specified type.)
+	if hasType && (decl.hasFixed || decl.hasDefault) && !elementHasContent(el) && !validDefaultFor(decl, typ, el) {
+		return invalidf("cvc-elt.5.1.1", "the value constraint of element %s is not a valid default for its xsi:type", decl.name.Local)
 	}
 	// The clause has a case for simple content (compared by value, white space
 	// normalized as the type says) and one for mixed content (the initial value
@@ -906,6 +915,7 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 		if err := t.validateIn(text, el); err != nil {
 			return err
 		}
+		s.noteSuppliedText(decl, el)
 		s.annotateAssertType(el, t)
 		return s.noteIDValues(t, text, idBindingParent(el), el)
 	case *ComplexType:
@@ -931,6 +941,65 @@ func effectiveSimpleText(decl *ElementDecl, el *xmltree.Node) string {
 		}
 	}
 	return elementText(el)
+}
+
+// constraintText is the {lexical form} of decl's value constraint: the value
+// written in the schema, normalized as the declared type says (for content
+// that is not simple, as xs:string: not at all). el resolves prefixes.
+func constraintText(decl *ElementDecl, el *xmltree.Node) string {
+	v := decl.def
+	if decl.hasFixed {
+		v = decl.fixed
+	}
+	st := simpleContentType(decl.typ)
+	for st != nil && st.variety == vUnion {
+		st = acceptingUnionMember(st, v, el)
+	}
+	if st == nil {
+		return v
+	}
+	return applyWhiteSpace(st.effectiveWhiteSpace(), v)
+}
+
+// validDefaultFor reports whether decl's value constraint is a valid default
+// for typ, the type el names with xsi:type (Element Default Valid
+// (Immediate): 1.0 §3.3.6, 1.1 §3.3.6.2), as far as validating el against typ
+// has not decided it: that the value is valid for simple content was checked
+// there, and so was that a mixed type's particle is emptiable, since el
+// matched it without children.
+func validDefaultFor(decl *ElementDecl, typ Type, el *xmltree.Node) bool {
+	if ct, ok := typ.(*ComplexType); ok && ct.kind != contentSimple {
+		return ct.kind == contentMixed
+	}
+	// The value must be in the type's lexical space as it stands, without the
+	// normalization an element's own content gets: " x " is no xs:token. (For
+	// a list or union the validation's answer is kept.)
+	st := simpleContentType(typ)
+	if st == nil || st.variety != vAtomic {
+		return true
+	}
+	v := constraintText(decl, el)
+	return applyWhiteSpace(st.effectiveWhiteSpace(), v) == v
+}
+
+// noteSuppliedText records that decl's value constraint supplied el's simple
+// content, for the assertions of the elements open around it and its own
+// (see Schema.suppliedText).
+func (s *Schema) noteSuppliedText(decl *ElementDecl, el *xmltree.Node) {
+	if s.assertOpen == 0 || decl == nil || !(decl.hasFixed || decl.hasDefault) {
+		return
+	}
+	s.noteSuppliedTextSlow(decl, el)
+}
+
+func (s *Schema) noteSuppliedTextSlow(decl *ElementDecl, el *xmltree.Node) {
+	if elementHasContent(el) {
+		return
+	}
+	if s.suppliedText == nil {
+		s.suppliedText = map[*xmltree.Node]string{}
+	}
+	s.suppliedText[el] = constraintText(decl, el)
 }
 
 func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[xname]*keyTable, decl *ElementDecl) error {
@@ -965,6 +1034,9 @@ func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[x
 		clear(s.assertListItems)
 		clear(s.assertList)
 		s.assertList = s.assertList[:0]
+	}
+	if s.assertOpen == 0 && len(s.suppliedText) > 0 {
+		clear(s.suppliedText)
 	}
 	return err
 }
@@ -1055,6 +1127,7 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 			if err := ct.simpleType.validateIn(text, el); err != nil {
 				return err
 			}
+			s.noteSuppliedText(decl, el)
 			s.annotateAssertType(el, ct.simpleType)
 			if err := s.noteIDValues(ct.simpleType, text, idBindingParent(el), el); err != nil {
 				return err
