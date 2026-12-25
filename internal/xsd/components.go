@@ -276,6 +276,7 @@ type ElementDecl struct {
 	def, fixed    string
 	hasDefault    bool
 	hasFixed      bool
+	vcScope       *xmltree.Node   // the namespaces in scope where def/fixed is written (nsScope); nil without one
 	blocked       map[string]bool // derivation methods blocked for xsi:type substitution
 	final         map[string]bool // derivation methods this element forbids for substitution-group members
 	constraints   []*identityConstraint
@@ -477,6 +478,10 @@ type validateScratch struct {
 	// buffer a key tuple is built in (tupleFor).
 	icCtx *xpath.Context
 	tuple []byte
+	// posDecls is matchedDecls' answer for posParent, the parent asked for
+	// last.
+	posParent *xmltree.Node
+	posDecls  map[*xmltree.Node]*ElementDecl
 	// args is the argument stack of the built-in calls in assertions,
 	// selectors and fields (xpath.Context.ArgStack): one per call, so a
 	// call's arguments need no slice of their own. Evaluations nest, so
