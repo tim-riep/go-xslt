@@ -21,7 +21,7 @@ hero:
 
 features:
   - title: XSLT 3.0
-    details: Templates, modes, grouping, iterate, try/catch, merge, accumulators, packages and multiple result documents. 99.9% of the W3C xslt30-test suite passes.
+    details: Templates, modes, grouping, iterate, try/catch, merge, accumulators, packages and multiple result documents. 99.8% of the W3C xslt30-test suite passes.
     link: /guide/xslt
   - title: XPath 3.1
     details: The full language with typed atomic values, maps, arrays, higher-order functions and the Functions & Operators 3.1 catalog. 99.7% of the W3C QT3 suite passes.
