@@ -755,10 +755,9 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			return invalidf("cvc-elt.3.1", "element %s is not nillable", decl.name)
 		}
 		if isNilled(el) {
-			// cvc-elt.3.2.1 demands NO character children at all — under 1.1
-			// even pure whitespace nils the nil (all004.n02); 1.0 keeps the
-			// whitespace-tolerant reading.
-			if elementHasContent(el) || (s.version == Version11 && elementHasAnyText(el)) {
+			// cvc-elt.3.2.1 (1.1: 3.2.3.1) demands no character children at
+			// all, white space included (all004.n02).
+			if elementHasContent(el) {
 				return invalidf("cvc-elt.3.2.1", "nilled element %s must be empty", decl.name)
 			}
 			// cvc-elt.3.2.2: a nilled element must not carry a fixed value
@@ -824,14 +823,18 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			return invalidf("cvc-elt.5.2.2.1", "element %s has a fixed value and must have no element children", decl.name.Local)
 		}
 	}
-	if decl.hasFixed && !hasChildElements(el) && elementHasContent(el) {
+	// The clause has a case for simple content (compared by value, white space
+	// normalized as the type says) and one for mixed content (the initial value
+	// must match as it is written); xsi:type can also bring in an element-only
+	// type, whose white space is not compared with anything.
+	if decl.hasFixed && (isMixed(typ) || simpleContentType(typ) != nil) && !hasChildElements(el) && elementHasContent(el) {
 		content := elementText(el)
 		st := simpleContentType(typ)
 		match := func(fixed string) bool {
 			if st != nil {
 				return st.fixedEqual(content, fixed)
 			}
-			return lexEqualCollapsed(content, fixed)
+			return content == fixed
 		}
 		eq := match(decl.fixed)
 		for _, alt := range extraFixed {
@@ -912,9 +915,10 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 }
 
 // effectiveSimpleText returns the value to validate as an element's simple
-// content. cvc-elt.5.1: an element with no character/element content but a
-// default or fixed value constraint on its declaration takes the constraint
-// value as its schema-normalized value.
+// content. cvc-elt.5.1: an element with neither element nor character children
+// but a default or fixed value constraint on its declaration takes the
+// constraint value as its schema-normalized value. White space is character
+// children: such an element keeps it as its value.
 func effectiveSimpleText(decl *ElementDecl, el *xmltree.Node) string {
 	// The content is looked at only for a declaration with a value
 	// constraint (few have one): without one the answer is the text.
@@ -1033,9 +1037,10 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 		if len(kids) > 0 || nonWS {
 			return invalidf("cvc-complex-type.2.1", "element must be empty")
 		}
-		// 1.1 cvc-complex-type 2.1 forbids EVERY character information item in
-		// empty content — whitespace included (open012.n3).
-		if s.version == Version11 && elementText(el) != "" {
+		// cvc-complex-type 2.1 (1.1: 1.1) forbids EVERY character information
+		// item in empty content, white space included, in both versions
+		// (open012.n3; no 1.0 case of the suite asks for tolerance).
+		if elementHasContent(el) {
 			return invalidf("cvc-complex-type.2.1", "empty content admits no character data at all")
 		}
 	case contentSimple:
@@ -1059,11 +1064,12 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 		if nonWS {
 			return invalidf("cvc-complex-type.2.3", "element-only content must not contain character data")
 		}
-		// An empty particle IS the empty {content type} per the mapping rules —
-		// and 1.1's cvc-complex-type 2.1 forbids even whitespace there
-		// (open012.n3: "Invalid, even whitespace is not allowed").
-		if s.version == Version11 && elementText(el) != "" &&
-			s.effectiveOpenContent(ct) == nil && isEmptyParticle(s.effectiveParticle(ct)) {
+		// A model such as <xs:sequence/> IS the empty {content type} per the
+		// mapping rules, so white space is not allowed there either
+		// (open012.n3: "Invalid, even whitespace is not allowed"). With element
+		// children the model itself says no.
+		if len(kids) == 0 && elementHasContent(el) &&
+			s.effectiveOpenContent(ct) == nil && s.emptyContentType(ct) {
 			return invalidf("cvc-complex-type.2.1", "empty content admits no character data at all")
 		}
 		if err := s.validateChildrenIn(ct, el, kids, scopes, cm); err != nil {
@@ -2163,23 +2169,15 @@ func elementText(el *xmltree.Node) string {
 	return b.String()
 }
 
-// elementHasAnyText reports whether el has ANY text children, whitespace
-// included (the 1.1 reading of cvc-elt.3.2.1's "no character children").
-func elementHasAnyText(el *xmltree.Node) bool {
-	for _, ch := range el.Children {
-		if ch.Kind == xmltree.KindText && ch.Value != "" {
-			return true
-		}
-	}
-	return false
-}
-
+// elementHasContent reports whether el has element or character children.
+// White space is character children like any other text; comments and
+// processing instructions are neither.
 func elementHasContent(el *xmltree.Node) bool {
 	for _, ch := range el.Children {
 		if ch.Kind == xmltree.KindElement {
 			return true
 		}
-		if ch.Kind == xmltree.KindText && nonWSText(ch.Value) {
+		if ch.Kind == xmltree.KindText && ch.Value != "" {
 			return true
 		}
 	}

@@ -643,7 +643,7 @@ func unparsedOf(n *xmltree.Node) map[string]bool {
 // Three separate reasons the walk cannot run on the caller's own nodes:
 //
 //   - TEXT SHAPE. The validator inspects children one by one (hasNonWSText,
-//     elementText, elementHasAnyText, elementHasContent) on the shape Parse
+//     elementText, elementHasContent) on the shape Parse
 //     always produces: no empty text nodes, no two adjacent ones. Constructed
 //     XSLT content violates both routinely (one text node per xsl:value-of,
 //     empty ones from a branch that produced nothing). Normalizing here means

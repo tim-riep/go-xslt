@@ -209,6 +209,8 @@ type particle struct {
 	// 2 not. Accessed atomically — a compiled particle is shared by every
 	// concurrent validation of its schema.
 	det int32
+	// ref: written as xs:group ref="…" (see emptyContentType).
+	ref bool
 }
 
 const unbounded = -1
