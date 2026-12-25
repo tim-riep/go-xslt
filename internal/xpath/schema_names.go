@@ -535,7 +535,7 @@ func ParseWithheldSchema(src string) (*Parsed, error) {
 		return nil, fmt.Errorf("xpath %q: %w", src, err)
 	}
 	if p.cur().kind != tEOF {
-		return nil, fmt.Errorf("xpath %q: unexpected trailing token %q", src, p.cur().text)
+		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
 	}
 	return &Parsed{root: e, text: src}, nil
 }

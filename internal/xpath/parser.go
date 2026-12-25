@@ -72,7 +72,7 @@ func parseCommon(src string, staticTyping bool) (*Parsed, error) {
 		return nil, fmt.Errorf("xpath %q: %w", src, err)
 	}
 	if p.cur().kind != tEOF {
-		return nil, fmt.Errorf("xpath %q: unexpected trailing token %q", src, p.cur().text)
+		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
 	}
 	if staticTyping {
 		if err := checkStaticEmptyPaths(e); err != nil {
@@ -98,7 +98,7 @@ func parseWithSchema(src string, sn SchemaNameLookup) (*Parsed, error) {
 		return nil, fmt.Errorf("xpath %q: %w", src, err)
 	}
 	if p.cur().kind != tEOF {
-		return nil, fmt.Errorf("xpath %q: unexpected trailing token %q", src, p.cur().text)
+		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
 	}
 	return &Parsed{root: e, text: src}, nil
 }
@@ -929,8 +929,9 @@ func (p *parser) parseNodeTest() (NodeTest, error) {
 	switch {
 	case p.isStarTok():
 		p.next()
-		// "*:local"
-		if p.cur().kind == tColon {
+		// "*:local" (the lexer marks the ':' of a wildcard; a plain tColon
+		// after a '*' separates a map key from its value)
+		if p.cur().kind == tStarCol {
 			p.next()
 			ln, err := p.expect(tName)
 			if err != nil {
@@ -1193,10 +1194,12 @@ func (p *parser) parseFilter() (Expr, error) {
 				p.next()
 				lk.Wild = true
 			case tName:
-				// The NCName key specifier must be an NCName — a prefixed QName
-				// or a Q{uri}local literal is a grammar error (Lookup-156/157).
+				// The key specifier must be an NCName — a Q{uri}local literal is
+				// a grammar error, and so is a prefixed QName (Lookup-156/157):
+				// the lexer ends the name at its ':', which then stands where
+				// no ':' can, or separates a map entry (map{$m?a:1}).
 				name := p.cur().text
-				if strings.ContainsAny(name, ":{}") {
+				if strings.ContainsAny(name, "{}") {
 					return nil, fmt.Errorf("err:XPST0003: lookup key must be an NCName, got %q", name)
 				}
 				lk.Key = &LiteralExpr{Val: p.next().text}
@@ -1287,7 +1290,6 @@ func (p *parser) parseMapConstructor() (Expr, error) {
 				return nil, err
 			}
 			if p.cur().kind != tColon {
-				// ':' is lexed within names; map keys use a literal ':' token.
 				return nil, fmt.Errorf("expected ':' in map entry, got %q", p.cur().text)
 			}
 			p.next()
