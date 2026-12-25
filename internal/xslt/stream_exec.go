@@ -202,7 +202,7 @@ func strbFindConsumer(body []instruction) instruction {
 func strbOnlyItem(body []instruction) (instruction, bool) {
 	var found instruction
 	for _, in := range body {
-		if lt, ok := in.(*litText); ok && strings.TrimSpace(lt.text) == "" {
+		if lt, ok := in.(*litText); ok && xmltree.TrimSpace(lt.text) == "" {
 			continue
 		}
 		if found != nil {
@@ -994,7 +994,7 @@ func strbParsePath(src string, el *xmltree.Node) ([]strbStep, bool) {
 // absolute and a relative path mean the same thing here and the leading '/' is
 // simply dropped.
 func strbParseRecordSel(src string, el *xmltree.Node) ([]strbStep, string, bool) {
-	s := strings.TrimSpace(src)
+	s := xmltree.TrimSpace(src)
 	if s == "" || strings.Contains(s, "//") {
 		return nil, "", false
 	}
@@ -1020,7 +1020,7 @@ func strbParseRecordSel(src string, el *xmltree.Node) ([]strbStep, string, bool)
 	}
 	var out []strbStep
 	for _, seg := range strings.Split(s, "/") {
-		seg = strings.TrimSpace(seg)
+		seg = xmltree.TrimSpace(seg)
 		seg = strings.TrimPrefix(seg, "child::")
 		if seg == "" || strings.ContainsAny(seg, "[]()@$,|*'\"") && seg != "*" {
 			return nil, "", false
@@ -1080,7 +1080,7 @@ func strbPredicateSafe(src string) bool {
 	if !ok {
 		return false
 	}
-	s := strings.TrimSpace(clean)
+	s := xmltree.TrimSpace(clean)
 	if s == "" || !strbExprSafe(src) || strbCalls(clean, "position") {
 		return false
 	}

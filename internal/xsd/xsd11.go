@@ -1,8 +1,6 @@
 package xsd
 
 import (
-	"strings"
-
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -68,7 +66,7 @@ func (c *compiler) resolveXPathDefaultNS(node *xmltree.Node) string {
 	if carrier == nil {
 		return ""
 	}
-	switch strings.TrimSpace(raw) {
+	switch xmltree.TrimSpace(raw) {
 	case "##local":
 		return ""
 	case "##targetNamespace":
@@ -77,7 +75,7 @@ func (c *compiler) resolveXPathDefaultNS(node *xmltree.Node) string {
 		ns, _ := carrier.LookupPrefix("")
 		return ns
 	default:
-		return strings.TrimSpace(raw)
+		return xmltree.TrimSpace(raw)
 	}
 }
 

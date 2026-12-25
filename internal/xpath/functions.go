@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -774,7 +773,7 @@ func callListConstructor(local string, args []Object) (Object, bool, error) {
 // empty value is FORG0001 (castable-007: ” and ' ' are NOT castable as
 // xs:NMTOKENS, while ' a b c ' is).
 func castToXSList(it Item, itemT AtomType) (Object, error) {
-	tokens := strings.Fields(itemString(it))
+	tokens := xmltree.Fields(itemString(it))
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("err:FORG0001: a list value needs at least one item")
 	}
@@ -806,7 +805,7 @@ func constructQName(ctx *Context, a Object) (Object, error) {
 	if at.T == XSqname {
 		return at, nil
 	}
-	lex := strings.TrimSpace(at.Lexical())
+	lex := xmltree.TrimSpace(at.Lexical())
 	prefix, local, ok := qnValidLexical(lex)
 	if !ok {
 		return nil, fmt.Errorf("err:FOCA0002: %q is not a valid lexical QName", lex)
@@ -1534,35 +1533,25 @@ func fnNormalizeSpace(c *Context, a []Object) (Object, error) {
 	return normalizeSpace(s), nil
 }
 
-// normalizeSpace is strings.Join(strings.Fields(s), " ") — the same
-// whitespace, the same result — in one pass, returning s itself when it is
-// already normalized and otherwise building the result once.
+// normalizeSpace is s with its runs of XML white space (xmltree.IsSpace: F&O
+// 3.1 §5.4.5 names the production S, so a no-break space stays) made one space
+// each and none at the ends, in one pass, returning s itself when it is
+// already so and otherwise building the result once.
 func normalizeSpace(s string) string {
 	// Already normalized: no space at either end, and every whitespace is a
 	// single ' ' between two non-space characters.
 	clean, prevSpace := true, true
-	for i := 0; i < len(s); {
+	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c < utf8.RuneSelf {
-			if asciiSpace[c] {
-				if c != ' ' || prevSpace {
-					clean = false
-					break
-				}
-				prevSpace = true
-			} else {
-				prevSpace = false
-			}
-			i++
+		if c > ' ' || !xmltree.IsSpace(c) {
+			prevSpace = false
 			continue
 		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if unicode.IsSpace(r) {
+		if c != ' ' || prevSpace {
 			clean = false
 			break
 		}
-		prevSpace = false
-		i += size
+		prevSpace = true
 	}
 	if clean && !prevSpace {
 		return s
@@ -1581,30 +1570,16 @@ func normalizeSpace(s string) string {
 		b.WriteString(s[start:end])
 		pending, start = true, -1
 	}
-	for i := 0; i < len(s); {
-		c := s[i]
-		size := 1
-		var space bool
-		if c < utf8.RuneSelf {
-			space = asciiSpace[c]
-		} else {
-			var r rune
-			r, size = utf8.DecodeRuneInString(s[i:])
-			space = unicode.IsSpace(r)
-		}
-		if space {
+	for i := 0; i < len(s); i++ {
+		if xmltree.IsSpace(s[i]) {
 			flush(i)
 		} else if start < 0 {
 			start = i
 		}
-		i += size
 	}
 	flush(len(s))
 	return b.String()
 }
-
-// asciiSpace is the whitespace strings.Fields splits on below utf8.RuneSelf.
-var asciiSpace = [256]bool{'\t': true, '\n': true, '\v': true, '\f': true, '\r': true, ' ': true}
 
 func fnTranslate(c *Context, a []Object) (Object, error) {
 	s, err := stringArgStrict("translate", a, 0, true)
@@ -1739,7 +1714,7 @@ func idSearchRoot(c *Context, a []Object) (*xmltree.Node, error) {
 func idTokenSet(a []Object) map[string]bool {
 	want := map[string]bool{}
 	for _, it := range Items(arg(a, 0)) {
-		for _, tok := range strings.Fields(itemString(it)) {
+		for _, tok := range xmltree.Fields(itemString(it)) {
 			want[tok] = true
 		}
 	}
@@ -1815,14 +1790,14 @@ func idLookup(c *Context, a []Object, identified bool) (Object, error) {
 			// internal whitespace run collapsed), not the raw attribute text —
 			// key-076: xml:id="id3 " (a trailing space) must still be found by
 			// id(' id3').
-			if isIDAttr(at) && want[strings.TrimSpace(at.Value)] {
+			if isIDAttr(at) && want[xmltree.TrimSpace(at.Value)] {
 				out = append(out, n)
 				break
 			}
 		}
 		// An ID-VALUED element: the ID belongs to n itself, and the element
 		// the ID identifies is n's parent.
-		if n.Kind == xmltree.KindElement && isIDElem(n) && want[strings.TrimSpace(n.StringValue())] {
+		if n.Kind == xmltree.KindElement && isIDElem(n) && want[xmltree.TrimSpace(n.StringValue())] {
 			if !identified {
 				out = append(out, n)
 			} else if n.Parent != nil && n.Parent.Kind == xmltree.KindElement {
@@ -1864,7 +1839,7 @@ func fnIdref(c *Context, a []Object) (Object, error) {
 			if at.IDKind() != xmltree.IDKindIDREF && at.IDKind() != xmltree.IDKindIDREFS {
 				continue
 			}
-			for _, tok := range strings.Fields(at.Value) {
+			for _, tok := range xmltree.Fields(at.Value) {
 				if want[tok] {
 					out = append(out, at)
 					break

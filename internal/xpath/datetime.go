@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"math"
 	"regexp"
 	"strconv"
@@ -58,7 +59,7 @@ var (
 
 // parseDateTimeValue parses a lexical date/time value of type t.
 func parseDateTimeValue(t AtomType, s string) (time.Time, bool, error) {
-	s = strings.TrimSpace(s)
+	s = xmltree.TrimSpace(s)
 	switch t {
 	// The three hot grammars are matched by hand (datetime_lexical.go: the
 	// exact equivalents of reDateTime/reDate/reTime, kept beside them and
@@ -317,7 +318,7 @@ func formatTZ(tm time.Time) string {
 var reDuration = regexp.MustCompile(`^(-)?P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$`)
 
 func parseDurationValue(t AtomType, s string) (Duration, error) {
-	s = strings.TrimSpace(s)
+	s = xmltree.TrimSpace(s)
 	m := reDuration.FindStringSubmatch(s)
 	if m == nil || (m[2] == "" && m[3] == "" && m[4] == "" && m[5] == "" && m[6] == "" && m[7] == "") {
 		return Duration{}, fmt.Errorf("invalid duration %q", s)

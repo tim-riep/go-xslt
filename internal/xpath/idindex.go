@@ -3,7 +3,6 @@ package xpath
 import (
 	"cmp"
 	"slices"
-	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -82,16 +81,16 @@ func (e *idIndex) build() {
 	walk = func(n *xmltree.Node) {
 		for _, at := range n.Attrs {
 			if isIDAttr(at) {
-				hit(e.ids, strings.TrimSpace(at.Value), n, false)
+				hit(e.ids, xmltree.TrimSpace(at.Value), n, false)
 			}
 			if k := at.IDKind(); k == xmltree.IDKindIDREF || k == xmltree.IDKindIDREFS {
-				for _, tok := range strings.Fields(at.Value) {
+				for _, tok := range xmltree.Fields(at.Value) {
 					hit(e.refs, tok, at, false)
 				}
 			}
 		}
 		if n.Kind == xmltree.KindElement && isIDElem(n) {
-			hit(e.ids, strings.TrimSpace(n.StringValue()), n, true)
+			hit(e.ids, xmltree.TrimSpace(n.StringValue()), n, true)
 		}
 		for _, ch := range n.Children {
 			walk(ch)

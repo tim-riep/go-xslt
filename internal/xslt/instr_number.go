@@ -239,7 +239,7 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		if v, e := strconv.Atoi(strings.TrimSpace(s)); e == nil {
+		if v, e := strconv.Atoi(xmltree.TrimSpace(s)); e == nil {
 			size = v
 		}
 	}
@@ -269,7 +269,7 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 // num2ParseStartAt parses a @start-at value: a whitespace-separated sequence
 // of signed integers, one per counted level (or per @value sequence item).
 func num2ParseStartAt(s string) ([]int64, error) {
-	fields := strings.Fields(s)
+	fields := xmltree.Fields(s)
 	if len(fields) == 0 {
 		return []int64{1}, nil
 	}
@@ -1524,7 +1524,7 @@ func num2isWordToken(token string) bool {
 // implemented; other languages need full CLDR locale data and are
 // deliberately out of scope.
 func num2langIsEnglish(lang string) bool {
-	lang = strings.ToLower(strings.TrimSpace(lang))
+	lang = strings.ToLower(xmltree.TrimSpace(lang))
 	return lang == "" || lang == "en" || strings.HasPrefix(lang, "en-")
 }
 
@@ -1663,7 +1663,7 @@ var num2OrdinalWord = map[string]string{
 // spelling (num2SpellEnglish) with only its last word turned into the
 // ordinal form, e.g. 21 -> "twenty first", 115 -> "one hundred fifteenth".
 func num2OrdinalEnglish(n int64) string {
-	words := strings.Fields(num2SpellEnglish(n))
+	words := xmltree.Fields(num2SpellEnglish(n))
 	if len(words) == 0 {
 		return ""
 	}

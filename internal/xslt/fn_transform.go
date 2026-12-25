@@ -639,7 +639,7 @@ func xfLiteralOf(v xpath.Object) string {
 
 // xfPathOf maps a file: URI (or a plain path) to a filesystem path.
 func xfPathOf(uri string) string {
-	u := strings.TrimSpace(uri)
+	u := xmltree.TrimSpace(uri)
 	if strings.HasPrefix(u, "file://") {
 		return fileuri.StripFile(u)
 	}

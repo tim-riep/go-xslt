@@ -1536,7 +1536,7 @@ func ParseSeqTypeString(s string) (*SeqType, error) {
 // parseSeqTypeStringWithSchema is ParseSeqTypeString with schema component
 // names resolved through sn (nil for an ordinary parse) — see schema_names.go.
 func parseSeqTypeStringWithSchema(s string, sn SchemaNameLookup) (*SeqType, error) {
-	if strings.TrimSpace(s) == "" {
+	if xmltree.TrimSpace(s) == "" {
 		return nil, nil
 	}
 	tp, err := lex(s)

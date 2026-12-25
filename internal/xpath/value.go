@@ -5,7 +5,6 @@ import (
 	"math"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -155,7 +154,7 @@ func ToNumber(o Object) float64 {
 }
 
 func parseNumber(s string) float64 {
-	t := strings.TrimSpace(s)
+	t := xmltree.TrimSpace(s)
 	if t == "" {
 		return math.NaN()
 	}

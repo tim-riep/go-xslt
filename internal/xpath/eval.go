@@ -3160,7 +3160,7 @@ func castInContext(it Item, target AtomType, ctx *Context) (Object, error) {
 		// unconditional rejection, but are version-gated to XP20/XQ10 only,
 		// which this XP31 engine never satisfies).
 		if a, ok := it.(*Atomic); ok && a.T == XSuntypedAtomic {
-			lex := strings.TrimSpace(a.Lexical())
+			lex := xmltree.TrimSpace(a.Lexical())
 			prefix, local, lok := qnValidLexical(lex)
 			if !lok {
 				return nil, fmt.Errorf("err:FORG0001: %q is not a valid lexical QName", lex)
@@ -3189,7 +3189,7 @@ func castInContext(it Item, target AtomType, ctx *Context) (Object, error) {
 	}
 	if (target == XSdouble || target == XSfloat) && (ctx == nil || ctx.XSDVersion != "1.1") {
 		if a, ok := it.(*Atomic); ok && !a.IsNumeric() && a.T != XSboolean {
-			if strings.TrimSpace(a.Lexical()) == "+INF" {
+			if xmltree.TrimSpace(a.Lexical()) == "+INF" {
 				return nil, fmt.Errorf("err:FORG0001: %q is not a valid %s literal under XSD 1.0", "+INF", target)
 			}
 		}
@@ -3203,7 +3203,7 @@ func castInContext(it Item, target AtomType, ctx *Context) (Object, error) {
 	// shared, version-agnostic CastTo below already computes correctly).
 	if (target == XSgYear || target == XSgYearMonth) && (ctx == nil || ctx.XSDVersion != "1.1") {
 		if a, ok := it.(*Atomic); ok {
-			lex := strings.TrimSpace(a.Lexical())
+			lex := xmltree.TrimSpace(a.Lexical())
 			var yr string
 			if target == XSgYear {
 				if m := reGYear.FindStringSubmatch(lex); m != nil {

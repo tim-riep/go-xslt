@@ -1,7 +1,7 @@
 package xpath
 
 import (
-	"strings"
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
 // Declared signatures of the built-in functions, so that a named function
@@ -19,7 +19,7 @@ import (
 
 // sigParseSeqType parses one SequenceType from its lexical form.
 func sigParseSeqType(s string) (*SeqType, bool) {
-	tp, err := lex(strings.TrimSpace(s))
+	tp, err := lex(xmltree.TrimSpace(s))
 	if err != nil {
 		return nil, false
 	}

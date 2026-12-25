@@ -27,7 +27,7 @@ QT3_REPO=https://github.com/w3c/qt3tests;     QT3_PIN=201a6e46
 XSD_REPO=https://github.com/w3c/xsdtests;     XSD_PIN=7bc3365c
 
 # ---- published numbers (README.md): passed/ran ------------------------------
-PUB_XSLT="8635/8647"; PUB_XSLTFULL="12288/12317"; PUB_QT3="22419/22478"
+PUB_XSLT="8634/8647"; PUB_XSLTFULL="12287/12317"; PUB_QT3="22419/22478"
 PUB_XSD10="39396/39401"; PUB_XSD11="41549/41553"
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

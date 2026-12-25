@@ -215,7 +215,7 @@ func fnNormalizeUnicode(c *Context, a []Object) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		form = strings.ToUpper(strings.TrimSpace(f))
+		form = strings.ToUpper(xmltree.TrimSpace(f))
 	}
 	switch form {
 	case "":

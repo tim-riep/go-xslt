@@ -1,8 +1,8 @@
 # XSLT 3.0 (`xslt30-test`): failing cases
 
-Default mode (basic processor): 8,635 of 8,647 pass, 12 fail. Combined mode
+Default mode (basic processor): 8,634 of 8,647 pass, 13 fail. Combined mode
 (`XSLT30_FULL=1`, adding streaming, schema awareness and backwards
-compatibility): 12,288 of 12,317 pass, 29 fail: the 12 below plus 17
+compatibility): 12,287 of 12,317 pass, 30 fail: the 13 below plus 17
 combined-only cases. Measured offline.
 
 ## Default mode (also failing in combined mode)
@@ -31,6 +31,12 @@ The reference files expect an XHTML `<meta http-equiv>` element in a form
 that the reference processor itself no longer produces (checked against a live run).
 The fixtures are stale; there is no single behaviour that matches both these
 cases and the rest of the output test set.
+
+### `date-018`
+**Status:** Accepted (suite defect, since 2026-12-23).
+The case compares `current-dateTime()` with 2026-12-23T13:13:00 and expects
+that moment to lie in the future. It passed until then; no processor with a
+correct clock can pass it now.
 
 ### `copy-3002`
 **Status:** Accepted (suite contradiction).

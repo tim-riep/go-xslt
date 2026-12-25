@@ -1,8 +1,6 @@
 package xsd
 
 import (
-	"strings"
-
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
@@ -32,11 +30,11 @@ func (c *compiler) docsOf(node *xmltree.Node) []Documentation {
 			if !isXS(d, "documentation") {
 				continue
 			}
-			doc := Documentation{Text: strings.TrimSpace(d.StringValue())}
+			doc := Documentation{Text: xmltree.TrimSpace(d.StringValue())}
 			doc.Source, _ = d.AttrLocal("source")
 			for _, a := range d.Attrs {
 				if a.Name.Space == xmlNS && a.Name.Local == "lang" {
-					doc.Lang = strings.TrimSpace(a.Value)
+					doc.Lang = xmltree.TrimSpace(a.Value)
 				}
 			}
 			out = append(out, doc)

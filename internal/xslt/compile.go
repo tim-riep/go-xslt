@@ -181,7 +181,7 @@ func outputIsRaw(o Output) bool {
 	if o.Method != "json" && o.Method != "adaptive" {
 		return false
 	}
-	switch strings.TrimSpace(o.BuildTree) {
+	switch xmltree.TrimSpace(o.BuildTree) {
 	case "yes", "true", "1":
 		return false
 	}
@@ -196,7 +196,7 @@ func outputIsRaw(o Output) bool {
 // stylesheet has no legitimate reason to rely on "true" being silently
 // treated as false.
 func yesTrue(v string) bool {
-	switch strings.TrimSpace(v) {
+	switch xmltree.TrimSpace(v) {
 	case "yes", "true", "1":
 		return true
 	default:
@@ -1041,7 +1041,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 		}
 		declared := true
 		if v, ok := root.AttrLocal("declared-modes"); ok {
-			declared = isXSLTTrue(strings.TrimSpace(v))
+			declared = isXSLTTrue(xmltree.TrimSpace(v))
 		}
 		if declared {
 			if err := checkDeclaredModes(ss, roots); err != nil {
@@ -1095,7 +1095,7 @@ func validateCharacterMaps(ss *Stylesheet, el *xmltree.Node) error {
 	uses := map[string][]string{}
 	for key, cm := range ss.charMaps {
 		if v, ok := cm.AttrLocal("use-character-maps"); ok {
-			for _, tok := range strings.Fields(v) {
+			for _, tok := range xmltree.Fields(v) {
 				ref := scopedName(ss.pkgKey(cm), clarkName(resolveQName(cm, tok)))
 				if _, ok := ss.charMaps[ref]; !ok {
 					return errAt(cm, "err:XTSE1590: xsl:character-map %q references unknown character-map %q", key, tok)
@@ -1229,7 +1229,7 @@ func principalVersionIsOne(root *xmltree.Node) bool {
 	if !ok {
 		return false
 	}
-	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	f, err := strconv.ParseFloat(xmltree.TrimSpace(v), 64)
 	return err == nil && f == 1.0
 }
 
@@ -1247,7 +1247,7 @@ func scanStaticAttrs(el *xmltree.Node, ss *Stylesheet) {
 			case a.Name.Local == "default-collation" && (a.Name.Space == "" || a.Name.Space == NS):
 				ss.hasDefaultCollation = true
 			case a.Name.Local == "version" && (a.Name.Space == "" || a.Name.Space == NS):
-				if f, err := strconv.ParseFloat(strings.TrimSpace(a.Value), 64); err == nil && f < 2.0 {
+				if f, err := strconv.ParseFloat(xmltree.TrimSpace(a.Value), 64); err == nil && f < 2.0 {
 					ss.hasBackwardsCompat = true
 				}
 			}
@@ -1323,7 +1323,7 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 			savedOriginal := c.overrideOriginalName
 			c.overrideOriginalName = ""
 			if name, hasName := child.AttrLocal("name"); hasName && c.overrideNodes[child] {
-				if prev, ok := ss.named[strings.TrimSpace(name)]; ok {
+				if prev, ok := ss.named[xmltree.TrimSpace(name)]; ok {
 					c.overrideCounter++
 					synth := fmt.Sprintf("\x00xsl:original#%d", c.overrideCounter)
 					ss.named[synth] = prev
@@ -1721,7 +1721,7 @@ const serParamNS = "http://www.w3.org/2010/xslt-xquery-serialization"
 // the xsl:output element itself, which override them.
 func (c *compiler) applyParameterDocument(o *Output, el *xmltree.Node) error {
 	href, ok := el.AttrLocal("parameter-document")
-	if !ok || strings.TrimSpace(href) == "" {
+	if !ok || xmltree.TrimSpace(href) == "" {
 		return nil
 	}
 	return loadParameterDocument(o, el, c.baseDir, href, c.files)
@@ -1739,7 +1739,7 @@ func loadParameterDocument(o *Output, el *xmltree.Node, baseDir, href string, fi
 	base := xpath.NodeBaseURI(el, "")
 	res := newFileResolver(baseDir, nil)
 	res.files = files
-	target := strings.TrimSpace(href)
+	target := xmltree.TrimSpace(href)
 	if base != "" {
 		if abs, err := xpath.ResolveURIRef(target, base); err == nil && abs != "" {
 			target = abs
@@ -1802,7 +1802,7 @@ func applyOutputAttr(o *Output, el *xmltree.Node, name, v string) {
 		// An attribute of type QName/enumeration is whitespace-normalized, so
 		// method=" xhtml " names the xhtml method (output-0221 writes it with
 		// surrounding spaces on purpose).
-		o.Method = strings.TrimSpace(v)
+		o.Method = xmltree.TrimSpace(v)
 	case "indent":
 		o.Indent = yesTrue(v)
 	case "omit-xml-declaration":
@@ -1810,7 +1810,7 @@ func applyOutputAttr(o *Output, el *xmltree.Node, name, v string) {
 	case "encoding":
 		o.Encoding = v
 	case "use-character-maps":
-		for _, tok := range strings.Fields(v) {
+		for _, tok := range xmltree.Fields(v) {
 			o.UseCharacterMaps = append(o.UseCharacterMaps, clarkName(resolveQName(el, tok)))
 		}
 	case "doctype-public":
@@ -1818,7 +1818,7 @@ func applyOutputAttr(o *Output, el *xmltree.Node, name, v string) {
 	case "doctype-system":
 		o.DoctypeSystem = v
 	case "escape-uri-attributes":
-		switch strings.TrimSpace(v) {
+		switch xmltree.TrimSpace(v) {
 		case "no", "false", "0":
 			o.NoEscapeURIAttributes = true
 		default: // "yes", "true", "1", or anything else — the spec default is on
@@ -1829,7 +1829,7 @@ func applyOutputAttr(o *Output, el *xmltree.Node, name, v string) {
 		// too (output-0149a/b: " true "/"1", output-0150a/b: " false "/" 0 ");
 		// "omit" (or anything else) means no standalone pseudo-attribute at
 		// all (output-0152), matching the "" sentinel SerializeOptions uses.
-		switch strings.TrimSpace(v) {
+		switch xmltree.TrimSpace(v) {
 		case "yes", "true", "1":
 			o.Standalone = "yes"
 		case "no", "false", "0":
@@ -1840,7 +1840,7 @@ func applyOutputAttr(o *Output, el *xmltree.Node, name, v string) {
 	case "media-type":
 		o.MediaType = v
 	case "include-content-type":
-		switch strings.TrimSpace(v) {
+		switch xmltree.TrimSpace(v) {
 		case "no", "false", "0":
 			o.NoContentType = true
 		default: // "yes", "true", "1", or anything else — the spec default is on
@@ -1851,12 +1851,12 @@ func applyOutputAttr(o *Output, el *xmltree.Node, name, v string) {
 		// cdata-section-elements as the UNION across every xsl:output
 		// declaration that specifies it (output-0122): two separate
 		// declarations each naming one element both apply.
-		for _, tok := range strings.Fields(v) {
+		for _, tok := range xmltree.Fields(v) {
 			o.CDATASectionElements = append(o.CDATASectionElements, resolveElementName(el, tok))
 		}
 	case "suppress-indentation":
 		// Same union treatment as cdata-section-elements above.
-		for _, tok := range strings.Fields(v) {
+		for _, tok := range xmltree.Fields(v) {
 			o.SuppressIndentation = append(o.SuppressIndentation, resolveElementName(el, tok))
 		}
 	case "html-version":
@@ -1864,26 +1864,26 @@ func applyOutputAttr(o *Output, el *xmltree.Node, name, v string) {
 	case "byte-order-mark":
 		o.ByteOrderMark = yesTrue(v)
 	case "version":
-		o.Version = strings.TrimSpace(v)
+		o.Version = xmltree.TrimSpace(v)
 	case "normalization-form":
-		o.NormalizationForm = strings.TrimSpace(v)
+		o.NormalizationForm = xmltree.TrimSpace(v)
 	case "undeclare-prefixes":
 		o.UndeclarePrefixes = yesTrue(v)
 	case "item-separator":
 		// XSLT 3.0 lets an xsl:result-document attribute reset a named
 		// format's value back to "unspecified" with the reserved value
 		// "#absent" (result-document-0305).
-		if strings.TrimSpace(v) == "#absent" {
+		if xmltree.TrimSpace(v) == "#absent" {
 			o.ItemSeparator, o.HasItemSeparator = "", false
 			return
 		}
 		o.ItemSeparator, o.HasItemSeparator = v, true
 	case "json-node-output-method":
-		o.JSONNodeOutputMethod = strings.TrimSpace(v)
+		o.JSONNodeOutputMethod = xmltree.TrimSpace(v)
 	case "allow-duplicate-names":
 		o.AllowDuplicateNames = yesTrue(v)
 	case "build-tree":
-		o.BuildTree = strings.TrimSpace(v)
+		o.BuildTree = xmltree.TrimSpace(v)
 	}
 }
 
@@ -1969,7 +1969,7 @@ func addNames(set *[]spaceTest, el *xmltree.Node, prec int) error {
 	if !ok {
 		return nil
 	}
-	for _, tok := range strings.Fields(v) {
+	for _, tok := range xmltree.Fields(v) {
 		var t spaceTest
 		switch {
 		case tok == "*":
@@ -2202,14 +2202,14 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 		t.priority = pat.DefaultPriority()
 	}
 	if n, ok := el.AttrLocal("name"); ok {
-		t.name = strings.TrimSpace(n)
+		t.name = xmltree.TrimSpace(n)
 	}
 	if v, ok := el.AttrLocal("visibility"); ok {
-		t.visibility = strings.TrimSpace(v)
+		t.visibility = xmltree.TrimSpace(v)
 	}
 	if mode, ok := el.AttrLocal("mode"); ok {
 		if strings.ContainsAny(mode, " \t\n\r#") {
-			toks := strings.Fields(mode)
+			toks := xmltree.Fields(mode)
 			for i, tok := range toks {
 				if tok == "#default" {
 					// XSLT 3.0: #default means "the default mode", which is
@@ -2228,7 +2228,7 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 		t.mode = defaultModeWalk(el)
 	}
 	if p, ok := el.AttrLocal("priority"); ok {
-		trimmed := strings.TrimSpace(p)
+		trimmed := xmltree.TrimSpace(p)
 		if !isXSDDecimalLexical(trimmed) {
 			return nil, errAt(el, "err:XTSE0530: priority %q is not a valid number", p)
 		}
@@ -2302,7 +2302,7 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 		// variables, XTSE0760 for params).
 		for _, ch := range el.Children {
 			bad := ch.Kind == xmltree.KindElement ||
-				(ch.Kind == xmltree.KindText && strings.TrimSpace(ch.Value) != "")
+				(ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "")
 			if bad {
 				code := "XTSE0620"
 				if isParam || el.Name.Local == "with-param" || el.Name.Local == "param" {
@@ -2344,7 +2344,7 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 // bindSettledStatic records on vd the value the static pass settled for a
 // static="yes" global declaration (see VarDef.staticVal).
 func (c *compiler) bindSettledStatic(vd *VarDef, el *xmltree.Node) {
-	if st, _ := el.AttrLocal("static"); !isXSLTTrue(strings.TrimSpace(st)) {
+	if st, _ := el.AttrLocal("static"); !isXSLTTrue(xmltree.TrimSpace(st)) {
 		return
 	}
 	sd, ok := c.staticDecls[clark(vd.name.Space, vd.name.Local)]
@@ -2437,11 +2437,11 @@ func textMentionsVar(s, local string) bool {
 // isBareVarRef reports whether an expression is exactly one variable
 // reference ("$x", "$p:x", "$Q{u}x") and nothing else.
 func isBareVarRef(expr string) bool {
-	e := strings.TrimSpace(expr)
+	e := xmltree.TrimSpace(expr)
 	if !strings.HasPrefix(e, "$") {
 		return false
 	}
-	e = strings.TrimSpace(e[1:])
+	e = xmltree.TrimSpace(e[1:])
 	if strings.HasPrefix(e, "Q{") {
 		j := strings.IndexByte(e, '}')
 		if j < 0 {
@@ -2598,7 +2598,7 @@ func (c *compiler) expandTextFor(textNode *xmltree.Node) bool {
 		if ok {
 			// The attribute is an XSLT boolean, so surrounding whitespace is
 			// insignificant (cvt-004..007 spell it " yes " / " true " / " 1 ").
-			return isXSLTTrue(strings.TrimSpace(v))
+			return isXSLTTrue(xmltree.TrimSpace(v))
 		}
 	}
 	// expand-text is an INHERITED attribute scoped to one stylesheet module's
@@ -2796,10 +2796,10 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			at.sel = p
 		}
 		if mode, ok := el.AttrLocal("mode"); ok {
-			if strings.TrimSpace(mode) == "#default" {
+			if xmltree.TrimSpace(mode) == "#default" {
 				at.mode = defaultModeWalk(el)
 			} else {
-				at.mode = resolveModeName(el, strings.TrimSpace(mode))
+				at.mode = resolveModeName(el, xmltree.TrimSpace(mode))
 			}
 		} else {
 			at.mode = defaultModeWalk(el)
@@ -2971,7 +2971,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			if !isXSLTBooleanLexical(v) {
 				return nil, errAt(el, "err:XTSE0020: copy-accumulators=%q is not an XSLT boolean", v)
 			}
-			co.copyAccumulators = isXSLTTrue(strings.TrimSpace(v))
+			co.copyAccumulators = isXSLTTrue(xmltree.TrimSpace(v))
 		}
 		if v, ok := el.AttrLocal("copy-namespaces"); ok && !xsltBool(v) {
 			co.noCopyNS = true
@@ -3090,7 +3090,7 @@ func (c *compiler) compileKey(el *xmltree.Node) (*KeyDef, error) {
 	// both static errors.
 	hasContent := false
 	for _, ch := range el.Children {
-		if ch.Kind == xmltree.KindElement || (ch.Kind == xmltree.KindText && strings.TrimSpace(ch.Value) != "") {
+		if ch.Kind == xmltree.KindElement || (ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "") {
 			hasContent = true
 			break
 		}
@@ -3136,7 +3136,7 @@ func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 		fd.as = a
 	}
 	if v, ok := el.AttrLocal("visibility"); ok {
-		fd.visibility = strings.TrimSpace(v)
+		fd.visibility = xmltree.TrimSpace(v)
 	}
 	// new-each-time="no" makes the function DETERMINISTIC in the strong sense:
 	// repeated calls with the same arguments must deliver the same node
@@ -3145,12 +3145,12 @@ func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 	// request (function-1031's fib(92) is unusable without it). Both are
 	// honoured by memoizing on the argument values.
 	if v, ok := el.AttrLocal("new-each-time"); ok {
-		switch strings.TrimSpace(v) {
+		switch xmltree.TrimSpace(v) {
 		case "no", "false", "0":
 			fd.memoize = true
 		}
 	}
-	if v, ok := el.AttrLocal("cache"); ok && isXSLTTrue(strings.TrimSpace(v)) {
+	if v, ok := el.AttrLocal("cache"); ok && isXSLTTrue(xmltree.TrimSpace(v)) {
 		fd.memoize = true
 	}
 	for _, ch := range elementChildren(el) {
@@ -3162,7 +3162,7 @@ func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 				return nil, errAt(ch, "err:XTSE0760: xsl:param inside xsl:function must not have a select attribute")
 			}
 			for _, gc := range ch.Children {
-				if gc.Kind == xmltree.KindElement || (gc.Kind == xmltree.KindText && strings.TrimSpace(gc.Value) != "") {
+				if gc.Kind == xmltree.KindElement || (gc.Kind == xmltree.KindText && xmltree.TrimSpace(gc.Value) != "") {
 					return nil, errAt(ch, "err:XTSE0760: xsl:param inside xsl:function must have empty content")
 				}
 			}
@@ -3336,7 +3336,7 @@ func excludedResultURIsAt(cur *xmltree.Node) map[string]bool {
 	if !ok {
 		return nil
 	}
-	for _, tok := range strings.Fields(v) {
+	for _, tok := range xmltree.Fields(v) {
 		switch tok {
 		case "#all":
 			// "#all indicates that all namespaces that are in scope FOR
@@ -3406,7 +3406,7 @@ func extensionElementURIs(el *xmltree.Node) map[string]bool {
 		if !ok {
 			continue
 		}
-		for _, tok := range strings.Fields(v) {
+		for _, tok := range xmltree.Fields(v) {
 			var uri string
 			var found bool
 			if tok == "#default" {
@@ -3686,7 +3686,7 @@ func isValidLangLiteral(s string) bool {
 // xsl:sort/@stable: an xs:boolean lexical form (whitespace-collapsed) or the
 // XSLT-specific "yes"/"no" spelling.
 func isValidStableLiteral(s string) bool {
-	switch strings.TrimSpace(s) {
+	switch xmltree.TrimSpace(s) {
 	case "true", "false", "1", "0", "yes", "no":
 		return true
 	}
@@ -3893,7 +3893,7 @@ func resolveQName(el *xmltree.Node, q string) xmltree.Name {
 	// A QName/EQName-typed attribute is whitespace-normalized before it is
 	// interpreted (XSLT 3.0 §3.2), so name=" Q{}temp " names the same
 	// component as name="temp" (call-template-0109).
-	q = strings.TrimSpace(q)
+	q = xmltree.TrimSpace(q)
 	if uri, local, ok := bracedEQName(q); ok {
 		return xmltree.Name{Local: local, Space: uri}
 	}
@@ -3918,7 +3918,7 @@ func bracedEQName(s string) (uri, local string, ok bool) {
 	if end < 0 {
 		return "", "", false
 	}
-	return strings.Join(strings.Fields(s[2:end]), " "), s[end+1:], true
+	return strings.Join(xmltree.Fields(s[2:end]), " "), s[end+1:], true
 }
 
 // funcKey is the sheet.functions map key: xsl:function permits several
@@ -4122,7 +4122,7 @@ var _ = sort.Strings
 
 // isXMLSpaceOnly reports whether s consists solely of XML whitespace (space,
 // tab, LF, CR) — the ONLY four characters XSLT's stylesheet whitespace
-// stripping may remove. strings.TrimSpace would be wrong here: Go's
+// stripping may remove (xmltree.TrimSpace's): Go's
 // unicode.IsSpace also covers U+0085 NEL and U+00A0 NBSP, which are ordinary
 // characters to XML and must survive into the result (xml-version-023's
 // <nel>&#x85;</nel>).
@@ -4159,7 +4159,7 @@ func checkGlobalSelfReference(vd *VarDef, el *xmltree.Node) error {
 		return nil
 	}
 	name, _ := el.AttrLocal("name")
-	name = strings.TrimSpace(name)
+	name = xmltree.TrimSpace(name)
 	prefix, local := "", name
 	if i := strings.IndexByte(name, ':'); i > 0 {
 		prefix, local = name[:i], name[i+1:]

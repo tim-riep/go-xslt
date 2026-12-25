@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"fmt"
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"math"
 	"math/big"
 	"math/bits"
@@ -76,7 +77,7 @@ func numFormatNumber(c *Context, a []Object) (Object, error) {
 		// (leading/trailing whitespace stripped) and keyed by its expanded
 		// {uri}local form — so an alias prefix or a Q{uri}local literal reaches
 		// the same registered format (numberformat81/87).
-		name = expandDFName(strings.TrimSpace(ToString(a[2])), c)
+		name = expandDFName(xmltree.TrimSpace(ToString(a[2])), c)
 	}
 	if c != nil && c.DecimalFormats != nil {
 		if d, ok := c.DecimalFormats[name]; ok {
@@ -109,7 +110,7 @@ func expandDFName(name string, c *Context) string {
 	}
 	if strings.HasPrefix(name, "Q{") {
 		if end := strings.IndexByte(name, '}'); end > 0 {
-			return clark(strings.TrimSpace(name[2:end]), name[end+1:])
+			return clark(xmltree.TrimSpace(name[2:end]), name[end+1:])
 		}
 	}
 	if i := strings.IndexByte(name, ':'); i >= 0 {

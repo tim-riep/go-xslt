@@ -52,7 +52,7 @@ func defaultModeWalk(el *xmltree.Node) string {
 		if !ok {
 			continue
 		}
-		tok := strings.TrimSpace(v)
+		tok := xmltree.TrimSpace(v)
 		if tok == "" || tok == "#unnamed" || tok == "#default" {
 			return ""
 		}
@@ -100,7 +100,7 @@ func init() {
 				// declarations naming the same accumulators through different
 				// prefixes agree, and two naming different namespaces do not
 				// (mode-1514 vs mode-1515).
-				toks := strings.Fields(v)
+				toks := xmltree.Fields(v)
 				exp := make([]string, 0, len(toks))
 				for _, t := range toks {
 					if strings.HasPrefix(t, "#") {
@@ -112,7 +112,7 @@ func init() {
 				sort.Strings(exp)
 				v = strings.Join(exp, " ")
 			} else {
-				v = strings.TrimSpace(v)
+				v = xmltree.TrimSpace(v)
 			}
 			md.attrs[a] = v
 		}
@@ -215,7 +215,7 @@ func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
 			}
 			if isTemplateRule || el.Name.Local == "apply-templates" {
 				if m, ok := el.AttrLocal("mode"); ok {
-					for _, tok := range strings.Fields(m) {
+					for _, tok := range xmltree.Fields(m) {
 						switch tok {
 						case "#all", "#current":
 							continue
@@ -269,7 +269,7 @@ func checkAbstractRefs(roots []*xmltree.Node) error {
 		if el.Kind == xmltree.KindElement && el.Name.Space == NS && el.Name.Local == "template" {
 			if n, ok := el.AttrLocal("name"); ok {
 				name := clarkName(resolveQName(el, n))
-				if v, ok := el.AttrLocal("visibility"); ok && strings.TrimSpace(v) == "abstract" {
+				if v, ok := el.AttrLocal("visibility"); ok && xmltree.TrimSpace(v) == "abstract" {
 					abstract[name] = true
 				} else {
 					// A CONCRETE (non-abstract) declaration of the same name
@@ -305,7 +305,7 @@ func checkAbstractRefs(roots []*xmltree.Node) error {
 	walk = func(el *xmltree.Node) error {
 		if el.Kind == xmltree.KindElement && el.Name.Space == NS && el.Name.Local == "call-template" {
 			if n, ok := el.AttrLocal("name"); ok && abstract[clarkName(resolveQName(el, n))] {
-				return errAt(el, "err:XTSE3080: a top-level package cannot reference the abstract component %q", strings.TrimSpace(n))
+				return errAt(el, "err:XTSE3080: a top-level package cannot reference the abstract component %q", xmltree.TrimSpace(n))
 			}
 		}
 		for _, ch := range el.Children {
@@ -373,7 +373,7 @@ func modeTypedKind(md *ModeDef) string {
 	if !ok {
 		return "" // the switch's answer for an absent attribute, without the split
 	}
-	switch strings.Join(strings.Fields(typed), " ") {
+	switch strings.Join(xmltree.Fields(typed), " ") {
 	case "yes", "true", "1":
 		return "yes"
 	case "no", "false", "0":

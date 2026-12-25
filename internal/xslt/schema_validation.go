@@ -190,7 +190,7 @@ func defaultValidationWalk(el *xmltree.Node) string {
 			v, ok = cur.Attr(NS, "default-validation")
 		}
 		if ok {
-			return strings.TrimSpace(v)
+			return xmltree.TrimSpace(v)
 		}
 	}
 	return ""
@@ -265,7 +265,7 @@ func compileValidation(el *xmltree.Node, kind valKind) (*valRequest, error) {
 
 // parseValidationMode maps the four-value vocabulary onto a mode.
 func parseValidationMode(v string) (validationMode, bool) {
-	switch strings.TrimSpace(v) {
+	switch xmltree.TrimSpace(v) {
 	case "strip":
 		return valStrip, true
 	case "preserve":
@@ -286,7 +286,7 @@ func parseValidationMode(v string) (validationMode, bool) {
 // expansion an element(N,T) node test written on the same element gets — so a
 // type name means one thing in a stylesheet, not two.
 func resolveValidationType(el *xmltree.Node, typ string, kind valKind) (*xmltree.SchemaTypeName, error) {
-	lex := strings.TrimSpace(typ)
+	lex := xmltree.TrimSpace(typ)
 	if lex == "" || (!isLexicalQName(lex) && !strings.HasPrefix(lex, "Q{")) {
 		return nil, errAt(el, "err:XTSE1520: type=%q is not a valid QName", typ)
 	}
@@ -1028,7 +1028,7 @@ func checkDefaultValidationValue(el *xmltree.Node, v string) error {
 	if !featuresAt(el).SchemaAware {
 		return nil
 	}
-	switch strings.TrimSpace(v) {
+	switch xmltree.TrimSpace(v) {
 	case "preserve", "strip":
 		return nil
 	}

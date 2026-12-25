@@ -44,12 +44,12 @@ func assertMessages(a *xmltree.Node) []assertMsg {
 				if m.Kind != xmltree.KindElement || m.Name.Space != MessagesNS || m.Name.Local != "message" {
 					continue
 				}
-				am := assertMsg{text: strings.TrimSpace(m.StringValue())}
+				am := assertMsg{text: xmltree.TrimSpace(m.StringValue())}
 				am.rule, _ = m.AttrLocal("rule")
 				am.on, _ = m.AttrLocal("on")
 				for _, at := range m.Attrs {
 					if at.Name.Space == xmlNS && at.Name.Local == "lang" {
-						am.lang = strings.TrimSpace(at.Value)
+						am.lang = xmltree.TrimSpace(at.Value)
 					}
 				}
 				out = append(out, am)

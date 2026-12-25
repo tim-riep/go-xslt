@@ -1,8 +1,6 @@
 package xslt
 
 import (
-	"strings"
-
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -132,7 +130,7 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 	// withheld from both (evaluate-012/013/014).
 	schemaAware := false
 	if v, ok := n.el.AttrLocal("schema-aware"); ok {
-		schemaAware = isXSLTTrue(strings.TrimSpace(v))
+		schemaAware = isXSLTTrue(xmltree.TrimSpace(v))
 	}
 	var parsed *xpath.Parsed
 	if schemaAware {

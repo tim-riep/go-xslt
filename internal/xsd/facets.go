@@ -217,7 +217,7 @@ func dateTimePrim(prim xpath.AtomType) bool {
 var reTZSuffix = regexp.MustCompile(`(Z|[+-][0-9]{2}:[0-9]{2})$`)
 
 // lexicalHasTZ reports whether a date/time lexical ends in a timezone part.
-func lexicalHasTZ(v string) bool { return reTZSuffix.MatchString(strings.TrimSpace(v)) }
+func lexicalHasTZ(v string) bool { return reTZSuffix.MatchString(xmltree.TrimSpace(v)) }
 
 func (f *facetSet) checkPatternEnum(v string, prim xpath.AtomType) error {
 	return f.checkPatternEnumIn(v, prim, nil)
@@ -381,11 +381,11 @@ func (f *facetSet) checkBounds(v string, prim xpath.AtomType) error {
 
 // compareLexicals casts two lexicals to prim and compares them.
 func compareLexicals(a, b string, prim xpath.AtomType) (int, bool) {
-	x, err := xpath.CastTo(xpath.NewString(strings.TrimSpace(a)), prim)
+	x, err := xpath.CastTo(xpath.NewString(xmltree.TrimSpace(a)), prim)
 	if err != nil {
 		return 0, false
 	}
-	y, err := xpath.CastTo(xpath.NewString(strings.TrimSpace(b)), prim)
+	y, err := xpath.CastTo(xpath.NewString(xmltree.TrimSpace(b)), prim)
 	if err != nil {
 		return 0, false
 	}
@@ -454,7 +454,7 @@ func dropSpace(r rune) rune {
 // countDigits returns the total and fractional significant-digit counts of a
 // decimal lexical (approximate: leading/trailing zeros stripped).
 func countDigits(v string) (total, frac int) {
-	v = strings.TrimSpace(v)
+	v = xmltree.TrimSpace(v)
 	v = strings.TrimLeft(v, "+-")
 	intPart, fracPart := v, ""
 	if i := strings.IndexByte(v, '.'); i >= 0 {

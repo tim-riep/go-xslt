@@ -3,6 +3,7 @@ package xpath
 import (
 	"bytes"
 	"fmt"
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"net/url"
 	"strings"
 	"unicode"
@@ -40,7 +41,7 @@ var collValues = map[string]map[string]bool{
 // unsupported collation (or, under fallback=no, an unrecognized keyword/value)
 // raises err:FOCH0002.
 func resolveCollator(uri string) (func(a, b string) int, error) {
-	uri = strings.TrimSpace(uri)
+	uri = xmltree.TrimSpace(uri)
 	switch uri {
 	case "", collCodepoint:
 		return strings.Compare, nil
@@ -373,7 +374,7 @@ func strMatcherArg(c *Context, a []Object, i int) (*strMatcher, error) {
 	if len(items) != 1 {
 		return nil, fmt.Errorf("err:XPTY0004: the collation argument must be a single xs:string")
 	}
-	uri := strings.TrimSpace(itemString(items[0]))
+	uri := xmltree.TrimSpace(itemString(items[0]))
 	if c != nil && uri != "" && c.StaticBase() != "" {
 		if u, err := url.Parse(uri); err == nil && !u.IsAbs() {
 			uri = resolveAgainstBase(c.BaseURI, uri)
@@ -548,10 +549,10 @@ func ResolveCollationKeyer(uri string) (func(string) []byte, error) {
 // used before @lang was honoured at all — rather than an error: @lang is a
 // preference, not a demand for a specific collation the way @collation is.
 func CollatorForLang(lang, caseOrder string) func(a, b string) int {
-	if strings.TrimSpace(lang) == "" {
+	if xmltree.TrimSpace(lang) == "" {
 		return nil
 	}
-	coll, err := resolveCollator(collUCA + "?fallback=yes;lang=" + strings.TrimSpace(lang))
+	coll, err := resolveCollator(collUCA + "?fallback=yes;lang=" + xmltree.TrimSpace(lang))
 	if err != nil {
 		return nil
 	}
@@ -578,7 +579,7 @@ func collationArg(o Object) (func(a, b string) int, error) {
 	if len(items) != 1 {
 		return nil, fmt.Errorf("err:XPTY0004: the collation argument must be a single xs:string")
 	}
-	uri := strings.TrimSpace(itemString(items[0]))
+	uri := xmltree.TrimSpace(itemString(items[0]))
 	if uri == "" || uri == collCodepoint {
 		return nil, nil
 	}
@@ -589,7 +590,7 @@ func collationArg(o Object) (func(a, b string) int, error) {
 // strings compare equal under the collation iff their keys are byte-equal
 // (fn:collation-key).
 func resolveCollationKeyer(uri string) (func(string) []byte, error) {
-	uri = strings.TrimSpace(uri)
+	uri = xmltree.TrimSpace(uri)
 	switch uri {
 	case "", collCodepoint:
 		return func(s string) []byte { return []byte(s) }, nil

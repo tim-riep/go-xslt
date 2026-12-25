@@ -279,7 +279,7 @@ func parsePatternWithSchema(src string, sn SchemaNameLookup) (*Pattern, error) {
 			continue
 		}
 		if altIsPredicatePattern(alt) {
-			return nil, fmt.Errorf("err:XTSE0340: a predicate pattern (%q) must be the entire pattern, not a union operand or parenthesized, in %q", strings.TrimSpace(alt), src)
+			return nil, fmt.Errorf("err:XTSE0340: a predicate pattern (%q) must be the entire pattern, not a union operand or parenthesized, in %q", xmltree.TrimSpace(alt), src)
 		}
 	}
 	for _, alt := range alts {
@@ -587,7 +587,7 @@ func patternAlternatives(src string) []string {
 // expression. "(:" starts an XPath comment, never a parenthesized expression,
 // so it is left alone.
 func stripOuterParens(s string) (string, bool) {
-	t := strings.TrimSpace(s)
+	t := xmltree.TrimSpace(s)
 	if len(t) < 3 || t[0] != '(' || t[len(t)-1] != ')' || t[1] == ':' {
 		return s, false
 	}
@@ -606,14 +606,14 @@ func stripOuterParens(s string) (string, bool) {
 	if depth != 0 {
 		return s, false
 	}
-	return strings.TrimSpace(t[1 : len(t)-1]), true
+	return xmltree.TrimSpace(t[1 : len(t)-1]), true
 }
 
 // splitTopLevelUnion splits a pattern on '|' that are not inside brackets.
 func splitTopLevelUnion(s string) []string {
 	if strings.IndexByte(s, '|') < 0 {
 		// No '|' at any depth: the walk below would append the one part.
-		return []string{strings.TrimSpace(s)}
+		return []string{xmltree.TrimSpace(s)}
 	}
 	var parts []string
 	depth := 0
@@ -626,12 +626,12 @@ func splitTopLevelUnion(s string) []string {
 			depth--
 		case '|':
 			if depth == 0 {
-				parts = append(parts, strings.TrimSpace(s[start:i]))
+				parts = append(parts, xmltree.TrimSpace(s[start:i]))
 				start = i + 1
 			}
 		}
 	}
-	parts = append(parts, strings.TrimSpace(s[start:]))
+	parts = append(parts, xmltree.TrimSpace(s[start:]))
 	return parts
 }
 

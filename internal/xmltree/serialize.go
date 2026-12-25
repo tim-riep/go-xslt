@@ -95,7 +95,7 @@ func (s *serializer) xmlVersion11() bool {
 	// Decided once: opts never change after construction, and this is asked
 	// for every text node and attribute.
 	if !s.v11OK {
-		s.v11 = strings.TrimSpace(s.opts.XMLVersion) == "1.1" &&
+		s.v11 = TrimSpace(s.opts.XMLVersion) == "1.1" &&
 			(s.opts.Method == "" || s.opts.Method == "xml" || s.opts.Method == "xhtml")
 		s.v11OK = true
 	}
@@ -146,7 +146,7 @@ func nameIn(list []Name, n Name) bool {
 
 // htmlVersion5 reports whether an html-version value denotes HTML 5 or later.
 func htmlVersion5(v string) bool {
-	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	f, err := strconv.ParseFloat(TrimSpace(v), 64)
 	return err == nil && f >= 5
 }
 
@@ -439,7 +439,7 @@ func writeXMLDeclaration(out outWriter, opts SerializeOptions) {
 		enc = "UTF-8"
 	}
 	xmlVer := "1.0"
-	if strings.TrimSpace(opts.XMLVersion) == "1.1" {
+	if TrimSpace(opts.XMLVersion) == "1.1" {
 		xmlVer = "1.1"
 	}
 	decl := `<?xml version="` + xmlVer + `" encoding="` + enc + `"`
@@ -1515,7 +1515,7 @@ func isContentTypeMeta(n *Node) bool {
 	}
 	for _, a := range n.Attrs {
 		if a.Name.Space == "" && strings.EqualFold(a.Name.Local, "http-equiv") &&
-			strings.EqualFold(strings.TrimSpace(a.Value), "content-type") {
+			strings.EqualFold(TrimSpace(a.Value), "content-type") {
 			return true
 		}
 	}
@@ -1760,7 +1760,7 @@ func (s *serializer) normalize(v string) string {
 // declared @encoding, so an unrecognized name is treated as unrestricted
 // rather than guessed at).
 func encodingLimit(enc string) rune {
-	switch strings.ToUpper(strings.TrimSpace(enc)) {
+	switch strings.ToUpper(TrimSpace(enc)) {
 	case "ISO-8859-1", "ISO8859-1", "LATIN1", "LATIN-1", "L1":
 		return 0xFF
 	case "US-ASCII", "ASCII":

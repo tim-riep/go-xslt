@@ -110,7 +110,7 @@ func acc2compile(c *compiler, el *xmltree.Node) (*acc2Def, error) {
 		if !isXSLTBooleanLexical(v) {
 			return nil, errAt(el, "err:XTSE0020: streamable=%q is not an XSLT boolean", v)
 		}
-		def.streamable = isXSLTTrue(strings.TrimSpace(v))
+		def.streamable = isXSLTTrue(xmltree.TrimSpace(v))
 	}
 	for _, child := range elementChildren(el) {
 		if child.Name.Space != NS || child.Name.Local != "accumulator-rule" {
@@ -354,7 +354,7 @@ func (eng *engine) acc2checkModeApplies(clarkN, nameStr string) error {
 	if !declared {
 		return nil
 	}
-	for _, tok := range strings.Fields(list) {
+	for _, tok := range xmltree.Fields(list) {
 		if tok == "#all" || tok == clarkN {
 			return nil
 		}

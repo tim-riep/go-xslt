@@ -229,7 +229,7 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 	} else {
 		out, c0 = xmltree.SerializeChecking(root, so)
 	}
-	if c0 && foldC0 && strings.TrimSpace(cfg.Version) != "1.1" {
+	if c0 && foldC0 && xmltree.TrimSpace(cfg.Version) != "1.1" {
 		if c, bad := firstIllegalXML10Char(root); bad {
 			return nil, fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
 		}
@@ -400,7 +400,7 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 	// XML 1.1 only as character references and not legal in XML 1.0 in any
 	// form, so serializing one as version 1.0 is an error rather than an
 	// escaping decision (xml-version-029/030).
-	if scanC0 && isXML && strings.TrimSpace(cfg.Version) != "1.1" {
+	if scanC0 && isXML && xmltree.TrimSpace(cfg.Version) != "1.1" {
 		if c, bad := firstIllegalXML10Char(root); bad {
 			return fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
 		}
@@ -417,7 +417,7 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 	// XTSE0020: an html/xhtml @html-version that isn't even a number is an
 	// invalid attribute value (output-0230: html-version="five").
 	if (method == "html" || method == "xhtml") && cfg.HTMLVersion != "" {
-		if _, err := strconv.ParseFloat(strings.TrimSpace(cfg.HTMLVersion), 64); err != nil {
+		if _, err := strconv.ParseFloat(xmltree.TrimSpace(cfg.HTMLVersion), 64); err != nil {
 			return fmt.Errorf("err:XTSE0020: invalid html-version %q", cfg.HTMLVersion)
 		}
 	}
@@ -452,9 +452,9 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 // processor's default is 5 — the same default modern processors report through
 // the default_html_version test dependency.
 func htmlVersionAtLeast5(cfg Output) bool {
-	v := strings.TrimSpace(cfg.HTMLVersion)
+	v := xmltree.TrimSpace(cfg.HTMLVersion)
 	if v == "" {
-		v = strings.TrimSpace(cfg.Version)
+		v = xmltree.TrimSpace(cfg.Version)
 	}
 	if v == "" {
 		return true
@@ -482,7 +482,7 @@ func validPubidLiteral(s string) bool {
 }
 
 func supportedOutputEncoding(enc string) bool {
-	switch strings.ToUpper(strings.TrimSpace(enc)) {
+	switch strings.ToUpper(xmltree.TrimSpace(enc)) {
 	case "UTF-8", "UTF-16", "UTF-16BE", "UTF-16LE", "US-ASCII", "ASCII", "ISO-8859-1":
 		return true
 	}
@@ -587,7 +587,7 @@ func (ss *Stylesheet) resolveCharMap(names []string, visited map[string]bool) ma
 		}
 		if use, ok := decl.AttrLocal("use-character-maps"); ok {
 			var refs []string
-			for _, tok := range strings.Fields(use) {
+			for _, tok := range xmltree.Fields(use) {
 				refs = append(refs, scopedName(ss.pkgKey(decl), clarkName(resolveQName(decl, tok))))
 			}
 			for k, v := range ss.resolveCharMap(refs, visited) {
@@ -817,7 +817,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 		}
 	}()
 	var doc *xmltree.Node
-	if strings.TrimSpace(srcXML) != "" {
+	if xmltree.TrimSpace(srcXML) != "" {
 		d, err := xmltree.ParseLenient11WithBaseStripSpaceFS(srcXML, baseDir, e.filesOr(ss), ss.stripSpaceHook())
 		if err != nil {
 			if pe, ok := err.(*xmltree.ParseError); ok {
@@ -967,7 +967,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 		} else if im == "#unnamed" {
 			im = ""
 		}
-		if md := ss.modes[im]; md != nil && isXSLTTrue(strings.TrimSpace(md.attrs["streamable"])) {
+		if md := ss.modes[im]; md != nil && isXSLTTrue(xmltree.TrimSpace(md.attrs["streamable"])) {
 			eng.streamedVarsNoFocus = true
 		}
 	}
@@ -2985,7 +2985,7 @@ func (eng *engine) ambientDefaultCollation(el *xmltree.Node) func(a, b string) i
 }
 
 func resolveDefaultCollation(v string) func(a, b string) int {
-	for _, uri := range strings.Fields(v) {
+	for _, uri := range xmltree.Fields(v) {
 		if cmp, err := xpath.ResolveCollator(uri); err == nil {
 			return cmp
 		}
@@ -3557,7 +3557,7 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		if !isNCName(strings.TrimSpace(name)) || strings.EqualFold(strings.TrimSpace(name), "xml") {
+		if !isNCName(xmltree.TrimSpace(name)) || strings.EqualFold(xmltree.TrimSpace(name), "xml") {
 			return fmt.Errorf("err:XTDE0890: xsl:processing-instruction name %q is not a valid NCName", name)
 		}
 		s, err := eng.simpleContentValue(n.sel, n.body, n.el, r)
@@ -4794,7 +4794,7 @@ func (eng *engine) execAttribute(n *attrInstr, r rt, out *xmltree.Node) error {
 			return err
 		}
 	}
-	trimmedName := strings.TrimSpace(name)
+	trimmedName := xmltree.TrimSpace(name)
 	if !isLexicalQName(trimmedName) {
 		return errAt(n.el, "err:XTDE0850: xsl:attribute name %q is not a valid QName", name)
 	}
@@ -4899,7 +4899,7 @@ func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
 	// are collapsed to a single space before the value is used (XSLT
 	// whitespace-028: "  { concat(' ', name(), ' ') }  " must yield
 	// "document", not "  document  ").
-	name = strings.Join(strings.Fields(name), " ")
+	name = strings.Join(xmltree.Fields(name), " ")
 	if !isLexicalQName(name) {
 		return errAt(n.el, "err:XTDE0820: xsl:element name %q is not a valid QName", name)
 	}
@@ -4919,7 +4919,7 @@ func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
 			return errAt(n.el, "err:XTDE0835: xsl:element namespace must not be the reserved xmlns namespace")
 		}
 		qn.Space = uri
-	case qn.Prefix == "" && !strings.HasPrefix(strings.TrimSpace(name), "Q{"):
+	case qn.Prefix == "" && !strings.HasPrefix(xmltree.TrimSpace(name), "Q{"):
 		// An unprefixed xsl:element name with no @namespace takes the default
 		// namespace in scope at the xsl:element's position in the stylesheet
 		// (XSLT §xsl:element). This differs from xsl:attribute, whose unprefixed
@@ -5495,7 +5495,7 @@ func (eng *engine) restrictAccumulators(root, el *xmltree.Node) func() {
 	}
 	set := map[string]bool{}
 	if v, ok := el.AttrLocal("use-accumulators"); ok {
-		for _, tok := range strings.Fields(v) {
+		for _, tok := range xmltree.Fields(v) {
 			if tok == "#all" {
 				return func() {}
 			}
@@ -5587,7 +5587,7 @@ func (ss *Stylesheet) stripWalk(n *xmltree.Node, preserve bool) {
 		if !preserve && ss.spaceStripped(n.Name) && !simpleContentTyped(n) {
 			kept := n.Children[:0:0]
 			for _, c := range n.Children {
-				if c.Kind == xmltree.KindText && strings.TrimSpace(c.Value) == "" {
+				if c.Kind == xmltree.KindText && xmltree.TrimSpace(c.Value) == "" {
 					continue
 				}
 				kept = append(kept, c)
@@ -7739,7 +7739,7 @@ func checkBackwardsCompatVersion(el *xmltree.Node) error {
 	if !ok {
 		return nil
 	}
-	if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err != nil || f != 1.0 {
+	if f, err := strconv.ParseFloat(xmltree.TrimSpace(v), 64); err != nil || f != 1.0 {
 		return nil
 	}
 	return errAt(el, "err:XTDE0160: version=%q requests XSLT 1.0 backwards compatible behaviour, which this processor does not support", v)

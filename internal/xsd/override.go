@@ -220,7 +220,7 @@ func ovSignature(ov *xmltree.Node) string {
 func sigNode(b *strings.Builder, n *xmltree.Node) {
 	switch n.Kind {
 	case xmltree.KindText:
-		if v := strings.TrimSpace(n.Value); v != "" {
+		if v := xmltree.TrimSpace(n.Value); v != "" {
 			b.WriteString("t:")
 			b.WriteString(v)
 			b.WriteByte('\x01')

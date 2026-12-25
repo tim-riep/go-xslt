@@ -206,7 +206,7 @@ func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
 	}
 	src := &mrgSource{sel: sel, el: el}
 	if v, ok := el.AttrLocal("streamable"); ok {
-		src.streamable = isXSLTTrue(strings.TrimSpace(v))
+		src.streamable = isXSLTTrue(xmltree.TrimSpace(v))
 	}
 	if v, ok := el.AttrLocal("for-each-item"); ok {
 		p, err := parseXPathFor(el, v)
@@ -223,7 +223,7 @@ func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
 		src.forEachSource = p
 	}
 	if v, ok := el.AttrLocal("sort-before-merge"); ok {
-		v = strings.TrimSpace(v)
+		v = xmltree.TrimSpace(v)
 		src.sortBeforeMerge = v == "yes" || v == "true" || v == "1"
 	}
 	for _, ch := range elementChildren(el) {
@@ -652,7 +652,7 @@ func (eng *engine) mrgKeyAttr(k *mrgKey, raw string, r rt) string {
 	if err != nil {
 		return raw
 	}
-	return strings.TrimSpace(v)
+	return xmltree.TrimSpace(v)
 }
 
 // mrgCollatorFor resolves one xsl:merge-key's effective collation and

@@ -133,7 +133,7 @@ func (n *sdSourceDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 		return fmt.Errorf("err:FODC0002: cannot retrieve document %q", href)
 	}
 	streamable := false
-	if v, ok := n.el.AttrLocal("streamable"); ok && isXSLTTrue(strings.TrimSpace(v)) {
+	if v, ok := n.el.AttrLocal("streamable"); ok && isXSLTTrue(xmltree.TrimSpace(v)) {
 		streamable = true
 	}
 	if streamable {

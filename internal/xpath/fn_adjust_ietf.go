@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"fmt"
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"math"
 	"regexp"
 	"strconv"
@@ -135,7 +136,7 @@ func parseIETF(s string) (time.Time, error) {
 			return time.Time{}, fmt.Errorf("unterminated comment in %q", s)
 		}
 		j += i
-		name := strings.ToLower(strings.TrimSpace(s[i+1 : j]))
+		name := strings.ToLower(xmltree.TrimSpace(s[i+1 : j]))
 		if _, ok := ietfZones[name]; !ok || name == "z" {
 			return time.Time{}, fmt.Errorf("invalid timezone comment %q", s[i:j+1])
 		}
@@ -164,7 +165,7 @@ func parseIETF(s string) (time.Time, error) {
 	} else {
 		s = strings.ReplaceAll(s, "-", " ")
 	}
-	fields := strings.Fields(s)
+	fields := xmltree.Fields(s)
 	if len(fields) == 0 {
 		return time.Time{}, fmt.Errorf("empty IETF date")
 	}
@@ -311,7 +312,7 @@ func pickYearTimeTZ(fields []string) (year, tm, tz string, err error) {
 // parseIETFZone resolves an IETF timezone token to an offset in seconds. It
 // reports ok=false for an unrecognized zone (so the caller can reject it).
 func parseIETFZone(tz string) (int, bool) {
-	tz = strings.TrimSpace(tz)
+	tz = xmltree.TrimSpace(tz)
 	if tz == "" {
 		return 0, true // no zone → UTC
 	}

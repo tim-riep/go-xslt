@@ -71,10 +71,10 @@ func (c *compiler) compileTopLevelExtra(ss *Stylesheet, el *xmltree.Node) error 
 // visibility-enforcement check this feeds stays conservative (still
 // enforces private-by-default) for that broader case, never the reverse.
 func recordIgnoredExpose(ss *Stylesheet, el *xmltree.Node) {
-	comp := strings.TrimSpace(attrOr(el, "component", ""))
+	comp := xmltree.TrimSpace(attrOr(el, "component", ""))
 	wantsTemplate := comp == "" || comp == "*"
 	if !wantsTemplate {
-		for _, k := range strings.Fields(comp) {
+		for _, k := range xmltree.Fields(comp) {
 			if k == "template" || k == "*" {
 				wantsTemplate = true
 				break
@@ -84,7 +84,7 @@ func recordIgnoredExpose(ss *Stylesheet, el *xmltree.Node) {
 	if !wantsTemplate {
 		return
 	}
-	for _, tok := range strings.Fields(attrOr(el, "names", "")) {
+	for _, tok := range xmltree.Fields(attrOr(el, "names", "")) {
 		if strings.ContainsAny(tok, "*#") {
 			continue
 		}

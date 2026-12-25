@@ -73,7 +73,7 @@ func (r *fileResolver) setDocValidation(byHref map[string]string, schemas []stri
 
 // path maps a (possibly relative, possibly file://) URI to a filesystem path.
 func (r *fileResolver) path(uri string) string {
-	u := strings.TrimSpace(uri)
+	u := xmltree.TrimSpace(uri)
 	// A fragment identifier is stripped before determining document identity
 	// (document-1503): it addresses a part of the retrieved resource, not a
 	// different resource, and it is never a real filesystem path component.
@@ -121,7 +121,7 @@ func (r *fileResolver) WasRead(uri string) bool {
 // resource, the URI without its fragment for a network one.
 func (r *fileResolver) docKey(uri string) string {
 	if netfetch.IsNetworkURI(uri) {
-		u := strings.TrimSpace(uri)
+		u := xmltree.TrimSpace(uri)
 		if i := strings.IndexByte(u, '#'); i >= 0 {
 			u = u[:i]
 		}

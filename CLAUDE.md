@@ -451,8 +451,8 @@ Desktop GUI (**run from `desktop/`**):
   `cacheOK`. `attrUseIndex.lookup` scans forward from the use found last:
   a type's uses have distinct names (ct-props-correct.4 as they are
   gathered, `mergeAttrs` overlaying by name), which it relies on.
-  `nonWSText` is TrimSpace(s) != "" decided from an ASCII first byte
-  (`asciiSpaceByte`, the six bytes TrimSpace trims), the call otherwise;
+  `nonWSText` is xmltree.TrimSpace(s) != "" decided from the first byte
+  where that is no XML white space;
   `TestNonWSText` pins the rule (round 18B: comparing xnames with the
   local name first and empty namespaces by length, and writing nonWSText
   out at its callers, measured as no gain — within the counter's spread —
@@ -763,6 +763,14 @@ Desktop GUI (**run from `desktop/`**):
 - `itrNext` (xsl:next-iteration) carries `keys`/`vals` slices aligned to the
   instruction's with-params (`itrNext.value`), not a map; it is still an
   uncomparable error value (see `sameErr`).
+- **White space is XML's four characters** (issue 62): space, tab, CR, LF —
+  for whitespace text nodes and xsl:strip-space, fn:normalize-space, casts and
+  the whiteSpace facet, element-only and empty content, and every list or name
+  read from a stylesheet or schema. Use `xmltree.TrimSpace`/`Fields`/`IsSpace`
+  (space.go), never `strings.TrimSpace`, `strings.Fields` or
+  `unicode.IsSpace`, which also take a no-break space, NEL, the em space and
+  the ideographic space: `xsl:strip-space` deleted such text.
+  `TestOnlyXMLWhiteSpace` (internal/xsd, internal/xslt), `TestSpaceIsXMLs`.
 - **Results must not depend on the platform.** The nightly job runs on
   linux/amd64, the maintainer's Mac is darwin/arm64, and two classes of
   difference have bitten: converting a NaN/huge float64 to int is
@@ -1725,8 +1733,9 @@ Desktop GUI (**run from `desktop/`**):
   `XSLT30_BYVER=1` for a per-version breakdown; `XSLT30_FULL=1` additionally
   claims streaming + schema-awareness + backwards-compatibility together —
   see below):
-  - **Default (basic processor): 99.9% (8,635/8,647)**. **Combined
-    (`XSLT30_FULL=1`): 99.8% (12,288/12,317)**.
+  - **Default (basic processor): 99.8% (8,634/8,647)**. **Combined
+    (`XSLT30_FULL=1`): 99.8% (12,287/12,317)**. (`date-018`
+    expects 2026-12-23 to lie in the future: it fails since that day.)
   - `<test><package role="principal"></test>` catalog entries (347 cases)
     used to be hard-skipped unconditionally; the engine already accepted a
     top-level `xsl:package` as a module root and already fully implemented
@@ -1804,7 +1813,7 @@ Desktop GUI (**run from `desktop/`**):
     skips:
     `spec:XSLT20`-only cases, features not claimed in a given mode,
     `feat-not:*` cases that want a processor WITHOUT a feature we implement.
-  - **Residual, default mode** (12 fails; not winnable without
+  - **Residual, default mode** (13 fails, one of them `date-018`, whose date has passed; not winnable without
     disproportionate effort, or genuinely impossible — do not re-attempt
     without new evidence): network-dependent assertions (`unparsed-text-2002/
     2003` — they read live w3.org pages; with `XSLT30_NETWORK=1` both pass,
