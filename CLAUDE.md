@@ -178,6 +178,9 @@ dragging in the GUI's Wails/CGo dependencies:
   an assertion's tree) is EMPTIED by `validateComplex` whenever no open
   element's type has assertions (`assertOpen`): a new reader of it must run
   while such an element is open, or it sees nothing.
+  A nilled element takes `assessNilledComplex` instead: no content, but its
+  attributes and (1.1) its assertions, `$value` empty, inside the same
+  `openAsserts`/`clearAssertAnnos` bookkeeping.
   A compiled simple type never reaches itself: `visitST` rejects a named
   cycle through a restriction/list (and any cycle in 1.1), `compiler.open`
   catches an inline type naming the enclosing one, and `closeUnion` collapses

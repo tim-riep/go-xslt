@@ -451,12 +451,13 @@ func (s *Schema) annotateAssertNode(dst, src *xmltree.Node, a assertAnno, alloc 
 
 // checkAsserts evaluates a complex type's assertions against el (1.1 only).
 func (s *Schema) checkAsserts(ct *ComplexType, el *xmltree.Node) error {
-	return s.checkAssertsIn(ct, el, nil)
+	return s.checkAssertsIn(ct, el, nil, false)
 }
 
 // checkAssertsIn is checkAsserts given ct's child model when the caller
-// holds it (nil: looked up here).
-func (s *Schema) checkAssertsIn(ct *ComplexType, el *xmltree.Node, cm *childModel) error {
+// holds it (nil: looked up here). nilled says el is nilled with respect to
+// its declaration, which leaves $value empty.
+func (s *Schema) checkAssertsIn(ct *ComplexType, el *xmltree.Node, cm *childModel, nilled bool) error {
 	if s.version != Version11 || !s.hasAsserts {
 		return nil
 	}
@@ -470,9 +471,10 @@ func (s *Schema) checkAssertsIn(ct *ComplexType, el *xmltree.Node, cm *childMode
 	// $value IS bound in element-level asserts (§3.13.4.1): the typed simple
 	// content when the {content type} is simple (assert010/015; a list gives
 	// a SEQUENCE — assert_035), and the EMPTY sequence otherwise (assert019
-	// pins empty($value) valid on complex content).
+	// pins empty($value) valid on complex content) — a nilled element
+	// included, whatever its content type (clause 2.3.2).
 	value := noValue
-	if ct.kind == contentSimple && ct.simpleType != nil {
+	if !nilled && ct.kind == contentSimple && ct.simpleType != nil {
 		value = typedValueOf(ct.simpleType, elementText(el))
 	}
 	// The per-call scratch space, unless this is a nested use of it (an
