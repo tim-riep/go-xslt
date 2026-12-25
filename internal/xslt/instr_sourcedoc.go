@@ -3,6 +3,7 @@ package xslt
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -34,6 +35,8 @@ type sdSourceDocument struct {
 	// was written EXPLICITLY here: §24.4 keeps the ambient
 	// [xsl:]default-validation away from this instruction (vkSourceDoc).
 	val *valRequest
+	// plan is strbPlanFor's answer (nil in it: cannot be streamed), once asked.
+	plan atomic.Pointer[*strbPlan]
 }
 
 func (*sdSourceDocument) instr() {}
@@ -130,7 +133,7 @@ func (n *sdSourceDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 		return fmt.Errorf("err:FODC0002: cannot retrieve document %q", href)
 	}
 	streamable := false
-	if v, ok := n.el.AttrLocal("streamable"); ok && isXSLTTrue(strings.TrimSpace(v)) {
+	if v, ok := n.el.AttrLocal("streamable"); ok && isXSLTTrue(xmltree.TrimSpace(v)) {
 		streamable = true
 	}
 	if streamable {

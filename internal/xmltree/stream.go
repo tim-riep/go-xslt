@@ -198,7 +198,7 @@ func newStreamReaderChunk(r io.Reader, chunk int) (*StreamReader, error) {
 			}
 		}
 	}
-	doc := &Node{Kind: KindDocument}
+	doc := &Node{Kind: KindDocument, flags: nodeFlagStreamed}
 	s := &StreamReader{
 		tok:        newStreamTokenizer(in, chunk),
 		doc:        doc,
@@ -809,7 +809,7 @@ func (s *StreamReader) charData(t string) *Node {
 		return nil
 	}
 	if k := len(top.Children); k > 0 && top.Children[k-1].Kind == KindText && !top.Children[k-1].Atomic() {
-		top.Children[k-1].Value += t
+		top.Children[k-1].AppendText(t)
 		return nil
 	}
 	if n == nil {

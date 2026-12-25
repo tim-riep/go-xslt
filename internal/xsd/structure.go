@@ -113,7 +113,7 @@ func validBlockFinal(elem, attr, v string, ver Version) bool {
 	default:
 		allowed = blockFinalSet("extension", "restriction", "substitution", "list", "union")
 	}
-	for _, tok := range strings.Fields(v) {
+	for _, tok := range xmltree.Fields(v) {
 		if !allowed[tok] {
 			return false
 		}
@@ -1778,7 +1778,7 @@ func (c *compiler) parseWildcard(ch *xmltree.Node) (*wildcard, error) {
 		w.nsMode = "other"
 	default:
 		w.nsMode = "list"
-		for _, tok := range strings.Fields(nsc) {
+		for _, tok := range xmltree.Fields(nsc) {
 			switch {
 			case tok == "##targetNamespace":
 				w.namespaces = append(w.namespaces, c.tns)
@@ -1794,7 +1794,7 @@ func (c *compiler) parseWildcard(ch *xmltree.Node) (*wildcard, error) {
 	if hasNotNS {
 		// XSD 1.1 @notNamespace: the wildcard admits everything except these
 		// namespaces. The list must not be empty.
-		toks := strings.Fields(notNS)
+		toks := xmltree.Fields(notNS)
 		if len(toks) == 0 {
 			return nil, invalidf("", "notNamespace must not be empty")
 		}
@@ -1813,7 +1813,7 @@ func (c *compiler) parseWildcard(ch *xmltree.Node) (*wildcard, error) {
 	}
 	if notQN, ok := ch.AttrLocal("notQName"); ok {
 		attrWildcard := ch.Name.Local == "anyAttribute"
-		for _, tok := range strings.Fields(notQN) {
+		for _, tok := range xmltree.Fields(notQN) {
 			switch {
 			case tok == "##defined":
 				// Every global declaration of the schema; pass 1 has registered

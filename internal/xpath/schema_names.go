@@ -234,8 +234,8 @@ func prefixCarrier(lexical string, ctx *Context) *xmltree.Node {
 		return nil
 	}
 	prefix := ""
-	if i := strings.IndexByte(strings.TrimSpace(lexical), ':'); i >= 0 {
-		prefix = strings.TrimSpace(lexical)[:i]
+	if i := strings.IndexByte(xmltree.TrimSpace(lexical), ':'); i >= 0 {
+		prefix = xmltree.TrimSpace(lexical)[:i]
 	}
 	uri, ok := ctx.NS.ResolveNS(prefix)
 	if !ok || uri == "" {
@@ -271,7 +271,7 @@ func castToNamedSchemaType(it Item, name xmltree.SchemaTypeName, ctx *Context) (
 		}
 		if isList {
 			out := []Item{}
-			for _, tok := range strings.Fields(lex) {
+			for _, tok := range xmltree.Fields(lex) {
 				a, cerr := CastTo(NewString(tok), item)
 				if cerr != nil {
 					return nil, cerr
@@ -367,7 +367,7 @@ func castToNamedSchemaType(it Item, name xmltree.SchemaTypeName, ctx *Context) (
 // resolved against the expression's own static namespace context and kept, as
 // it is what the value's lexical form is built from.
 func notationAtomicFor(lex string, ctx *Context) (*Atomic, error) {
-	s := strings.TrimSpace(lex)
+	s := xmltree.TrimSpace(lex)
 	prefix, local := "", s
 	if i := strings.IndexByte(s, ':'); i >= 0 {
 		prefix, local = s[:i], s[i+1:]
@@ -535,7 +535,7 @@ func ParseWithheldSchema(src string) (*Parsed, error) {
 		return nil, fmt.Errorf("xpath %q: %w", src, err)
 	}
 	if p.cur().kind != tEOF {
-		return nil, fmt.Errorf("xpath %q: unexpected trailing token %q", src, p.cur().text)
+		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
 	}
 	return &Parsed{root: e, text: src}, nil
 }

@@ -64,6 +64,11 @@ innermost stylesheet instruction it passed through. A program that
 *generates* stylesheets from its own templates can use that position to point
 at its own source.
 
+## Compiled schemas
+
+`engine.CompileSchema` does the same for XSD validation; see
+[Many documents, one schema](/guide/validation#many-documents-one-schema).
+
 ## Per-run security
 
 The `Security` of the request given to `Compile` limits what the compiler

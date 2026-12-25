@@ -142,7 +142,7 @@ func qnFnQName(c *Context, a []Object) (Object, error) {
 	if lexItem == nil || !qnStringy(lexItem) {
 		return nil, fmt.Errorf("err:XPTY0004: fn:QName lexical argument must be a string")
 	}
-	lexical := strings.TrimSpace(ToString(arg(a, 1)))
+	lexical := xmltree.TrimSpace(ToString(arg(a, 1)))
 	pre, loc, ok := qnValidLexical(lexical)
 	if !ok {
 		return nil, fmt.Errorf("err:FOCA0002: invalid lexical QName %q", lexical)
@@ -282,7 +282,7 @@ func qnFnResolveQName(c *Context, a []Object) (Object, error) {
 	if qnIsEmpty(arg(a, 0)) {
 		return Sequence{}, nil
 	}
-	lexical := strings.TrimSpace(ToString(arg(a, 0)))
+	lexical := xmltree.TrimSpace(ToString(arg(a, 0)))
 	elem, err := qnElement(arg(a, 1))
 	if err != nil {
 		return nil, err

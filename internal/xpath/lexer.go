@@ -50,6 +50,7 @@ const (
 	tNodegt   // >> (node after)
 	tNodelt   // << (node before)
 	tHash     // #
+	tStarCol  // the ':' of a "*:local" wildcard, directly after its '*'
 )
 
 type token struct {
@@ -308,7 +309,9 @@ func (l *lexer) bracedName() {
 	}
 	for l.pos < len(l.src) {
 		r, sz := utf8.DecodeRuneInString(l.src[l.pos:])
-		if isNameChar(r) {
+		// The local part is an NCName: a ':' after it is not part of it
+		// (map{Q{u}a:1}).
+		if r != ':' && isNameChar(r) {
 			l.pos += sz
 		} else {
 			break
@@ -381,16 +384,60 @@ func (l *lexer) number() error {
 
 // emitStarOrName decides whether '*' is the multiply operator or a wildcard
 // name test, per the XPath disambiguation rule.
+//
+// The ':' of a "*:local" wildcard is told apart here from the one that
+// separates a map key from its value: Wildcard is "ws: explicit" and the
+// longest match, so a ':' and an NCName that follow directly belong to the '*'
+// (map{*:b:c} is key *:b, map{* :b} is key *) wherever a wildcard can stand.
 func (l *lexer) emitStarOrName() {
+	wild := l.wildcardMayStart()
 	if l.precededByOperand() {
 		l.emit(tOp, "*") // multiply
 	} else {
 		l.emit(tStar, "*") // wildcard
 	}
+	if wild && l.peek(0) == ':' && l.ncNameStartsAt(l.pos+1) {
+		l.emit(tStarCol, ":")
+	}
 }
 
+// wildcardMayStart reports whether a '*' at the current position can begin a
+// "*:local" wildcard. It cannot after an operand (a multiplication, or the
+// occurrence indicator of map{$x instance of xs:integer*:1}), as the end of
+// "prefix:*", or as a lookup's key specifier, which is a bare "*". The
+// keywords an expression follows are plain name tokens to the lexer.
+func (l *lexer) wildcardMayStart() bool {
+	if len(l.tokens) == 0 {
+		return true
+	}
+	last := l.tokens[len(l.tokens)-1]
+	switch last.kind {
+	case tQuestion:
+		return false
+	case tName:
+		switch last.text {
+		case "return", "then", "else", "in", "satisfies":
+			return true
+		}
+		return false
+	}
+	return !l.precededByOperand()
+}
+
+// ncNameStartsAt reports whether an NCName starts at offset i of the source.
+func (l *lexer) ncNameStartsAt(i int) bool {
+	if i >= len(l.src) || l.src[i] == ':' {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(l.src[i:])
+	return isNameStart(r)
+}
+
+// name reads an NCName, a QName, or the "prefix:" of a "prefix:*" wildcard
+// (its '*' is the next token), then settles whether it is an operator keyword.
 func (l *lexer) name() {
 	start := l.pos
+	colon := false // the name has its one ':'
 	for l.pos < len(l.src) {
 		c := l.src[l.pos]
 		if c < utf8.RuneSelf {
@@ -398,13 +445,14 @@ func (l *lexer) name() {
 			// answer for it (TestNameByteASCIIMatchesIsNameChar), so this
 			// is the loop below without the decoding.
 			if c == ':' {
-				// A single ':' joins a QName (prefix:local), but '::' (axis)
-				// and ':=' (let/for assignment — $f:= must not swallow the
-				// '=') must not be absorbed into the name.
-				if l.pos+1 < len(l.src) && (l.src[l.pos+1] == ':' || l.src[l.pos+1] == '=') {
+				if colon || !l.colonJoinsName() {
 					break
 				}
+				colon = true
 				l.pos++
+				if l.src[l.pos] == '*' {
+					break
+				}
 				continue
 			}
 			if nameByteASCII[c] {
@@ -430,6 +478,27 @@ func (l *lexer) name() {
 	l.push(tName, text)
 }
 
+// colonJoinsName reports whether the ':' at l.pos, the first after an NCName,
+// belongs to the name: the longest match consistent with the grammar (XPath
+// 3.1 A.2) takes it only when an NCName follows directly (QName) or a '*'
+// does ("prefix:*"; not in a variable name, which is an EQName). Any other
+// ':' is a token of its own: an axis' "::", a binding's ":=", or the separator
+// of a map entry (map{$q:1}, map{$q:$r}). Where the grammar has an NCName — a
+// lookup's key specifier, the local part of "*:local" — no ':' joins it.
+func (l *lexer) colonJoinsName() bool {
+	last := tEOF
+	if len(l.tokens) > 0 {
+		last = l.tokens[len(l.tokens)-1].kind
+	}
+	if last == tQuestion || last == tStarCol {
+		return false
+	}
+	if l.peek(1) == '*' {
+		return last != tDollar
+	}
+	return l.ncNameStartsAt(l.pos + 1)
+}
+
 // precededByOperand reports whether the previous token allows the next '*' or
 // name keyword to be treated as a binary operator.
 func (l *lexer) precededByOperand() bool {
@@ -438,7 +507,7 @@ func (l *lexer) precededByOperand() bool {
 	}
 	last := l.tokens[len(l.tokens)-1]
 	if last.kind == tName && strings.HasSuffix(last.text, ":") {
-		// An incomplete QName ("xsl:") is a PREFIX awaiting its local part, so
+		// An incomplete QName ("xsl:") is the PREFIX of a wildcard, so
 		// the '*' that follows is a wildcard name test, not multiplication
 		// (catalog-012: "self::xsl:* except self::xsl:output").
 		return false
@@ -446,7 +515,7 @@ func (l *lexer) precededByOperand() bool {
 	switch last.kind {
 	case tLParen, tLBracket, tComma, tColonCol, tSlash, tSlashSlash, tAt, tDollar,
 		tPipe, tPlus, tMinus, tEq, tNeq, tLt, tLe, tGt, tGe, tOp,
-		tQuestion, tLBrace, tAssign, tConcat, tBang, tArrow, tColon, tHash:
+		tQuestion, tLBrace, tAssign, tConcat, tBang, tArrow, tColon, tStarCol, tHash:
 		return false
 	default:
 		// Note: tStar is intentionally treated as an operand (it is only ever

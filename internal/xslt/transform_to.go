@@ -3,7 +3,6 @@ package xslt
 import (
 	"fmt"
 	"io"
-	"strings"
 	"sync/atomic"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -88,7 +87,7 @@ func (ss *Stylesheet) outSink(w io.Writer) *xmltree.ChunkWriter {
 	// travels with the writer, for each node whose values the serializer saw
 	// a byte of the class in (xmltree.SerializeChecking's rule). Its
 	// condition is the same one there: the xml method below version 1.1.
-	if so.Method == "xml" && strings.TrimSpace(so.XMLVersion) != "1.1" {
+	if so.Method == "xml" && xmltree.TrimSpace(so.XMLVersion) != "1.1" {
 		cw.Validate = func(n *xmltree.Node) error {
 			if c, bad := firstIllegalXML10Char(n); bad {
 				return fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)

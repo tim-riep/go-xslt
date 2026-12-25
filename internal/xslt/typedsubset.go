@@ -121,7 +121,7 @@ func lexicalLocalDecl(el *xmltree.Node, local string) *xmltree.Node {
 				continue
 			}
 			name, _ := s.AttrLocal("name")
-			name = strings.TrimSpace(name)
+			name = xmltree.TrimSpace(name)
 			if name != local {
 				if strings.ContainsAny(name, ":{") {
 					// A prefixed or braced name may denote the same expanded
@@ -132,7 +132,7 @@ func lexicalLocalDecl(el *xmltree.Node, local string) *xmltree.Node {
 				}
 				continue
 			}
-			if v, ok := s.AttrLocal("static"); ok && isXSLTTrue(strings.TrimSpace(v)) {
+			if v, ok := s.AttrLocal("static"); ok && isXSLTTrue(xmltree.TrimSpace(v)) {
 				return nil
 			}
 			_, hasSelect := s.AttrLocal("select")
@@ -157,7 +157,7 @@ func noContent(el *xmltree.Node) bool {
 	for _, c := range el.Children {
 		switch c.Kind {
 		case xmltree.KindText:
-			if strings.TrimSpace(c.Value) != "" {
+			if xmltree.TrimSpace(c.Value) != "" {
 				return false
 			}
 		case xmltree.KindComment, xmltree.KindPI:

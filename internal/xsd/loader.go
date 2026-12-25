@@ -3,6 +3,7 @@ package xsd
 import (
 	"errors"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,7 +19,7 @@ import (
 // a schema of the built-in components only: an instance validated against it
 // is assessed by its own xsi:schemaLocation hints and xsi:type.
 func Compile(docs []string, baseDir string, v Version) (*Schema, error) {
-	return compile(docs, baseDir, v, false, nil)
+	return compile(docs, baseDir, v, false, nil, nil)
 }
 
 // emptySchemaDoc is the schema document an empty schema set compiles from.
@@ -28,7 +29,7 @@ const emptySchemaDoc = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
 // xs:import, xs:redefine, xs:override, and later the instance's
 // xsi:schemaLocation hints) checked by files; nil checks nothing.
 func CompileFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) (*Schema, error) {
-	return compile(docs, baseDir, v, false, files)
+	return compile(docs, baseDir, v, false, files, nil)
 }
 
 // CompileWithDocs is Compile that also keeps what a tool reading the component
@@ -36,20 +37,22 @@ func CompileFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) 
 // and types (see Documentation), and the source text of pattern facets. It
 // compiles the same components, so the verdicts are identical.
 func CompileWithDocs(docs []string, baseDir string, v Version) (*Schema, error) {
-	return compile(docs, baseDir, v, true, nil)
+	return compile(docs, baseDir, v, true, nil, nil)
 }
 
 // CompileWithDocsFS is CompileWithDocs with CompileFS's file check.
 func CompileWithDocsFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) (*Schema, error) {
-	return compile(docs, baseDir, v, true, files)
+	return compile(docs, baseDir, v, true, files, nil)
 }
 
-func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard) (*Schema, error) {
+// compile is every Compile. prior holds schema documents read before, by path,
+// which are taken instead of the files (nil: none; it is not written to).
+func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc) (*Schema, error) {
 	if len(docs) == 0 {
 		// No schema documents: only the built-in components, and whatever the
 		// instance's xsi:schemaLocation hints or xsi:type name (the msMeta
 		// tests that have no schema test at all, attMd001: xsi:Type).
-		sch, err := compile([]string{emptySchemaDoc}, baseDir, v, keepDocs, files)
+		sch, err := compile([]string{emptySchemaDoc}, baseDir, v, keepDocs, files, prior)
 		if sch != nil {
 			sch.sourceDocs = nil
 		}
@@ -69,12 +72,14 @@ func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsa
 		baseDir:      baseDir,
 		files:        files,
 		sourceDocs:   append([]string{}, docs...),
+		loaded:       make(map[string]loadedDoc, len(prior)),
 		elements:     map[xname]*ElementDecl{},
 		types:        map[xname]Type{},
 		attributes:   map[xname]*AttributeDecl{},
 		substMembers: map[xname][]*ElementDecl{},
 		anon:         &anonReg{byType: map[Type]xname{}, byName: map[xname]Type{}},
 	}
+	maps.Copy(sch.loaded, prior)
 	c := &compiler{
 		keepDocs:   keepDocs,
 		sch:        sch,
@@ -1034,7 +1039,7 @@ func (c *compiler) parseGlobalElement(node *xmltree.Node) error {
 			decl.substGroups = []xname{resolveQName(node, sg)}
 		} else {
 			// 1.1: xs:QNameList — the element joins EVERY named group.
-			for _, tok := range strings.Fields(sg) {
+			for _, tok := range xmltree.Fields(sg) {
 				decl.substGroups = append(decl.substGroups, resolveQName(node, tok))
 			}
 		}
@@ -1348,7 +1353,7 @@ type stDep struct {
 func simpleTypeDeps(node *xmltree.Node) []stDep {
 	var deps []stDep
 	add := func(ref string, on *xmltree.Node, hard bool) {
-		for _, q := range strings.Fields(ref) {
+		for _, q := range xmltree.Fields(ref) {
 			deps = append(deps, stDep{resolveQName(on, q), hard})
 		}
 	}
@@ -1557,7 +1562,7 @@ func (c *compiler) checkNotationUsable(st *SimpleType) error {
 				if i := strings.LastIndex(v, ":"); i >= 0 {
 					local = v[i+1:]
 				}
-				if !c.notationLocals[strings.TrimSpace(local)] {
+				if !c.notationLocals[xmltree.TrimSpace(local)] {
 					return invalidf("enumeration-valid-notation", "enumeration value %q does not name a declared notation", v)
 				}
 			}
@@ -1837,7 +1842,7 @@ func builtinIntBounds(t xpath.AtomType) (lo, hi string) {
 }
 
 func nonNegInt(s string) (int, bool) {
-	s = strings.TrimSpace(s)
+	s = xmltree.TrimSpace(s)
 	if s == "" {
 		return 0, false
 	}
@@ -1900,7 +1905,7 @@ func (c *compiler) parseList(st *SimpleType, l *xmltree.Node) error {
 func (c *compiler) parseUnion(st *SimpleType, u *xmltree.Node) error {
 	st.variety = vUnion
 	if mt, ok := u.AttrLocal("memberTypes"); ok {
-		for _, ref := range strings.Fields(mt) {
+		for _, ref := range xmltree.Fields(mt) {
 			// src-resolve: a QName with an undeclared prefix does not resolve —
 			// it must not silently fall back to the absent namespace (stE008).
 			if i := strings.IndexByte(ref, ':'); i > 0 {
@@ -2102,7 +2107,7 @@ func (c *compiler) resolveTypeTolerant(node *xmltree.Node, qname string) (Type, 
 	}
 	n := resolveQName(node, qname)
 	if _, exists := c.sch.types[n]; !exists && n.Space != xsNS && c.reachableNS(n.Space) &&
-		!errors.Is(err, ErrUnsupported) && validQNameLexical(strings.TrimSpace(qname)) {
+		!errors.Is(err, ErrUnsupported) && validQNameLexical(xmltree.TrimSpace(qname)) {
 		return absentType, nil
 	}
 	return nil, err
@@ -2123,7 +2128,7 @@ func (c *compiler) resolveSimpleType(node *xmltree.Node, qname string) (*SimpleT
 // --- shared helpers ---------------------------------------------------------
 
 func resolveQName(node *xmltree.Node, q string) xname {
-	q = strings.TrimSpace(q)
+	q = xmltree.TrimSpace(q)
 	if i := strings.IndexByte(q, ':'); i >= 0 {
 		ns, _ := node.LookupPrefix(q[:i])
 		return xname{ns, q[i+1:]}
@@ -2214,7 +2219,7 @@ func attrIs(node *xmltree.Node, name, want string) bool {
 }
 
 func atoiOr(s string) int {
-	n, _ := strconv.Atoi(strings.TrimSpace(s))
+	n, _ := strconv.Atoi(xmltree.TrimSpace(s))
 	return n
 }
 

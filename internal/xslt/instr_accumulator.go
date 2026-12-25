@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -20,16 +19,11 @@ import (
 //   - the context functions accumulator-before($name) and
 //     accumulator-after($name).
 //
-// STORAGE / CONCURRENCY NOTE
-// --------------------------
-// Top-level declarations are compiled with access to the *Stylesheet, but the
-// INSTRAPI contract forbids adding a new field to Stylesheet. We therefore keep
-// the compiled accumulator definitions in a package-level sync.Map keyed by the
-// owning *Stylesheet pointer. This is safe for concurrent transforms (each
-// Stylesheet has its own entry, and compilation populates the entry before any
-// transform reads it); the only shared structure is the map itself, which
-// sync.Map guards. The per-run accumulator VALUES (the computed value at every
-// node) are memoized in eng.accCache, which is private engine state.
+// STORAGE NOTE
+// ------------
+// The compiled definitions are Stylesheet.accumulators, complete before any
+// transform reads them. The per-run accumulator VALUES (the computed value at
+// every node) are memoized in eng.accCache, which is private engine state.
 
 // acc2Rule is one compiled xsl:accumulator-rule.
 type acc2Rule struct {
@@ -59,27 +53,18 @@ type acc2Def struct {
 // computes the post-update accumulator value.
 var acc2valueVar = xmltree.Name{Local: "value"}
 
-// acc2Registry maps a *Stylesheet to its compiled accumulator definitions.
-// See the storage note above for why this is a package-level map.
-var acc2Registry sync.Map // map[*Stylesheet][]*acc2Def
-
 func init() {
 	declRegistry["accumulator"] = func(c *compiler, ss *Stylesheet, el *xmltree.Node) error {
 		def, err := acc2compile(c, el)
 		if err != nil {
 			return err
 		}
-		var defs []*acc2Def
-		if v, ok := acc2Registry.Load(ss); ok {
-			defs = v.([]*acc2Def)
-		}
 		// The XTSE3350 duplicate check is DEFERRED to
 		// checkAccumulatorConflicts: two declarations of one name at the same
 		// import precedence are only an error when nothing at a HIGHER
 		// precedence overrides them (accumulator-027 imports a module that
 		// declares "a" twice, and overrides it in the importing module).
-		defs = append(defs, def)
-		acc2Registry.Store(ss, defs)
+		ss.accumulators = append(ss.accumulators, def)
 		return nil
 	}
 
@@ -125,7 +110,7 @@ func acc2compile(c *compiler, el *xmltree.Node) (*acc2Def, error) {
 		if !isXSLTBooleanLexical(v) {
 			return nil, errAt(el, "err:XTSE0020: streamable=%q is not an XSLT boolean", v)
 		}
-		def.streamable = isXSLTTrue(strings.TrimSpace(v))
+		def.streamable = isXSLTTrue(xmltree.TrimSpace(v))
 	}
 	for _, child := range elementChildren(el) {
 		if child.Name.Space != NS || child.Name.Local != "accumulator-rule" {
@@ -369,7 +354,7 @@ func (eng *engine) acc2checkModeApplies(clarkN, nameStr string) error {
 	if !declared {
 		return nil
 	}
-	for _, tok := range strings.Fields(list) {
+	for _, tok := range xmltree.Fields(list) {
 		if tok == "#all" || tok == clarkN {
 			return nil
 		}
@@ -387,12 +372,8 @@ func (eng *engine) acc2checkModeApplies(clarkN, nameStr string) error {
 // (accumulator-023/026/027: an importing module's declaration overrides the
 // imported one, which is not a duplicate-definition error).
 func (eng *engine) acc2find(clarkN string) *acc2Def {
-	v, ok := acc2Registry.Load(eng.sheet)
-	if !ok {
-		return nil
-	}
 	var best *acc2Def
-	for _, d := range v.([]*acc2Def) {
+	for _, d := range eng.sheet.accumulators {
 		if d.clarkN == clarkN && (best == nil || d.importPrec >= best.importPrec) {
 			best = d
 		}
@@ -405,11 +386,7 @@ func (eng *engine) acc2find(clarkN string) *acc2Def {
 // declaration of that name exists at a HIGHER precedence, which overrides them
 // both and makes the clash harmless (XSLT 3.0 §18.2, accumulator-027).
 func checkAccumulatorConflicts(ss *Stylesheet) error {
-	v, ok := acc2Registry.Load(ss)
-	if !ok {
-		return nil
-	}
-	defs := v.([]*acc2Def)
+	defs := ss.accumulators
 	maxPrec := map[string]int{}
 	for _, d := range defs {
 		if p, seen := maxPrec[d.clarkN]; !seen || d.importPrec > p {
@@ -748,7 +725,7 @@ func (eng *engine) acc2match(rule *acc2Rule, node *xmltree.Node) (bool, error) {
 	env := &evalEnv{eng: eng, el: rule.el, current: node}
 	eng.patternDepth++
 	defer func() { eng.patternDepth-- }()
-	return rule.match.Match(node, &xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: xpathDefaultNS(env.el), Now: eng.now, SchemaTypes: schemaTypesFor(rule.el)})
+	return rule.match.Match(node, &xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: xpathDefaultNS(env.el), Now: eng.now, SchemaTypes: schemaTypesFor(rule.el), ArgStack: eng.patArgs()})
 }
 
 // acc2eval computes a rule's new value with $value bound to the current value.

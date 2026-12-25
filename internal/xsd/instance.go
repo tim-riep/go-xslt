@@ -52,15 +52,7 @@ func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, max
 	if root == nil {
 		return &Result{Valid: false, Errors: []Error{{Message: "no document element"}}}, nil
 	}
-	// xsi:schemaLocation hints on the document element may supply schema
-	// documents beyond the compiled set; they can only ADD components, and a
-	// broken hint never invalidates the instance (targetNS00101m1_p).
-	if hinted := s.hintDocs(root); len(hinted) > 0 {
-		merged := append(append([]string{}, s.sourceDocs...), hinted...)
-		if ms, err := Compile(merged, s.baseDir, s.version); err == nil {
-			s = ms
-		}
-	}
+	s = s.withHints(root)
 	if err := s.checkLateHints(root); err != nil {
 		return &Result{Valid: false, Errors: []Error{*err}}, nil
 	}
@@ -193,19 +185,19 @@ func (s *Schema) checkLateHints(root *xmltree.Node) *Error {
 			}
 		}
 		if hasLoc {
-			f := strings.Fields(loc)
+			f := xmltree.Fields(loc)
 			for i := 0; i+1 < len(f); i += 2 {
 				addressed = append(addressed, [2]string{f[i], f[i+1]})
 			}
 		}
 		if hasNoNS {
-			addressed = append(addressed, [2]string{"", strings.TrimSpace(noNS)})
+			addressed = append(addressed, [2]string{"", xmltree.TrimSpace(noNS)})
 		}
 		for _, h := range addressed {
 			first := !hinted[h]
 			hinted[h] = true
 			if ns := h[0]; seen[ns] && first {
-				e := &Error{Line: int(el.Line), Col: int(el.Col), Path: elementPath(el),
+				e := &Error{Line: int(el.Line), Col: int(el.Col), Path: s.coll.path(el),
 					Message: fmt.Sprintf("a schema location hint for namespace %q comes after an element or attribute in that namespace (XSD 1.0 §4.3.2)", ns)}
 				return e
 			}
@@ -263,6 +255,48 @@ func hintBelow(el *xmltree.Node) bool {
 	return false
 }
 
+// withHints returns the schema that governs the instance with document element
+// root: s itself, or, when the instance's xsi:schemaLocation hints supply schema
+// documents beyond the compiled set, a new Schema of both. s is not changed: it
+// may be validating other instances at the same time. Hints can only ADD
+// components, and a broken hint never invalidates the instance
+// (targetNS00101m1_p).
+//
+// The documents s was compiled from are not read again (Schema.loaded), and
+// everything the hinted ones refer to is read behind s's file guard, like the
+// hinted documents themselves.
+func (s *Schema) withHints(root *xmltree.Node) *Schema {
+	hinted := s.hintDocs(root)
+	if !slices.ContainsFunc(hinted, func(d string) bool { return !s.holdsDoc(d) }) {
+		return s
+	}
+	merged := append(append([]string{}, s.sourceDocs...), hinted...)
+	ms, err := compile(merged, s.baseDir, s.version, false, s.files, s.loaded)
+	if err != nil {
+		return s
+	}
+	return ms
+}
+
+// holdsDoc reports whether the schema document text is one s was compiled from.
+// compile passes over a further document it has met before, by its text, so
+// adding such a document gives the same schema again. The empty schema set is
+// the exception: there a hinted document becomes the entry document.
+func (s *Schema) holdsDoc(text string) bool {
+	if len(s.sourceDocs) == 0 {
+		return false
+	}
+	if slices.Contains(s.sourceDocs, text) {
+		return true
+	}
+	for _, d := range s.loaded {
+		if d.err == nil && d.text == text {
+			return true
+		}
+	}
+	return false
+}
+
 // hintDocs reads the schema documents referenced by the document element's
 // xsi:schemaLocation / xsi:noNamespaceSchemaLocation whose namespaces the
 // schema does not already hold components for. Unreadable hints are ignored.
@@ -272,17 +306,22 @@ func (s *Schema) hintDocs(root *xmltree.Node) []string {
 	}
 	var locs []string
 	if v, ok := root.Attr(xsiNS, "schemaLocation"); ok {
-		f := strings.Fields(v)
+		f := xmltree.Fields(v)
 		for i := 0; i+1 < len(f); i += 2 {
 			locs = append(locs, f[i+1]) // a known namespace may still gain decls
 		}
 	}
 	if v, ok := root.Attr(xsiNS, "noNamespaceSchemaLocation"); ok {
-		locs = append(locs, strings.TrimSpace(v))
+		locs = append(locs, xmltree.TrimSpace(v))
 	}
 	var out []string
 	for _, loc := range locs {
-		data, err := s.files.ReadFile(filepath.Clean(filepath.Join(s.baseDir, loc)))
+		path := filepath.Clean(filepath.Join(s.baseDir, loc))
+		if d, ok := s.loaded[path]; ok && d.err == nil {
+			out = append(out, d.text) // part of the compiled set
+			continue
+		}
+		data, err := s.files.ReadFile(path)
 		if err != nil {
 			continue // hints are hints
 		}
@@ -632,7 +671,7 @@ func idBindingParent(el *xmltree.Node) *xmltree.Node {
 // instance-validation *Error a Line/Col without touching each of the ~150
 // invalidf call sites individually. The deepest failing element stamps first;
 // an ancestor's defer then sees Line/Col already set and leaves it alone.
-func stampLoc(err *error, el *xmltree.Node) {
+func stampLoc(err *error, el *xmltree.Node, c *collector) {
 	if *err == nil {
 		return
 	}
@@ -642,13 +681,13 @@ func stampLoc(err *error, el *xmltree.Node) {
 			e.Line, e.Col = int(el.Line), int(el.Col)
 		}
 		if e.Path == "" {
-			e.Path = elementPath(el)
+			e.Path = c.path(el)
 		}
 	}
 }
 
 func (s *Schema) validateElement(el *xmltree.Node) (err error) {
-	defer stampLoc(&err, el)
+	defer stampLoc(&err, el, s.coll)
 	name := nameOf(el)
 	decl, ok := s.elements[name]
 	if !ok {
@@ -679,7 +718,7 @@ func (s *Schema) validateElementAgainst(decl *ElementDecl, el *xmltree.Node, sco
 	// through both the same way, with no error to stamp.
 	err := s.validateElementAgainstIn(decl, el, scopes, extraFixed...)
 	if err != nil {
-		stampLoc(&err, el)
+		stampLoc(&err, el, s.coll)
 	}
 	return err
 }
@@ -1154,7 +1193,7 @@ func (s *Schema) yearZeroOKSimple(st *SimpleType, raw string) error {
 func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
 	switch st.resolvePrim() {
 	case xpath.XSdate, xpath.XSdateTime, xpath.XSgYear, xpath.XSgYearMonth:
-		v := strings.TrimSpace(raw)
+		v := xmltree.TrimSpace(raw)
 		v = strings.TrimPrefix(v, "-")
 		if strings.HasPrefix(v, "0000") {
 			return invalidf("cvc-datatype-valid", "year 0000 is not a valid year in XSD 1.0")
@@ -1162,7 +1201,7 @@ func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
 	case xpath.XSfloat, xpath.XSdouble:
 		// "+INF" entered the float/double lexical space only in 1.1
 		// (float018/double018; the 1.1-valid twins are version-gated).
-		if strings.TrimSpace(raw) == "+INF" {
+		if xmltree.TrimSpace(raw) == "+INF" {
 			return invalidf("cvc-datatype-valid", "\"+INF\" is not a valid float/double lexical in XSD 1.0")
 		}
 	}
@@ -1596,7 +1635,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 			// child validated for a wrapper that does nothing without an error.
 			err := s.validateElementAgainstIn(d, kid, scopes, fixeds...)
 			if err != nil {
-				stampLoc(&err, kid)
+				stampLoc(&err, kid, s.coll)
 			}
 			if err != nil || s.collected() > snap {
 				// Attribution is by name, but the model may also offer a
@@ -1844,7 +1883,7 @@ func (s *Schema) resolveInstanceType(el *xmltree.Node, q string) (Type, error) {
 // parseBlockSet parses a block value into the set of blocked derivation methods.
 func parseBlockSet(v string) map[string]bool {
 	out := map[string]bool{}
-	for _, tok := range strings.Fields(v) {
+	for _, tok := range xmltree.Fields(v) {
 		if tok == "#all" {
 			out["restriction"], out["extension"], out["substitution"] = true, true, true
 		} else {
@@ -2143,22 +2182,12 @@ func hasNonWSText(el *xmltree.Node) bool {
 	return false
 }
 
-// nonWSText is strings.TrimSpace(s) != "" — the text holds a character that
-// is not white space — decided from the first byte when it is an ASCII
-// character other than the six strings.TrimSpace trims: nearly every text
-// node of an instance, where the call scanned from both ends and returned
-// the string. Anything else takes the call.
+// nonWSText reports whether the text holds a character that is not XML white
+// space (cvc-complex-type 2.3, 1.1: 1.3; issue 62: a no-break space is
+// character data), decided from the first byte for nearly every text node.
 func nonWSText(s string) bool {
-	if len(s) > 0 {
-		if c := s[0]; c < 0x80 && !asciiSpaceByte[c] {
-			return true
-		}
-	}
-	return strings.TrimSpace(s) != ""
+	return len(s) > 0 && (!xmltree.IsSpace(s[0]) || xmltree.TrimSpace(s) != "")
 }
-
-// asciiSpaceByte marks the ASCII bytes strings.TrimSpace trims.
-var asciiSpaceByte = [128]bool{'\t': true, '\n': true, '\v': true, '\f': true, '\r': true, ' ': true}
 
 func elementText(el *xmltree.Node) string {
 	if len(el.Children) == 1 && el.Children[0].Kind == xmltree.KindText {

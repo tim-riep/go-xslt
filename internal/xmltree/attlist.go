@@ -34,7 +34,7 @@ func idAttrKinds(src string) map[string]map[string]uint8 {
 		}
 		body := sub[p : p+end]
 		i = p + end + 1
-		fields := strings.Fields(body)
+		fields := Fields(body)
 		if len(fields) < 2 {
 			continue
 		}
@@ -121,14 +121,14 @@ func scanElementOnlyDecls(sub string, out map[string]bool) {
 		if end < 0 {
 			break
 		}
-		body := strings.TrimSpace(sub[p : p+end])
+		body := TrimSpace(sub[p : p+end])
 		i = p + end + 1
 		k := strings.IndexAny(body, " \t\r\n")
 		if k < 0 {
 			continue
 		}
 		name := body[:k]
-		content := strings.TrimSpace(body[k+1:])
+		content := TrimSpace(body[k+1:])
 		switch {
 		case content == "EMPTY", content == "ANY":
 			continue

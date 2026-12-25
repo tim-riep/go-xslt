@@ -21,6 +21,7 @@ Full generated documentation:
 | `Compile(Request) (*Stylesheet, []Diagnostic)` | Compiles a stylesheet for repeated use. |
 | `EvalXPath(XPathRequest) XPathResult` | Evaluates a standalone XPath 3.1 expression. |
 | `Validate(ValidateRequest) ValidateResult` | Validates an XML document against XSD schemas. |
+| `CompileSchema(ValidateRequest) (*Schema, []Diagnostic)` | Compiles XSD schemas for repeated use. |
 | `TransformContext`, `TransformToContext`, `EvalXPathContext`, `ValidateContext` | The same, taking a `context.Context` first: the run stops when it is done. See [Time](/guide/security#time-cancel-with-a-context). |
 
 ## Stylesheet
@@ -33,6 +34,16 @@ A compiled stylesheet. Immutable and safe for concurrent use.
 | `(*Stylesheet) TransformTo(io.Writer, TransformRequest) Result` | Runs it and writes the principal result to the writer. |
 | `(*Stylesheet) TransformFromReader(io.Reader, TransformRequest) Result` | Runs it with the source read from the reader. |
 | `(*Stylesheet) TransformContext`, `TransformToContext` | The same with a `context.Context` that cancels the run. |
+
+## Schema
+
+A compiled schema set. Immutable and safe for concurrent use. See
+[Many documents, one schema](/guide/validation#many-documents-one-schema).
+
+| Method | Does |
+|---|---|
+| `(*Schema) Validate(InstanceRequest) ValidateResult` | Validates one document, with the result of `engine.Validate`. |
+| `(*Schema) ValidateContext(context.Context, InstanceRequest) ValidateResult` | The same with a `context.Context` that cancels the validation. |
 
 ## Request
 
@@ -162,6 +173,19 @@ type ValidateResult struct {
 	Valid       bool
 	Diagnostics []Diagnostic
 	DurationMs  int64
+}
+```
+
+## InstanceRequest
+
+One validation with a compiled `Schema`. The schemas, `Version`, `BaseDir` and
+`Security` were fixed by `CompileSchema`.
+
+```go
+type InstanceRequest struct {
+	Instance  string
+	Language  string
+	MaxErrors int
 }
 ```
 

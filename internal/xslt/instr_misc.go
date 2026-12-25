@@ -78,11 +78,14 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// Prefixes"). If it was NOT excluded, it is a genuine, deliberately kept
 	// binding and a conflicting xsl:namespace for the same prefix is a real
 	// conflict — XTDE0430 (namespace-2618), not a silent rename.
-	for i, ns := range out.NSDecls() {
+	for i, ns := range out.ScopeDecls() {
 		if ns.Name.Local == prefix && ns.Value != uri {
 			if ns.Name.Local == out.Name.Prefix && ns.Value == out.Name.Space {
 				if n.el.Parent != nil {
 					if excl := excludedResultURIs(n.el.Parent); excl[ns.Value] {
+						if out.NSAbove() {
+							out.OwnScope(out)
+						}
 						out.NSDecls()[i].Value = uri // fixup: replace the self-binding
 						return nil
 					}
@@ -361,7 +364,7 @@ func appendIfPopulated(out *xmltree.Node, ch *xmltree.Node) {
 	if ch.Kind == xmltree.KindText && ch.Atomic() && ch.RealItem() == nil && !out.NoAtomicMerge() {
 		if n := len(out.Children); n > 0 {
 			if last := out.Children[n-1]; last.Kind == xmltree.KindText && last.Atomic() {
-				last.Value += " " + ch.Value
+				last.AppendSpaced(ch.Value)
 				last.SetTypeAnno(0)
 				return
 			}

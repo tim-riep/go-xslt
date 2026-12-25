@@ -1,8 +1,6 @@
 package xsd
 
 import (
-	"strings"
-
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -68,7 +66,7 @@ func (c *compiler) resolveXPathDefaultNS(node *xmltree.Node) string {
 	if carrier == nil {
 		return ""
 	}
-	switch strings.TrimSpace(raw) {
+	switch xmltree.TrimSpace(raw) {
 	case "##local":
 		return ""
 	case "##targetNamespace":
@@ -77,7 +75,7 @@ func (c *compiler) resolveXPathDefaultNS(node *xmltree.Node) string {
 		ns, _ := carrier.LookupPrefix("")
 		return ns
 	default:
-		return strings.TrimSpace(raw)
+		return xmltree.TrimSpace(raw)
 	}
 }
 
@@ -488,11 +486,21 @@ func (s *Schema) checkAssertsIn(ct *ComplexType, el *xmltree.Node, cm *childMode
 	return err
 }
 
+// assertStackMin is the number of elements and attributes below an element
+// from which its assertions have an argument stack of their own.
+var assertStackMin = 64
+
 // evalAsserts runs asserts against the detached copy of el, with $value
 // bound to value.
 func (s *Schema) evalAsserts(asserts []*assertion, el *xmltree.Node, value xpath.Object, sc *validateScratch) error {
 	orig := el
 	el = s.assertTree(el, sc)
+	args := s.argStack()
+	if len(sc.annos) >= assertStackMin {
+		// A large tree has a stack of its own, which remembers what was
+		// found in the tree (the shared one must not: see argStack).
+		args = xpath.NewArgStack()
+	}
 	for _, a := range asserts {
 		// One context and one resolver serve every assertion of every
 		// element, until a function item captures them (see
@@ -509,7 +517,7 @@ func (s *Schema) evalAsserts(asserts []*assertion, el *xmltree.Node, value xpath
 			DefaultElemNS: a.defaultNS,
 			Vars:          vars,
 			RootlessTree:  true,
-			ArgStack:      s.argStack(),
+			ArgStack:      args,
 		}
 		obj, err := a.test.Eval(ctx)
 		if err != nil {

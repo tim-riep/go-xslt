@@ -18,7 +18,8 @@ func isReverseAxis(axis string) bool {
 // axisNodes returns the nodes on the given axis from node n, in axis order
 // (document order for forward axes, reverse document order for reverse axes).
 //
-// The "child" and "attribute" cases return n.Children/n.Attrs DIRECTLY,
+// The "child", "attribute" and "following-sibling" cases return n.Children/
+// n.Attrs (or a part of them) DIRECTLY,
 // aliasing the live tree's own backing array rather than a defensive copy —
 // safe only because both of this function's two call sites (evalStep,
 // pattern.go's proximity-position computation) treat the result as strictly
@@ -209,100 +210,38 @@ func collectDescendantsGeneral(n *xmltree.Node, test *NodeTest, axis string, ctx
 }
 
 func siblings(n *xmltree.Node, following bool) NodeSet {
-	p := baseURIParent(n)
-	if p == nil {
-		return nil
-	}
-	sibs := p.Children
-	idx := -1
-	for i, c := range sibs {
-		if c == n {
-			idx = i
-			break
-		}
-	}
+	sibs, idx := siblingsOf(n)
 	if idx < 0 {
 		return nil
 	}
-	var out NodeSet
 	if following {
-		for _, c := range sibs[idx+1:] {
-			out = append(out, c)
+		if rest := sibs[idx+1:]; len(rest) > 0 {
+			return NodeSet(rest) // read-only, as the child axis's own list
 		}
-	} else {
-		// reverse document order
-		for i := idx - 1; i >= 0; i-- {
-			out = append(out, sibs[i])
-		}
+		return nil
+	}
+	if idx == 0 {
+		return nil
+	}
+	// reverse document order
+	out := make(NodeSet, 0, idx)
+	for i := idx - 1; i >= 0; i-- {
+		out = append(out, sibs[i])
 	}
 	return out
 }
 
-// docWalk returns the tree containing n in document order (the root plus every
-// descendant; attribute and namespace nodes, which neither axis below selects,
-// are omitted) together with n's position in it. An attribute or namespace
-// node is ANCHORED at its parent element: everything after that element in the
-// walk — its own children included — genuinely follows the attribute in
-// document order, and everything before it precedes it.
-//
-// The position is found by IDENTITY rather than through Node.Order(), which is
-// assigned only when a tree is parsed: a tree constructed at run time (an RTF,
-// an xsl:copy-of result, a stylesheet function's result) has Order() == 0
-// everywhere, which made both axes below select nothing at all (copy-4305).
-//
-// The root is found via effectiveRoot, not (*xmltree.Node).Root(): a node
-// built as one of several top-level items of an @as-typed sequence body
-// (xsl:variable/param/function/xsl:sequence, e.g. "as=\"node()*\"") is one of
-// several INDEPENDENT roots of a "forest" sharing a throwaway NoAtomicMerge
-// collector as a raw .Parent link — following/preceding must never cross from
-// one such item into another (sequence-0113/0125: a tree-forest
-// style test, explicitly checking axes across several parentless top-level
-// nodes sharing no ancestor).
-func docWalk(n *xmltree.Node) (NodeSet, int) {
-	anchor := n
-	if n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace {
-		if n.Parent == nil {
-			return nil, -1
-		}
-		anchor = n.Parent
-	}
-	all := NodeSet{effectiveRoot(anchor)}
-	collectDescendants(all[0], &all)
-	for i, c := range all {
-		if c == anchor {
-			return all, i
-		}
-	}
-	return all, -1
-}
-
+// followingNodes and precedingNodes list the two axes in axis order
+// (walkFollowing, walkPreceding).
 func followingNodes(n *xmltree.Node) NodeSet {
-	all, at := docWalk(n)
-	if at < 0 {
-		return nil
-	}
 	var out NodeSet
-	for _, c := range all[at+1:] {
-		// following:: excludes ancestors AND descendants of the context node
-		// (fn-innermost-049: descendants were wrongly included).
-		if !isAncestorOf(c, n) && !isAncestorOf(n, c) {
-			out = append(out, c)
-		}
-	}
+	walkFollowing(n, func(c *xmltree.Node) bool { out = append(out, c); return false })
 	return out
 }
 
 func precedingNodes(n *xmltree.Node) NodeSet {
-	all, at := docWalk(n)
-	if at < 0 {
-		return nil
-	}
 	var out NodeSet
-	for i := at - 1; i >= 0; i-- {
-		if c := all[i]; !isAncestorOf(c, n) {
-			out = append(out, c)
-		}
-	}
+	walkPreceding(n, func(c *xmltree.Node) bool { out = append(out, c); return false })
 	return out
 }
 

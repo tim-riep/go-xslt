@@ -16,6 +16,55 @@ import (
 type collector struct {
 	errs []*Error
 	max  int // 0 = unlimited
+	// places counts the children of the elements with many of them, for the
+	// paths of the errors below (sameNamed).
+	places map[*xmltree.Node]*childPlaces
+}
+
+// childPlaces is where sameNamed has got to in one element's children.
+type childPlaces struct {
+	upto   int // children counted
+	counts map[xmltree.Name]int
+	last   *xmltree.Node // the child asked for last and its answer
+	idx    int
+}
+
+// placesMin is the number of children from which their count is kept.
+const placesMin = 32
+
+// path is elementPath(el). The errors of a list are in document order, so
+// each one's place is counted from the one before (c may be nil).
+func (c *collector) path(el *xmltree.Node) string { return elementPathBy(el, c.sameNamed) }
+
+// sameNamed is countSameNamed(n).
+func (c *collector) sameNamed(n *xmltree.Node) int {
+	kids := n.Parent.Children
+	if c == nil || len(kids) < placesMin {
+		return countSameNamed(n)
+	}
+	p := c.places[n.Parent]
+	if p != nil && p.last == n {
+		return p.idx
+	}
+	if p == nil {
+		if c.places == nil {
+			c.places = map[*xmltree.Node]*childPlaces{}
+		}
+		p = &childPlaces{counts: map[xmltree.Name]int{}}
+		c.places[n.Parent] = p
+	}
+	for i := p.upto; i < len(kids); i++ {
+		if k := kids[i]; k.Kind == xmltree.KindElement {
+			p.counts[k.Name]++
+			if k == n {
+				p.upto, p.last, p.idx = i+1, n, p.counts[n.Name]
+				return p.idx
+			}
+		}
+	}
+	// Before the last one asked for: start again.
+	delete(c.places, n.Parent)
+	return countSameNamed(n)
 }
 
 // errStopped unwinds validation once MaxErrors diagnostics are collected.
@@ -34,7 +83,7 @@ func (s *Schema) soft(err error, el *xmltree.Node) (bool, error) {
 	if s.coll == nil || !errors.As(err, &e) {
 		return false, err
 	}
-	stampLoc(&err, el)
+	stampLoc(&err, el, s.coll)
 	s.coll.errs = append(s.coll.errs, e)
 	if s.coll.max > 0 && len(s.coll.errs) >= s.coll.max {
 		return false, errStopped
@@ -107,7 +156,7 @@ func (s *Schema) afterModelError(err error, ct *ComplexType, el *xmltree.Node, k
 // failAssert reports a failed assertion: while collecting it is recorded and
 // the next assertion is tried, otherwise it ends the check.
 func (s *Schema) failAssert(a *assertion, el *xmltree.Node) (bool, error) {
-	return s.soft(assertionFailed(a, el), el)
+	return s.soft(s.assertionFailed(a, el), el)
 }
 
 // collected is the number of errors recorded so far; uncollect withdraws

@@ -50,7 +50,7 @@ func TestIntegerLexMatchesParseInt(t *testing.T) {
 
 func TestNonWSText(t *testing.T) {
 	for _, s := range []string{"", " ", "\t\n\v\f\r ", "a", " a", "a ", " ", "\u0085", "x ", " x", "customer 1", "\t\t\tb"} {
-		if got, want := nonWSText(s), strings.TrimSpace(s) != ""; got != want {
+		if got, want := nonWSText(s), strings.Trim(s, " \t\r\n") != ""; got != want {
 			t.Errorf("nonWSText(%q) = %v, want %v", s, got, want)
 		}
 	}

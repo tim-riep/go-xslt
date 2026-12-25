@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -78,6 +77,11 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		}
 		if plan&planSetFunc != 0 {
 			return fusedSetFunc(n.Prefix, n.Local, n.Args[0], ctx)
+		}
+		if plan&planMemoCall != 0 {
+			if v, ok, err := n.evalMemoCall(ctx, plan&planStackArgs != 0); ok {
+				return v, err
+			}
 		}
 		if plan&planBareArg != 0 {
 			if v, ok, err := n.evalBareArgCall(ctx); ok {
@@ -185,7 +189,7 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 		} else {
 			// A path of several steps (scratchPath): its last step's set
 			// is built in the scratch array the same way.
-			ns, v, inBuf, err = evalPathCountedInto(a.(*PathExpr), ctx, &ctx.ArgStack.nodes)
+			ns, v, inBuf, err = evalPathCountedInto(a.(*PathExpr), ctx, &ctx.ArgStack.nodes, 0)
 			done = true
 		}
 	}
@@ -210,6 +214,11 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 		// ToString/ToBool/ToNumber, Items, Atomize and the item helpers
 		// read it as the one-node set, and an implementation that tests
 		// for a NodeSet handles the node (fnStringJoin, XSLT's key()).
+		// (As a string only where the parameter is one: anyAtomicType
+		// tells it from the node's untyped value.)
+		if p.atom == XSstring && longText(ns[0]) {
+			return ctx.ArgStack.textOf(ns[0]), nil
+		}
 		return ns[0], nil
 	}
 	if inBuf {
@@ -247,7 +256,7 @@ func (n *FuncCall) evalBareArgCall(ctx *Context) (Object, bool, error) {
 		var v Object
 		var inBuf bool
 		var err error
-		if ns, v, inBuf, err = evalPathCountedInto(n.Args[0].(*PathExpr), ctx, &ctx.ArgStack.nodes); err != nil {
+		if ns, v, inBuf, err = evalPathCountedInto(n.Args[0].(*PathExpr), ctx, &ctx.ArgStack.nodes, 0); err != nil {
 			return nil, true, err
 		}
 		if !inBuf {
@@ -334,6 +343,7 @@ const (
 	planStackArgs                    // the arguments may live on the Context's ArgStack (argStackSafe)
 	planHostArgs                     // a prefixed call outside the conventional prefixes: the arguments live on the stack when the prefix resolves to a host namespace (hostArgsOnStack)
 	planBareArg                      // the one argument is a one-step path passed as its bare node (bareArgCall)
+	planMemoCall                     // a call whose result may be remembered (evalMemoCall)
 	// bit planArgShift+i: argument i is a path for an atomic parameter.
 	planArgShift = 8
 	planMaxArgs  = 32 - planArgShift
@@ -383,6 +393,9 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 	} else if f := sig.form(len(n.Args)); f != nil && len(n.Args) <= planMaxArgs {
 		if len(n.Args) > 0 && argStackSafe[n.Local] {
 			plan |= planStackArgs
+		}
+		if n.memoCall(ctx) {
+			plan |= planMemoCall
 		}
 		var scratch, pass uint32
 		for i, a := range n.Args {
@@ -481,6 +494,11 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 	var v Object
 	var err error
 	isPath := false
+	// Only fn:count reads more of the set than whether it is empty.
+	lim := pathExists
+	if local == "count" {
+		lim = 0
+	}
 	// A single predicate-free step is built in the stack's scratch array:
 	// the set is only counted or tested here.
 	if ctx != nil && ctx.ArgStack != nil {
@@ -492,12 +510,15 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 		} else if sp := scratchPath(e); sp != nil {
 			// A path of several steps: its last step's set in the scratch
 			// array too (a postfix value comes back as v).
-			ns, v, _, err = evalPathCountedInto(sp, ctx, &ctx.ArgStack.nodes)
+			ns, v, _, err = evalPathCountedInto(sp, ctx, &ctx.ArgStack.nodes, lim)
 			isPath = true
 		}
 	}
 	if !isPath {
-		ns, v, isPath, err = evalNodes(e, ctx)
+		if p, ok := e.(*PathExpr); ok && ctx != nil {
+			ns, v, _, err = evalPathCountedInto(p, ctx, nil, lim)
+			isPath = true
+		}
 	}
 	if !isPath {
 		v, err = evalExpr(e, ctx)
@@ -752,7 +773,7 @@ func callListConstructor(local string, args []Object) (Object, bool, error) {
 // empty value is FORG0001 (castable-007: ” and ' ' are NOT castable as
 // xs:NMTOKENS, while ' a b c ' is).
 func castToXSList(it Item, itemT AtomType) (Object, error) {
-	tokens := strings.Fields(itemString(it))
+	tokens := xmltree.Fields(itemString(it))
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("err:FORG0001: a list value needs at least one item")
 	}
@@ -784,7 +805,7 @@ func constructQName(ctx *Context, a Object) (Object, error) {
 	if at.T == XSqname {
 		return at, nil
 	}
-	lex := strings.TrimSpace(at.Lexical())
+	lex := xmltree.TrimSpace(at.Lexical())
 	prefix, local, ok := qnValidLexical(lex)
 	if !ok {
 		return nil, fmt.Errorf("err:FOCA0002: %q is not a valid lexical QName", lex)
@@ -953,22 +974,30 @@ var coreFuncs = func() map[string]coreFunc {
 		"subsequence":     fnSubsequence,
 		"index-of":        fnIndexOf,
 		"head": func(c *Context, a []Object) (Object, error) {
-			items := Items(arg(a, 0))
-			if len(items) == 0 {
+			src := arg(a, 0)
+			if itemCount(src) == 0 {
 				return Sequence{}, nil
 			}
-			return FromItems(items[:1]), nil
+			return itemRange(c, src, 0, 1), nil
 		},
 		"tail": func(c *Context, a []Object) (Object, error) {
-			items := Items(arg(a, 0))
-			if len(items) <= 1 {
+			src := arg(a, 0)
+			n := itemCount(src)
+			if n <= 1 {
 				return Sequence{}, nil
 			}
-			return FromItems(items[1:]), nil
+			return itemRange(c, src, 1, n), nil
 		},
 		"min": func(c *Context, a []Object) (Object, error) { return fnMinMax(c, "min", a) },
 		"max": func(c *Context, a []Object) (Object, error) { return fnMinMax(c, "max", a) },
-		"avg": func(c *Context, a []Object) (Object, error) { return aggregate(arg(a, 0), "avg", nil, nil) },
+		"avg": func(c *Context, a []Object) (Object, error) {
+			if ns, isNodes := arg(a, 0).(NodeSet); isNodes && c != nil && c.ArgStack != nil && c.ArgStack.runs != nil {
+				if sum, ok := c.ArgStack.runningSum(ns); ok {
+					return NewDouble(sum / float64(len(ns))), nil
+				}
+			}
+			return aggregate(arg(a, 0), "avg", nil, nil)
+		},
 
 		// higher-order functions
 		"for-each":      fnForEach,
@@ -1202,12 +1231,19 @@ func fnName(c *Context, a []Object) (Object, error) {
 		// normal case for a constructed element with no explicit xmlns
 		// node, and must still report its compile-time prefix.
 		if uri, ok := n.LookupPrefix(n.Name.Prefix); ok && uri != n.Name.Space {
+			// The first of the prefixes bound to its namespace in the order
+			// of their names: a map's would differ from run to run. (An
+			// element may do with the default one, an attribute may not.)
+			best := ""
 			for p, u := range n.InScopeNamespaces() {
-				if u == n.Name.Space {
-					return p + ":" + n.Name.Local, nil
+				if u == n.Name.Space && p != "" && (best == "" || p < best) {
+					best = p
 				}
 			}
-			return n.Name.Local, nil
+			if best == "" {
+				return n.Name.Local, nil
+			}
+			return best + ":" + n.Name.Local, nil
 		}
 		return n.Name.Prefix + ":" + n.Name.Local, nil
 	}
@@ -1293,6 +1329,9 @@ func fnConcat(c *Context, a []Object) (Object, error) {
 			}
 		}
 		add(ToString(x))
+	}
+	if len(parts) > 1 && len(parts[0]) >= growMinStr && c != nil {
+		return c.ArgStack.appendString(parts[0], joinParts(parts[1:], total-len(parts[0]), "")), nil
 	}
 	return joinParts(parts, total, ""), nil
 }
@@ -1418,6 +1457,21 @@ func fnSubstring(c *Context, a []Object) (Object, error) {
 	if len(a) >= 3 {
 		end = start + roundHalfUp(ToNumber(arg(a, 2)))
 	}
+	if len(str) >= textIndexMin && c != nil {
+		if x, at := c.ArgStack.textIndexOf(str); x != nil {
+			if math.IsNaN(start) || math.IsNaN(end) {
+				return "", nil
+			}
+			first := x.charAt(at)
+			n := float64(x.charAt(at+len(str)) - first)
+			lo := math.Min(math.Max(start, 1), n+1)
+			hi := math.Min(math.Max(end, 1), n+1)
+			if lo >= hi {
+				return "", nil
+			}
+			return x.s[x.byteAt(first+int(lo)-1):x.byteAt(first+int(hi)-1)], nil
+		}
+	}
 	if isASCII(str) {
 		// Every character is one byte: the positions are byte offsets and
 		// the result is a substring, not a rune slice decoded and encoded
@@ -1462,6 +1516,11 @@ func fnStringLength(c *Context, a []Object) (Object, error) {
 	// The ASCII prefix is counted a word at a time (asciiPrefix) and the
 	// rest by RuneCountInString, which counts an invalid byte as one
 	// character, as the rune conversion decoded it to one U+FFFD.
+	if len(s) >= textIndexMin && c != nil {
+		if x, at := c.ArgStack.textIndexOf(s); x != nil {
+			return NewInteger(int64(x.charAt(at+len(s)) - x.charAt(at))), nil
+		}
+	}
 	n := asciiPrefix(s)
 	return NewInteger(int64(n + utf8.RuneCountInString(s[n:]))), nil
 }
@@ -1474,35 +1533,25 @@ func fnNormalizeSpace(c *Context, a []Object) (Object, error) {
 	return normalizeSpace(s), nil
 }
 
-// normalizeSpace is strings.Join(strings.Fields(s), " ") — the same
-// whitespace, the same result — in one pass, returning s itself when it is
-// already normalized and otherwise building the result once.
+// normalizeSpace is s with its runs of XML white space (xmltree.IsSpace: F&O
+// 3.1 §5.4.5 names the production S, so a no-break space stays) made one space
+// each and none at the ends, in one pass, returning s itself when it is
+// already so and otherwise building the result once.
 func normalizeSpace(s string) string {
 	// Already normalized: no space at either end, and every whitespace is a
 	// single ' ' between two non-space characters.
 	clean, prevSpace := true, true
-	for i := 0; i < len(s); {
+	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c < utf8.RuneSelf {
-			if asciiSpace[c] {
-				if c != ' ' || prevSpace {
-					clean = false
-					break
-				}
-				prevSpace = true
-			} else {
-				prevSpace = false
-			}
-			i++
+		if c > ' ' || !xmltree.IsSpace(c) {
+			prevSpace = false
 			continue
 		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if unicode.IsSpace(r) {
+		if c != ' ' || prevSpace {
 			clean = false
 			break
 		}
-		prevSpace = false
-		i += size
+		prevSpace = true
 	}
 	if clean && !prevSpace {
 		return s
@@ -1521,30 +1570,16 @@ func normalizeSpace(s string) string {
 		b.WriteString(s[start:end])
 		pending, start = true, -1
 	}
-	for i := 0; i < len(s); {
-		c := s[i]
-		size := 1
-		var space bool
-		if c < utf8.RuneSelf {
-			space = asciiSpace[c]
-		} else {
-			var r rune
-			r, size = utf8.DecodeRuneInString(s[i:])
-			space = unicode.IsSpace(r)
-		}
-		if space {
+	for i := 0; i < len(s); i++ {
+		if xmltree.IsSpace(s[i]) {
 			flush(i)
 		} else if start < 0 {
 			start = i
 		}
-		i += size
 	}
 	flush(len(s))
 	return b.String()
 }
-
-// asciiSpace is the whitespace strings.Fields splits on below utf8.RuneSelf.
-var asciiSpace = [256]bool{'\t': true, '\n': true, '\v': true, '\f': true, '\r': true, ' ': true}
 
 func fnTranslate(c *Context, a []Object) (Object, error) {
 	s, err := stringArgStrict("translate", a, 0, true)
@@ -1619,6 +1654,11 @@ func indexRune(rs []rune, r rune) int {
 }
 
 func fnSum(c *Context, a []Object) (Object, error) {
+	if ns, isNodes := arg(a, 0).(NodeSet); isNodes && c != nil && c.ArgStack != nil && c.ArgStack.runs != nil {
+		if sum, ok := c.ArgStack.runningSum(ns); ok {
+			return NewDouble(sum), nil
+		}
+	}
 	return aggregate(arg(a, 0), "sum", arg(a, 1), nil)
 }
 
@@ -1674,7 +1714,7 @@ func idSearchRoot(c *Context, a []Object) (*xmltree.Node, error) {
 func idTokenSet(a []Object) map[string]bool {
 	want := map[string]bool{}
 	for _, it := range Items(arg(a, 0)) {
-		for _, tok := range strings.Fields(itemString(it)) {
+		for _, tok := range xmltree.Fields(itemString(it)) {
 			want[tok] = true
 		}
 	}
@@ -1738,6 +1778,9 @@ func idLookup(c *Context, a []Object, identified bool) (Object, error) {
 		return nil, err
 	}
 	want := idTokenSet(a)
+	if idx := c.ArgStack.idIndexFor(root); idx != nil {
+		return idx.lookup(want, identified), nil
+	}
 	var out NodeSet
 	var walk func(n *xmltree.Node)
 	walk = func(n *xmltree.Node) {
@@ -1747,14 +1790,14 @@ func idLookup(c *Context, a []Object, identified bool) (Object, error) {
 			// internal whitespace run collapsed), not the raw attribute text —
 			// key-076: xml:id="id3 " (a trailing space) must still be found by
 			// id(' id3').
-			if isIDAttr(at) && want[strings.TrimSpace(at.Value)] {
+			if isIDAttr(at) && want[xmltree.TrimSpace(at.Value)] {
 				out = append(out, n)
 				break
 			}
 		}
 		// An ID-VALUED element: the ID belongs to n itself, and the element
 		// the ID identifies is n's parent.
-		if n.Kind == xmltree.KindElement && isIDElem(n) && want[strings.TrimSpace(n.StringValue())] {
+		if n.Kind == xmltree.KindElement && isIDElem(n) && want[xmltree.TrimSpace(n.StringValue())] {
 			if !identified {
 				out = append(out, n)
 			} else if n.Parent != nil && n.Parent.Kind == xmltree.KindElement {
@@ -1766,6 +1809,7 @@ func idLookup(c *Context, a []Object, identified bool) (Object, error) {
 		}
 	}
 	walk(root)
+	c.ArgStack.idSearched(root)
 	return out.normalize(), nil
 }
 
@@ -1785,6 +1829,9 @@ func fnIdref(c *Context, a []Object) (Object, error) {
 	for _, it := range Items(arg(a, 0)) {
 		want[itemString(it)] = true
 	}
+	if idx := c.ArgStack.idIndexFor(root); idx != nil {
+		return idx.lookupRefs(want), nil
+	}
 	var out NodeSet
 	var walk func(n *xmltree.Node)
 	walk = func(n *xmltree.Node) {
@@ -1792,7 +1839,7 @@ func fnIdref(c *Context, a []Object) (Object, error) {
 			if at.IDKind() != xmltree.IDKindIDREF && at.IDKind() != xmltree.IDKindIDREFS {
 				continue
 			}
-			for _, tok := range strings.Fields(at.Value) {
+			for _, tok := range xmltree.Fields(at.Value) {
 				if want[tok] {
 					out = append(out, at)
 					break
@@ -1804,6 +1851,7 @@ func fnIdref(c *Context, a []Object) (Object, error) {
 		}
 	}
 	walk(root)
+	c.ArgStack.idSearched(root)
 	return out.normalize(), nil
 }
 
@@ -2649,6 +2697,22 @@ func fnString(c *Context, a []Object) (Object, error) {
 			return nil, fmt.Errorf("err:XPDY0002: fn:string() has no context item")
 		}
 		return ToString(argOrContext(c, a)), nil
+	}
+	// One node without a typed value, most often.
+	var n *xmltree.Node
+	switch v := a[0].(type) {
+	case *xmltree.Node:
+		n = v
+	case NodeSet:
+		if len(v) == 1 {
+			n = v[0]
+		}
+	}
+	if n != nil && n.Untyped() && n.RealItem() == nil {
+		if c != nil && longText(n) {
+			return c.ArgStack.textOf(n), nil
+		}
+		return n.StringValue(), nil
 	}
 	switch firstItem(a[0]).(type) {
 	case *Map, *Array, *Function:

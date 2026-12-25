@@ -71,7 +71,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 	// vcDecimal parses a vc version number, recording a 1.1 schema error on a
 	// value that is not a lexical xs:decimal.
 	vcDecimal := func(v, attr string) (float64, bool) {
-		v = strings.TrimSpace(v)
+		v = xmltree.TrimSpace(v)
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || strings.ContainsAny(v, "eExX+") {
 			if ver == Version11 {
@@ -87,7 +87,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 		if ver != Version11 {
 			return
 		}
-		for _, tok := range strings.Fields(v) {
+		for _, tok := range xmltree.Fields(v) {
 			if !validQNameLexical(tok) {
 				setErr(invalidf("", "invalid QName %q in vc:%s", tok, attr))
 				return
@@ -117,7 +117,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 		}
 		if v, ok := n.Attr(vcNS, "facetAvailable"); ok {
 			vcQNames(n, v, "facetAvailable")
-			for _, f := range strings.Fields(v) {
+			for _, f := range xmltree.Fields(v) {
 				if !vcFacetSupported(f, ver) {
 					return false
 				}
@@ -127,7 +127,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 			vcQNames(n, v, "facetUnavailable")
 			// Retained iff at least one named facet is unsupported.
 			all := true
-			for _, f := range strings.Fields(v) {
+			for _, f := range xmltree.Fields(v) {
 				if !vcFacetSupported(f, ver) {
 					all = false
 					break
@@ -139,7 +139,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 		}
 		if v, ok := n.Attr(vcNS, "typeAvailable"); ok {
 			vcQNames(n, v, "typeAvailable")
-			for _, t := range strings.Fields(v) {
+			for _, t := range xmltree.Fields(v) {
 				if !vcTypeAvailable(t, ver) {
 					return false
 				}
@@ -150,7 +150,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 			// Retained iff at least one named type is unavailable (vc013: a mix
 			// of known and unknown types keeps the element).
 			all := true
-			for _, t := range strings.Fields(v) {
+			for _, t := range xmltree.Fields(v) {
 				if !vcTypeAvailable(t, ver) {
 					all = false
 					break
@@ -207,6 +207,20 @@ func vcTypeAvailable(qname string, ver Version) bool {
 	}
 	_, ok := xpath.AtomTypeByName(local)
 	return ok
+}
+
+// readSchema reads the schema document at path behind the Schema's file guard,
+// once per compile, and records the outcome in Schema.loaded. A merge with an
+// instance's hints starts from the record of the compiled schema, a failed
+// read included: the documents of the compiled set are not read again.
+func (c *compiler) readSchema(path string) (string, error) {
+	if d, ok := c.sch.loaded[path]; ok {
+		return d.text, d.err
+	}
+	data, err := c.sch.files.ReadFile(path)
+	d := loadedDoc{text: string(data), err: err}
+	c.sch.loaded[path] = d
+	return d.text, d.err
 }
 
 func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*schemaDoc, visited map[string]bool, adoptNs string) error {
@@ -362,11 +376,11 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				continue
 			}
 			visited[path] = true
-			data, err := c.sch.files.ReadFile(path)
+			data, err := c.readSchema(path)
 			if err != nil {
 				continue // unresolvable location — skip
 			}
-			doc, err := xmltree.ParseLenient11(string(data))
+			doc, err := xmltree.ParseLenient11(data)
 			if err != nil {
 				return invalidf("", "included schema %s not well-formed: %v", loc, err)
 			}
@@ -387,7 +401,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			// ways is a non-well-founded derivation (ibm s4_2_4si01/si01b) —
 			// while disjoint arcs stay tolerated (schU1, disputed-test 4135,
 			// redefines a different attributeGroup in each direction).
-			if visited["c:"+string(data)] {
+			if visited["c:"+data] {
 				if ch.Name.Local == "redefine" {
 					for comp := range redefChildNames(ch) {
 						if c.redefTargets[selfPath][comp] {
@@ -398,7 +412,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				}
 				continue
 			}
-			visited["c:"+string(data)] = true
+			visited["c:"+data] = true
 			// (moved) An include/redefine/override of a no-namespace schema adopts this
 			// document's target namespace (chameleon); an import keeps its own.
 			subAdopt := ""
@@ -427,11 +441,11 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 		return nil
 	}
 	visited[key] = true
-	data, err := c.sch.files.ReadFile(path)
+	data, err := c.readSchema(path)
 	if err != nil {
 		return nil // unresolvable location: components simply unavailable
 	}
-	doc, err := xmltree.ParseLenient11(string(data))
+	doc, err := xmltree.ParseLenient11(data)
 	if err != nil {
 		return invalidf("", "overridden schema %s not well-formed: %v", loc, err)
 	}
@@ -449,7 +463,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	if err := directiveTnsOK(ch, sd.tns, subTns, loc); err != nil {
 		return err
 	}
-	ckey := "ovc:" + sig + "\x00" + string(data)
+	ckey := "ovc:" + sig + "\x00" + data
 	if visited[ckey] {
 		return nil
 	}
@@ -458,7 +472,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	// document handed to Compile that is also an override target (the suite's
 	// role="overridden") contributes only its TRANSFORMED self, never its
 	// plain components alongside (s3_4_2_4ii08/ii10).
-	visited["overridden:"+string(data)] = true
+	visited["overridden:"+data] = true
 	transformed := applyOverride(sub, ch)
 	mark := len(*out)
 	if err := c.collect(transformed, filepath.Dir(path), path, out, visited, sd.tns); err != nil {

@@ -495,6 +495,10 @@ func formatDecimal(r *big.Rat) string {
 	return s
 }
 
+// repeatingDigits is the number of digits after the point a decimal without an
+// end is written with.
+const repeatingDigits = 18
+
 // decimalFractionDigits picks how many digits after the point FloatString
 // needs to render r EXACTLY, when that's possible, rather than a fixed
 // truncation. r (already in lowest terms, as every big.Rat is) has a
@@ -507,7 +511,7 @@ func formatDecimal(r *big.Rat) string {
 // genuinely repeating decimal, e.g. from 1.0 div 3.0), 18 digits remains the
 // used precision, matching XPath F&O's "at least 18 digits" `div` guarantee.
 func decimalFractionDigits(r *big.Rat) int {
-	const fallback = 18
+	const fallback = repeatingDigits
 	tmp := new(big.Int).Set(r.Denom())
 	two, five := big.NewInt(2), big.NewInt(5)
 	mod := new(big.Int)
