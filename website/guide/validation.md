@@ -23,7 +23,7 @@ if !res.Valid {
 | `Schemas` | Schema documents as text. The first is the entry schema; the others are available to `xs:import` and `xs:include` by namespace. With none, the instance is validated by the schema documents its own `xsi:schemaLocation` / `xsi:noNamespaceSchemaLocation` name (read under `BaseDir` and `Security`) and the built-in types its `xsi:type` names. |
 | `Instance` | The XML document to validate. |
 | `Version` | `engine.XSD10` (default) or `engine.XSD11`. |
-| `BaseDir` | The directory for relative `schemaLocation`s in `xs:import`, `xs:include`, `xs:redefine`, `xs:override` and `xsi:schemaLocation`. Empty means no file is read. |
+| `BaseDir` | The directory for relative `schemaLocation`s in `xs:import`, `xs:include`, `xs:redefine`, `xs:override` and `xsi:schemaLocation`, and of the documents in `Schemas`. A schema document read from a file resolves its own locations against its own directory. Empty means no file is read. |
 | `Language` | The `xml:lang` of the [assertion messages](/guide/assertion-messages) to report, for example `de`. |
 | `MaxErrors` | Stop after this many errors. 0 means no limit. |
 | `Security` | Which schema files may be read. See [Security](/guide/security). |

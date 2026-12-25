@@ -164,7 +164,11 @@ dragging in the GUI's Wails/CGo dependencies:
   read in `Schema.loaded`; `withHints` (an instance's `xsi:schemaLocation`)
   never changes `s`: hints naming only documents of the set (`holdsDoc`)
   return `s`, any other gives a new Schema for that call, compiled from the
-  record and behind the same file guard — never `Compile` without it.
+  record and behind the same file guard — never `Compile` without it. A
+  hinted document carries its path (`sourceDoc`): its own relative locations
+  resolve against its directory (Structures 1.1 §4.3.2), a supplied text's
+  against BaseDir. So one text in two directories is one set of components
+  but two sets of references: `followedKey` marks which were followed.
   `TestCompiledSchemaMatchesValidate` (engine) and `TestXSDCompiledSchema`
   (test/conformance, the whole suite) compare diagnostics with
   `engine.Validate`; run both with `-race` after touching validation state.

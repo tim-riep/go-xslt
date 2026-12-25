@@ -342,7 +342,7 @@ type Schema struct {
 	version    Version
 	baseDir    string
 	files      *fsaccess.Guard // checks every schema document read from disk; nil: no check
-	sourceDocs []string        // the schema documents Compile was given (for hint merges)
+	sourceDocs []sourceDoc     // the schema documents Compile was given (for hint merges)
 	// loaded is every schema document the compile read from disk, or tried
 	// to, by path (compiler.readSchema). Written during compile only: a hint
 	// merge takes the compiled set's documents from here, so what a compiled

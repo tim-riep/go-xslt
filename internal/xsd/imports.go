@@ -413,6 +413,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				continue
 			}
 			visited["c:"+data] = true
+			visited[followedKey(filepath.Dir(path), data)] = true
 			// (moved) An include/redefine/override of a no-namespace schema adopts this
 			// document's target namespace (chameleon); an import keeps its own.
 			subAdopt := ""
@@ -473,6 +474,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	// role="overridden") contributes only its TRANSFORMED self, never its
 	// plain components alongside (s3_4_2_4ii08/ii10).
 	visited["overridden:"+data] = true
+	visited[followedKey(filepath.Dir(path), data)] = true
 	transformed := applyOverride(sub, ch)
 	mark := len(*out)
 	if err := c.collect(transformed, filepath.Dir(path), path, out, visited, sd.tns); err != nil {

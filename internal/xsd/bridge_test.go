@@ -268,13 +268,7 @@ func diffOneInstance(sch *Schema, v Version, name, inst string, tally *diffTally
 	// deliberately does not (XSLT's component set is static). Replicate the
 	// merge here so what is being compared is the BRIDGE, not that documented
 	// difference in where components come from.
-	useSch := sch
-	if hinted := sch.hintDocs(root); len(hinted) > 0 {
-		merged := append(append([]string{}, sch.sourceDocs...), hinted...)
-		if ms, err := Compile(merged, sch.baseDir, v); err == nil {
-			useSch = ms
-		}
-	}
+	useSch := sch.withHints(root)
 
 	// Document: true because this differential mirrors Validate, whose input
 	// IS a whole instance document — so the document-level constraints
