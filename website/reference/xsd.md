@@ -6,7 +6,7 @@ import "github.com/tim-riep/go-xslt/xsd"
 
 A read-only view of a compiled XSD 1.0 or 1.1 schema. For a guided
 introduction see [Reading a schema](/guide/schema-model). To validate
-documents use [`engine.Validate`](/guide/validation).
+documents use [`engine.Validate`](/guide/validation) or `engine.CompileSchema`.
 
 Full generated documentation:
 [pkg.go.dev/github.com/tim-riep/go-xslt/xsd](https://pkg.go.dev/github.com/tim-riep/go-xslt/xsd)

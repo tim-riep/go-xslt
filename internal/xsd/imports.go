@@ -209,6 +209,20 @@ func vcTypeAvailable(qname string, ver Version) bool {
 	return ok
 }
 
+// readSchema reads the schema document at path behind the Schema's file guard,
+// once per compile, and records the outcome in Schema.loaded. A merge with an
+// instance's hints starts from the record of the compiled schema, a failed
+// read included: the documents of the compiled set are not read again.
+func (c *compiler) readSchema(path string) (string, error) {
+	if d, ok := c.sch.loaded[path]; ok {
+		return d.text, d.err
+	}
+	data, err := c.sch.files.ReadFile(path)
+	d := loadedDoc{text: string(data), err: err}
+	c.sch.loaded[path] = d
+	return d.text, d.err
+}
+
 func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*schemaDoc, visited map[string]bool, adoptNs string) error {
 	rootKept, vcErr := stripVersioning(el, c.sch.version)
 	if vcErr != nil {
@@ -362,11 +376,11 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				continue
 			}
 			visited[path] = true
-			data, err := c.sch.files.ReadFile(path)
+			data, err := c.readSchema(path)
 			if err != nil {
 				continue // unresolvable location — skip
 			}
-			doc, err := xmltree.ParseLenient11(string(data))
+			doc, err := xmltree.ParseLenient11(data)
 			if err != nil {
 				return invalidf("", "included schema %s not well-formed: %v", loc, err)
 			}
@@ -387,7 +401,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			// ways is a non-well-founded derivation (ibm s4_2_4si01/si01b) —
 			// while disjoint arcs stay tolerated (schU1, disputed-test 4135,
 			// redefines a different attributeGroup in each direction).
-			if visited["c:"+string(data)] {
+			if visited["c:"+data] {
 				if ch.Name.Local == "redefine" {
 					for comp := range redefChildNames(ch) {
 						if c.redefTargets[selfPath][comp] {
@@ -398,7 +412,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				}
 				continue
 			}
-			visited["c:"+string(data)] = true
+			visited["c:"+data] = true
 			// (moved) An include/redefine/override of a no-namespace schema adopts this
 			// document's target namespace (chameleon); an import keeps its own.
 			subAdopt := ""
@@ -427,11 +441,11 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 		return nil
 	}
 	visited[key] = true
-	data, err := c.sch.files.ReadFile(path)
+	data, err := c.readSchema(path)
 	if err != nil {
 		return nil // unresolvable location: components simply unavailable
 	}
-	doc, err := xmltree.ParseLenient11(string(data))
+	doc, err := xmltree.ParseLenient11(data)
 	if err != nil {
 		return invalidf("", "overridden schema %s not well-formed: %v", loc, err)
 	}
@@ -449,7 +463,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	if err := directiveTnsOK(ch, sd.tns, subTns, loc); err != nil {
 		return err
 	}
-	ckey := "ovc:" + sig + "\x00" + string(data)
+	ckey := "ovc:" + sig + "\x00" + data
 	if visited[ckey] {
 		return nil
 	}
@@ -458,7 +472,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	// document handed to Compile that is also an override target (the suite's
 	// role="overridden") contributes only its TRANSFORMED self, never its
 	// plain components alongside (s3_4_2_4ii08/ii10).
-	visited["overridden:"+string(data)] = true
+	visited["overridden:"+data] = true
 	transformed := applyOverride(sub, ch)
 	mark := len(*out)
 	if err := c.collect(transformed, filepath.Dir(path), path, out, visited, sd.tns); err != nil {

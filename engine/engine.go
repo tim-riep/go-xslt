@@ -1,9 +1,10 @@
 // Package engine runs XSLT 3.0 transformations, XPath 3.1 expressions and
 // XSD 1.0/1.1 validation in pure Go: Transform and TransformTo run a
 // stylesheet, Compile prepares one for many runs, EvalXPath evaluates an
-// expression and Validate checks a document against schemas. Every entry
-// point reports problems as Diagnostics instead of panicking, and has a
-// Context variant for cancellation.
+// expression, Validate checks a document against schemas and CompileSchema
+// prepares schemas for many documents. Every entry point reports problems as
+// Diagnostics instead of panicking, and every run has a Context variant for
+// cancellation.
 package engine
 
 import (
@@ -45,6 +46,12 @@ type (
 	// ValidateResult says whether the instance is valid and lists every
 	// error found, in document order.
 	ValidateResult = engine.ValidateResult
+	// Schema is a schema set compiled once by CompileSchema, used to validate
+	// many instances.
+	Schema = engine.Schema
+	// InstanceRequest is one validation with a compiled Schema: the
+	// per-instance parts of a ValidateRequest.
+	InstanceRequest = engine.InstanceRequest
 	// XSDVersion selects XSD 1.0 or XSD 1.1 validation.
 	XSDVersion = engine.XSDVersion
 
@@ -115,6 +122,23 @@ func Validate(req ValidateRequest) ValidateResult { return engine.Validate(req) 
 func ValidateContext(ctx context.Context, req ValidateRequest) ValidateResult {
 	return engine.ValidateContext(ctx, req)
 }
+
+// CompileSchema compiles req.Schemas (xs:import, xs:include, xs:redefine and
+// xs:override resolved against req.BaseDir) without validating anything, so
+// the same schema can then validate many instances: Schema.Validate and
+// Schema.ValidateContext, with the results Validate gives. A *Schema is
+// immutable and safe for concurrent use, and the schema files are not read
+// again.
+//
+// Schemas, Version, BaseDir and Security of req belong to the compiled schema;
+// BaseDir and Security also govern the schema documents an instance names
+// itself in xsi:schemaLocation. Instance, Language and MaxErrors are ignored;
+// they belong to each validation (InstanceRequest). Without Schemas, every
+// instance is validated by the documents it names itself, as in Validate.
+//
+// On failure the Schema is nil and the diagnostics carry the error with its
+// line and column in the schema document, where known. It never panics.
+func CompileSchema(req ValidateRequest) (*Schema, []Diagnostic) { return engine.CompileSchema(req) }
 
 // EvalXPath evaluates a standalone XPath 3.1 expression, optionally against an
 // XML context document (req.Source). It never panics; errors are reported as

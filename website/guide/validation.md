@@ -34,6 +34,55 @@ if !res.Valid {
 schema compile errors and validation errors, and is never empty when `Valid`
 is false.
 
+## Many documents, one schema
+
+`Validate` compiles the schemas on every call. To check many documents
+against the same schemas, compile them once with `engine.CompileSchema`, the
+counterpart of [`engine.Compile`](/guide/compiled-stylesheets):
+
+```go
+schema, diags := engine.CompileSchema(engine.ValidateRequest{
+	Schemas: []string{schemaText},
+	BaseDir: dir, // xs:import and xs:include are resolved here
+})
+if schema == nil {
+	for _, d := range diags {
+		log.Printf("%d:%d %s %s", d.Line, d.Col, d.Code, d.Message)
+	}
+	return
+}
+
+// once per document, from any goroutine
+res := schema.Validate(engine.InstanceRequest{Instance: instanceText})
+```
+
+The result is the one `Validate` gives, diagnostics included.
+`schema.ValidateContext` takes a `context.Context` that cancels the
+validation.
+
+| Belongs to | Fields |
+|---|---|
+| the compiled schema (`CompileSchema`) | `Schemas`, `Version`, `BaseDir`, `Security` |
+| each validation (`InstanceRequest`) | `Instance`, `Language`, `MaxErrors` |
+
+`CompileSchema` ignores the fields of the second row. When compilation fails,
+the schema is `nil` and `Line` and `Col` of the diagnostic are a place in the
+schema document. (`Validate` puts that place into the message, because its
+`Line` and `Col` mean the instance.)
+
+A `*engine.Schema` is **immutable and safe for concurrent use**. The schema
+files were read by `CompileSchema` and are not read again: to pick up a
+changed file, compile again.
+
+**`xsi:schemaLocation` in the instance.** An instance may name schema
+documents itself. Those that belong to the compiled schema cost nothing. Any
+other is read, within the `BaseDir` and `Security` given to `CompileSchema`,
+and compiled together with the schema for this one document; the shared schema
+does not change. Such a document therefore takes about as long as with
+`Validate`. If instances must not add schemas, inline all schema documents and
+leave `BaseDir` empty: then no file is read. An empty `Schemas` is allowed here
+too; every instance is then governed by the documents it names.
+
 ## All errors, not only the first
 
 `Validate` does not stop at the first problem. It reports every error it can

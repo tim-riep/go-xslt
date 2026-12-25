@@ -69,44 +69,139 @@ func Validate(req ValidateRequest) ValidateResult {
 // TransformContext.
 func ValidateContext(ctx context.Context, req ValidateRequest) (res ValidateResult) {
 	start := time.Now()
-	defer func() {
-		if r := recover(); r != nil {
-			res.Valid = false
-			res.Diagnostics = append(res.Diagnostics, Diagnostic{
-				Severity: SeverityError,
-				Code:     "INTERNAL",
-				Phase:    "validate",
-				Message:  "internal validator error: " + toString(r),
-			})
-		}
-		res.DurationMs = time.Since(start).Milliseconds()
-	}()
-	return runValidate(ctx, req)
+	defer finishValidate(&res, start)
+	s, err := compileSchema(req)
+	if err != nil {
+		return failedValidate(err)
+	}
+	return s.validate(ctx, InstanceRequest{Instance: req.Instance, Language: req.Language, MaxErrors: req.MaxErrors})
 }
 
-func runValidate(ctx context.Context, req ValidateRequest) ValidateResult {
+// finishValidate ends a validation, deferred: a panic becomes a diagnostic.
+func finishValidate(res *ValidateResult, start time.Time) {
+	if r := recover(); r != nil {
+		res.Valid = false
+		res.Diagnostics = append(res.Diagnostics, Diagnostic{
+			Severity: SeverityError,
+			Code:     "INTERNAL",
+			Phase:    "validate",
+			Message:  "internal validator error: " + toString(r),
+		})
+	}
+	res.DurationMs = time.Since(start).Milliseconds()
+}
+
+// failedValidate is the result of a validation that reached no verdict: the
+// schema does not compile, the run was cancelled, a construct is unsupported.
+func failedValidate(err error) ValidateResult {
+	d := Diagnostic{Severity: SeverityError, Phase: "validate", Message: err.Error()}
+	// A schema error located in the schema document: its line and column go
+	// into the text (not into Line/Col, which locate a place in the
+	// INSTANCE and are printed with the instance's file name).
+	var xe *xsd.Error
+	if errors.As(err, &xe) {
+		d.Code = xe.Code
+		if xe.Line > 0 {
+			d.Message = fmt.Sprintf("schema line %d, column %d: %s", xe.Line, xe.Col, xe.Message)
+		}
+	}
+	return ValidateResult{Valid: false, Diagnostics: []Diagnostic{d}}
+}
+
+// Schema is a schema set compiled once by CompileSchema and used to validate
+// many instances.
+//
+// A Schema is immutable and safe for concurrent use: every validation works on
+// state of its own. The schema documents, those reached through xs:import,
+// xs:include, xs:redefine and xs:override included, were read by CompileSchema
+// and are not read again, so a file changed since has no effect.
+type Schema struct {
+	s *xsd.Schema
+}
+
+// InstanceRequest is one validation with a compiled Schema: the per-instance
+// parts of a ValidateRequest. The schemas, their version, BaseDir and Security
+// were fixed by CompileSchema.
+type InstanceRequest struct {
+	// Instance is the XML instance document to validate.
+	Instance string `json:"instance"`
+	// Language selects the xml:lang of assertion messages; see
+	// ValidateRequest.Language.
+	Language string `json:"language"`
+	// MaxErrors stops validation after this many errors; 0 means no limit.
+	MaxErrors int `json:"maxErrors"`
+}
+
+// CompileSchema compiles req.Schemas without validating anything. Instance,
+// Language and MaxErrors of req are ignored: they belong to each validation
+// (InstanceRequest). BaseDir and Security also govern the schema documents an
+// instance's own xsi:schemaLocation names. On failure the Schema is nil and
+// the diagnostic carries the error with its line and column in the schema
+// document, where known. It never panics.
+func CompileSchema(req ValidateRequest) (schema *Schema, diags []Diagnostic) {
+	defer func() {
+		if r := recover(); r != nil {
+			schema = nil
+			diags = []Diagnostic{{Severity: SeverityError, Code: "INTERNAL", Phase: "compile",
+				Message: "internal schema compiler error: " + toString(r)}}
+		}
+	}()
+	s, err := compileSchema(req)
+	if err != nil {
+		return nil, []Diagnostic{SchemaDiagnostic(err)}
+	}
+	return s, nil
+}
+
+// SchemaDiagnostic describes a schema that does not compile. Unlike in a
+// ValidateResult, Line and Col are a place in the schema document.
+func SchemaDiagnostic(err error) Diagnostic {
+	d := Diagnostic{Severity: SeverityError, Phase: "compile", Message: err.Error()}
+	var xe *xsd.Error
+	if errors.As(err, &xe) {
+		d.Line, d.Col, d.Code = xe.Line, xe.Col, xe.Code
+	}
+	if errors.Is(err, xsd.ErrUnsupported) {
+		d.Code = "UNSUPPORTED"
+	}
+	return d
+}
+
+func compileSchema(req ValidateRequest) (*Schema, error) {
 	v := xsd.Version10
 	if req.Version == XSD11 {
 		v = xsd.Version11
 	}
-	sch, err := xsd.CompileFS(req.Schemas, req.BaseDir, v, FileGuard(req.Security, req.BaseDir))
-	var r *xsd.Result
-	if err == nil {
-		r, err = sch.ValidateOptsCtx(ctx, req.Instance, req.Language, req.MaxErrors)
-	}
+	s, err := xsd.CompileFS(req.Schemas, req.BaseDir, v, FileGuard(req.Security, req.BaseDir))
 	if err != nil {
-		d := Diagnostic{Severity: SeverityError, Phase: "validate", Message: err.Error()}
-		// A schema error located in the schema document: its line and column go
-		// into the text (not into Line/Col, which locate a place in the
-		// INSTANCE and are printed with the instance's file name).
-		var xe *xsd.Error
-		if errors.As(err, &xe) {
-			d.Code = xe.Code
-			if xe.Line > 0 {
-				d.Message = fmt.Sprintf("schema line %d, column %d: %s", xe.Line, xe.Col, xe.Message)
-			}
-		}
-		return ValidateResult{Valid: false, Diagnostics: []Diagnostic{d}}
+		return nil, err
+	}
+	return &Schema{s: s}, nil
+}
+
+// Validate validates one instance document. The result is that of the
+// package-level Validate for the same schemas and instance. It never panics.
+//
+// Schema documents the instance names itself (xsi:schemaLocation,
+// xsi:noNamespaceSchemaLocation) and that are not part of the compiled set are
+// read and compiled together with it for this one call; the Schema does not
+// change.
+func (s *Schema) Validate(req InstanceRequest) ValidateResult {
+	return s.ValidateContext(context.Background(), req)
+}
+
+// ValidateContext is Validate that stops when ctx is done, like the
+// package-level ValidateContext.
+func (s *Schema) ValidateContext(ctx context.Context, req InstanceRequest) (res ValidateResult) {
+	start := time.Now()
+	defer finishValidate(&res, start)
+	return s.validate(ctx, req)
+}
+
+func (s *Schema) validate(ctx context.Context, req InstanceRequest) ValidateResult {
+	r, err := s.s.ValidateOptsCtx(ctx, req.Instance, req.Language, req.MaxErrors)
+	if err != nil {
+		return failedValidate(err)
 	}
 	res := ValidateResult{Valid: r.Valid}
 	for _, e := range r.Errors {

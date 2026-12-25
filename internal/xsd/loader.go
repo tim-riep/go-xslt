@@ -3,6 +3,7 @@ package xsd
 import (
 	"errors"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,7 +19,7 @@ import (
 // a schema of the built-in components only: an instance validated against it
 // is assessed by its own xsi:schemaLocation hints and xsi:type.
 func Compile(docs []string, baseDir string, v Version) (*Schema, error) {
-	return compile(docs, baseDir, v, false, nil)
+	return compile(docs, baseDir, v, false, nil, nil)
 }
 
 // emptySchemaDoc is the schema document an empty schema set compiles from.
@@ -28,7 +29,7 @@ const emptySchemaDoc = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
 // xs:import, xs:redefine, xs:override, and later the instance's
 // xsi:schemaLocation hints) checked by files; nil checks nothing.
 func CompileFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) (*Schema, error) {
-	return compile(docs, baseDir, v, false, files)
+	return compile(docs, baseDir, v, false, files, nil)
 }
 
 // CompileWithDocs is Compile that also keeps what a tool reading the component
@@ -36,20 +37,22 @@ func CompileFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) 
 // and types (see Documentation), and the source text of pattern facets. It
 // compiles the same components, so the verdicts are identical.
 func CompileWithDocs(docs []string, baseDir string, v Version) (*Schema, error) {
-	return compile(docs, baseDir, v, true, nil)
+	return compile(docs, baseDir, v, true, nil, nil)
 }
 
 // CompileWithDocsFS is CompileWithDocs with CompileFS's file check.
 func CompileWithDocsFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) (*Schema, error) {
-	return compile(docs, baseDir, v, true, files)
+	return compile(docs, baseDir, v, true, files, nil)
 }
 
-func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard) (*Schema, error) {
+// compile is every Compile. prior holds schema documents read before, by path,
+// which are taken instead of the files (nil: none; it is not written to).
+func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc) (*Schema, error) {
 	if len(docs) == 0 {
 		// No schema documents: only the built-in components, and whatever the
 		// instance's xsi:schemaLocation hints or xsi:type name (the msMeta
 		// tests that have no schema test at all, attMd001: xsi:Type).
-		sch, err := compile([]string{emptySchemaDoc}, baseDir, v, keepDocs, files)
+		sch, err := compile([]string{emptySchemaDoc}, baseDir, v, keepDocs, files, prior)
 		if sch != nil {
 			sch.sourceDocs = nil
 		}
@@ -69,12 +72,14 @@ func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsa
 		baseDir:      baseDir,
 		files:        files,
 		sourceDocs:   append([]string{}, docs...),
+		loaded:       make(map[string]loadedDoc, len(prior)),
 		elements:     map[xname]*ElementDecl{},
 		types:        map[xname]Type{},
 		attributes:   map[xname]*AttributeDecl{},
 		substMembers: map[xname][]*ElementDecl{},
 		anon:         &anonReg{byType: map[Type]xname{}, byName: map[xname]Type{}},
 	}
+	maps.Copy(sch.loaded, prior)
 	c := &compiler{
 		keepDocs:   keepDocs,
 		sch:        sch,
