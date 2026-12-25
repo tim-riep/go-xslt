@@ -748,6 +748,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			typ = alt // XSD 1.1 conditional type assignment
 		}
 	}
+	nilled := false
 	if hasNil {
 		// cvc-elt.3.1: xsi:nil may APPEAR only on a nillable element — its
 		// value does not matter (elemO011, nillable00201m2).
@@ -767,18 +768,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			if decl.hasFixed {
 				return invalidf("cvc-elt.3.2.2", "nilled element %s has a fixed value constraint", decl.name)
 			}
-			// cvc-type 3.1.1/3.1.2 still apply to a nilled element — only the
-			// VALUE checks are waived (typeDef01201m/01202m: an undeclared
-			// attribute stays an error even under xsi:nil).
-			if err := s.assessNilledElement(typ, el); err != nil {
-				return err
-			}
-			// The element is valid AND nilled: record the XDM [nilled]
-			// property for the in-place annotation path. It keeps its type
-			// annotation (noted by assessNilledElement) — nilled says the
-			// element has no value, not that it has no type.
-			s.noteNodeNilled(el)
-			return nil
+			nilled = true
 		}
 	}
 
@@ -809,7 +799,21 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		}
 	}
 
-	if err := s.validateAgainstType(typ, el, childScopes, decl); err != nil {
+	if nilled {
+		// cvc-type still applies to a nilled element — only the VALUE checks
+		// are waived (typeDef01201m/01202m: an undeclared attribute stays an
+		// error even under xsi:nil) — and so do the identity constraints
+		// around it (cvc-elt clause 6). The fixed-value checks below do not
+		// concern it: cvc-elt.3.2.2 left no fixed value.
+		if err := s.assessNilledElement(typ, el); err != nil {
+			return err
+		}
+		// The element is nilled and its type accepts it: record the XDM
+		// [nilled] property for the in-place annotation path. It keeps its
+		// type annotation (noted by assessNilledElement) — nilled says the
+		// element has no value, not that it has no type.
+		s.noteNodeNilled(el)
+	} else if err := s.validateAgainstType(typ, el, childScopes, decl); err != nil {
 		return err
 	}
 
@@ -854,6 +858,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 }
 
 // assessNilledElement runs the type checks that survive xsi:nil="true": the
+// type must not be abstract (cvc-type 2), then the
 // attribute assessment (cvc-type 3.1.1 for simple types, the full attribute
 // rules for complex ones) and, in 1.1, the complex type's assertions. Content
 // and value-constraint checks are waived.
@@ -870,6 +875,9 @@ func (s *Schema) assessNilledElement(typ Type, el *xmltree.Node) error {
 			return invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Name.Local)
 		}
 	case *ComplexType:
+		if t.abstract {
+			return invalidf("cvc-type.2", "type is abstract and cannot be used directly")
+		}
 		return s.assessNilledComplex(t, el)
 	}
 	return nil

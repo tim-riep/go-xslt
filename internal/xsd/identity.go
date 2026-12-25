@@ -404,6 +404,12 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 		if err != nil {
 			return nil, false, err
 		}
+		if !s.noXSI && st != nil && nodes[0].Kind == xmltree.KindElement && isNilled(nodes[0]) {
+			// A nilled element has no value, not the value "": the
+			// key-sequence is short, so a key fails (4.2.1) and a unique or
+			// keyref leaves the node out (1.1 §3.11.4, the note on clause 3).
+			return nil, false, nil
+		}
 		buf = s.appendFieldKey(buf, nodes[0], st)
 	}
 	if sc != nil {
