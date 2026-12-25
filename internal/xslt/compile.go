@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -2420,8 +2421,8 @@ func textMentionsVar(s, local string) bool {
 			if j := strings.IndexByte(rest, '}'); j >= 0 {
 				rest = rest[j+1:]
 			}
-		} else if j := strings.IndexByte(rest, ':'); j > 0 && j < len(rest)-1 && isNCNameText(rest[:j]) && rest[j+1] != ':' {
-			rest = rest[j+1:]
+		} else {
+			rest = afterVarPrefix(rest)
 		}
 		if strings.HasPrefix(rest, local) {
 			tail := rest[len(local):]
@@ -2432,6 +2433,22 @@ func textMentionsVar(s, local string) bool {
 		s = s[i+1:]
 	}
 	return false
+}
+
+// afterVarPrefix drops the "prefix:" of the variable name s starts with. Only
+// a ':' directly followed by a name start makes a prefix, as in the XPath
+// lexer: in map{$q:1} and map{$q:$r} it separates a map entry and the variable
+// is q.
+func afterVarPrefix(s string) string {
+	j := strings.IndexByte(s, ':')
+	if j <= 0 || !isNCNameText(s[:j]) {
+		return s
+	}
+	r, _ := utf8.DecodeRuneInString(s[j+1:])
+	if r == ':' || !xmltree.IsNameStartChar(r) {
+		return s
+	}
+	return s[j+1:]
 }
 
 // isBareVarRef reports whether an expression is exactly one variable
@@ -2469,8 +2486,8 @@ func varRefsUnder(el *xmltree.Node) []string {
 				if j := strings.IndexByte(rest, '}'); j >= 0 {
 					rest = rest[j+1:]
 				}
-			} else if j := strings.IndexByte(rest, ':'); j > 0 && j < len(rest)-1 && isNCNameText(rest[:j]) && rest[j+1] != ':' {
-				rest = rest[j+1:]
+			} else {
+				rest = afterVarPrefix(rest)
 			}
 			k := 0
 			for k < len(rest) && isNameCharByte(rest[k]) {
