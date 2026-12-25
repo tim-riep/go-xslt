@@ -116,10 +116,20 @@ func (s *Schema) assessDeclaredChildren(ct *ComplexType, kids []*xmltree.Node, s
 	s.contentDecls(p, decls)
 	fixed := map[xname][]string{}
 	collectFixedsByName(p, fixed, map[*modelGroup]bool{})
+	var rec []*ElementDecl
+	cm := s.childModelOf(ct)
+	if cm.split != nil {
+		rec = make([]*ElementDecl, len(kids))
+		s.attributeDecls(cm, kids, rec)
+	}
 	all = true
-	for _, kid := range kids {
+	for i, kid := range kids {
 		nn := nameOf(kid)
 		d, ok := decls[nn]
+		if cm.split[nn] {
+			// Past the defect the declaration cannot be told.
+			d, ok = rec[i], rec[i] != nil
+		}
 		if !ok {
 			all = false
 			continue

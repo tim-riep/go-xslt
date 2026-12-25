@@ -1600,6 +1600,16 @@ Desktop GUI (**run from `desktop/`**):
   (`typedSet`, `oneKey`): only strings and exact doubles are keys. Tests:
   schemaindex_test.go in internal/xsd, and the typed trees (`typedTree`) in the
   xpath differential tests.
+- **One name, several declarations** (internal/xsd/declmatch.go). A content
+  model may declare a name in several particles; they share their type, not
+  {nillable}, the value constraint, block or identity constraints, and a child
+  is governed by the declaration of the particle it matched. `childModel.split`
+  holds the names for which that matters (`interchangeable`: a new property of
+  `ElementDecl` that changes how a child is validated goes in there), nil for
+  nearly every model, where the lookup by name stays the answer. For a split
+  name the counting matcher's record is taken (cleared when its run failed), and
+  `attributeDecls` follows the children through the automaton of explain.go for
+  the rest. `TestAttributionMatchesCounting` compares the two.
 - **Round 28's shortcuts and their contracts** (internal/xpath). `loopTest`
   (looptest.go; `disableLoopTest`) is a predicate prepared for one loop: an
   operand that is `focusFree` is evaluated once per loop, at the first item

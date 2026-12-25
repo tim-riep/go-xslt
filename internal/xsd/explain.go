@@ -62,6 +62,9 @@ type nfaBuilder struct {
 	anc   []ancEntry
 	depth int
 	fail  bool
+	// loose builds a loop for bounds too large to unroll instead of failing:
+	// the automaton then accepts more than the model, never less.
+	loose bool
 }
 
 func (b *nfaBuilder) state() int {
@@ -94,6 +97,9 @@ func (b *nfaBuilder) edge(from, to int, l *nfaLabel) {
 
 // particle builds the fragment for p with its occurrence bounds, unrolled.
 func (b *nfaBuilder) particle(p *particle) (in, out int) {
+	if b.loose && (p.min > nfaMaxUnroll || p.max != unbounded && p.max-p.min > nfaMaxUnroll) {
+		p = &particle{min: min(p.min, 1), max: unbounded, term: p.term}
+	}
 	in = b.state()
 	cur := in
 	if p.min > nfaMaxUnroll {
@@ -171,8 +177,18 @@ func (b *nfaBuilder) term(p *particle) (in, out int) {
 	return
 }
 
-func buildNFA(p *particle) (*nfa, bool) {
-	b := &nfaBuilder{n: &nfa{}}
+func buildNFA(p *particle) (*nfa, bool) { return (&nfaBuilder{n: &nfa{}}).build(p) }
+
+// buildAttributionNFA is buildNFA for attributeDecls, which only follows
+// children through the model: large bounds become loops.
+func buildAttributionNFA(p *particle) (*nfa, bool) {
+	return (&nfaBuilder{n: &nfa{}, loose: true}).build(p)
+}
+
+func (b *nfaBuilder) build(p *particle) (*nfa, bool) {
+	if p == nil {
+		return nil, false
+	}
 	in, out := b.particle(p)
 	if b.fail {
 		return nil, false

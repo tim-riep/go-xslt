@@ -855,7 +855,8 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	// cvc-elt.5.2.2.2: an element with a fixed value constraint and simple content
 	// must have that exact value (compared in the type's value space). When the
 	// content model holds several same-named declarations with different fixed
-	// values, matching any of them is enough (positional ambiguity we don't resolve).
+	// values and attributeDecls could not tell which one governs the element,
+	// matching any of them is enough (extraFixed).
 	// cvc-elt.5.2.2.1: an element with a fixed value and mixed content must have
 	// no element children at all — the fixed value IS the whole content.
 	if decl.hasFixed && hasChildElements(el) {
@@ -1355,7 +1356,13 @@ type childModel struct {
 	// decls holds for its name (no two particles of one name with different
 	// declarations), so the declaration the matcher matched a child by
 	// under its own name is decl's answer for that name (bigRun.decls).
-	uniqueDecls             bool
+	uniqueDecls bool
+	// split holds the names whose declaration in decls need not be the one
+	// governing a child (declmatch.go), nil for nearly every model. nfa is the
+	// model's automaton, made when the children of one must be followed.
+	split                   map[xname]bool
+	nfa                     *nfa
+	nfaTried                bool
 	fixedsByName            map[xname][]string
 	skipWc, laxWc, strictWc []*wildcard
 	asserts                 []*assertion // the type's effective assertions (1.1)
@@ -1470,6 +1477,9 @@ func (s *Schema) childModelOf(ct *ComplexType) *childModel {
 	cm.decls = map[xname]*ElementDecl{}
 	s.contentDecls(cm.p, cm.decls)
 	cm.uniqueDecls = len(cm.decls) > 0 && uniqueDecls(cm.p, cm.decls)
+	if len(cm.decls) > 0 && (!cm.uniqueDecls || len(s.substMembers) > 0) {
+		cm.split = s.splitNames(cm.p, cm.decls)
+	}
 	if n := len(cm.decls); n > 0 && n <= smallDeclList {
 		// In particle order (see declList), each name once, with the
 		// declaration the map holds for it.
@@ -1518,7 +1528,7 @@ func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*x
 	// member) is looked up as before. The region outlives the children's
 	// own validation, which takes regions of its own above it, and is
 	// given back when this element is done.
-	if sc := s.scratchSpace(); sc != nil && cm.uniqueDecls && len(kids) > 0 {
+	if sc := s.scratchSpace(); sc != nil && (cm.uniqueDecls || cm.split != nil) && len(kids) > 0 {
 		base := len(sc.declStack)
 		sc.declStack = slices.Grow(sc.declStack, len(kids))[:base+len(kids)]
 		rec := sc.declStack[base:]
@@ -1571,6 +1581,12 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 		}
 		return errModelMismatch
 	}
+	if cm.split != nil {
+		if rec == nil {
+			rec = make([]*ElementDecl, len(kids))
+		}
+		s.attributeDecls(cm, kids, rec)
+	}
 	fixedsByName := cm.fixedsByName
 	skipWc, laxWc, strictWc := cm.skipWc, cm.laxWc, cm.strictWc
 	// elemUsed counts the children attributed to each declared name, for the
@@ -1585,7 +1601,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 		d, ok := (*ElementDecl)(nil), false
 		if rec != nil && rec[i] != nil {
 			d, ok = rec[i], true // the matcher's record (see validateChildrenIn)
-			if checkMatchDecls && cm.decls[nn] != d {
+			if checkMatchDecls && cm.split == nil && cm.decls[nn] != d {
 				panic(fmt.Sprintf("xsd: recorded declaration of %v differs from the model's", nn))
 			}
 		} else {
@@ -1628,7 +1644,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 			// looked up only when there are any (a lookup in an empty map
 			// is still a call).
 			var fixeds []string
-			if len(fixedsByName) > 0 {
+			if len(fixedsByName) > 0 && (cm.split == nil || rec[i] == nil) {
 				fixeds = fixedsByName[nn]
 			}
 			// validateElementAgainst's body, not a call to it: a frame per
