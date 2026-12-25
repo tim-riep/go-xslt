@@ -443,7 +443,7 @@ func (a *strmAnalyzer) strmSorts(sorts []sortKey, sc xpath.StreamContext) []xpat
 // array(...); a bare function(...) is not enough, since its argument type is
 // whatever that signature says rather than xs:anyAtomicType.
 func strmTypeIsMapOrArray(as string) bool {
-	t := strings.TrimRight(strings.TrimSpace(as), "*+? \t")
+	t := strings.TrimRight(xmltree.TrimSpace(as), "*+? \t")
 	return strings.HasPrefix(t, "map(") || strings.HasPrefix(t, "array(")
 }
 
@@ -466,7 +466,7 @@ func strmWithMapArrayVar(set map[string]bool, name string) map[string]bool {
 // the Recommendation's own determination, so it must not be diagnosed. See
 // strmOperandRef.recUsage.
 func strmTypeNavigationCertain(as string) bool {
-	t := strings.TrimRight(strings.TrimSpace(as), "*+? \t")
+	t := strings.TrimRight(xmltree.TrimSpace(as), "*+? \t")
 	for _, k := range []string{"item(", "node(", "element(", "attribute(",
 		"document-node(", "text(", "comment(", "processing-instruction(",
 		"namespace-node(", "schema-element(", "schema-attribute("} {
@@ -478,7 +478,7 @@ func strmTypeNavigationCertain(as string) bool {
 }
 
 func strmTypeUsage(as string) xpath.StreamUsage {
-	t := strings.TrimSpace(as)
+	t := xmltree.TrimSpace(as)
 	if t == "" {
 		return xpath.TypeDeterminedUsage(false, false)
 	}
@@ -1032,7 +1032,7 @@ func strmFuncCat(el *xmltree.Node) xpath.StreamFuncCategory {
 	if !ok {
 		return xpath.StreamFnUnclassified
 	}
-	switch strings.TrimSpace(v) {
+	switch xmltree.TrimSpace(v) {
 	case "absorbing":
 		return xpath.StreamFnAbsorbing
 	case "inspection":
@@ -1115,7 +1115,7 @@ func strmTypeAdjustUsage(as string) xpath.StreamUsage {
 // U{document-node(), element()}". A type this test cannot read answers true,
 // which widens a descent call's sweep to consuming: the conservative side.
 func strmTypeAdmitsNodes(as string) bool {
-	t := strings.TrimSpace(as)
+	t := xmltree.TrimSpace(as)
 	if t == "" {
 		return true // the default item()* admits everything
 	}
@@ -1157,7 +1157,7 @@ func strmCatNeedsSingleNode(cat xpath.StreamFuncCategory) bool {
 // node at all (xs:string*, function(*)) permits no nodes, however many items it
 // allows; an absent type is item()*, which permits any number.
 func strmTypeManyNodes(as string) bool {
-	t := strings.TrimSpace(as)
+	t := xmltree.TrimSpace(as)
 	if t == "" {
 		return true // the default item()* permits any number of nodes
 	}
@@ -1174,7 +1174,7 @@ func strmTypeManyNodes(as string) bool {
 // strmParamTypeName is strmParamType with the implied default spelled out, for
 // a diagnostic that would otherwise name an empty type.
 func strmParamTypeName(vd *VarDef) string {
-	if t := strings.TrimSpace(strmParamType(vd)); t != "" {
+	if t := xmltree.TrimSpace(strmParamType(vd)); t != "" {
 		return t
 	}
 	return "item()*"
@@ -1184,7 +1184,7 @@ func strmParamTypeName(vd *VarDef) string {
 // intersection with U{N} — §19.8.8.11's test for whether a streaming parameter
 // can carry a streamed node at all. An absent type (item()*) permits them.
 func strmTypePermitsNodes(as string) bool {
-	t := strings.TrimSpace(as)
+	t := xmltree.TrimSpace(as)
 	if t == "" {
 		return true
 	}
@@ -1208,7 +1208,7 @@ func strmVarKey(vd *VarDef) string {
 	}
 	if vd.el != nil {
 		if lex, ok := vd.el.AttrLocal("name"); ok {
-			lex = strings.TrimSpace(lex)
+			lex = xmltree.TrimSpace(lex)
 			if i := strings.IndexByte(lex, ':'); i > 0 && !strings.HasPrefix(lex, "Q{") {
 				return lex
 			}
@@ -1455,7 +1455,7 @@ func strmCheckStreamableModes(ss *Stylesheet) error {
 		// streamable is an ordinary XSLT boolean attribute, so "true" and "1"
 		// declare streamability just as "yes" does — and a shadow attribute
 		// (_streamable="{$STREAMABLE}") normally expands to "true".
-		if md != nil && isXSLTTrue(strings.TrimSpace(md.attrs["streamable"])) {
+		if md != nil && isXSLTTrue(xmltree.TrimSpace(md.attrs["streamable"])) {
 			names[name] = true
 		}
 	}
@@ -1695,12 +1695,7 @@ func strmCheckStreamableFunctions(ss *Stylesheet, modes map[string]bool) error {
 // declared streamable="yes": every rule's match pattern must be motionless, and
 // the initial value and every rule's value must be grounded and motionless.
 func strmCheckStreamableAccumulators(ss *Stylesheet, modes map[string]bool) error {
-	v, ok := acc2Registry.Load(ss)
-	if !ok {
-		return nil
-	}
-	defs, _ := v.([]*acc2Def)
-	for _, def := range defs {
+	for _, def := range ss.accumulators {
 		if def == nil || !def.streamable {
 			continue
 		}
@@ -1807,7 +1802,7 @@ func strmCheckStreamableSourceDocs(ss *Stylesheet, modes map[string]bool) error 
 			if !ok || err != nil {
 				return true
 			}
-			if v, has := sd.el.AttrLocal("streamable"); !has || !isXSLTTrue(strings.TrimSpace(v)) {
+			if v, has := sd.el.AttrLocal("streamable"); !has || !isXSLTTrue(xmltree.TrimSpace(v)) {
 				return true
 			}
 			// The fresh context below asserts more than "the context item is a
@@ -2071,7 +2066,7 @@ func strmPatternIsDocument(p *xpath.Pattern) bool {
 	if p == nil {
 		return false
 	}
-	switch strings.TrimSpace(p.Src()) {
+	switch xmltree.TrimSpace(p.Src()) {
 	case "/", "document-node()":
 		return true
 	}
@@ -2195,7 +2190,7 @@ func (n *localVar) strmShape() strmShape {
 	// navigation that comes out of strmTypeUsage may just mean the type was
 	// item()* or unrecognised. So only the no-@as case is the REC speaking.
 	recSel := true
-	if strings.TrimSpace(vd.as) != "" {
+	if xmltree.TrimSpace(vd.as) != "" {
 		selU = strmTypeUsage(vd.as)
 		bodyU = selU
 		// With an as attribute the usage is type-determined, and only a

@@ -1,10 +1,13 @@
 package xpath
 
 import (
+	"bytes"
 	"fmt"
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"net/url"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -38,7 +41,7 @@ var collValues = map[string]map[string]bool{
 // unsupported collation (or, under fallback=no, an unrecognized keyword/value)
 // raises err:FOCH0002.
 func resolveCollator(uri string) (func(a, b string) int, error) {
-	uri = strings.TrimSpace(uri)
+	uri = xmltree.TrimSpace(uri)
 	switch uri {
 	case "", collCodepoint:
 		return strings.Compare, nil
@@ -284,6 +287,65 @@ type strMatcher struct {
 	// "Chapter-100": F&O 3.1 §5.4.1 leaves partial-number matches undefined,
 	// and the catalog accepts "no match" or FOCH0004 there).
 	numeric bool
+	uri     string // the collation, for primaryKeys; "" when it is not known
+}
+
+// primaryKeys returns a function giving the primary weights of a string
+// under the UCA collation uri as bytes, the weights of ab being those of a
+// followed by those of b wherever a ends and b begins with an ASCII
+// character; nil for a collation that is not known to have that property:
+// one that compares numbers by value or leaves characters out, or a
+// language that may treat a sequence of letters as one.
+func primaryKeys(uri string) func(string) []byte {
+	base, query, _ := strings.Cut(uri, "?")
+	if base != collUCA || strings.Contains(query, "numeric") || strings.Contains(query, "alternate") || strings.Contains(query, "reorder") {
+		return nil
+	}
+	tag := language.Und
+	for _, kv := range strings.Split(query, ";") {
+		if v, ok := strings.CutPrefix(kv, "lang="); ok {
+			t, err := language.Parse(v)
+			if err != nil || !plainLangs[v] {
+				return nil
+			}
+			tag = t
+		}
+	}
+	col := collate.New(tag, collate.Loose)
+	var buf collate.Buffer
+	return func(s string) []byte {
+		buf.Reset()
+		return col.KeyFromString(&buf, s)
+	}
+}
+
+// plainLangs are the languages known to have no letter of several
+// characters (TestPrimaryKeysAdd checks the property for each).
+var plainLangs = map[string]bool{"en": true, "en-US": true, "en-GB": true, "de": true, "de-DE": true, "fr": true, "it": true, "nl": true, "pt": true}
+
+// primaryPrefix tells from a span whether a longer one may still equal sub:
+// not once its primary weights are no prefix of sub's.
+type primaryPrefix struct {
+	key func(string) []byte
+	sub []byte
+}
+
+// primaryMin is the length of a string from which primaryPrefix is used.
+const primaryMin = 32
+
+func (m *strMatcher) primaryPrefix(s, sub string) (p primaryPrefix) {
+	if m.uri == "" || len(s) < primaryMin || disableLazy {
+		return p
+	}
+	if p.key = primaryKeys(m.uri); p.key != nil {
+		p.sub = append([]byte(nil), p.key(sub)...)
+	}
+	return p
+}
+
+// over reports whether no span s[a:c] with c > b equals sub.
+func (p *primaryPrefix) over(s string, a, b int) bool {
+	return p.key != nil && b < len(s) && s[b-1] < utf8.RuneSelf && s[b] < utf8.RuneSelf && !bytes.HasPrefix(p.sub, p.key(s[a:b]))
 }
 
 func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
@@ -312,7 +374,7 @@ func strMatcherArg(c *Context, a []Object, i int) (*strMatcher, error) {
 	if len(items) != 1 {
 		return nil, fmt.Errorf("err:XPTY0004: the collation argument must be a single xs:string")
 	}
-	uri := strings.TrimSpace(itemString(items[0]))
+	uri := xmltree.TrimSpace(itemString(items[0]))
 	if c != nil && uri != "" && c.StaticBase() != "" {
 		if u, err := url.Parse(uri); err == nil && !u.IsAbs() {
 			uri = resolveAgainstBase(c.BaseURI, uri)
@@ -328,7 +390,7 @@ func strMatcherArg(c *Context, a []Object, i int) (*strMatcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &strMatcher{cmp: cmp, numeric: strings.Contains(uri, "numeric=yes")}, nil
+	return &strMatcher{cmp: cmp, numeric: strings.Contains(uri, "numeric=yes"), uri: uri}, nil
 }
 
 // asciiFold lowers the ASCII letters of s and nothing else, so byte offsets
@@ -373,6 +435,7 @@ func (m *strMatcher) find(s, sub string) (start, end int, ok bool) {
 		bounds = append(bounds, i)
 	}
 	bounds = append(bounds, len(s))
+	diverged := m.primaryPrefix(s, sub)
 	for ai := 0; ai+1 < len(bounds); ai++ {
 		a := bounds[ai]
 		if m.cmp(s[a:bounds[ai+1]], "") == 0 {
@@ -381,6 +444,9 @@ func (m *strMatcher) find(s, sub string) (start, end int, ok bool) {
 		for bi := ai + 1; bi < len(bounds); bi++ {
 			if m.cmp(s[a:bounds[bi]], sub) == 0 && !(m.numeric && splitsNumber(s, a, bounds[bi])) {
 				return a, bounds[bi], true
+			}
+			if diverged.over(s, a, bounds[bi]) {
+				break
 			}
 		}
 	}
@@ -399,9 +465,13 @@ func (m *strMatcher) hasPrefix(s, sub string) bool {
 	if m.cmp("", sub) == 0 {
 		return true
 	}
+	diverged := m.primaryPrefix(s, sub)
 	for i := range s {
 		if i > 0 && m.cmp(s[:i], sub) == 0 && !(m.numeric && splitsNumber(s, 0, i)) {
 			return true
+		}
+		if i > 0 && diverged.over(s, 0, i) {
+			return false
 		}
 	}
 	return m.cmp(s, sub) == 0
@@ -479,10 +549,10 @@ func ResolveCollationKeyer(uri string) (func(string) []byte, error) {
 // used before @lang was honoured at all — rather than an error: @lang is a
 // preference, not a demand for a specific collation the way @collation is.
 func CollatorForLang(lang, caseOrder string) func(a, b string) int {
-	if strings.TrimSpace(lang) == "" {
+	if xmltree.TrimSpace(lang) == "" {
 		return nil
 	}
-	coll, err := resolveCollator(collUCA + "?fallback=yes;lang=" + strings.TrimSpace(lang))
+	coll, err := resolveCollator(collUCA + "?fallback=yes;lang=" + xmltree.TrimSpace(lang))
 	if err != nil {
 		return nil
 	}
@@ -509,7 +579,7 @@ func collationArg(o Object) (func(a, b string) int, error) {
 	if len(items) != 1 {
 		return nil, fmt.Errorf("err:XPTY0004: the collation argument must be a single xs:string")
 	}
-	uri := strings.TrimSpace(itemString(items[0]))
+	uri := xmltree.TrimSpace(itemString(items[0]))
 	if uri == "" || uri == collCodepoint {
 		return nil, nil
 	}
@@ -520,7 +590,7 @@ func collationArg(o Object) (func(a, b string) int, error) {
 // strings compare equal under the collation iff their keys are byte-equal
 // (fn:collation-key).
 func resolveCollationKeyer(uri string) (func(string) []byte, error) {
-	uri = strings.TrimSpace(uri)
+	uri = xmltree.TrimSpace(uri)
 	switch uri {
 	case "", collCodepoint:
 		return func(s string) []byte { return []byte(s) }, nil

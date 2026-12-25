@@ -599,7 +599,7 @@ func (s *Schema) cardinalityErrors(el *xmltree.Node, p *particle, kids []*xmltre
 		e := &Error{Code: "cvc-complex-type.2.4", Kind: d.kind}
 		switch d.kind {
 		case "missing":
-			e.Line, e.Col, e.Path = int(el.Line), int(el.Col), elementPath(el)
+			e.Line, e.Col, e.Path = int(el.Line), int(el.Col), s.coll.path(el)
 			e.Message = "element " + joinAlts(el, d.alts, 6) + " is missing in " + parent
 			if d.alts[0].decl != nil {
 				e.Particle = clark(d.alts[0].decl.name)
@@ -607,7 +607,7 @@ func (s *Schema) cardinalityErrors(el *xmltree.Node, p *particle, kids []*xmltre
 			e.msgs = cardMessages("missing", d.alts)
 		case "too-many":
 			k := d.kid
-			e.Line, e.Col, e.Path = int(k.Line), int(k.Col), elementPath(k)
+			e.Line, e.Col, e.Path = int(k.Line), int(k.Col), s.coll.path(k)
 			e.Particle = clark(nameOf(k))
 			if d.grp != nil {
 				var names []string
@@ -632,12 +632,12 @@ func (s *Schema) cardinalityErrors(el *xmltree.Node, p *particle, kids []*xmltre
 			e.msgs = cardMessages("too-many", []*nfaLabel{d.prev})
 		case "unexpected":
 			k := d.kid
-			e.Line, e.Col, e.Path = int(k.Line), int(k.Col), elementPath(k)
+			e.Line, e.Col, e.Path = int(k.Line), int(k.Col), s.coll.path(k)
 			e.Particle = clark(nameOf(k))
 			e.Message = "element " + displayName(el, nameOf(k)) + " is not allowed in " + parent
 		case "order":
 			k := d.kid
-			e.Line, e.Col, e.Path = int(k.Line), int(k.Col), elementPath(k)
+			e.Line, e.Col, e.Path = int(k.Line), int(k.Col), s.coll.path(k)
 			e.Particle = clark(nameOf(k))
 			e.Message = "element " + displayName(el, nameOf(k)) + " is not allowed at this position in " + parent
 			if len(d.alts) > 0 {

@@ -522,7 +522,7 @@ func (s *Schema) stripElementOnlyWhitespace(back map[*xmltree.Node]*xmltree.Node
 		}
 		kept := orig.Children[:0]
 		for _, ch := range orig.Children {
-			if ch.Kind == xmltree.KindText && strings.TrimSpace(ch.Value) == "" {
+			if ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) == "" {
 				continue
 			}
 			kept = append(kept, ch)

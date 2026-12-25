@@ -70,7 +70,7 @@ var reXMLNCName = regexp.MustCompile("^[" + xpath.NCNameStartClass + "][" + xpat
 // 3.0 accepts for an attribute of type xsl:yes-or-no (surrounding whitespace
 // is allowed and stripped).
 func isXSLTBooleanLexical(v string) bool {
-	switch strings.TrimSpace(v) {
+	switch xmltree.TrimSpace(v) {
 	case "yes", "no", "true", "false", "1", "0":
 		return true
 	}

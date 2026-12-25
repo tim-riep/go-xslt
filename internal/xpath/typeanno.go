@@ -85,7 +85,7 @@ func nodeStringValue(n *xmltree.Node) string {
 	case XSnormalizedString:
 		return replaceWhitespace(s)
 	}
-	return strings.Join(strings.Fields(s), " ") // whiteSpace = collapse
+	return strings.Join(xmltree.Fields(s), " ") // whiteSpace = collapse
 }
 
 // TypedNodeLexical returns the lexical form of a schema-validated element or
@@ -202,7 +202,7 @@ func nodeTypedItems(n *xmltree.Node) ([]Item, bool) {
 	// XSD list item separation is by XML whitespace, and the list type's own
 	// whiteSpace facet is fixed at "collapse", so splitting on fields IS the
 	// normalization. An empty list is a legal, empty typed value.
-	toks := strings.Fields(n.StringValue())
+	toks := xmltree.Fields(n.StringValue())
 	out := make([]Item, 0, len(toks))
 	for _, tok := range toks {
 		a, err := CastTo(tok, at)

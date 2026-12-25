@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"math"
 	"math/big"
@@ -34,8 +35,8 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 	var err error
 	// An operand that is one predicate-free child or attribute step is
 	// built in the stack's scratch array (evalStepScratch): both operands
-	// are read within this call and nothing below keeps them (the index of
-	// fastGeneralEq is only ever built over a Sequence). The left operand
+	// are read within this call and nothing below keeps them (fastGeneralEq
+	// indexes no operand marked scratch). The left operand
 	// takes the array only when the right is a literal, which evaluates
 	// nothing while the left set is live; the right takes it when the left
 	// did not.
@@ -47,13 +48,13 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 				l.nodes, lScratch, err = evalStepScratch(st, ctx, ctx.ArgStack.nodes)
 				if lScratch && err == nil {
 					keepScratch(ctx, l.nodes)
-					l.isNodes = true
+					l.isNodes, l.scratch = true, true
 				}
 			} else if scratchPath(p) != nil {
 				// A path of several steps: its last step's set in the
 				// scratch array (evalPathInto); lScratch stands for the
 				// evaluation having been done.
-				l.nodes, l.v, _, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes)
+				l.nodes, l.v, l.scratch, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes, 0)
 				l.isNodes = l.v == nil
 				lScratch = true
 			}
@@ -75,10 +76,10 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 				r.nodes, rScratch, err = evalStepScratch(st, ctx, ctx.ArgStack.nodes)
 				if rScratch && err == nil {
 					keepScratch(ctx, r.nodes)
-					r.isNodes = true
+					r.isNodes, r.scratch = true, true
 				}
 			} else if scratchPath(p) != nil {
-				r.nodes, r.v, _, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes)
+				r.nodes, r.v, r.scratch, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes, 0)
 				r.isNodes = r.v == nil
 				rScratch = true
 			}
@@ -117,8 +118,8 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		}
 		return valueComparisonAtoms(n.Op, la, ln, ra, rn, ctx)
 	default:
-		if l.isLongSequence() || r.isLongSequence() {
-			if v, ok := n.fastGeneralEq(l.object(), r.object(), ctx); ok {
+		if l.longLen() > 0 || r.longLen() > 0 {
+			if v, ok := n.fastGeneralEq(&l, &r, ctx); ok {
 				return v, nil
 			}
 		}
@@ -229,6 +230,7 @@ type operand struct {
 	v       Object
 	nodes   NodeSet
 	isNodes bool
+	scratch bool // nodes lives in a scratch array, whose address says nothing of its content
 }
 
 // object is the operand as an Object (boxing a node set).
@@ -264,16 +266,6 @@ func (o *operand) nodeSet() (NodeSet, bool) {
 		return o.nodes, true
 	}
 	return ToNodeSet(o.v)
-}
-
-// isLongSequence reports whether the operand is a Sequence fastGeneralEq
-// could index (a node set never is).
-func (o *operand) isLongSequence() bool {
-	if o.isNodes {
-		return false
-	}
-	s, ok := o.v.(Sequence)
-	return ok && len(s) >= eqIndexMin
 }
 
 // rangeComparison evaluates a general comparison one of whose operands is a
@@ -766,13 +758,75 @@ func (a *Atomic) ratValue() (*big.Rat, bool) {
 // rounding would corrupt 18-digit comparisons); otherwise it defers to the
 // regular value comparison.
 func CompareAtomic(a, b *Atomic) (int, bool) {
-	if ra, ok := a.ratValue(); ok {
-		if rb, ok := b.ratValue(); ok {
-			return ra.Cmp(rb), true
-		}
+	if isDecimalTower(a.T) && isDecimalTower(b.T) {
+		return compareExact(a, b), true
 	}
 	return atomicCompare(a, b)
 }
+
+// compareExact compares two values of the decimal tower, integers included,
+// by value: as doubles only where those are exact enough. A quotient whose
+// digits never end (1 div 3) is kept as a ratio, but takes part as the decimal
+// it is written as, so that a value compares equal to its own string cast back,
+// as for any xs:decimal.
+func compareExact(a, b *Atomic) int {
+	if fa, ok := exactDouble(a); ok {
+		if fb, ok := exactDouble(b); ok {
+			return cmp.Compare(fa, fb)
+		}
+	}
+	if ma, sa, ok := a.decFast(); ok {
+		if mb, sb, ok := b.decFast(); ok && sa == sb {
+			return cmp.Compare(ma, mb)
+		}
+	}
+	// Doubles this far apart are those of numbers in the same order, rounded
+	// to the digits written or not.
+	fa, fb := a.Float(), b.Float()
+	if d := math.Abs(fa - fb); d > 1e-17 && d > 1e-12*math.Max(math.Abs(fa), math.Abs(fb)) && !math.IsInf(d, 0) {
+		return cmp.Compare(fa, fb)
+	}
+	ra, _ := a.ratValue()
+	rb, _ := b.ratValue()
+	return asPrinted(ra).Cmp(asPrinted(rb))
+}
+
+// asPrinted is r as the decimal it is written as.
+func asPrinted(r *big.Rat) *big.Rat {
+	if _, exact := r.FloatPrec(); exact {
+		return r
+	}
+	p, _ := new(big.Rat).SetString(r.FloatString(repeatingDigits))
+	return p
+}
+
+// written is a, or for a quotient whose digits never end the decimal it is
+// written as: the value the indexes and keys file it under, so that values
+// compareExact finds equal are one key.
+func (a *Atomic) written() *Atomic {
+	if a.T != XSdecimal || a.d == nil {
+		return a
+	}
+	if r := asPrinted(a.d); r != a.d {
+		return NewDecimal(r)
+	}
+	return a
+}
+
+// DecimalKey reports whether a is an xs:decimal or xs:integer, and whether
+// comparing it as a double compares its value (exactDouble): a host that
+// orders numbers by their doubles has to ask CompareAtomic about two that are
+// the same double when one is not exact.
+func DecimalKey(a *Atomic) (decimal, exact bool) {
+	if !isDecimalTower(a.T) {
+		return false, false
+	}
+	_, exact = exactDouble(a)
+	return true, exact
+}
+
+// isDecimalTower reports whether t is xs:decimal or derived from it.
+func isDecimalTower(t AtomType) bool { return t == XSdecimal || isIntegerType(t) }
 
 func atomicCompare(a, b *Atomic) (int, bool) {
 	switch {
@@ -790,6 +844,8 @@ func atomicCompare(a, b *Atomic) (int, bool) {
 			}
 		}
 		return a.bigInt().Cmp(b.bigInt()), true
+	case isDecimalTower(a.T) && isDecimalTower(b.T):
+		return compareExact(a, b), true
 	case a.IsNumeric() && b.IsNumeric():
 		fa, fb := a.Float(), b.Float()
 		// Numeric promotion: a decimal/integer facing an xs:float is promoted

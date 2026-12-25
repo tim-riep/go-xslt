@@ -5,7 +5,8 @@ XSD 1.0 or 1.1 schema. It is meant for tools that check something against a
 schema *without* an instance document, for example whether a path in a
 template exists, has the right type and the right cardinality.
 
-To validate documents, use [`engine.Validate`](/guide/validation) instead.
+To validate documents, use [`engine.Validate`](/guide/validation) instead, or
+`engine.CompileSchema` for many documents with one schema.
 
 ## Compiling
 

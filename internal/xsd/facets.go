@@ -217,7 +217,7 @@ func dateTimePrim(prim xpath.AtomType) bool {
 var reTZSuffix = regexp.MustCompile(`(Z|[+-][0-9]{2}:[0-9]{2})$`)
 
 // lexicalHasTZ reports whether a date/time lexical ends in a timezone part.
-func lexicalHasTZ(v string) bool { return reTZSuffix.MatchString(strings.TrimSpace(v)) }
+func lexicalHasTZ(v string) bool { return reTZSuffix.MatchString(xmltree.TrimSpace(v)) }
 
 func (f *facetSet) checkPatternEnum(v string, prim xpath.AtomType) error {
 	return f.checkPatternEnumIn(v, prim, nil)
@@ -241,6 +241,9 @@ func (f *facetSet) checkPatternEnumIn(v string, prim xpath.AtomType, at *xmltree
 	if f.hasEnum {
 		ok := false
 		qnamey := prim == xpath.XSqname || prim == xpath.XSnotation
+		if f.enum != nil && f.enum.prim == prim {
+			return f.enum.check(f, v, at)
+		}
 		for i, e := range f.enumeration {
 			if valueEqual(v, e, prim) {
 				ok = true
@@ -378,11 +381,11 @@ func (f *facetSet) checkBounds(v string, prim xpath.AtomType) error {
 
 // compareLexicals casts two lexicals to prim and compares them.
 func compareLexicals(a, b string, prim xpath.AtomType) (int, bool) {
-	x, err := xpath.CastTo(xpath.NewString(strings.TrimSpace(a)), prim)
+	x, err := xpath.CastTo(xpath.NewString(xmltree.TrimSpace(a)), prim)
 	if err != nil {
 		return 0, false
 	}
-	y, err := xpath.CastTo(xpath.NewString(strings.TrimSpace(b)), prim)
+	y, err := xpath.CastTo(xpath.NewString(xmltree.TrimSpace(b)), prim)
 	if err != nil {
 		return 0, false
 	}
@@ -403,10 +406,15 @@ func (f *facetSet) checkDigits(v string) error {
 	return nil
 }
 
+// comparesByValue reports whether valueEqual casts values of prim.
+func comparesByValue(prim xpath.AtomType) bool {
+	return isNumericLike(prim) || isDateLike(prim) || isDurationLike(prim) || prim == xpath.XSboolean
+}
+
 // valueEqual compares two lexicals by *value* for value-based enumeration; for
 // non-comparable types it falls back to lexical equality.
 func valueEqual(v, e string, prim xpath.AtomType) bool {
-	if isNumericLike(prim) || isDateLike(prim) || isDurationLike(prim) || prim == xpath.XSboolean {
+	if comparesByValue(prim) {
 		a, ea := xpath.CastTo(xpath.NewString(v), prim)
 		b, eb := xpath.CastTo(xpath.NewString(e), prim)
 		if ea != nil || eb != nil {
@@ -446,7 +454,7 @@ func dropSpace(r rune) rune {
 // countDigits returns the total and fractional significant-digit counts of a
 // decimal lexical (approximate: leading/trailing zeros stripped).
 func countDigits(v string) (total, frac int) {
-	v = strings.TrimSpace(v)
+	v = xmltree.TrimSpace(v)
 	v = strings.TrimLeft(v, "+-")
 	intPart, fracPart := v, ""
 	if i := strings.IndexByte(v, '.'); i >= 0 {

@@ -1,6 +1,10 @@
 package xpath
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
+)
 
 // Integer spellout (format-integer's w/W/Ww tokens, with or without the "o"
 // ordinal modifier) for German, French and Italian. English stays in
@@ -29,7 +33,7 @@ type wordLang struct {
 // wordLangFor returns the spellout for a language tag ("de", "fr-CA", ...), or
 // nil when that language is not implemented.
 func wordLangFor(tag string) *wordLang {
-	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(tag)), "-")
+	base, _, _ := strings.Cut(strings.ToLower(xmltree.TrimSpace(tag)), "-")
 	base, _, _ = strings.Cut(base, "_")
 	switch base {
 	case "de":

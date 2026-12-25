@@ -34,14 +34,14 @@ func init() {
 			return err
 		}
 		decl := attrSetDecl{body: body}
-		if v, ok := el.AttrLocal("visibility"); ok && strings.TrimSpace(v) == "abstract" {
+		if v, ok := el.AttrLocal("visibility"); ok && xmltree.TrimSpace(v) == "abstract" {
 			decl.abstract = true
 		}
 		if v, ok := el.AttrLocal("streamable"); ok {
-			decl.streamable = isXSLTTrue(strings.TrimSpace(v))
+			decl.streamable = isXSLTTrue(xmltree.TrimSpace(v))
 		}
 		if use, ok := el.AttrLocal("use-attribute-sets"); ok {
-			decl.uses = resolveAttrSetNames(el, strings.Fields(use))
+			decl.uses = resolveAttrSetNames(el, xmltree.Fields(use))
 		}
 		// The set's name (and its own use-attribute-sets, above) is a QName
 		// resolved against the DECLARATION's in-scope namespaces, keyed by
@@ -69,9 +69,9 @@ func init() {
 	declRegistry["global-context-item"] = func(c *compiler, ss *Stylesheet, el *xmltree.Node) error {
 		use := "optional"
 		if v, ok := el.AttrLocal("use"); ok {
-			use = strings.TrimSpace(v)
+			use = xmltree.TrimSpace(v)
 		}
-		as := strings.Join(strings.Fields(attrOr(el, "as", "")), " ")
+		as := strings.Join(xmltree.Fields(attrOr(el, "as", "")), " ")
 		top := el
 		for top.Parent != nil && top.Parent.Kind == xmltree.KindElement {
 			top = top.Parent
@@ -186,10 +186,10 @@ func attrSetNames(el *xmltree.Node) []string {
 	// On xsl:element/xsl:copy it is a no-namespace attribute; on literal result
 	// elements it is xsl:use-attribute-sets (XSLT namespace).
 	if v, ok := el.AttrLocal("use-attribute-sets"); ok {
-		return resolveAttrSetNames(el, strings.Fields(v))
+		return resolveAttrSetNames(el, xmltree.Fields(v))
 	}
 	if v, ok := el.Attr(NS, "use-attribute-sets"); ok {
-		return resolveAttrSetNames(el, strings.Fields(v))
+		return resolveAttrSetNames(el, xmltree.Fields(v))
 	}
 	return nil
 }
@@ -257,9 +257,9 @@ func checkAttributeSetRefsAt(ss *Stylesheet, el *xmltree.Node) error {
 	streamable := el.Name.Space == NS && el.Name.Local == "attribute-set"
 	if streamable {
 		sv, has := el.AttrLocal("streamable")
-		streamable = has && isXSLTTrue(strings.TrimSpace(sv))
+		streamable = has && isXSLTTrue(xmltree.TrimSpace(sv))
 	}
-	for _, name := range resolveAttrSetNames(el, strings.Fields(v)) {
+	for _, name := range resolveAttrSetNames(el, xmltree.Fields(v)) {
 		if name == clark(NS, "original") && el.Name.Space == NS && el.Name.Local == "attribute-set" {
 			continue // xsl:original in an overriding set: expanded at run time
 		}

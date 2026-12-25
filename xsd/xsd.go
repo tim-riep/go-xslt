@@ -14,12 +14,11 @@
 // A *Schema is immutable and safe for concurrent use. The types here are views
 // onto the compiler's own components, which are not part of the API.
 //
-// To validate instance documents use package engine's Validate.
+// To validate instance documents use package engine: Validate, or CompileSchema
+// to validate many with one compiled schema.
 package xsd
 
 import (
-	"errors"
-
 	"github.com/tim-riep/go-xslt/internal/engine"
 	"github.com/tim-riep/go-xslt/internal/xsd"
 )
@@ -156,15 +155,7 @@ func Compile(req Request) (schema *Schema, diags []Diagnostic) {
 	}
 	s, err := xsd.CompileWithDocsFS(req.Schemas, req.BaseDir, v, engine.FileGuard(req.Security, req.BaseDir))
 	if err != nil {
-		d := Diagnostic{Severity: engine.SeverityError, Phase: "compile", Message: err.Error()}
-		var xe xsd.Error
-		if errors.As(err, &xe) {
-			d.Line, d.Col, d.Code = xe.Line, xe.Col, xe.Code
-		}
-		if errors.Is(err, xsd.ErrUnsupported) {
-			d.Code = "UNSUPPORTED"
-		}
-		return nil, []Diagnostic{d}
+		return nil, []Diagnostic{engine.SchemaDiagnostic(err)}
 	}
 	view := s.View()
 	// A reference to a type the schema never defines is not a compile error here

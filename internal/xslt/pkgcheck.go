@@ -66,7 +66,7 @@ var componentDeclKinds = map[string]bool{
 // default for every component declaration is "private" (XSLT 3.0 §3.5.1).
 func declVisibility(el *xmltree.Node) string {
 	if v, ok := el.AttrLocal("visibility"); ok {
-		if v = strings.TrimSpace(v); v != "" {
+		if v = xmltree.TrimSpace(v); v != "" {
 			return v
 		}
 	}
@@ -95,7 +95,7 @@ func componentOf(el *xmltree.Node) (pkgComponent, bool) {
 	}
 	comp := pkgComponent{kind: kind, visibility: declVisibility(el), el: el}
 	if name != "" {
-		comp.name = clarkName(resolveQName(el, strings.TrimSpace(name)))
+		comp.name = clarkName(resolveQName(el, xmltree.TrimSpace(name)))
 	}
 	if kind == "function" {
 		for _, ch := range elementChildren(el) {
@@ -165,7 +165,7 @@ func (c *compiler) packageExports(abs string, root *xmltree.Node, stack map[stri
 				if ac.Name.Space != NS || ac.Name.Local != "accept" {
 					continue
 				}
-				vis := strings.TrimSpace(attrOr(ac, "visibility", ""))
+				vis := xmltree.TrimSpace(attrOr(ac, "visibility", ""))
 				if !isExposed(vis) {
 					continue
 				}
@@ -197,10 +197,10 @@ func (c *compiler) packageExports(abs string, root *xmltree.Node, stack map[stri
 // usedPackageExports resolves one xsl:use-package element to the component
 // manifest of the package it names.
 func (c *compiler) usedPackageExports(el *xmltree.Node, stack map[string]bool) ([]pkgComponent, string, error) {
-	name := strings.TrimSpace(attrOr(el, "name", ""))
+	name := xmltree.TrimSpace(attrOr(el, "name", ""))
 	verSpec := "*"
 	if v, ok := el.AttrLocal("package-version"); ok {
-		verSpec = strings.TrimSpace(v)
+		verSpec = xmltree.TrimSpace(v)
 	}
 	src, err := c.resolvePackage(name, verSpec)
 	if err != nil {
@@ -236,10 +236,10 @@ func isWildcardToken(tok string) bool { return strings.Contains(tok, "*") }
 // @component covers the component's kind and one of its @names tokens matches
 // the component's name.
 func acceptMatches(ac *xmltree.Node, comp pkgComponent) bool {
-	kinds := strings.TrimSpace(attrOr(ac, "component", ""))
+	kinds := xmltree.TrimSpace(attrOr(ac, "component", ""))
 	if kinds != "*" {
 		found := false
-		for _, k := range strings.Fields(kinds) {
+		for _, k := range xmltree.Fields(kinds) {
 			if k == comp.kind || k == "*" {
 				found = true
 				break
@@ -249,7 +249,7 @@ func acceptMatches(ac *xmltree.Node, comp pkgComponent) bool {
 			return false
 		}
 	}
-	for _, tok := range strings.Fields(attrOr(ac, "names", "")) {
+	for _, tok := range xmltree.Fields(attrOr(ac, "names", "")) {
 		if acceptTokenMatches(ac, tok, comp) {
 			return true
 		}
@@ -351,8 +351,8 @@ func checkUsePackage(el *xmltree.Node, usedAbs string, exports []pkgComponent, a
 		if ac.Name.Space != NS || ac.Name.Local != "accept" {
 			continue
 		}
-		vis := strings.TrimSpace(attrOr(ac, "visibility", ""))
-		toks := strings.Fields(attrOr(ac, "names", ""))
+		vis := xmltree.TrimSpace(attrOr(ac, "visibility", ""))
+		toks := xmltree.Fields(attrOr(ac, "names", ""))
 		allWild := true
 		matchedAny := false
 		for _, tok := range toks {
@@ -373,9 +373,9 @@ func checkUsePackage(el *xmltree.Node, usedAbs string, exports []pkgComponent, a
 				if !acceptTokenMatches(ac, tok, comp) {
 					continue
 				}
-				if kinds := strings.TrimSpace(attrOr(ac, "component", "")); kinds != "*" {
+				if kinds := xmltree.TrimSpace(attrOr(ac, "component", "")); kinds != "*" {
 					ok := false
-					for _, k := range strings.Fields(kinds) {
+					for _, k := range xmltree.Fields(kinds) {
 						if k == comp.kind || k == "*" {
 							ok = true
 							break
@@ -470,7 +470,7 @@ func checkOverrideDecl(d *xmltree.Node, byName map[string]pkgComponent, overridd
 		// XTSE3060: the mode a template rule is added to must be public or
 		// abstract in the used package — not final, not private (byName holds
 		// only what the used package exposes at all).
-		for _, tok := range strings.Fields(attrOr(d, "mode", "")) {
+		for _, tok := range xmltree.Fields(attrOr(d, "mode", "")) {
 			if strings.HasPrefix(tok, "#") {
 				continue
 			}
@@ -491,10 +491,10 @@ func checkOverrideDecl(d *xmltree.Node, byName map[string]pkgComponent, overridd
 	sym := comp.symbolic()
 	target, found := byName[sym]
 	if !found {
-		return errAt(d, "err:XTSE3058: xsl:override declares %s %q, which is not a component of the used package", d.Name.Local, strings.TrimSpace(name))
+		return errAt(d, "err:XTSE3058: xsl:override declares %s %q, which is not a component of the used package", d.Name.Local, xmltree.TrimSpace(name))
 	}
 	if target.visibility != "public" && target.visibility != "abstract" {
-		return errAt(d, "err:XTSE3060: %s %q has visibility %q in the used package and cannot be overridden", d.Name.Local, strings.TrimSpace(name), target.visibility)
+		return errAt(d, "err:XTSE3060: %s %q has visibility %q in the used package and cannot be overridden", d.Name.Local, xmltree.TrimSpace(name), target.visibility)
 	}
 	overridden[sym] = true
 	if err := checkOverrideSignature(d, target); err != nil {
@@ -519,7 +519,7 @@ func checkOverrideSignature(d *xmltree.Node, target pkgComponent) error {
 		if !ok {
 			return ""
 		}
-		return strings.Join(strings.Fields(v), " ")
+		return strings.Join(xmltree.Fields(v), " ")
 	}
 	if a, b := norm(d), norm(target.el); a != b && a != "" && b != "" && typesDiffer(d, a, target.el, b) {
 		return errAt(d, "err:XTSE3070: overriding %s %q declares as=%q but the overridden component declares as=%q",
@@ -534,7 +534,7 @@ func checkOverrideSignature(d *xmltree.Node, target pkgComponent) error {
 	// An overriding function must promise the same determinism as the one it
 	// replaces: new-each-time yes / no / maybe (the default) must agree.
 	nonDet := func(n *xmltree.Node) string {
-		switch strings.TrimSpace(attrOr(n, "new-each-time", "maybe")) {
+		switch xmltree.TrimSpace(attrOr(n, "new-each-time", "maybe")) {
 		case "yes", "true", "1":
 			return "yes"
 		case "no", "false", "0":
@@ -581,7 +581,7 @@ func checkOverrideRuleMode(d *xmltree.Node) error {
 		}
 		return nil
 	}
-	for _, tok := range strings.Fields(mode) {
+	for _, tok := range xmltree.Fields(mode) {
 		switch tok {
 		case "#all", "#unnamed":
 			return errAt(d, "err:XTSE3440: mode=%q is not allowed on a template rule in xsl:override", tok)
@@ -628,11 +628,11 @@ func checkTemplateOverrideSignature(d *xmltree.Node, target pkgComponent) error 
 		if !ok {
 			return "item()*"
 		}
-		return strings.Join(strings.Fields(v), " ")
+		return strings.Join(xmltree.Fields(v), " ")
 	}
 	flag := func(n *xmltree.Node, name string) bool {
 		v, ok := n.AttrLocal(name)
-		return ok && isXSLTTrue(strings.TrimSpace(v))
+		return ok && isXSLTTrue(xmltree.TrimSpace(v))
 	}
 	params := func(n *xmltree.Node) map[string]*xmltree.Node {
 		out := map[string]*xmltree.Node{}
@@ -672,10 +672,10 @@ func checkTemplateOverrideSignature(d *xmltree.Node, target pkgComponent) error 
 		for _, ch := range elementChildren(n) {
 			if ch.Name.Space == NS && ch.Name.Local == "context-item" {
 				if v, ok := ch.AttrLocal("use"); ok {
-					use = strings.TrimSpace(v)
+					use = xmltree.TrimSpace(v)
 				}
 				if v, ok := ch.AttrLocal("as"); ok {
-					as = strings.Join(strings.Fields(v), " ")
+					as = strings.Join(xmltree.Fields(v), " ")
 				}
 			}
 		}
@@ -764,10 +764,10 @@ func typesSame(ea *xmltree.Node, a string, eb *xmltree.Node, b string) bool {
 // resolveTypeSet maps a sequence type to a canonical string in which a user
 // union type is replaced by its sorted, flattened member list.
 func resolveTypeSet(el *xmltree.Node, t string) (string, bool) {
-	t = strings.TrimSpace(t)
+	t = xmltree.TrimSpace(t)
 	occ := ""
 	if n := len(t); n > 0 && strings.ContainsRune("?*+", rune(t[n-1])) {
-		occ, t = t[n-1:], strings.TrimSpace(t[:n-1])
+		occ, t = t[n-1:], xmltree.TrimSpace(t[:n-1])
 	}
 	if strings.HasPrefix(t, "xs:") {
 		return t + occ, true
@@ -816,7 +816,7 @@ func inlineUnionMembers(el *xmltree.Node, name string, depth int) ([]string, boo
 	for _, ch := range elementChildren(decl) {
 		if ch.Name.Space == xsdNS && ch.Name.Local == "union" {
 			var out []string
-			for _, m := range strings.Fields(attrOr(ch, "memberTypes", "")) {
+			for _, m := range xmltree.Fields(attrOr(ch, "memberTypes", "")) {
 				if strings.HasPrefix(m, "xs:") {
 					out = append(out, m)
 					continue

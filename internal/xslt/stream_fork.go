@@ -1,8 +1,6 @@
 package xslt
 
 import (
-	"strings"
-
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
@@ -73,7 +71,7 @@ func strbForkBranches(c *forkInstr, path []strbStep, pred string) ([]instruction
 		// one reader feeds every branch, so they must all want the same
 		// records.
 		got, gotPred, ok := strbParseRecordSel(sel.Text(), strbConsumerEl(in))
-		if !ok || !strbSamePath(got, path) || strings.TrimSpace(gotPred) != strings.TrimSpace(pred) {
+		if !ok || !strbSamePath(got, path) || xmltree.TrimSpace(gotPred) != xmltree.TrimSpace(pred) {
 			return false
 		}
 		out = append(out, in)
@@ -178,7 +176,7 @@ func strbAppendFrag(out, frag *xmltree.Node) {
 		if ch.Kind == xmltree.KindText && !ch.Atomic() && !out.NoAtomicMerge() {
 			if n := len(out.Children); n > 0 {
 				if last := out.Children[n-1]; last.Kind == xmltree.KindText && !last.Atomic() && last.Raw() == ch.Raw() {
-					last.Value += ch.Value
+					last.AppendText(ch.Value)
 					continue
 				}
 			}

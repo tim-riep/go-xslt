@@ -3,7 +3,6 @@ package xslt
 import (
 	"errors"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -105,21 +104,16 @@ type strbStep struct {
 	local string
 }
 
-// strbRegistry caches the plan per compiled xsl:source-document. Planning
-// depends only on the compiled body and its stylesheet, both fixed for the life
-// of the instruction, so the result is stable; a package-level sync.Map keeps
-// it out of the Stylesheet struct, exactly as instr_accumulator.go does.
-var strbRegistry sync.Map // map[*sdSourceDocument]*strbPlan (nil value = "cannot stream")
-
 // strbPlanFor returns the streaming plan for a source-document body, or nil
-// when this executor cannot run it.
+// when this executor cannot run it. Planning depends only on the compiled body
+// and its stylesheet, both fixed for the life of the instruction, so the
+// instruction keeps it (shared by concurrent runs, which plan alike).
 func strbPlanFor(eng *engine, sd *sdSourceDocument) *strbPlan {
-	if v, ok := strbRegistry.Load(sd); ok {
-		p, _ := v.(*strbPlan)
-		return p
+	if p := sd.plan.Load(); p != nil {
+		return *p
 	}
 	p := strbBuildPlan(eng, sd)
-	strbRegistry.Store(sd, p)
+	sd.plan.Store(&p)
 	return p
 }
 
@@ -208,7 +202,7 @@ func strbFindConsumer(body []instruction) instruction {
 func strbOnlyItem(body []instruction) (instruction, bool) {
 	var found instruction
 	for _, in := range body {
-		if lt, ok := in.(*litText); ok && strings.TrimSpace(lt.text) == "" {
+		if lt, ok := in.(*litText); ok && xmltree.TrimSpace(lt.text) == "" {
 			continue
 		}
 		if found != nil {
@@ -1000,7 +994,7 @@ func strbParsePath(src string, el *xmltree.Node) ([]strbStep, bool) {
 // absolute and a relative path mean the same thing here and the leading '/' is
 // simply dropped.
 func strbParseRecordSel(src string, el *xmltree.Node) ([]strbStep, string, bool) {
-	s := strings.TrimSpace(src)
+	s := xmltree.TrimSpace(src)
 	if s == "" || strings.Contains(s, "//") {
 		return nil, "", false
 	}
@@ -1026,7 +1020,7 @@ func strbParseRecordSel(src string, el *xmltree.Node) ([]strbStep, string, bool)
 	}
 	var out []strbStep
 	for _, seg := range strings.Split(s, "/") {
-		seg = strings.TrimSpace(seg)
+		seg = xmltree.TrimSpace(seg)
 		seg = strings.TrimPrefix(seg, "child::")
 		if seg == "" || strings.ContainsAny(seg, "[]()@$,|*'\"") && seg != "*" {
 			return nil, "", false
@@ -1086,7 +1080,7 @@ func strbPredicateSafe(src string) bool {
 	if !ok {
 		return false
 	}
-	s := strings.TrimSpace(clean)
+	s := xmltree.TrimSpace(clean)
 	if s == "" || !strbExprSafe(src) || strbCalls(clean, "position") {
 		return false
 	}

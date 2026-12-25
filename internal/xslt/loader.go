@@ -205,10 +205,10 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 	if !ok {
 		return nil, nil, errAt(el, "err:XTSE0010: xsl:use-package requires a name attribute")
 	}
-	name = strings.TrimSpace(name)
+	name = xmltree.TrimSpace(name)
 	verSpec := "*"
 	if v, ok := el.AttrLocal("package-version"); ok {
-		verSpec = strings.TrimSpace(v)
+		verSpec = xmltree.TrimSpace(v)
 	}
 	src, err := c.resolvePackage(name, verSpec)
 	if err != nil {

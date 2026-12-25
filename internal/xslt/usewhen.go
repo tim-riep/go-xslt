@@ -271,7 +271,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 		// @static is an XSLT boolean: "yes"/"true"/"1", with surrounding
 		// whitespace allowed (use-when-0140 writes static=" 1 ").
 		st, _ := ch.AttrLocal("static")
-		if !isXSLTTrue(strings.TrimSpace(st)) {
+		if !isXSLTTrue(xmltree.TrimSpace(st)) {
 			if err := pruneNow(ch); err != nil {
 				return err
 			}
@@ -317,7 +317,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 		if _, hasSel := ch.AttrLocal("select"); !hasSel {
 			for _, cc := range ch.Children {
 				bad := cc.Kind == xmltree.KindElement ||
-					(cc.Kind == xmltree.KindText && strings.TrimSpace(cc.Value) != "")
+					(cc.Kind == xmltree.KindText && xmltree.TrimSpace(cc.Value) != "")
 				if bad {
 					return errAt(ch, "err:XTSE0010: static xsl:%s %q must not have non-empty content", ch.Name.Local, name)
 				}
@@ -783,7 +783,7 @@ func staticHomeDoc(el *xmltree.Node) *xmltree.Node {
 // "111" to a parameter declared as="xs:integer").
 func coerceStaticValue(el *xmltree.Node, name string, v xpath.Object) (xpath.Object, error) {
 	as, ok := el.AttrLocal("as")
-	if !ok || strings.TrimSpace(as) == "" {
+	if !ok || xmltree.TrimSpace(as) == "" {
 		return v, nil
 	}
 	cv, ok := coerceAs(as, v, el)

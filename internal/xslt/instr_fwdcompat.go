@@ -2,7 +2,6 @@ package xslt
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -112,7 +111,7 @@ func inForwardsCompatScope(el *xmltree.Node) bool {
 			v, ok = cur.Attr(NS, "version")
 		}
 		if ok {
-			f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			f, err := strconv.ParseFloat(xmltree.TrimSpace(v), 64)
 			return err == nil && f > 3.0
 		}
 	}
@@ -142,7 +141,7 @@ func inBackwardsCompatScope(el *xmltree.Node) bool {
 			v, ok = cur.Attr(NS, "version")
 		}
 		if ok {
-			f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			f, err := strconv.ParseFloat(xmltree.TrimSpace(v), 64)
 			return err == nil && f < 2.0
 		}
 	}

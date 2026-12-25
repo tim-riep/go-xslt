@@ -92,7 +92,7 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 				return nil, ErrUnsupported
 			}
 			ic.fields = append(ic.fields, fp)
-			ic.fieldRaw = append(ic.fieldRaw, strings.TrimSpace(fx))
+			ic.fieldRaw = append(ic.fieldRaw, xmltree.TrimSpace(fx))
 			ic.fieldSrc = append(ic.fieldSrc, fx)
 			ic.fieldNS = append(ic.fieldNS, c.resolveXPathDefaultNS(fch))
 		}
@@ -231,7 +231,7 @@ func validIdentityPath(p string, isField bool, node *xmltree.Node) bool {
 	}
 	segs := strings.Split(p, "/")
 	for i, s := range segs {
-		if !validIdentityStep(strings.TrimSpace(s), isField, i == len(segs)-1, node) {
+		if !validIdentityStep(xmltree.TrimSpace(s), isField, i == len(segs)-1, node) {
 			return false
 		}
 	}
@@ -246,11 +246,11 @@ func validIdentityStep(s string, isField, last bool, node *xmltree.Node) bool {
 		return false
 	}
 	if strings.HasPrefix(s, "@") {
-		return isField && last && validIdentityNameTest(strings.TrimSpace(s[1:]), node)
+		return isField && last && validIdentityNameTest(xmltree.TrimSpace(s[1:]), node)
 	}
 	if idx := strings.Index(s, "::"); idx >= 0 {
-		axis := strings.TrimSpace(s[:idx])
-		rest := strings.TrimSpace(s[idx+2:])
+		axis := xmltree.TrimSpace(s[:idx])
+		rest := xmltree.TrimSpace(s[idx+2:])
 		switch axis {
 		case "child":
 			return validIdentityNameTest(rest, node)
@@ -425,7 +425,7 @@ func (s *Schema) absentAttrDefault(raw string, target *xmltree.Node) (string, *S
 	if !strings.HasPrefix(raw, "@") {
 		return "", nil, false
 	}
-	name := strings.TrimSpace(raw[1:])
+	name := xmltree.TrimSpace(raw[1:])
 	if name == "" || strings.ContainsAny(name, "/|[]:*") {
 		return "", nil, false // only the plain unprefixed @NCName form
 	}
@@ -598,7 +598,7 @@ func appendCanonLexical(dst []byte, prim xpath.AtomType, node *xmltree.Node, raw
 		// (arbitrary) reference date — normalize before casting so the dummy
 		// date does not roll over (zone206.v02 vs .n02: 02:00+14:00 anchors a
 		// day earlier than 12:00Z and must stay UNEQUAL).
-		if t := strings.TrimSpace(raw); strings.HasPrefix(t, "24:") {
+		if t := xmltree.TrimSpace(raw); strings.HasPrefix(t, "24:") {
 			raw = "00:" + t[3:]
 		}
 	}

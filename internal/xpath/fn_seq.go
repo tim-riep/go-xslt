@@ -64,7 +64,8 @@ func sqIntegerArg(fn string, o Object) (int, error) {
 // Inserts the items of $inserts into $target before the item at $position
 // (1-based). Positions <= 1 insert at the start; positions > length append.
 func sqInsertBefore(ctx *Context, args []Object) (Object, error) {
-	target := Items(arg(args, 0))
+	target := arg(args, 0)
+	n := itemCount(target)
 	// $position is exactly one xs:integer (K-SeqInsertBeforeFunc-4: () is
 	// XPTY0004).
 	pos, err := sqIntegerArg("insert-before", arg(args, 1))
@@ -76,28 +77,45 @@ func sqInsertBefore(ctx *Context, args []Object) (Object, error) {
 	if pos < 1 {
 		pos = 1
 	}
-	if pos > len(target)+1 {
-		pos = len(target) + 1
+	if pos > n+1 {
+		pos = n + 1
 	}
 	// 1-based -> 0-based index of the item to insert before.
 	idx := pos - 1
 
-	out := make([]Item, 0, len(target)+len(inserts))
-	out = append(out, target[:idx]...)
+	if n >= growMin && len(inserts) <= n && ctx != nil && ctx.ArgStack != nil && (idx == 0 || idx == n) {
+		front, back := inserts, []Item(nil)
+		if idx == n {
+			front, back = back, front
+		}
+		if v, ok := ctx.ArgStack.joinSequence(front, target, back); ok {
+			return v, nil
+		}
+	}
+	items := Items(target)
+	out := make([]Item, 0, n+len(inserts))
+	out = append(out, items[:idx]...)
 	out = append(out, inserts...)
-	out = append(out, target[idx:]...)
+	out = append(out, items[idx:]...)
 	return FromItems(out), nil
 }
 
 // fn:remove($target, $position as xs:integer)
 // Removes the item at $position (1-based). Out-of-range positions are no-ops.
 func sqRemove(ctx *Context, args []Object) (Object, error) {
-	target := Items(arg(args, 0))
+	src := arg(args, 0)
 	pos, err := sqIntegerArg("remove", arg(args, 1))
 	if err != nil {
 		return nil, err
 	}
 
+	if n := itemCount(src); n > 1 && (pos == 1 || pos == n) {
+		if pos == 1 {
+			return itemRange(ctx, src, 1, n), nil
+		}
+		return itemRange(ctx, src, 0, n-1), nil
+	}
+	target := Items(src)
 	if pos < 1 || pos > len(target) {
 		return FromItems(append([]Item(nil), target...)), nil
 	}

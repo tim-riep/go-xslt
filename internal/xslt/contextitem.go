@@ -1,8 +1,6 @@
 package xslt
 
 import (
-	"strings"
-
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -47,7 +45,7 @@ func splitContextItem(el *xmltree.Node) (*contextItemDecl, []*xmltree.Node, erro
 	for _, ch := range el.Children[:idx] {
 		switch ch.Kind {
 		case xmltree.KindText:
-			if strings.TrimSpace(ch.Value) != "" {
+			if xmltree.TrimSpace(ch.Value) != "" {
 				return nil, nil, errAt(ch, "err:XTSE0010: xsl:context-item must be the first child of xsl:template")
 			}
 		case xmltree.KindComment, xmltree.KindPI:
@@ -86,7 +84,7 @@ func compileContextItemDecl(el *xmltree.Node) (*contextItemDecl, error) {
 		}
 	}
 	if v, ok := el.AttrLocal("use"); ok {
-		switch u := strings.TrimSpace(v); u {
+		switch u := xmltree.TrimSpace(v); u {
 		case "required", "optional", "absent":
 			d.use = u
 		default:

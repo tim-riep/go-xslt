@@ -145,10 +145,8 @@ func (r *bigRun) term(t term, pos int) (int, bool) {
 			// current name.
 			if pos < len(r.kids) {
 				nn := nameOf(r.kids[pos])
-				for _, br := range v.particles {
-					if br.max != 0 && r.s.firstAcceptsTerm(br.term, nn) {
-						return r.particle(br, pos)
-					}
+				if br := r.s.branchFor(v, nn); br != nil {
+					return r.particle(br, pos)
 				}
 			}
 			// No branch starts here: the choice matches ε iff some branch can.
@@ -172,6 +170,69 @@ func (r *bigRun) term(t term, pos int) (int, bool) {
 	return pos, false
 }
 
+// choiceIndex is a long choice by the names its branches start with: own holds
+// the first branch that is an element of the name, others the places of the
+// branches that may start with other names too (groups, wildcards, heads of
+// substitution groups).
+type choiceIndex struct {
+	own    map[xname]int
+	others []int
+}
+
+// choiceIndexMin is the number of branches from which a choice is indexed.
+const choiceIndexMin = 8
+
+// indexChoice makes the index of a long choice, once the elements and their
+// substitution groups are final.
+func (s *Schema) indexChoice(mg *modelGroup) {
+	if mg.compositor != cChoice || len(mg.particles) < choiceIndexMin || mg.byName != nil {
+		return
+	}
+	x := &choiceIndex{own: make(map[xname]int, len(mg.particles))}
+	for i, br := range mg.particles {
+		if br.max == 0 {
+			continue
+		}
+		ed, isElem := br.term.(*ElementDecl)
+		if isElem && !ed.abstract {
+			if _, taken := x.own[ed.name]; !taken {
+				x.own[ed.name] = i
+			}
+		}
+		if !isElem || len(s.substMembers[ed.name]) > 0 {
+			x.others = append(x.others, i)
+		}
+	}
+	mg.byName = x
+}
+
+// branchFor returns the first branch of a choice that can start with an
+// element named nn, or nil.
+func (s *Schema) branchFor(mg *modelGroup, nn xname) *particle {
+	x := mg.byName
+	if x == nil {
+		for _, br := range mg.particles {
+			if br.max != 0 && s.firstAcceptsTerm(br.term, nn) {
+				return br
+			}
+		}
+		return nil
+	}
+	at, found := x.own[nn]
+	for _, i := range x.others {
+		if found && i >= at {
+			break
+		}
+		if s.firstAcceptsTerm(mg.particles[i].term, nn) {
+			return mg.particles[i]
+		}
+	}
+	if found {
+		return mg.particles[at]
+	}
+	return nil
+}
+
 // firstAcceptsTerm reports whether an iteration of t can START by consuming
 // an element named nn.
 func (s *Schema) firstAcceptsTerm(t term, nn xname) bool {
@@ -182,12 +243,7 @@ func (s *Schema) firstAcceptsTerm(t term, nn xname) bool {
 		return wildcardMatches(v, nn)
 	case *modelGroup:
 		if v.compositor == cChoice {
-			for _, br := range v.particles {
-				if br.max != 0 && s.firstAcceptsTerm(br.term, nn) {
-					return true
-				}
-			}
-			return false
+			return s.branchFor(v, nn) != nil
 		}
 		for _, sub := range v.particles { // cSeq: the nullable prefix
 			if sub.max == 0 {
@@ -291,39 +347,30 @@ func (s *Schema) bigDeterministic(p *particle) bool {
 // choiceBranchesDisjoint reports whether the branches of a choice have
 // pairwise-disjoint first sets, so the branch pick is name-deterministic.
 func (s *Schema) choiceBranchesDisjoint(mg *modelGroup, cache map[*ElementDecl]map[xname]bool) bool {
-	type first struct {
-		names map[xname]bool
-		wilds []*wildcard
-	}
-	firsts := make([]first, 0, len(mg.particles))
-	for _, br := range mg.particles {
-		f := first{names: map[xname]bool{}}
-		collectFirst(s, br, &f.names, &f.wilds, cache, map[*modelGroup]bool{})
-		firsts = append(firsts, f)
-	}
-	for i := range firsts {
-		for j := i + 1; j < len(firsts); j++ {
-			for n := range firsts[i].names {
-				if firsts[j].names[n] {
-					return false
-				}
+	owner := map[xname]int{} // the branch a name starts
+	wild := -1               // the branch that may start with a wildcard
+	var wilds []*wildcard
+	for i, br := range mg.particles {
+		names := map[xname]bool{}
+		var ws []*wildcard
+		collectFirst(s, br, &names, &ws, cache, map[*modelGroup]bool{})
+		for n := range names {
+			if _, taken := owner[n]; taken {
+				return false
 			}
-			if len(firsts[i].wilds) > 0 && len(firsts[j].wilds) > 0 {
+			owner[n] = i
+		}
+		if len(ws) > 0 {
+			if wild >= 0 {
 				return false // wildcard-vs-wildcard first overlap: stay conservative
 			}
-			for _, w := range firsts[i].wilds {
-				for n := range firsts[j].names {
-					if wildcardMatches(w, n) {
-						return false
-					}
-				}
-			}
-			for _, w := range firsts[j].wilds {
-				for n := range firsts[i].names {
-					if wildcardMatches(w, n) {
-						return false
-					}
-				}
+			wild, wilds = i, ws
+		}
+	}
+	for _, w := range wilds {
+		for n, i := range owner {
+			if i != wild && wildcardMatches(w, n) {
+				return false
 			}
 		}
 	}

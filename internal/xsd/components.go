@@ -114,6 +114,9 @@ type facetSet struct {
 	// names rather than of lexical strings (see checkPatternEnumIn).
 	enumQName []string
 	hasEnum   bool
+	// enum is a longer enumeration prepared for looking values up, set once
+	// the schema is compiled (indexEnum).
+	enum *enumIndex
 
 	length, minLength, maxLength          int
 	hasLength, hasMinLength, hasMaxLength bool
@@ -230,6 +233,9 @@ type modelGroup struct {
 	// msgs are the group's msg:message entries (see messages.go): own wording
 	// for a cardinality error of the group's members.
 	msgs []assertMsg
+	// byName finds the branch of a long choice that starts with a name
+	// (branchFor); set once the schema is compiled (indexChoice).
+	byName *choiceIndex
 }
 
 // wildcard is an xs:any / xs:anyAttribute.
@@ -337,6 +343,11 @@ type Schema struct {
 	baseDir    string
 	files      *fsaccess.Guard // checks every schema document read from disk; nil: no check
 	sourceDocs []string        // the schema documents Compile was given (for hint merges)
+	// loaded is every schema document the compile read from disk, or tried
+	// to, by path (compiler.readSchema). Written during compile only: a hint
+	// merge takes the compiled set's documents from here, so what a compiled
+	// Schema is made of never changes with the files (see withHints).
+	loaded     map[string]loadedDoc
 	elements   map[xname]*ElementDecl
 	types      map[xname]Type
 	attributes map[xname]*AttributeDecl
@@ -451,6 +462,12 @@ type Schema struct {
 	perCall    bool
 }
 
+// loadedDoc is one read of a schema document: its text, or why there is none.
+type loadedDoc struct {
+	text string
+	err  error
+}
+
 // scratchSpace returns the per-call scratch space, or nil on a Schema not
 // copied for a call, where everything is allocated afresh each time.
 func (s *Schema) scratchSpace() *validateScratch {
@@ -510,6 +527,7 @@ func (s *Schema) argStack() *xpath.ArgStack {
 	}
 	if sc.args == nil {
 		sc.args = xpath.NewArgStack()
+		sc.args.TreesReused() // the assertion tree's allocator is reset
 	}
 	return sc.args
 }

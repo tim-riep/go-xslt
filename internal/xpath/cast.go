@@ -84,7 +84,7 @@ func toAtomic(it Item) (*Atomic, error) {
 		// (notation-0103/0201/0202/0501/0502), and building the value here
 		// leaves the cast path untouched.
 		if at, ok := nodeAnnotationType(v); ok && (at == XSqname || at == XSnotation) {
-			s := strings.TrimSpace(v.StringValue())
+			s := xmltree.TrimSpace(v.StringValue())
 			pre, local := "", s
 			if i := strings.IndexByte(s, ':'); i >= 0 {
 				pre, local = s[:i], s[i+1:]
@@ -358,7 +358,7 @@ func isElementOnlyCandidate(nd *xmltree.Node) bool {
 		case xmltree.KindElement:
 			hasElem = true
 		case xmltree.KindText:
-			if strings.TrimSpace(c.Value) != "" {
+			if xmltree.TrimSpace(c.Value) != "" {
 				return false
 			}
 		}
@@ -665,7 +665,7 @@ func castToBool(a *Atomic) (*Atomic, error) {
 		f := a.Float()
 		return NewBool(f != 0 && !math.IsNaN(f)), nil
 	}
-	switch strings.TrimSpace(a.Lexical()) {
+	switch xmltree.TrimSpace(a.Lexical()) {
 	case "true", "1":
 		return NewBool(true), nil
 	case "false", "0":
@@ -709,7 +709,7 @@ func castToInteger(a *Atomic, target AtomType) (*Atomic, error) {
 // integerFromLexical casts a string or xs:untypedAtomic source's lexical
 // form to the integer type target.
 func integerFromLexical(lex string, target AtomType) (*Atomic, error) {
-	s := strings.TrimSpace(lex)
+	s := xmltree.TrimSpace(lex)
 	// A STRING/untypedAtomic source must be a valid xs:integer LEXICAL:
 	// no '.' and no exponent (xs:long("3.0") is FORG0001, not 3). Only a
 	// numeric decimal/double VALUE source truncates (castToInteger).
@@ -847,7 +847,7 @@ func castToDecimal(a *Atomic) (*Atomic, error) {
 // decimalFromLexical casts a string or xs:untypedAtomic source's lexical
 // form to xs:decimal.
 func decimalFromLexical(lex string) (*Atomic, error) {
-	s := strings.TrimSpace(lex)
+	s := xmltree.TrimSpace(lex)
 	if strings.ContainsAny(s, "eE") {
 		return nil, fmt.Errorf("err:FORG0001: decimal lexical may not use exponent %q", s)
 	}
@@ -938,7 +938,7 @@ func castToDouble(a *Atomic, target AtomType) (*Atomic, error) {
 func doubleFromLexical(lex string, target AtomType) (*Atomic, error) {
 	f, ok := doubleOfLexical(lex)
 	if !ok {
-		return nil, fmt.Errorf("err:FORG0001: invalid %s %q", target, strings.TrimSpace(lex))
+		return nil, fmt.Errorf("err:FORG0001: invalid %s %q", target, xmltree.TrimSpace(lex))
 	}
 	return newFloating(target, f), nil
 }
@@ -947,7 +947,7 @@ func doubleFromLexical(lex string, target AtomType) (*Atomic, error) {
 // xs:untypedAtomic lexical form denotes, or ok false where the cast is
 // FORG0001.
 func doubleOfLexical(lex string) (f float64, ok bool) {
-	s := strings.TrimSpace(lex)
+	s := xmltree.TrimSpace(lex)
 	switch s {
 	case "NaN":
 		return math.NaN(), true

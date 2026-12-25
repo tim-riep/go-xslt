@@ -44,6 +44,7 @@ type FuncCall struct {
 	// with nothing to check) — the same value on every evaluation, so the
 	// test need not be repeated (sigForm.argsPass).
 	pass atomic.Uint32
+	loop atomic.Uint32 // loopForm of contains, starts-with and ends-with
 }
 
 // newFuncCall builds a function call node over its arguments, counting the
@@ -90,12 +91,15 @@ type PathExpr struct {
 	// (a PredicatePattern with an empty predicate list), whose default
 	// priority is -1 (XSLT 3.0 §6.5). Never set by expression parsing.
 	dotPattern bool
+	memo       memoSlot
 }
 
 // FilterExpr is a primary expression with trailing predicates.
 type FilterExpr struct {
 	Primary Expr
 	Preds   []Expr
+	look    atomic.Pointer[lookupPlan] // decided on first use (lookupFilter)
+	prim    atomic.Uint32              // likewise (primaryMemo)
 }
 
 // testKind classifies a node test.
@@ -183,6 +187,9 @@ type Step struct {
 	pnDNS   string
 	pnTest  plainNameTest
 	pnState atomic.Uint32
+	// predUse remembers what the predicates read of their position when the
+	// step is a pattern's (predPosUse); 0 until asked.
+	predUse atomic.Uint32
 }
 
 // SequenceExpr is a comma-separated sequence constructor: (a, b, c).
@@ -200,6 +207,7 @@ type VarBind struct {
 
 // ForExpr is "for $v in seq[, ...] return body".
 type ForExpr struct {
+	loopSlot
 	Binds []VarBind
 	Body  Expr
 }
@@ -212,6 +220,8 @@ type LetExpr struct {
 
 // QuantExpr is "some|every $v in seq[, ...] satisfies test".
 type QuantExpr struct {
+	loopSlot
+	quantForm
 	Every     bool
 	Binds     []VarBind
 	Satisfies Expr
@@ -267,9 +277,10 @@ const (
 
 // CompareExpr is a (non-chaining) comparison.
 type CompareExpr struct {
-	Kind   compKind
-	Op     string
-	L, R   Expr
+	Kind compKind
+	Op   string
+	L, R Expr
+	loopForm
 	eqSlot // index cache for "x = $long" (compare_index.go)
 	// genID: both operands are fn:generate-id calls and Op tests equality,
 	// decided by the parser (generateIDComparison).
@@ -319,7 +330,10 @@ type ArrowExpr struct {
 }
 
 // SimpleMapExpr is "e1 ! e2 ! ...".
-type SimpleMapExpr struct{ Steps []Expr }
+type SimpleMapExpr struct {
+	loopSlot
+	Steps []Expr
+}
 
 // NamedFuncRef is "EQName#arity".
 type NamedFuncRef struct {

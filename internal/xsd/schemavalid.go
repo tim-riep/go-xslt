@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
-	"strings"
 )
 
 // Structural validation of the schema document against the "schema for schemas"
@@ -803,7 +802,7 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 		// inside xs:appinfo / xs:documentation (notatG001/002/003).
 		if el.Name.Local != "appinfo" && el.Name.Local != "documentation" {
 			for _, ch := range el.Children {
-				if ch.Kind == xmltree.KindText && strings.TrimSpace(ch.Value) != "" {
+				if ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "" {
 					return invalidf("", "character data is not allowed inside xs:%s", el.Name.Local)
 				}
 				if ch.Kind == xmltree.KindElement && ch.Name.Space != xsNS {

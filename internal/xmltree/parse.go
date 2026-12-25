@@ -623,17 +623,11 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			if hasDTD && elemOnly[top.Name.Local] && strings.Trim(s, " \t\r\n") == "" {
 				return
 			}
-			// xsl:strip-space, net of this element's xml:space scope. Uses
-			// strings.TrimSpace, not the 4-char XML-whitespace Trim above —
-			// deliberately, to match internal/xslt's own stripWalk check
-			// byte-for-byte: that function still runs over the finished tree
-			// regardless of this early-skip (a safety net, not a
-			// replacement), and the two must agree on what "whitespace"
-			// means here or a run they disagree about would be stripped by
-			// one and survive the other depending purely on which happened
-			// to run first.
+			// xsl:strip-space, net of this element's xml:space scope: the
+			// same test as internal/xslt's own stripWalk, which still runs
+			// over the finished tree.
 			if strip != nil && !open[len(open)-1].preserve &&
-				strip(top.Name) && strings.TrimSpace(s) == "" {
+				strip(top.Name) && TrimSpace(s) == "" {
 				return
 			}
 		}
