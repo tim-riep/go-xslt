@@ -1452,6 +1452,22 @@ Desktop GUI (**run from `desktop/`**):
   The cache holds no strong reference to a tree (`TestRegistriesReleaseStylesheets`),
   and `TestFeaturesAtCacheMatchesRegistry` compares it with the registry's
   own answer across alternating modules and a re-registration.
+- **Which `:` belongs to a name is the lexer's decision** (XPath 3.1 A.2,
+  the longest match consistent with the EBNF; the Note at 3.11.1.1).
+  `colonJoinsName`: one colon at most, and only when an NCName follows
+  directly, or the `*` of `prefix:*` (not after `$`); never after a lookup's
+  `?` or in the local part of `*:local`. Every other `:` is a `tColon`, the
+  map entry separator (`map{$q:1}`, `map{a:b:c}` is key `a:b`). A name token
+  that ends in `:` is therefore always followed by its `*`. The `:` of
+  `*:local` is a token of its own, `tStarCol`, emitted by `emitStarOrName`
+  only where a wildcard can stand and nothing separates the three parts
+  (Wildcard is `ws: explicit`: `map{* :b}` is key `*`); a new keyword that an
+  expression can follow and that lexes as a name goes into
+  `wildcardMayStart`. `map{a:b}` and `map{$q:r}` stay syntax errors, as the
+  Note says. `afterVarPrefix` (xslt/compile.go), the textual scan behind
+  `localVar.unused`, must split `$p:q` like the lexer, or a referenced
+  variable is skipped. `TestLexerColon`, `TestMapEntryColon`,
+  `TestVariableBeforeMapColon`.
 - **Round 23's shortcuts and their contracts** (`lazyaxis.go`,
   `patternpos.go`, `idindex.go` in internal/xpath; `disableLazy` turns all
   of them off for the differential tests, `disableNumMemo` those of
