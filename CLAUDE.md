@@ -154,6 +154,8 @@ dragging in the GUI's Wails/CGo dependencies:
   identity.go; Part 1 §3.11.4): 1.1 drops the target from the qualified node
   set (key 4.2.1, keyref unchecked), 1.0 keeps it with a value that equals
   nothing (key 4.2.3, keyref 4.3 — an inference, no suite case covers it).
+  A key's field on an element whose declaration is nillable, nilled or not, is
+  4.2.3 (`fieldOnNillable`, silent where the declaration cannot be told).
   A field that selects an element with neither element nor character children
   (white space is content), not nilled, takes its declaration's default/fixed
   value (`defaultedContent`, §3.11.4), for a keyref too — unlike an ABSENT
@@ -1788,6 +1790,11 @@ Desktop GUI (**run from `desktop/`**):
   accepted_failures_test.go) fails a harness run on any failing case not
   named there in backticks — so a regression is loud, and a newly accepted
   failure needs a written reason. Remove an entry when its case passes.
+- **Our own conformance cases** live in `test/conformance/localtests/`
+  (`TestLocalXSD`, the W3C XSD catalog format, tracked in git): a rule of the
+  specification that no W3C case covers gets a case there, with valid
+  controls. They never skip, all must pass, and they are counted apart from
+  the published numbers.
 - **Regression discipline for any change touching conformance**: diff fail
   lists by **name**, never by count — a count-only diff can hide a real
   regression a fix elsewhere silently introduces. `XSLT30_FAILS=1` /

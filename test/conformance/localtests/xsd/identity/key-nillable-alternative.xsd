@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="T">
+    <xs:sequence><xs:element name="i" type="xs:string" nillable="true"/></xs:sequence>
+    <xs:attribute name="v" type="xs:string"/>
+  </xs:complexType>
+  <xs:complexType name="U">
+    <xs:complexContent><xs:restriction base="T">
+      <xs:sequence><xs:element name="i" type="xs:string"/></xs:sequence>
+    </xs:restriction></xs:complexContent>
+  </xs:complexType>
+  <xs:element name="r">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="row" type="T" maxOccurs="9">
+          <xs:alternative test="@v = 'u'" type="U"/>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+    <xs:key name="k">
+      <xs:selector xpath="row"/>
+      <xs:field xpath="i"/>
+    </xs:key>
+  </xs:element>
+</xs:schema>

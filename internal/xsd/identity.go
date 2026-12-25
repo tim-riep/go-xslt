@@ -393,6 +393,7 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 		buf = sc.tuple[:0]
 	}
 	state := tupleComplete
+	var nillable *xmltree.Node // a key's first field on a nillable element
 	for fi, f := range ic.fields {
 		if fi > 0 {
 			buf = append(buf, tupleSep...)
@@ -436,6 +437,9 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 			state = tupleNilled
 			continue
 		}
+		if ic.kind == "key" && nillable == nil && s.fieldOnNillable(nodes[0]) {
+			nillable = nodes[0]
+		}
 		if v, scope, ok := s.defaultedContent(nodes[0], st); ok {
 			buf = s.appendFieldKey(buf, scope, st, v)
 			continue
@@ -447,6 +451,12 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 	}
 	if state == tupleNilled && s.version == Version11 {
 		state = tupleMissing
+	}
+	// Reported only for a complete tuple: the clause is about the members of
+	// the qualified node set, and a target with a field missing is none
+	// (4.2.1 is what it violates).
+	if nillable != nil && state == tupleComplete {
+		return nil, tupleMissing, invalidf("cvc-identity-constraint.4.2.3", "key %s: a field selects element %s, which is declared nillable", ic.name, nameOf(nillable))
 	}
 	return buf, state, nil
 }
@@ -691,7 +701,8 @@ func appendCanonLexical(dst []byte, prim xpath.AtomType, node *xmltree.Node, raw
 }
 
 // buildKeyTable evaluates a key/unique constraint at scope element el, checking
-// uniqueness (and, for key, that every selected target has all fields).
+// uniqueness (and, for key, that every selected target has all fields, none of
+// them an element declared nillable: tupleFor).
 func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTable, error) {
 	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS)
 	if err != nil {
@@ -843,7 +854,7 @@ func (s *Schema) declByName(el *xmltree.Node) (*ElementDecl, *childModel) {
 // elementDeclOf resolves the declaration of an element node before its
 // parent's content has been validated. Particles of one name in a content
 // model share their type (cos-element-consistent), which is all elementTypeOf
-// needs, but not their value constraints: where the model has several
+// needs, but not {nillable} or their value constraints: where the model has several
 // declarations of a name, the one el matched is found by its position.
 func (s *Schema) elementDeclOf(el *xmltree.Node) *ElementDecl {
 	decl, cm := s.declByName(el)
@@ -885,6 +896,84 @@ func (s *Schema) matchedDecls(parent *xmltree.Node, cm *childModel) map[*xmltree
 		sc.posParent, sc.posDecls = parent, out
 	}
 	return out
+}
+
+// fieldOnNillable reports whether a key's field node is an element assessed
+// against a nillable declaration, which cvc-identity-constraint.4.2.3
+// forbids whether or not the element is nilled. Key tables are built before
+// the subtree is validated, so the declaration comes from elementDeclOf; where
+// it is open which one governs, the answer is yes only if every candidate is
+// nillable — a valid document must not be rejected on a guess.
+func (s *Schema) fieldOnNillable(n *xmltree.Node) bool {
+	if n.Kind != xmltree.KindElement {
+		return false
+	}
+	decl := s.elementDeclOf(n)
+	if decl == nil || !decl.nillable || !s.icNodeVisible(n) {
+		return false // the last: not assessed at all, inside a skip wildcard
+	}
+	parent := n.Parent
+	if parent == nil || parent.Kind != xmltree.KindElement {
+		return true
+	}
+	if pt, ok := s.elementTypeOf(parent).(*ComplexType); ok {
+		nn := nameOf(n)
+		cm := s.childModelOf(pt)
+		if _, declared := cm.declAgain(nn); declared {
+			// Particles of one name need the same type, not the same
+			// {nillable} (cos-element-consistent): the child's position
+			// decides (elementDeclOf), unless its particle cannot be told.
+			if cm.split[nn] && s.matchedDecls(parent, cm)[n] == nil && !allNillable(cm.p, nn) {
+				return false
+			}
+			// A wildcard of the model may be what admits this child.
+			if matchesAnyWildcard(cm.skipWc, nn) {
+				return false
+			}
+			if matchesAnyWildcard(cm.laxWc, nn) || matchesAnyWildcard(cm.strictWc, nn) {
+				if g := s.elements[nn]; g == nil || !g.nillable {
+					return false
+				}
+			}
+		}
+	}
+	if s.version == Version11 {
+		// elementTypeOf does not apply type alternatives: below an element
+		// whose alternative selects another type, the declaration found may
+		// not be the governing one.
+		for p := parent; p != nil && p.Kind == xmltree.KindElement; p = p.Parent {
+			d := s.elementDeclOf(p)
+			if d == nil || len(d.alternatives) == 0 {
+				continue
+			}
+			if _, ok := p.Attr(xsiNS, "type"); ok {
+				continue // xsi:type wins over the alternatives
+			}
+			if alt, err := s.selectAlternativeType(d, p); err != nil || alt != nil && alt != d.typ {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// allNillable reports whether every element particle named nn under p is
+// declared nillable.
+func allNillable(p *particle, nn xname) bool {
+	if p == nil {
+		return true
+	}
+	switch t := p.term.(type) {
+	case *ElementDecl:
+		return t.name != nn || t.nillable
+	case *modelGroup:
+		for _, sub := range t.particles {
+			if !allNillable(sub, nn) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func hasElementChild(el *xmltree.Node) bool {
