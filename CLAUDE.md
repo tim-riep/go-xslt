@@ -451,8 +451,8 @@ Desktop GUI (**run from `desktop/`**):
   `cacheOK`. `attrUseIndex.lookup` scans forward from the use found last:
   a type's uses have distinct names (ct-props-correct.4 as they are
   gathered, `mergeAttrs` overlaying by name), which it relies on.
-  `nonWSText` is TrimSpace(s) != "" decided from an ASCII first byte
-  (`asciiSpaceByte`, the six bytes TrimSpace trims), the call otherwise;
+  `nonWSText` is xmltree.TrimSpace(s) != "" decided from the first byte
+  where that is no XML white space;
   `TestNonWSText` pins the rule (round 18B: comparing xnames with the
   local name first and empty namespaces by length, and writing nonWSText
   out at its callers, measured as no gain — within the counter's spread —
@@ -763,6 +763,14 @@ Desktop GUI (**run from `desktop/`**):
 - `itrNext` (xsl:next-iteration) carries `keys`/`vals` slices aligned to the
   instruction's with-params (`itrNext.value`), not a map; it is still an
   uncomparable error value (see `sameErr`).
+- **White space is XML's four characters** (issue 62): space, tab, CR, LF —
+  for whitespace text nodes and xsl:strip-space, fn:normalize-space, casts and
+  the whiteSpace facet, element-only and empty content, and every list or name
+  read from a stylesheet or schema. Use `xmltree.TrimSpace`/`Fields`/`IsSpace`
+  (space.go), never `strings.TrimSpace`, `strings.Fields` or
+  `unicode.IsSpace`, which also take a no-break space, NEL, the em space and
+  the ideographic space: `xsl:strip-space` deleted such text.
+  `TestOnlyXMLWhiteSpace` (internal/xsd, internal/xslt), `TestSpaceIsXMLs`.
 - **Results must not depend on the platform.** The nightly job runs on
   linux/amd64, the maintainer's Mac is darwin/arm64, and two classes of
   difference have bitten: converting a NaN/huge float64 to int is
@@ -783,7 +791,7 @@ Desktop GUI (**run from `desktop/`**):
   nightly (fails on any number differing from the published one). `scripts/bench/main.go` benchmarks it
   against xsltproc/xmllint (`go run scripts/bench/main.go`).
   `go run ./scripts/perfab -a origin/main -b .` is the global A/B check every
-  performance change must pass: 23 workloads (`scripts/perfab/workloads/`,
+  performance change must pass: 25 workloads (`scripts/perfab/workloads/`,
   inputs from `scripts/internal/gendata`) on two builds, alternating, with a
   PASS only if no workload is slower, bigger or different (README there).
   On a noisy machine `-ir` judges instructions executed (cachegrind,
@@ -1424,6 +1432,266 @@ Desktop GUI (**run from `desktop/`**):
   The cache holds no strong reference to a tree (`TestRegistriesReleaseStylesheets`),
   and `TestFeaturesAtCacheMatchesRegistry` compares it with the registry's
   own answer across alternating modules and a re-registration.
+- **Round 23's shortcuts and their contracts** (`lazyaxis.go`,
+  `patternpos.go`, `idindex.go` in internal/xpath; `disableLazy` turns all
+  of them off for the differential tests, `disableNumMemo` those of
+  xsl:number). `lazyStep` admits a step whose node test can raise no error
+  and needs no candidate it does not reach (names, node(), text(),
+  comment(); no `TypedElem`, no `PatternTop`): only such a step may stop
+  early, and a new `NodeTest` field that changes a match makes it decline or
+  goes into `stepMatcher.match` (which must stay `matchTestC`'s answer).
+  `evalPathInto`'s `lim` says how much the reader reads (0 all, `pathExists`
+  whether there is one, n the first n in document order): a reader that
+  looks at more than that passes 0, and a carrier node ends the shortcut
+  (its boolean value depends on being alone). `predShapeOf` classifies a
+  predicate by what it reads of the focus; `selectRange`/`predRange`
+  evaluate a positional one ONCE, so a shape is admitted only if its value
+  is the same for every item. `Step.predUse` caches both `exprPosUse` (may
+  the predicates call position()/last(), by any name: a function reference
+  or an unknown expression kind counts as yes) and the first shape, decided
+  on first use, after every rewrite. `filteredRange` stops at the wanted
+  survivor, so an error a later node's predicate would raise is not raised
+  (XPath 3.1 §2.3.4). `siblings` hands out the tree's own child list for
+  following-sibling (read-only, like child). `essentialContexts` may drop a
+  context node only where another one kept has a superset of its result, and
+  checks the order itself: a path's start set is in no particular order.
+  The pattern memos live on the run's pattern-matching ArgStack
+  (`eng.patArgs()`, given to EVERY context a pattern is matched with):
+  `sibMemo` (a position counted on), `keptMemo` and `anchorSet` (what a
+  step's or an expression pattern's `focusOnly` predicates keep below one
+  parent or anchor; `focusOnlyFuncs` lists functions of the arguments, the
+  focus and the static context ONLY), `startMemo` (a set seen twice under
+  the same array is searched, so the array must not be rewritten — the
+  key() rule). They, the ID index and xsl:number's `num2AnyEntry` assume a
+  finished tree: a `StreamReader`'s document (`Node.Streamed`) is never
+  remembered by the ones that depend on more than a child list, and a host
+  that reuses nodes for one tree after another calls
+  `ArgStack.TreesReused` (the XSD assertion trees). The small caches evict
+  the entry not used longest, not round-robin: `level="multiple"` pushed
+  out its own ancestors' entries. `Node.AppendText`/`AppendSpaced` grow a
+  long text value in a buffer (`rareExt.text`, owned by one node, checked by
+  identity): strings handed out share its front, so its bytes below the
+  length are never written; `nodeExt` stays at 128 bytes, its allocation
+  class, and anything rare goes into `rareExt`.
+- **Round 24's shortcuts and their contracts** (internal/xpath: `pathmemo.go`,
+  `axisruns.go`, `lookup.go`, `compare_index.go`, `grow.go`, `valueclass.go`;
+  `disableLazy`/`disableEqIndex` turn them off for the differential tests).
+  All of them live on the run's `ArgStack` and rely on what round 23's do: a
+  tree an expression can reach does not change (`unfinishedTree`,
+  `TreesReused` and `PatternTop` decline), and a node set handed out is never
+  written — what they return are capacity-cut parts of lists they keep.
+  `PathExpr.memo.use` is decided once, on first use, from the expression and
+  the prefixes in scope: `memoNever`, `memoAlways`/`memoLargeSets` (the value
+  is a function of the start: `valueOnly` predicates), `memoRuns` (a part of
+  an `axisRun`), `memoLookup` (`lookupPlan`), plus the bit `memoPrefix` when a
+  name test has something to check (`checkStepNames`) — a new kind of step
+  error to raise before evaluation sets that bit or is not raised. An
+  expression evaluated under changing namespaces must not be shared
+  (`xsl:evaluate` caches its parsed texts only without `@namespace-context`).
+  `focusOnlyFuncs` lists what `valueOnly` may trust; `focusFree` (lookup.go)
+  is its counterpart for an operand that does not read the focus at all.
+  `yesNo` names the predicates that can never be numeric. An index answers
+  ONLY where the hash lookup is the comparison: `valueIndex`/`eqIndex` take
+  strings and untyped values under the codepoint collation and numbers that
+  are exact as doubles (`exactDouble`, `maxExactInt` = 2^53−1), and decline a
+  float, a date, a typed node, 1.0 compatibility and anything that could be
+  an error, which the ordinary evaluation then raises. `growBufs` lengthens a
+  value in place only when it is the very front (or back) of a buffer it
+  made, up to the buffer's used end (`within` + the slot's length); a slice
+  it handed out is capacity-cut. `dvBucketClass` must give two values
+  `dvEqual` finds equal the same key, `ComparableClass` must partition values
+  as `CompareAtomic`'s second result does, and `CollatedIndex` needs a
+  collation that is a total preorder (`TestValueClasses`,
+  `TestCollatedIndexMatchesScan`): a new atomic type goes into the first two.
+  `keyScope` searches an entry list for a subtree's part, which is contiguous
+  only in document order (`xmltree.Ascending`). Tests: `TestPathMemoMatchesWalk`,
+  `TestAxisRunsMatchWalk`, `TestLookupsMatchWalk`, `TestEqIndexMatchesGeneral`,
+  `TestGrowingValuesMatchCopies`, `TestKeyScopeMatchesFilter`.
+- **Round 25's shortcuts and their contracts.** All on the run's `ArgStack`,
+  under round 24's rules (finished trees, sets never written, `disableLazy`
+  off for the differential tests). `textIndex` (textindex.go) holds byte
+  offsets of every 64th character of the last long string `substring`/
+  `string-length` saw twice, and answers for any part of that string cut at
+  character boundaries; an invalid UTF-8 string has none (each bad byte is a
+  character there). `childTable`, `sibMemo.before`, `numSibEntry.upTo` and
+  `num2AnyEntry.all` hold a whole parent's (tree's) positions once a loop has
+  gone backwards or asked three times; the last is tied to the tree's
+  numbering (`tree`). `commonAncestors` needs contexts for which
+  `xmltree.Ascending` holds. `constPred` evaluates a predicate that reads no
+  focus once for the whole list (`focusFree`: never list a function there
+  whose result may differ between calls). `MatchMemo` (matchmemo.go; one per
+  `asDecl`, so per declared type) relies on items never changing type once
+  bound; it holds values of 64 items or more only. A comparison of two long
+  sequences is indexed at once from `eqIndexNow` pairs. `Map.Without` freezes
+  its source like `With`; removing the first key hands the room behind the
+  order list to the new map by raising the shared log's count.
+  `primaryKeys` must be additive where two ASCII characters meet: a language
+  joins `plainLangs` only with `TestPrimaryKeysAdd` passing for it, and a
+  collation comparing numbers or leaving characters out never does. Tests:
+  `TestRememberedPartsMatchWalk`, `TestCollatedSubstringsMatchScan`,
+  `TestMapWithoutMatchesList`, `TestMatchMemo`,
+  `TestNumberMemoMatchesFromScratch`.
+- **Round 26's shortcuts and their contracts.** `ruleIndex` (ruleindex.go, one
+  per mode, made after `ruleIndexCalls` nodes) picks the rules worth trying
+  for a node by kind and local name (`Pattern.LastNames`: every name the last
+  step can match, or none claimed) and then by the value of one attribute
+  (`Pattern.AttrNeeds`: conditions a match IMPLIES, never ones it might not
+  need); `matchingTemplatesWalk` still matches each one, so a rule too many is
+  harmless and one missing is a bug — a new pattern shape declines in those
+  two functions (`TestRuleIndexMatchesWalk`).
+  *Shared namespaces* (xmltree/nscover.go): the copy that got a node for
+  every namespace in scope is marked as a cover (`MarkNSCover`); a copy below
+  it whose original has the same scope declares NONE and is marked "above"
+  (`MarkNSAbove`). `AddNS` on an element marked above gives it its own scope
+  first; whoever takes one out of its tree (`cloneTree`, a deep copy's
+  outermost element) must materialize it (`OwnScope`), and whoever asks what a
+  result element declares reads `ScopeDecls`, never `NSDecls`. Not shared under
+  copy-namespaces/inherit-namespaces="no", with attribute sets, or for a
+  source with an `NSBarrier`. `copiedNS` (in patState) remembers the scope of
+  the last source parent. `disableNSShare`/`disableRuleIndex` turn them off
+  for `TestSharedNamespacesMatchOwn` and the rule tests.
+- **Round 27's shortcuts and their contracts** (internal/xsd). `facetSet.enum`
+  (enumindex.go) and `modelGroup.byName` (`indexChoice`) are set by
+  `cacheSimpleTypes`, the last step of compile, and are nil on anything built
+  later, which is then scanned: a facet or a choice must not change after
+  that. `enumIndex` answers only for the primitive it was made for;
+  `GroupingBucketClass` must give values CompareAtomic finds equal the same
+  key. `matchesElementName` walks from the element UP its `substGroups` to the
+  head (1.1 allows several), the same relation as `substMembers`. In upa.go a
+  follow set is a list of shared lists (`upaFollows`), and the members of an
+  `xs:all` of three or more single elements share one including themselves.
+  `collector.path` counts siblings from the error before; `elementPath` stays
+  the plain walk. An assertion over `assertStackMin` nodes or more has an
+  `ArgStack` of its own — made per element, since the tree's nodes are reused
+  by the next one. In internal/xpath the value indexes (lookup.go,
+  compare_index.go, axisruns.go) take typed nodes through `Atomize`
+  (`typedSet`, `oneKey`): only strings and exact doubles are keys. Tests:
+  schemaindex_test.go in internal/xsd, and the typed trees (`typedTree`) in the
+  xpath differential tests.
+- **Round 28's shortcuts and their contracts** (internal/xpath). `loopTest`
+  (looptest.go; `disableLoopTest`) is a predicate prepared for one loop: an
+  operand that is `focusFree` is evaluated once per loop, at the first item
+  that asks; anything it does not know is evaluated as written, and it must
+  then set `dirty` (`t.value`), because the loops reset the scratch context
+  only after an item that was evaluated with it. An operand of
+  `eqIndexMin` values or more is left to the index of the comparison as
+  written. A carrier node is always left
+  to the ordinary evaluation. `predShapeOf`/`constShape` take the context,
+  since a range's bounds may be any focus-free operand. An `upPath`
+  (pathmemo.go) splits leading predicate-free `parent`/`ancestor` steps off;
+  the rest has a memo of its own and is evaluated from the node gone up to
+  (`pathMemo` makes the context for it). `lookupItems`/`wildMemo` do for the
+  items of `$array?*` what `lookupFilter` does for nodes: arrays and maps never
+  change once handed out, and what `?*` gave is capacity-cut. `scanPlan`
+  (lookupscan.go) stops collecting comparisons at the first conjunct that is
+  not one, so no error before it is passed over; a column holds one string or
+  one exact double per candidate, or there is none. A positional predicate
+  after a lookup is applied parent by parent for the child axis (`each`) and
+  never inside an `and`. `compareExact` is the one comparison of two values of
+  the decimal tower, for the operators and for min/max, sorting, index-of,
+  distinct-values, grouping and facets alike (issue 63): never `Float()`, which
+  is right only when an xs:float or xs:double takes part. A quotient without an
+  end compares as the 18 digits it is written with (`asPrinted`), and buckets
+  and map keys file it under them (`Atomic.written`). xsl:sort and
+  xsl:merge-key order a column of decimals of which one is not exact as a
+  double by value (`sortExactDataType`); with a double among the keys, or
+  data-type="number", all are doubles (XSLT 3.0 §13.1.2). Every index declines
+  a decimal that is not exact as a double (`exactAsDouble`). Tests: `TestLoopTestsMatchEvaluation`,
+  `TestLookupsMatchWalk`, `TestItemLookupsMatchWalk`,
+  `TestPathMemoMatchesWalk`, `TestDecimalsCompareExactly`,
+  `TestQuotientsCompareAsWritten`, `TestDecimalFunctionsAgreeWithOperators`,
+  `TestDecimalKeysCompareByValue`.
+- **Round 29's shortcuts and their contracts.** `callmemo.go` (internal/xpath;
+  `disableLazy`): a call of one of `memoCalls` — functions of ONE long value,
+  every other argument a literal — keeps its result under the identity of that
+  value (`valueID`: the array and the length; the memo holds the value, so no
+  other can have it), at the second sight and only for finished trees
+  (`unfinishedValue`); `index-of` keeps a `posIndex` instead, which answers
+  only where searched value and items are of one class (`atomKey`). A function
+  goes into `memoCalls` only if its result depends on the argument and the
+  codepoint collation alone, and never one usually called for short strings
+  (the test costs 0.4 % on such a workload). A loop is remembered when
+  `depWalk.closed` finds it reads its own items, at most `maxLoopVars` free
+  variables and functions of their arguments: a new expression kind is "not
+  closed" until it is listed there. `valueCall` lists the prefixed functions
+  that are functions of their arguments (math:*, some of map: and array:).
+  `ArgStack.held`/`picked` name a set a lookup keeps (`pickSet`), for which
+  results are kept per set and not only for the last one. `rangeOf` hands out
+  capacity-cut parts of one array and lengthens it behind its used end only.
+  `map:keys` of one map is one sequence (a map never changes once handed out).
+  An `upPath` from a variable (`$i/../item`) has the use the path would have
+  had without it in `other`, for a start that does not lead to one node.
+  `bodyvalue.go` (internal/xslt; `disableValueBody`): a body `valueShaped`
+  admits (variables, then at most one xsl:sequence with a select, perhaps in
+  an xsl:if/xsl:choose branch) is evaluated by `bodyValue`; an instruction
+  added there must write nothing to its output, which is nil. In a longer body
+  the FIRST xsl:sequence giving `longValueMin` nodes, none of them a text
+  node, stays out of the tree (`execValueBody`), and `joinValue` numbers the
+  part after it so that new nodes keep the order they were made in. A function
+  declared to return nodes takes the value as it is only without text nodes
+  (`allTreeNodes`). Tests: `TestRememberedCallsMatchEvaluation`,
+  `TestRememberedRanges`, `TestBodyValueMatchesTree`.
+- **Round 30's shortcuts and their contracts** (internal/xpath; `disableLazy`,
+  `disableEqIndex`). `QuantExpr.joinForm` (rewrite.go) finds a comparison or an
+  `exists(S[test])` with the value of a `some` over one variable; an error in
+  that form is never raised, the expression as written is evaluated instead. A
+  test taken into a predicate must not read the outer focus (`focusOperand`),
+  and a value comparison only goes into the filter form. `ArgStack.textOf` keeps
+  the string of ONE large node, for parameters declared `xs:string` only: an
+  `xs:anyAtomicType` one must see the untyped value. `memoFocus` paths are
+  remembered only while `ArgStack.loopNode` is their start (set by for/some/
+  every over `callMemoMin` items). `Map.share` freezes its source, and
+  `Map.behind` puts a large map after a small one (`use-first`). In a
+  `lookupPlan`, `lead` predicates before the comparison go into the candidates,
+  so they must be `yesNo`, `valueOnly` and without position; `node` plans answer
+  from the document order (`lookupEntry.order`), where `union`
+  (`count(. | $x) = 1`) is true of every node for an empty `$x`; a
+  `valueIndex` with `kinded` holds dates, times or durations of exactly one
+  type under `otherBucketKey`, and columns (lookupscan.go) decline it. Tests:
+  `TestAlternativeFormsMatchEvaluation`, `TestMapMergeSharesLargeMaps`,
+  `TestLookupsMatchWalk`.
+- **Round 31's shortcuts and their contracts** (internal/xpath; `disableLazy`).
+  A `lookupPlan` with `before`/`after` answers `. << $x`/`. >> $x` with a cut
+  of the candidates (`pickRange`, `xmltree.CountBefore`): never written to, so
+  a reverse axis copies before it turns the set round; `unless` is the focus-free
+  left side of an `or`. `ids` plans compare `generate-id` in place of `is` and
+  need numbered trees: the nodes of an unnumbered one share an id. `mergeSets`
+  needs `xmltree.Ascending` for both operands and returns a cut of the left one
+  where it can. `splitPath` divides a path before a step that is an `axisRun`'s,
+  used from ONE node only. `pageRange` (pagerange.go) takes integers of moderate
+  size and operations that grow with the position (+, -, * and idiv by a positive
+  one); anything else is evaluated per item. Tests: `TestLookupsMatchWalk`,
+  `TestMergeSetsMatchesMap`, `TestPageRangeMatchesEvaluation`,
+  `TestAlternativeFormsMatchEvaluation`.
+- **Rounds 32 and 33: contracts.** Nothing keyed by a `*Stylesheet` or an
+  instruction may live in a package-level map with strong keys: accumulators
+  are `Stylesheet.accumulators`, a streaming plan is `sdSourceDocument.plan`
+  (`TestDiscardedStylesheetsAreCollected`); a cache by file path compares
+  `fileStamps` (`TestStampedCachesSeeChangedFiles`). In internal/xpath,
+  `runvalues.go` keeps folds (`foldPart`: sum, min, max from a run's start or
+  to its end), joined text and distinct values on the `axisRun`, so what a
+  part gives must be what `aggregateGeneral` gives added up in that order:
+  only values of ONE type, never xs:float, and no sum of doubles from the
+  tail. `runValues` are a last step's values on a run's nodes, for a
+  `valueOnly` expression without position. `lookupEntry.partOf` hands out a
+  cut of a list kept per value (never written; a reverse axis copies it for
+  further predicates), `firstOnly` stops at the first survivor when `[1]`
+  follows, `sole` (`not(@k != $x)`) holds only for exactly one value on both
+  sides, and `lookupRing` keeps up to 16 sets of candidates per filter.
+  `withTest` must not touch a step that `Step.Fuse` holds a copy of. Tests:
+  `TestRunValuesMatchEvaluation`, `TestLookupSetsInTurns`.
+- **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
+  writes random expressions and compares them, evaluated from one node after
+  the other in one run, with the evaluation under `disableLazy`. After a change
+  to anything an `ArgStack` remembers run it for a while
+  (`EXPR_GEN=30000 EXPR_SEED=n`, two seconds per 400): it found what the
+  suites and every aimed test had passed (`ArgStack.picked` is only the set
+  just returned if it IS that set, by its array: a lookup within a predicate
+  leaves its own). Each side parses its own tree, since the shorter way is
+  decided once per expression; a new shortcut gets a form in the generator,
+  and a mutation of it should be found. The longest comparison tests take every
+  third case (`sampled`); `XPATH_ALL=1` takes all: the package must stay far
+  below the ten minutes `go test` allows.
 - **Never trust the locally embedded spec copy**
   (`test/conformance/xslt30-test/specs/xslt-lcwd30.xml` is a stale March-2015
   Working Draft, not the June-2017 REC) for a precise semantic question —
@@ -1465,8 +1733,9 @@ Desktop GUI (**run from `desktop/`**):
   `XSLT30_BYVER=1` for a per-version breakdown; `XSLT30_FULL=1` additionally
   claims streaming + schema-awareness + backwards-compatibility together —
   see below):
-  - **Default (basic processor): 99.9% (8,635/8,647)**. **Combined
-    (`XSLT30_FULL=1`): 99.8% (12,288/12,317)**.
+  - **Default (basic processor): 99.8% (8,634/8,647)**. **Combined
+    (`XSLT30_FULL=1`): 99.8% (12,287/12,317)**. (`date-018`
+    expects 2026-12-23 to lie in the future: it fails since that day.)
   - `<test><package role="principal"></test>` catalog entries (347 cases)
     used to be hard-skipped unconditionally; the engine already accepted a
     top-level `xsl:package` as a module root and already fully implemented
@@ -1544,7 +1813,7 @@ Desktop GUI (**run from `desktop/`**):
     skips:
     `spec:XSLT20`-only cases, features not claimed in a given mode,
     `feat-not:*` cases that want a processor WITHOUT a feature we implement.
-  - **Residual, default mode** (12 fails; not winnable without
+  - **Residual, default mode** (13 fails, one of them `date-018`, whose date has passed; not winnable without
     disproportionate effort, or genuinely impossible — do not re-attempt
     without new evidence): network-dependent assertions (`unparsed-text-2002/
     2003` — they read live w3.org pages; with `XSLT30_NETWORK=1` both pass,

@@ -94,7 +94,7 @@ func (n *msgMessage) msgErrorCode(eng *engine, r rt) (xmltree.Name, error) {
 	if err != nil {
 		return def, err
 	}
-	v = strings.TrimSpace(v)
+	v = xmltree.TrimSpace(v)
 	if uri, local, ok := bracedEQName(v); ok {
 		if !isNCName(local) {
 			return def, nil
@@ -125,8 +125,8 @@ func msgCompileAssert(c *compiler, el *xmltree.Node) (instruction, error) {
 		return nil, err
 	}
 	a := &msgAssert{el: el, test: test}
-	if ec, ok := el.AttrLocal("error-code"); ok && strings.TrimSpace(ec) != "" {
-		qn := resolveQName(el, strings.TrimSpace(ec))
+	if ec, ok := el.AttrLocal("error-code"); ok && xmltree.TrimSpace(ec) != "" {
+		qn := resolveQName(el, xmltree.TrimSpace(ec))
 		a.code = "{" + qn.Space + "}" + qn.Local
 	}
 	if s, ok := el.AttrLocal("select"); ok {
@@ -237,7 +237,7 @@ func (n *msgMessage) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		switch strings.TrimSpace(t) {
+		switch xmltree.TrimSpace(t) {
 		case "yes", "true", "1":
 			// XSLT 3.0 §12.2: terminate="yes" raises the dynamic error
 			// XTMM9000, which xsl:try can catch like any other — $err:code

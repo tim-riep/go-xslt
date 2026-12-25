@@ -185,7 +185,7 @@ func parseSigCatalog(src string, prefixes map[string]string) (map[string]sigSet,
 		out[uri] = sigSet{}
 	}
 	for ln, line := range strings.Split(src, "\n") {
-		line = strings.TrimSpace(line)
+		line = xmltree.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "//") {
 			continue
 		}
@@ -292,11 +292,11 @@ func splitSigLine(line string) (pfx, local string, params []string, ret string, 
 	if end < 0 {
 		return "", "", nil, "", fmt.Errorf("unbalanced parentheses in %q", line)
 	}
-	rest := strings.TrimSpace(line[end+1:])
+	rest := xmltree.TrimSpace(line[end+1:])
 	if !strings.HasPrefix(rest, "as ") {
 		return "", "", nil, "", fmt.Errorf("no return type in %q", line)
 	}
-	ret = strings.TrimSpace(rest[3:])
+	ret = xmltree.TrimSpace(rest[3:])
 	inner := line[open+1 : end]
 	depth, start := 0, 0
 	for i := 0; i <= len(inner); i++ {
@@ -316,7 +316,7 @@ func splitSigLine(line string) (pfx, local string, params []string, ret string, 
 				continue
 			}
 		}
-		if p := strings.TrimSpace(inner[start:i]); p != "" {
+		if p := xmltree.TrimSpace(inner[start:i]); p != "" {
 			params = append(params, p)
 		}
 		start = i + 1
@@ -334,7 +334,7 @@ func parseArgSpec(txt string) (argSpec, error) {
 	if !ok {
 		return p, fmt.Errorf("parameter %q has no type", txt)
 	}
-	p.name, p.text = strings.TrimSpace(name), strings.TrimSpace(typ)
+	p.name, p.text = xmltree.TrimSpace(name), xmltree.TrimSpace(typ)
 	st, ok := sigParseSeqType(p.text)
 	if !ok {
 		return p, fmt.Errorf("parameter %q: unparsable type", txt)

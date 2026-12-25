@@ -107,6 +107,15 @@ func fnInnermost(c *Context, a []Object) (Object, error) {
 	}
 	nodes := ndSortDocOrder(ndNodes(arg(a, 0)))
 	var out NodeSet
+	if xmltree.Ascending(nodes) && !disableLazy {
+		// The descendants of a node follow it at once in document order.
+		for i, n := range nodes {
+			if i+1 == len(nodes) || !holdsBelow(n, nodes[i+1]) {
+				out = append(out, n)
+			}
+		}
+		return out, nil
+	}
 	for _, n := range nodes {
 		// n is innermost if no other input node is a descendant of n.
 		isAncestor := false
@@ -135,6 +144,18 @@ func fnOutermost(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	nodes := ndSortDocOrder(ndNodes(arg(a, 0)))
+	if xmltree.Ascending(nodes) && !disableLazy {
+		// What lies below a node kept ends with its subtree's last node.
+		var out NodeSet
+		end := -1
+		for _, n := range nodes {
+			if n.Order() > end && (len(out) == 0 || !holdsBelow(out[len(out)-1], n)) {
+				out = append(out, n)
+				end = subtreeEnd(n)
+			}
+		}
+		return out, nil
+	}
 	set := map[*xmltree.Node]bool{}
 	for _, n := range nodes {
 		set[n] = true
@@ -146,6 +167,18 @@ func fnOutermost(c *Context, a []Object) (Object, error) {
 		}
 	}
 	return out, nil
+}
+
+// subtreeEnd is the document order of the last node of n's subtree, n's
+// attributes and those of its descendants included.
+func subtreeEnd(n *xmltree.Node) int {
+	for len(n.Children) > 0 {
+		n = n.Children[len(n.Children)-1]
+	}
+	if len(n.Attrs) > 0 {
+		return n.Attrs[len(n.Attrs)-1].Order()
+	}
+	return n.Order()
 }
 
 // ndSiblingPosition returns the 1-based position of n among its same-kind,
@@ -249,7 +282,7 @@ func fnPath(c *Context, a []Object) (Object, error) {
 			steps = append(steps, label)
 			continue
 		}
-		steps = append(steps, label+"["+strconv.Itoa(ndSiblingPosition(cur))+"]")
+		steps = append(steps, label+"["+strconv.Itoa(c.ArgStack.pathPosition(cur))+"]")
 	}
 	// steps were collected leaf-to-root; reverse them.
 	for i, j := 0, len(steps)-1; i < j; i, j = i+1, j-1 {

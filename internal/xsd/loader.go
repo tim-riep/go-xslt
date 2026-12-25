@@ -1034,7 +1034,7 @@ func (c *compiler) parseGlobalElement(node *xmltree.Node) error {
 			decl.substGroups = []xname{resolveQName(node, sg)}
 		} else {
 			// 1.1: xs:QNameList — the element joins EVERY named group.
-			for _, tok := range strings.Fields(sg) {
+			for _, tok := range xmltree.Fields(sg) {
 				decl.substGroups = append(decl.substGroups, resolveQName(node, tok))
 			}
 		}
@@ -1345,7 +1345,7 @@ type stDep struct {
 func simpleTypeDeps(node *xmltree.Node) []stDep {
 	var deps []stDep
 	add := func(ref string, on *xmltree.Node, hard bool) {
-		for _, q := range strings.Fields(ref) {
+		for _, q := range xmltree.Fields(ref) {
 			deps = append(deps, stDep{resolveQName(on, q), hard})
 		}
 	}
@@ -1554,7 +1554,7 @@ func (c *compiler) checkNotationUsable(st *SimpleType) error {
 				if i := strings.LastIndex(v, ":"); i >= 0 {
 					local = v[i+1:]
 				}
-				if !c.notationLocals[strings.TrimSpace(local)] {
+				if !c.notationLocals[xmltree.TrimSpace(local)] {
 					return invalidf("enumeration-valid-notation", "enumeration value %q does not name a declared notation", v)
 				}
 			}
@@ -1834,7 +1834,7 @@ func builtinIntBounds(t xpath.AtomType) (lo, hi string) {
 }
 
 func nonNegInt(s string) (int, bool) {
-	s = strings.TrimSpace(s)
+	s = xmltree.TrimSpace(s)
 	if s == "" {
 		return 0, false
 	}
@@ -1897,7 +1897,7 @@ func (c *compiler) parseList(st *SimpleType, l *xmltree.Node) error {
 func (c *compiler) parseUnion(st *SimpleType, u *xmltree.Node) error {
 	st.variety = vUnion
 	if mt, ok := u.AttrLocal("memberTypes"); ok {
-		for _, ref := range strings.Fields(mt) {
+		for _, ref := range xmltree.Fields(mt) {
 			// src-resolve: a QName with an undeclared prefix does not resolve —
 			// it must not silently fall back to the absent namespace (stE008).
 			if i := strings.IndexByte(ref, ':'); i > 0 {
@@ -2099,7 +2099,7 @@ func (c *compiler) resolveTypeTolerant(node *xmltree.Node, qname string) (Type, 
 	}
 	n := resolveQName(node, qname)
 	if _, exists := c.sch.types[n]; !exists && n.Space != xsNS && c.reachableNS(n.Space) &&
-		!errors.Is(err, ErrUnsupported) && validQNameLexical(strings.TrimSpace(qname)) {
+		!errors.Is(err, ErrUnsupported) && validQNameLexical(xmltree.TrimSpace(qname)) {
 		return absentType, nil
 	}
 	return nil, err
@@ -2120,7 +2120,7 @@ func (c *compiler) resolveSimpleType(node *xmltree.Node, qname string) (*SimpleT
 // --- shared helpers ---------------------------------------------------------
 
 func resolveQName(node *xmltree.Node, q string) xname {
-	q = strings.TrimSpace(q)
+	q = xmltree.TrimSpace(q)
 	if i := strings.IndexByte(q, ':'); i >= 0 {
 		ns, _ := node.LookupPrefix(q[:i])
 		return xname{ns, q[i+1:]}
@@ -2198,7 +2198,7 @@ func attrIs(node *xmltree.Node, name, want string) bool {
 }
 
 func atoiOr(s string) int {
-	n, _ := strconv.Atoi(strings.TrimSpace(s))
+	n, _ := strconv.Atoi(xmltree.TrimSpace(s))
 	return n
 }
 

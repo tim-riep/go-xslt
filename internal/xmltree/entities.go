@@ -103,7 +103,7 @@ func scanUnparsedEntityDecls(sub string, out map[string]UnparsedEntity) {
 		if k := strings.Index(decl, "PUBLIC"); k >= 0 {
 			pub, rest, ok := firstQuotedLiteral(decl[k+len("PUBLIC"):])
 			if ok {
-				ent.PublicID = strings.Join(strings.Fields(pub), " ")
+				ent.PublicID = strings.Join(Fields(pub), " ")
 				if sys, _, ok := firstQuotedLiteral(rest); ok {
 					ent.SystemID = sys
 				}

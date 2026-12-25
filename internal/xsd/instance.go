@@ -193,19 +193,19 @@ func (s *Schema) checkLateHints(root *xmltree.Node) *Error {
 			}
 		}
 		if hasLoc {
-			f := strings.Fields(loc)
+			f := xmltree.Fields(loc)
 			for i := 0; i+1 < len(f); i += 2 {
 				addressed = append(addressed, [2]string{f[i], f[i+1]})
 			}
 		}
 		if hasNoNS {
-			addressed = append(addressed, [2]string{"", strings.TrimSpace(noNS)})
+			addressed = append(addressed, [2]string{"", xmltree.TrimSpace(noNS)})
 		}
 		for _, h := range addressed {
 			first := !hinted[h]
 			hinted[h] = true
 			if ns := h[0]; seen[ns] && first {
-				e := &Error{Line: int(el.Line), Col: int(el.Col), Path: elementPath(el),
+				e := &Error{Line: int(el.Line), Col: int(el.Col), Path: s.coll.path(el),
 					Message: fmt.Sprintf("a schema location hint for namespace %q comes after an element or attribute in that namespace (XSD 1.0 §4.3.2)", ns)}
 				return e
 			}
@@ -272,13 +272,13 @@ func (s *Schema) hintDocs(root *xmltree.Node) []string {
 	}
 	var locs []string
 	if v, ok := root.Attr(xsiNS, "schemaLocation"); ok {
-		f := strings.Fields(v)
+		f := xmltree.Fields(v)
 		for i := 0; i+1 < len(f); i += 2 {
 			locs = append(locs, f[i+1]) // a known namespace may still gain decls
 		}
 	}
 	if v, ok := root.Attr(xsiNS, "noNamespaceSchemaLocation"); ok {
-		locs = append(locs, strings.TrimSpace(v))
+		locs = append(locs, xmltree.TrimSpace(v))
 	}
 	var out []string
 	for _, loc := range locs {
@@ -632,7 +632,7 @@ func idBindingParent(el *xmltree.Node) *xmltree.Node {
 // instance-validation *Error a Line/Col without touching each of the ~150
 // invalidf call sites individually. The deepest failing element stamps first;
 // an ancestor's defer then sees Line/Col already set and leaves it alone.
-func stampLoc(err *error, el *xmltree.Node) {
+func stampLoc(err *error, el *xmltree.Node, c *collector) {
 	if *err == nil {
 		return
 	}
@@ -642,13 +642,13 @@ func stampLoc(err *error, el *xmltree.Node) {
 			e.Line, e.Col = int(el.Line), int(el.Col)
 		}
 		if e.Path == "" {
-			e.Path = elementPath(el)
+			e.Path = c.path(el)
 		}
 	}
 }
 
 func (s *Schema) validateElement(el *xmltree.Node) (err error) {
-	defer stampLoc(&err, el)
+	defer stampLoc(&err, el, s.coll)
 	name := nameOf(el)
 	decl, ok := s.elements[name]
 	if !ok {
@@ -679,7 +679,7 @@ func (s *Schema) validateElementAgainst(decl *ElementDecl, el *xmltree.Node, sco
 	// through both the same way, with no error to stamp.
 	err := s.validateElementAgainstIn(decl, el, scopes, extraFixed...)
 	if err != nil {
-		stampLoc(&err, el)
+		stampLoc(&err, el, s.coll)
 	}
 	return err
 }
@@ -1154,7 +1154,7 @@ func (s *Schema) yearZeroOKSimple(st *SimpleType, raw string) error {
 func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
 	switch st.resolvePrim() {
 	case xpath.XSdate, xpath.XSdateTime, xpath.XSgYear, xpath.XSgYearMonth:
-		v := strings.TrimSpace(raw)
+		v := xmltree.TrimSpace(raw)
 		v = strings.TrimPrefix(v, "-")
 		if strings.HasPrefix(v, "0000") {
 			return invalidf("cvc-datatype-valid", "year 0000 is not a valid year in XSD 1.0")
@@ -1162,7 +1162,7 @@ func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
 	case xpath.XSfloat, xpath.XSdouble:
 		// "+INF" entered the float/double lexical space only in 1.1
 		// (float018/double018; the 1.1-valid twins are version-gated).
-		if strings.TrimSpace(raw) == "+INF" {
+		if xmltree.TrimSpace(raw) == "+INF" {
 			return invalidf("cvc-datatype-valid", "\"+INF\" is not a valid float/double lexical in XSD 1.0")
 		}
 	}
@@ -1596,7 +1596,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 			// child validated for a wrapper that does nothing without an error.
 			err := s.validateElementAgainstIn(d, kid, scopes, fixeds...)
 			if err != nil {
-				stampLoc(&err, kid)
+				stampLoc(&err, kid, s.coll)
 			}
 			if err != nil || s.collected() > snap {
 				// Attribution is by name, but the model may also offer a
@@ -1844,7 +1844,7 @@ func (s *Schema) resolveInstanceType(el *xmltree.Node, q string) (Type, error) {
 // parseBlockSet parses a block value into the set of blocked derivation methods.
 func parseBlockSet(v string) map[string]bool {
 	out := map[string]bool{}
-	for _, tok := range strings.Fields(v) {
+	for _, tok := range xmltree.Fields(v) {
 		if tok == "#all" {
 			out["restriction"], out["extension"], out["substitution"] = true, true, true
 		} else {
@@ -2143,22 +2143,12 @@ func hasNonWSText(el *xmltree.Node) bool {
 	return false
 }
 
-// nonWSText is strings.TrimSpace(s) != "" — the text holds a character that
-// is not white space — decided from the first byte when it is an ASCII
-// character other than the six strings.TrimSpace trims: nearly every text
-// node of an instance, where the call scanned from both ends and returned
-// the string. Anything else takes the call.
+// nonWSText reports whether the text holds a character that is not XML white
+// space (cvc-complex-type 2.3, 1.1: 1.3; issue 62: a no-break space is
+// character data), decided from the first byte for nearly every text node.
 func nonWSText(s string) bool {
-	if len(s) > 0 {
-		if c := s[0]; c < 0x80 && !asciiSpaceByte[c] {
-			return true
-		}
-	}
-	return strings.TrimSpace(s) != ""
+	return len(s) > 0 && (!xmltree.IsSpace(s[0]) || xmltree.TrimSpace(s) != "")
 }
-
-// asciiSpaceByte marks the ASCII bytes strings.TrimSpace trims.
-var asciiSpaceByte = [128]bool{'\t': true, '\n': true, '\v': true, '\f': true, '\r': true, ' ': true}
 
 func elementText(el *xmltree.Node) string {
 	if len(el.Children) == 1 && el.Children[0].Kind == xmltree.KindText {

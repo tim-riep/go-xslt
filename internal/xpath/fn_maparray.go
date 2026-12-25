@@ -92,8 +92,12 @@ func maArraySubarray(c *Context, a []Object) (Object, error) {
 	if start+length > len(m)+1 {
 		return nil, fmt.Errorf("err:FOAY0001: subarray range out of bounds")
 	}
-	out := append([]Object{}, m[start-1:start-1+length]...)
-	return NewArray(out), nil
+	part := m[start-1 : start-1+length : start-1+length]
+	if 2*length < len(m) {
+		// (A small part of a large array does not keep it alive.)
+		part = append([]Object{}, part...)
+	}
+	return NewArray(part), nil
 }
 
 // maArrayRemove implements array:remove($a, $positions). $positions may be a
@@ -152,6 +156,9 @@ func maArrayInsertBefore(c *Context, a []Object) (Object, error) {
 	if pos < 1 || pos > len(m)+1 {
 		return nil, fmt.Errorf("err:FOAY0001: insert position %d out of bounds", pos)
 	}
+	if pos == len(m)+1 {
+		return ar.Append(arg(a, 2)), nil
+	}
 	out := make([]Object, 0, len(m)+1)
 	out = append(out, m[:pos-1]...)
 	out = append(out, arg(a, 2))
@@ -180,7 +187,8 @@ func maArrayTail(c *Context, a []Object) (Object, error) {
 	if ar.Size() == 0 {
 		return nil, fmt.Errorf("err:FOAY0001: array:tail of empty array")
 	}
-	return NewArray(append([]Object{}, ar.Members()[1:]...)), nil
+	// The members are never written once handed out: the tail shares them.
+	return NewArray(ar.Members()[1:]), nil
 }
 
 // maArrayReverse implements array:reverse($a).

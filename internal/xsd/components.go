@@ -114,6 +114,9 @@ type facetSet struct {
 	// names rather than of lexical strings (see checkPatternEnumIn).
 	enumQName []string
 	hasEnum   bool
+	// enum is a longer enumeration prepared for looking values up, set once
+	// the schema is compiled (indexEnum).
+	enum *enumIndex
 
 	length, minLength, maxLength          int
 	hasLength, hasMinLength, hasMaxLength bool
@@ -230,6 +233,9 @@ type modelGroup struct {
 	// msgs are the group's msg:message entries (see messages.go): own wording
 	// for a cardinality error of the group's members.
 	msgs []assertMsg
+	// byName finds the branch of a long choice that starts with a name
+	// (branchFor); set once the schema is compiled (indexChoice).
+	byName *choiceIndex
 }
 
 // wildcard is an xs:any / xs:anyAttribute.
@@ -510,6 +516,7 @@ func (s *Schema) argStack() *xpath.ArgStack {
 	}
 	if sc.args == nil {
 		sc.args = xpath.NewArgStack()
+		sc.args.TreesReused() // the assertion tree's allocator is reset
 	}
 	return sc.args
 }

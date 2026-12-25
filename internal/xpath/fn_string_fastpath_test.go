@@ -23,17 +23,18 @@ func randomString(r *rand.Rand, alphabet []rune, maxLen int) string {
 }
 
 // TestNormalizeSpaceMatchesFields pins normalizeSpace to the definition it
-// replaced, strings.Join(strings.Fields(s), " "), over random input.
+// replaces, the fields between XML white space joined by a space, over random
+// input.
 func TestNormalizeSpaceMatchesFields(t *testing.T) {
 	r := rand.New(rand.NewSource(8))
 	for i := 0; i < 200000; i++ {
 		s := randomString(r, fastpathAlphabet, 12)
-		if got, want := normalizeSpace(s), strings.Join(strings.Fields(s), " "); got != want {
+		if got, want := normalizeSpace(s), strings.Join(strings.FieldsFunc(s, isXMLSpaceRune), " "); got != want {
 			t.Fatalf("normalizeSpace(%q) = %q, want %q", s, got, want)
 		}
 	}
 	for _, s := range []string{"", " ", "a", " a", "a ", "a b", "a  b", "a\tb", " a ", "a b", "\xff a \xff"} {
-		if got, want := normalizeSpace(s), strings.Join(strings.Fields(s), " "); got != want {
+		if got, want := normalizeSpace(s), strings.Join(strings.FieldsFunc(s, isXMLSpaceRune), " "); got != want {
 			t.Fatalf("normalizeSpace(%q) = %q, want %q", s, got, want)
 		}
 	}

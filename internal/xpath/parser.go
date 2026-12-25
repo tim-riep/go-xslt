@@ -1147,7 +1147,7 @@ func parseBracedName(s string) (uri, local string, ok bool) {
 	// The URI in Q{...} has leading/trailing whitespace stripped and
 	// internal whitespace collapsed per the BracedURILiteral rules
 	// (eqname-020/021: Q{ ...math } pi() resolves to math:pi()).
-	return strings.Join(strings.Fields(s[2:end]), " "), s[end+1:], true
+	return strings.Join(xmltree.Fields(s[2:end]), " "), s[end+1:], true
 }
 
 func (p *parser) parsePredicate() (Expr, error) {

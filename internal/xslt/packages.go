@@ -159,13 +159,13 @@ type pkgRange struct {
 //
 // An unparseable range is a static error (XTSE0020) — use-package-291..294.
 func parsePkgRanges(s string) ([]pkgRange, error) {
-	s = strings.TrimSpace(s)
+	s = xmltree.TrimSpace(s)
 	if s == "" {
 		return nil, fmt.Errorf("err:XTSE0020: package-version is empty")
 	}
 	var out []pkgRange
 	for _, tok := range strings.Split(s, ",") {
-		tok = strings.TrimSpace(tok)
+		tok = xmltree.TrimSpace(tok)
 		r, err := parsePkgRange(tok)
 		if err != nil {
 			return nil, err
@@ -188,7 +188,7 @@ func parsePkgRange(tok string) (pkgRange, error) {
 		return r, nil
 	}
 	// "X to Y" / "to Y" — "to" is a whitespace-delimited keyword.
-	fields := strings.Fields(tok)
+	fields := xmltree.Fields(tok)
 	for i, f := range fields {
 		if f != "to" {
 			continue
@@ -310,15 +310,16 @@ const defaultPackageVersion = "1.0"
 // @package-version, for a host registration that gave only the file. Parsing
 // is cheap relative to the compile that follows and the result is cached.
 func pkgIdentity(path string) (name, version string, ok bool) {
+	stamp := fileStamps([]string{path})
 	pkgIdentityMu.Lock()
-	if id, hit := pkgIdentityCache[path]; hit {
+	if id, hit := pkgIdentityCache[path]; hit && id.stamp == stamp {
 		pkgIdentityMu.Unlock()
 		return id.name, id.version, id.ok
 	}
 	pkgIdentityMu.Unlock()
 	name, version, ok = readPkgIdentity(path)
 	pkgIdentityMu.Lock()
-	pkgIdentityCache[path] = pkgIdent{name, version, ok}
+	pkgIdentityCache[path] = pkgIdent{name, version, ok, stamp}
 	pkgIdentityMu.Unlock()
 	return name, version, ok
 }
@@ -326,6 +327,7 @@ func pkgIdentity(path string) (name, version string, ok bool) {
 type pkgIdent struct {
 	name, version string
 	ok            bool
+	stamp         string // fileStamps when it was read
 }
 
 var (
@@ -348,7 +350,7 @@ func readPkgIdentity(path string) (string, string, bool) {
 	}
 	name, _ := root.AttrLocal("name")
 	ver, _ := root.AttrLocal("package-version")
-	return strings.TrimSpace(name), strings.TrimSpace(ver), true
+	return xmltree.TrimSpace(name), xmltree.TrimSpace(ver), true
 }
 
 // resolvePackage picks the library package named name whose version satisfies
@@ -389,10 +391,10 @@ func resolvePackageIn(registry []PackageSource, name, verSpec string) (PackageSo
 			continue
 		}
 		vs := p.Version
-		if strings.TrimSpace(vs) == "" {
+		if xmltree.TrimSpace(vs) == "" {
 			vs = defaultPackageVersion
 		}
-		v, ok := parsePkgVersion(strings.TrimSpace(vs))
+		v, ok := parsePkgVersion(xmltree.TrimSpace(vs))
 		if !ok {
 			// A package whose OWN version is unparseable is a static error in
 			// that package, not here; skip it as a candidate.

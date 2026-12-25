@@ -71,7 +71,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 	// vcDecimal parses a vc version number, recording a 1.1 schema error on a
 	// value that is not a lexical xs:decimal.
 	vcDecimal := func(v, attr string) (float64, bool) {
-		v = strings.TrimSpace(v)
+		v = xmltree.TrimSpace(v)
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || strings.ContainsAny(v, "eExX+") {
 			if ver == Version11 {
@@ -87,7 +87,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 		if ver != Version11 {
 			return
 		}
-		for _, tok := range strings.Fields(v) {
+		for _, tok := range xmltree.Fields(v) {
 			if !validQNameLexical(tok) {
 				setErr(invalidf("", "invalid QName %q in vc:%s", tok, attr))
 				return
@@ -117,7 +117,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 		}
 		if v, ok := n.Attr(vcNS, "facetAvailable"); ok {
 			vcQNames(n, v, "facetAvailable")
-			for _, f := range strings.Fields(v) {
+			for _, f := range xmltree.Fields(v) {
 				if !vcFacetSupported(f, ver) {
 					return false
 				}
@@ -127,7 +127,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 			vcQNames(n, v, "facetUnavailable")
 			// Retained iff at least one named facet is unsupported.
 			all := true
-			for _, f := range strings.Fields(v) {
+			for _, f := range xmltree.Fields(v) {
 				if !vcFacetSupported(f, ver) {
 					all = false
 					break
@@ -139,7 +139,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 		}
 		if v, ok := n.Attr(vcNS, "typeAvailable"); ok {
 			vcQNames(n, v, "typeAvailable")
-			for _, t := range strings.Fields(v) {
+			for _, t := range xmltree.Fields(v) {
 				if !vcTypeAvailable(t, ver) {
 					return false
 				}
@@ -150,7 +150,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 			// Retained iff at least one named type is unavailable (vc013: a mix
 			// of known and unknown types keeps the element).
 			all := true
-			for _, t := range strings.Fields(v) {
+			for _, t := range xmltree.Fields(v) {
 				if !vcTypeAvailable(t, ver) {
 					all = false
 					break

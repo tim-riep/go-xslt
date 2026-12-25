@@ -197,7 +197,7 @@ var vBoolAVTAttrs = map[string]map[string]bool{
 // xsltBool parses an XSLT boolean attribute value (yes|no|true|false|1|0,
 // already validated as such by vBoolAttrs) to a Go bool.
 func xsltBool(v string) bool {
-	switch strings.TrimSpace(v) {
+	switch xmltree.TrimSpace(v) {
 	case "yes", "true", "1":
 		return true
 	}
@@ -248,7 +248,7 @@ var vLREAttrs = map[string]bool{
 // value: every prefix token must be bound (XTSE0808), and #default requires a
 // default namespace to be in scope (XTSE0809).
 func checkExcludeResultPrefixes(el *xmltree.Node, v string) error {
-	for _, tok := range strings.Fields(v) {
+	for _, tok := range xmltree.Fields(v) {
 		if tok == "#all" {
 			continue
 		}
@@ -313,7 +313,7 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 			}
 		}
 		if v, ok := el.Attr(NS, "version"); ok {
-			if !isXSDDecimalLexical(strings.TrimSpace(v)) {
+			if !isXSDDecimalLexical(xmltree.TrimSpace(v)) {
 				return errAt(el, "err:XTSE0110: xsl:version=%q is not a valid number", v)
 			}
 			// An xsl:version BELOW 2.0 on a literal result element switches
@@ -325,7 +325,7 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 			// so there is nothing to reject. Note this is xsl:version on an
 			// LRE only — never xsl:stylesheet/@version, which is how every
 			// 1.0 stylesheet in the suite declares itself.
-			if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f < 2.0 && !featuresAt(el).BackwardsCompatible {
+			if f, err := strconv.ParseFloat(xmltree.TrimSpace(v), 64); err == nil && f < 2.0 && !featuresAt(el).BackwardsCompatible {
 				return errAt(el, "err:XTDE0160: xsl:version=%q requests backwards compatible behaviour, which this processor does not support", v)
 			}
 		}
@@ -340,7 +340,7 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 			}
 		}
 		if v, ok := el.Attr(NS, "extension-element-prefixes"); ok {
-			for _, tok := range strings.Fields(v) {
+			for _, tok := range xmltree.Fields(v) {
 				pfx := tok
 				if pfx == "#default" {
 					pfx = ""
@@ -351,7 +351,7 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 			}
 		}
 		if v, ok := el.Attr(NS, "inherit-namespaces"); ok {
-			switch strings.TrimSpace(v) {
+			switch xmltree.TrimSpace(v) {
 			case "yes", "no", "true", "false", "1", "0":
 			default:
 				return errAt(el, "err:XTSE0020: xsl:inherit-namespaces=%q is not an XSLT boolean", v)
@@ -367,7 +367,7 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 	for _, ch := range el.Children {
 		switch ch.Kind {
 		case xmltree.KindText:
-			if isSheet && strings.TrimSpace(ch.Value) != "" {
+			if isSheet && xmltree.TrimSpace(ch.Value) != "" {
 				return errAt(el, "err:XTSE0120: text is not allowed at the top level of a stylesheet")
 			}
 		case xmltree.KindElement:
@@ -579,7 +579,7 @@ var vAllowedParents = map[string]map[string]bool{
 }
 
 func validateXSLTElement(el *xmltree.Node) error {
-	if v, ok := el.AttrLocal("version"); ok && !isXSDDecimalLexical(strings.TrimSpace(v)) {
+	if v, ok := el.AttrLocal("version"); ok && !isXSDDecimalLexical(xmltree.TrimSpace(v)) {
 		return errAt(el, "err:XTSE0110: version=%q is not a valid number", v)
 	}
 	if v, ok := el.AttrLocal("default-validation"); ok {
@@ -607,12 +607,12 @@ func validateXSLTElement(el *xmltree.Node) error {
 	// Note this deliberately checks ONLY "strict", not the whole vocabulary the
 	// literal-result-element path above rejects: an out-of-vocabulary value on
 	// an XSLT element is caught by that element's own attribute-value checks.
-	if v, ok := el.AttrLocal("validation"); ok && strings.TrimSpace(v) == "strict" && !featuresAt(el).SchemaAware {
+	if v, ok := el.AttrLocal("validation"); ok && xmltree.TrimSpace(v) == "strict" && !featuresAt(el).SchemaAware {
 		return errAt(el, "err:XTSE1660: validation=%q requires a schema-aware processor", v)
 	}
 	if v, ok := el.AttrLocal("default-collation"); ok {
 		recognized := false
-		for _, tok := range strings.Fields(v) {
+		for _, tok := range xmltree.Fields(v) {
 			if _, err := xpath.ResolveCollator(tok); err == nil {
 				recognized = true
 				break
@@ -669,7 +669,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 	}
 
 	// Required attributes.
-	for _, req := range strings.Fields(spec.required) {
+	for _, req := range xmltree.Fields(spec.required) {
 		if _, ok := el.AttrLocal(req); !ok {
 			return errAt(el, "err:XTSE0010: xsl:%s requires a %s attribute", el.Name.Local, req)
 		}
@@ -735,7 +735,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 	if bs := vBoolAttrs[el.Name.Local]; bs != nil {
 		for name := range bs {
 			if v, ok := el.AttrLocal(name); ok {
-				switch strings.TrimSpace(v) {
+				switch xmltree.TrimSpace(v) {
 				case "yes", "no", "true", "false", "1", "0":
 				default:
 					return errAt(el, "err:XTSE0020: %s=%q is not an XSLT boolean on xsl:%s", name, v, el.Name.Local)
@@ -749,7 +749,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 		// variable part (message-0316: terminate="NO").
 		for name := range bs {
 			if v, ok := el.AttrLocal(name); ok && !strings.ContainsAny(v, "{}") {
-				switch strings.TrimSpace(v) {
+				switch xmltree.TrimSpace(v) {
 				case "yes", "no", "true", "false", "1", "0":
 				default:
 					return errAt(el, "err:XTSE0020: %s=%q is not an XSLT boolean on xsl:%s", name, v, el.Name.Local)
@@ -766,7 +766,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 	}
 	if el.Name.Local == "global-context-item" {
 		use, hasUse := el.AttrLocal("use")
-		use = strings.TrimSpace(use)
+		use = xmltree.TrimSpace(use)
 		if hasUse {
 			switch use {
 			case "required", "optional", "absent":
@@ -781,7 +781,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 	if el.Name.Local == "output" {
 		// standalone is xs:boolean plus the extra value "omit".
 		if v, ok := el.AttrLocal("standalone"); ok {
-			switch strings.TrimSpace(v) {
+			switch xmltree.TrimSpace(v) {
 			case "yes", "no", "true", "false", "1", "0", "omit":
 			default:
 				return errAt(el, "err:XTSE0020: standalone=%q is not allowed on xsl:output", v)
@@ -815,7 +815,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 			if !ok {
 				return nil
 			}
-			v = strings.TrimSpace(v)
+			v = xmltree.TrimSpace(v)
 			for _, a := range allowed {
 				if v == a {
 					return nil
@@ -838,14 +838,14 @@ func validateXSLTElement(el *xmltree.Node) error {
 		if _, named := el.AttrLocal("name"); !named {
 			// The unnamed mode is implicitly private and its visibility
 			// cannot be declared otherwise (mode-1507/1508).
-			if v, ok := el.AttrLocal("visibility"); ok && strings.TrimSpace(v) != "private" {
-				return errAt(el, "err:XTSE0020: visibility=%q is not allowed on a declaration of the unnamed mode", strings.TrimSpace(v))
+			if v, ok := el.AttrLocal("visibility"); ok && xmltree.TrimSpace(v) != "private" {
+				return errAt(el, "err:XTSE0020: visibility=%q is not allowed on a declaration of the unnamed mode", xmltree.TrimSpace(v))
 			}
 		}
 	}
 	if el.Name.Local == "apply-templates" {
 		if m, ok := el.AttrLocal("mode"); ok {
-			m = strings.TrimSpace(m)
+			m = xmltree.TrimSpace(m)
 			if m != "#current" && m != "#default" && m != "#unnamed" && !isLexicalQName(m) {
 				return errAt(el, "err:XTSE0020: mode=%q is not a valid mode name", m)
 			}
@@ -879,7 +879,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 	}
 	if spec.noText {
 		for _, ch := range el.Children {
-			if ch.Kind == xmltree.KindText && strings.TrimSpace(ch.Value) != "" {
+			if ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "" {
 				return errAt(el, "err:XTSE0010: text content is not allowed inside xsl:%s", el.Name.Local)
 			}
 		}
@@ -890,7 +890,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 			for _, ch := range el.Children {
 				switch ch.Kind {
 				case xmltree.KindText:
-					if strings.TrimSpace(ch.Value) != "" {
+					if xmltree.TrimSpace(ch.Value) != "" {
 						return errAt(el, "err:%s: xsl:%s must have empty content when select is present", excl.code, el.Name.Local)
 					}
 				case xmltree.KindElement:
@@ -953,7 +953,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 			// it cannot be exposed across package boundaries: only the default
 			// visibility="private" is compatible with static="yes"
 			// (static-026 combines it with visibility="final").
-			if v, ok := el.AttrLocal("visibility"); ok && strings.TrimSpace(v) != "private" {
+			if v, ok := el.AttrLocal("visibility"); ok && xmltree.TrimSpace(v) != "private" {
 				return errAt(el, "err:XTSE0020: visibility=%q is not allowed on a static xsl:%s", v, el.Name.Local)
 			}
 		}
@@ -988,7 +988,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 		}
 	}
 	if v, ok := el.AttrLocal("extension-element-prefixes"); ok {
-		for _, tok := range strings.Fields(v) {
+		for _, tok := range xmltree.Fields(v) {
 			if tok == "#all" || tok == "#default" {
 				continue
 			}
@@ -1026,13 +1026,13 @@ func validateXSLTElement(el *xmltree.Node) error {
 		}
 	case "apply-templates":
 		if m, ok := el.AttrLocal("mode"); ok && !strings.HasPrefix(m, "#") {
-			if err := checkPrefixBound(el, strings.TrimSpace(m)); err != nil {
+			if err := checkPrefixBound(el, xmltree.TrimSpace(m)); err != nil {
 				return err
 			}
 		}
 	case "output":
 		if m, ok := el.AttrLocal("method"); ok {
-			mt := strings.TrimSpace(m)
+			mt := xmltree.TrimSpace(m)
 			if !isLexicalQName(mt) {
 				return errAt(el, "err:XTSE1570: xsl:output method=%q is not a valid EQName", m)
 			}
@@ -1127,7 +1127,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 		seenBody := false
 		for _, ch := range el.Children {
 			if ch.Kind == xmltree.KindText {
-				if strings.TrimSpace(ch.Value) != "" {
+				if xmltree.TrimSpace(ch.Value) != "" {
 					seenBody = true
 				}
 				continue
@@ -1155,7 +1155,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 		seenBody := false
 		for _, ch := range el.Children {
 			if ch.Kind == xmltree.KindText {
-				if strings.TrimSpace(ch.Value) != "" {
+				if xmltree.TrimSpace(ch.Value) != "" {
 					seenBody = true
 				}
 				continue
@@ -1178,7 +1178,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 // validateModeList checks xsl:template/@mode (XTSE0550: tokens must be valid,
 // non-duplicate, and #all must appear alone).
 func validateModeList(el *xmltree.Node, mode string) error {
-	toks := strings.Fields(mode)
+	toks := xmltree.Fields(mode)
 	if len(toks) == 0 {
 		return errAt(el, "err:XTSE0550: empty mode list")
 	}
@@ -1212,7 +1212,7 @@ func checkPrefixBound(el *xmltree.Node, qname string) error {
 	// Whitespace-normalize first, like every other reader of a QName-typed
 	// attribute: " Q{uri}local " is an EQName, not a prefix " Q{http"
 	// (call-template-0109).
-	qname = strings.TrimSpace(qname)
+	qname = xmltree.TrimSpace(qname)
 	i := strings.IndexByte(qname, ':')
 	if i <= 0 || strings.HasPrefix(qname, "Q{") {
 		return nil
@@ -1257,7 +1257,7 @@ func fieldSet(s string) map[string]bool {
 		return nil
 	}
 	out := map[string]bool{}
-	for _, f := range strings.Fields(s) {
+	for _, f := range xmltree.Fields(s) {
 		out[f] = true
 	}
 	return out
@@ -1268,7 +1268,7 @@ func fieldSet(s string) map[string]bool {
 // normalization a QName-typed attribute undergoes (call-template-0109);
 // INTERNAL whitespace (name="a b") is still rejected.
 func isLexicalQName(s string) bool {
-	s = strings.TrimSpace(s)
+	s = xmltree.TrimSpace(s)
 	if strings.HasPrefix(s, "Q{") {
 		i := strings.IndexByte(s, '}')
 		if i < 0 {
@@ -1295,7 +1295,7 @@ func isNCName(s string) bool { return xmltree.IsNCName(s) }
 // checkXSLTBooleanAttr reports XTSE0020 unless v is in the XSLT boolean lexical
 // space ("yes"/"no" plus the xs:boolean forms), ignoring surrounding whitespace.
 func checkXSLTBooleanAttr(el *xmltree.Node, name, v string) error {
-	switch strings.TrimSpace(v) {
+	switch xmltree.TrimSpace(v) {
 	case "yes", "no", "true", "false", "1", "0":
 		return nil
 	}

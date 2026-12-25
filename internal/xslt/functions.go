@@ -225,14 +225,14 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		if composite {
 			// The whole second-argument sequence is ONE tuple to look up
 			// (mirrors CompositeKeyString's use in keyIndexOn exactly).
-			values = []string{canonKeyString(xpath.CompositeKeyString(xpath.Items(argN(args, 1))), collURI)}
+			values = []string{ks.canon(xpath.CompositeKeyString(xpath.Items(argN(args, 1))), collURI)}
 		} else if n, ok := argN(args, 1).(*xmltree.Node); ok {
 			// One plain node, as evalFunc hands a string parameter its path
 			// argument.
-			values = append(values, canonKeyString(keyNodeString(n), collURI))
+			values = append(values, ks.canon(keyNodeString(n), collURI))
 		} else if ns, ok := xpath.ToNodeSet(argN(args, 1)); ok {
 			for _, n := range ns {
-				values = append(values, canonKeyString(keyNodeString(n), collURI))
+				values = append(values, ks.canon(keyNodeString(n), collURI))
 			}
 		} else {
 			// A typed atomic search value (e.g. xs:dateTime(...), xs:double(...))
@@ -263,9 +263,9 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 					// Both spellings: an index entry built from a NUMBER (use="1")
 					// carries the numeric key, one built from text the string key
 					// (backwards-043 vs 038).
-					values = append(values, canonKeyString(xpath.KeyString(xpath.NewUntyped(s)), collURI))
+					values = append(values, ks.canon(xpath.KeyString(xpath.NewUntyped(s)), collURI))
 				}
-				values = append(values, canonKeyString(xpath.KeyString(it), collURI))
+				values = append(values, ks.canon(xpath.KeyString(it), collURI))
 			}
 		}
 		if len(values) == 1 && scope == nil {
@@ -281,8 +281,20 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			return xpath.NodeSet(lst[:len(lst):len(lst)]), true, nil
 		}
 		var out xpath.NodeSet
-		for _, v := range values {
-			out = append(out, idx[v]...)
+		if len(values) == 1 {
+			out = idx[values[0]]
+			out = out[:len(out):len(out)] // (read-only, as above)
+		} else {
+			for _, v := range values {
+				out = append(out, idx[v]...)
+			}
+		}
+		if len(scope) == 1 && len(values) == 1 && len(out) >= keyScopeMin {
+			// An entry list is in document order, and the nodes of a subtree
+			// stand together in it.
+			if part, ok := eng.keyScope(out, scope[0]); ok {
+				return part, true, nil
+			}
 		}
 		if scope != nil {
 			var scoped xpath.NodeSet
@@ -985,7 +997,21 @@ func (eng *engine) evalFuncBody(fd *FuncDef, r rt) (result xpath.Object, confide
 
 // evalFuncBodyRaw is evalFuncBody inside the temporary-output count.
 func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, confident bool, err error) {
-	if len(fd.body) == 1 {
+	var made xpath.Object // a valued body's value that has to go through the tree
+	if fd.valued && !disableValueBody {
+		v, err := eng.bodyValue(fd.body, r)
+		if err != nil {
+			return nil, false, err
+		}
+		if v == nil {
+			v = xpath.Sequence{}
+		}
+		if !fd.wantsNodes || allTreeNodes(v) {
+			return v, false, nil
+		}
+		made = v
+	}
+	if len(fd.body) == 1 && made == nil {
 		switch b := fd.body[0].(type) {
 		case *sequenceInstr:
 			if b.sel != nil { // body (content) form falls through to general handling
@@ -1150,13 +1176,17 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 	// along the way (function-0701: a declared as="xs:integer*" body mixing
 	// a leading non-content xsl:variable with a multi-item xsl:sequence tail
 	// must not silently collapse to one joined string).
-	wantsNodes := fd.as != "" && xpath.SeqTypeWantsNodes(fd.as)
+	wantsNodes := fd.wantsNodes
 	frag := &xmltree.Node{Kind: xmltree.KindDocument}
 	frag.SetKeepDocItems(true)
 	frag.SetNoAtomicMerge(!wantsNodes)
 	frag.SetEphemeral(true)
 	eng.tempOutputDepth++
-	err = eng.execSequence(fd.body, r, frag)
+	if made != nil {
+		err = emitSequenceValueRef(made, frag)
+	} else {
+		err = eng.execSequence(fd.body, r, frag)
+	}
 	eng.tempOutputDepth--
 	if err != nil {
 		return nil, false, err
@@ -1576,6 +1606,32 @@ var _ = fmt.Sprintf
 
 // nodeInSubtree reports whether n is top or a descendant of top (attributes
 // count via their owner element).
+// keyScopeMin is the length of an entry list from which key() searches it for
+// the part below its third argument.
+const keyScopeMin = 32
+
+// keyScope returns the nodes of list, an entry list of a key's index, that
+// are top or below it; ok is false when the list cannot be searched.
+func (eng *engine) keyScope(list []*xmltree.Node, top *xmltree.Node) (part xpath.NodeSet, ok bool) {
+	ks := eng.keyState()
+	ascending, seen := ks.ascending[&list[0]]
+	if !seen {
+		if ks.ascending == nil {
+			ks.ascending = map[**xmltree.Node]bool{}
+		}
+		ascending = xmltree.Ascending(list)
+		ks.ascending[&list[0]] = ascending
+	}
+	if !ascending || top.Tree() != list[0].Tree() {
+		return nil, false
+	}
+	lo := sort.Search(len(list), func(i int) bool { return list[i].Order() >= top.Order() })
+	// (The search for the end asks each node it looks at for its ancestors:
+	// those below top come first.)
+	n := sort.Search(len(list)-lo, func(i int) bool { return !nodeInSubtree(list[lo+i], top) })
+	return xpath.NodeSet(list[lo : lo+n : lo+n]), true
+}
+
 func nodeInSubtree(n, top *xmltree.Node) bool {
 	for cur := n; cur != nil; cur = cur.Parent {
 		if cur == top {

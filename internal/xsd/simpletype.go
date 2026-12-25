@@ -957,6 +957,7 @@ func (sch *Schema) cacheSimpleTypes() {
 				visit(alt.typ)
 			}
 		case *modelGroup:
+			sch.indexChoice(tm)
 			for _, q := range tm.particles {
 				visitParticle(q)
 			}
@@ -982,6 +983,11 @@ func (sch *Schema) cacheSimpleTypes() {
 			tt.noFacets, tt.yearZero = tt.facets.none(), yearZeroPrim(prim)
 			tt.idLike = tt.variety != vAtomic || prim == xpath.XSid || prim == xpath.XSidref || prim == xpath.XSentity
 			tt.primCache, tt.wsCache, tt.wsKind, tt.cacheOK = prim, ws, wsKindOf(ws), true
+			if tt.variety == vAtomic {
+				tt.facets.indexEnum(prim)
+			} else {
+				tt.facets.indexEnum(xpath.XSstring)
+			}
 			// allValid: checkIn can reject no value of this chain — an
 			// atomic type whose primitive's lexical space is every string
 			// (checkPrimitiveLexical's string family), with no constraining

@@ -1585,11 +1585,11 @@ func serReadParams(o Object) (serParams, error) {
 func serSetLexical(p *serParams, c *xmltree.Node, val string) error {
 	name := c.Name.Local
 	if name != "item-separator" {
-		val = strings.TrimSpace(val)
+		val = xmltree.TrimSpace(val)
 	}
 	switch name {
 	case "cdata-section-elements", "suppress-indentation":
-		for _, tok := range strings.Fields(val) {
+		for _, tok := range xmltree.Fields(val) {
 			pre, local, _ := strings.Cut(tok, ":")
 			if local == "" {
 				pre, local = "", pre
@@ -1699,7 +1699,7 @@ func serReadParamElement(p *serParams, root *xmltree.Node) error {
 			}
 			return fmt.Errorf("err:SEPM0017: serialization parameter %q has unexpected attribute %q", c.Name.Local, a.Name.Local)
 		}
-		if serBoolParams[c.Name.Local] && !serValidBool(strings.TrimSpace(val)) {
+		if serBoolParams[c.Name.Local] && !serValidBool(xmltree.TrimSpace(val)) {
 			return fmt.Errorf("err:SEPM0016: parameter %q has invalid boolean value %q", c.Name.Local, val)
 		}
 		if err := serSetLexical(p, c, val); err != nil {
@@ -1844,7 +1844,7 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 // method (serialize-json-114: ISO-8859-1 renders U+1D11E as 𝄞).
 // Zero means an unrestricted (Unicode) encoding.
 func serMaxRune(encoding string) rune {
-	switch strings.ToUpper(strings.TrimSpace(encoding)) {
+	switch strings.ToUpper(xmltree.TrimSpace(encoding)) {
 	case "US-ASCII", "ASCII":
 		return 0x7F
 	case "ISO-8859-1", "ISO8859-1", "LATIN1", "LATIN-1":
@@ -2115,7 +2115,7 @@ func jsBoolAttrOf(n *xmltree.Node, name string) (val, present bool, err error) {
 	if !ok {
 		return false, false, nil
 	}
-	switch strings.TrimSpace(v) {
+	switch xmltree.TrimSpace(v) {
 	case "true", "1":
 		return true, true, nil
 	case "false", "0":
@@ -2159,7 +2159,7 @@ func jsTextOnly(n *xmltree.Node) error {
 
 func jsElementsOnly(n *xmltree.Node) error {
 	for _, c := range n.Children {
-		if c.Kind == xmltree.KindText && strings.TrimSpace(c.Value) != "" {
+		if c.Kind == xmltree.KindText && xmltree.TrimSpace(c.Value) != "" {
 			return fmt.Errorf("err:FOJS0006: text content not allowed in <%s>", n.Name.Local)
 		}
 	}
@@ -2279,7 +2279,7 @@ func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 		if err := jsTextOnly(n); err != nil {
 			return nil, err
 		}
-		s := strings.TrimSpace(n.StringValue())
+		s := xmltree.TrimSpace(n.StringValue())
 		f, err := strconv.ParseFloat(s, 64)
 		if err != nil {
 			return nil, fmt.Errorf("err:FOJS0006: invalid number: %v", err)
@@ -2295,7 +2295,7 @@ func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 		if err := jsTextOnly(n); err != nil {
 			return nil, err
 		}
-		switch strings.TrimSpace(n.StringValue()) {
+		switch xmltree.TrimSpace(n.StringValue()) {
 		case "true", "1":
 			return true, nil
 		case "false", "0":
@@ -2307,7 +2307,7 @@ func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 		if err := jsTextOnly(n); err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(n.StringValue()) != "" {
+		if xmltree.TrimSpace(n.StringValue()) != "" {
 			return nil, fmt.Errorf("err:FOJS0006: <null> must be empty")
 		}
 		return nil, nil
@@ -2368,7 +2368,7 @@ func fnJSXMLToJSON(ctx *Context, args []Object) (Object, error) {
 				}
 				el = c
 			case xmltree.KindText:
-				if strings.TrimSpace(c.Value) != "" {
+				if xmltree.TrimSpace(c.Value) != "" {
 					return nil, fmt.Errorf("err:FOJS0006: document has top-level text content")
 				}
 			}

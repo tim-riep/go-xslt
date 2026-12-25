@@ -137,7 +137,7 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 // afterwards by resolveStaticDecls.
 func (c *compiler) recordStaticDecl(ch *xmltree.Node, owner *staticModule) error {
 	st, _ := ch.AttrLocal("static")
-	if !isXSLTTrue(strings.TrimSpace(st)) {
+	if !isXSLTTrue(xmltree.TrimSpace(st)) {
 		return nil
 	}
 	if uw, ok := useWhenAttr(ch); ok {

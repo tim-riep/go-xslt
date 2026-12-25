@@ -2,7 +2,6 @@ package xslt
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -114,7 +113,7 @@ func mpCompileEntry(c *compiler, el *xmltree.Node) (instruction, error) {
 		// themselves under XTSE0620/XTSE0760.
 		for _, ch := range el.Children {
 			bad := ch.Kind == xmltree.KindElement ||
-				(ch.Kind == xmltree.KindText && strings.TrimSpace(ch.Value) != "")
+				(ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "")
 			if bad {
 				return nil, errAt(el, "err:XTSE3280: xsl:map-entry has both a select attribute and content")
 			}

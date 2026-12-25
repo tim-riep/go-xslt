@@ -48,10 +48,10 @@ func EmbeddedStylesheet(source, baseDir string, files *fsaccess.Guard) (string, 
 			continue
 		}
 		attrs := piPseudoAttrs(c.Value)
-		if !xslStylesheetTypes[strings.ToLower(strings.TrimSpace(attrs["type"]))] || attrs["alternate"] == "yes" {
+		if !xslStylesheetTypes[strings.ToLower(xmltree.TrimSpace(attrs["type"]))] || attrs["alternate"] == "yes" {
 			continue
 		}
-		href := strings.TrimSpace(attrs["href"])
+		href := xmltree.TrimSpace(attrs["href"])
 		id, ok := strings.CutPrefix(href, "#")
 		if !ok || id == "" {
 			return "", fmt.Errorf("err:XTSE0010: the xml-stylesheet processing instruction names %q; only a stylesheet embedded in the source (href=\"#id\") is supported", href)
@@ -75,7 +75,7 @@ func piPseudoAttrs(s string) map[string]string {
 		if eq <= 0 {
 			return out
 		}
-		name := strings.TrimSpace(s[:eq])
+		name := xmltree.TrimSpace(s[:eq])
 		rest := strings.TrimLeft(s[eq+1:], " \t\r\n")
 		if rest == "" || (rest[0] != '"' && rest[0] != '\'') {
 			return out
