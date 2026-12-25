@@ -58,7 +58,7 @@ The engine is measured against the official W3C test suites — together about
 
 | Suite | Cases passed |
 |---|---|
-| XSLT 3.0 ([xslt30-test](https://github.com/w3c/xslt30-test)) | **99.9%** (8,635 of 8,647); with streaming, schema awareness and 1.0 compatibility switched on **99.8%** (12,288 of 12,317) |
+| XSLT 3.0 ([xslt30-test](https://github.com/w3c/xslt30-test)) | **99.8%** (8,634 of 8,647); with streaming, schema awareness and 1.0 compatibility switched on **99.8%** (12,287 of 12,317) |
 | XPath 3.1 and F&O 3.1 ([qt3tests](https://github.com/w3c/qt3tests)) | **99.7%** (22,419 of 22,478) |
 | XSD 1.0 ([xsdtests](https://github.com/w3c/xsdtests)) | **99.99%** (39,396 of 39,401) |
 | XSD 1.1 (same) | **99.99%** (41,549 of 41,553) |

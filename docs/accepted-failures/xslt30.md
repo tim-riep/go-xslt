@@ -1,8 +1,8 @@
 # XSLT 3.0 (`xslt30-test`): failing cases
 
-Default mode (basic processor): 8,635 of 8,647 pass, 12 fail. Combined mode
+Default mode (basic processor): 8,634 of 8,647 pass, 13 fail. Combined mode
 (`XSLT30_FULL=1`, adding streaming, schema awareness and backwards
-compatibility): 12,288 of 12,317 pass, 29 fail: the 12 below plus 17
+compatibility): 12,287 of 12,317 pass, 30 fail: the 13 below plus 17
 combined-only cases. Measured offline.
 
 ## Default mode (also failing in combined mode)
@@ -48,6 +48,14 @@ Two packages each declare a *private* attribute set with the same name.
 Attribute-set references are resolved without their package. Keeping the two
 apart means threading the package through every `use-attribute-sets` site
 and through the streamability analysis, for one test.
+
+### `date-018`
+**Status:** Accepted (suite defect: an expired date).
+The stylesheet compares two fixed dates with `current-dateTime()` and expects
+`2026-12-23T13:13:00` to lie in the future. It was written in 2012; since
+that moment (UTC) every processor whose clock is right answers `true` where
+the case expects `false`. The case passed until then with the same engine
+code, so runs from before that date count one pass more.
 
 ## Combined mode only
 

@@ -1,6 +1,6 @@
 # XSLT 3.0
 
-By default go-xslt is an XSLT 3.0 **basic processor**, and 99.9% of the
+By default go-xslt is an XSLT 3.0 **basic processor**, and 99.8% of the
 applicable W3C test cases pass. Beyond that, it implements streaming,
 schema-awareness and XSLT 1.0 backwards-compatible processing, three of the
 optional features of the specification.

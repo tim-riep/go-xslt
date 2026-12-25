@@ -1481,8 +1481,8 @@ Desktop GUI (**run from `desktop/`**):
   `XSLT30_BYVER=1` for a per-version breakdown; `XSLT30_FULL=1` additionally
   claims streaming + schema-awareness + backwards-compatibility together —
   see below):
-  - **Default (basic processor): 99.9% (8,635/8,647)**. **Combined
-    (`XSLT30_FULL=1`): 99.8% (12,288/12,317)**.
+  - **Default (basic processor): 99.8% (8,634/8,647)**. **Combined
+    (`XSLT30_FULL=1`): 99.8% (12,287/12,317)**.
   - `<test><package role="principal"></test>` catalog entries (347 cases)
     used to be hard-skipped unconditionally; the engine already accepted a
     top-level `xsl:package` as a module root and already fully implemented
@@ -1560,9 +1560,10 @@ Desktop GUI (**run from `desktop/`**):
     skips:
     `spec:XSLT20`-only cases, features not claimed in a given mode,
     `feat-not:*` cases that want a processor WITHOUT a feature we implement.
-  - **Residual, default mode** (12 fails; not winnable without
+  - **Residual, default mode** (13 fails; not winnable without
     disproportionate effort, or genuinely impossible — do not re-attempt
-    without new evidence): network-dependent assertions (`unparsed-text-2002/
+    without new evidence): `date-018` (expects 2026-12-23 to be in the future;
+    fails for every processor since then); network-dependent assertions (`unparsed-text-2002/
     2003` — they read live w3.org pages; with `XSLT30_NETWORK=1` both pass,
     see the network entry under Conventions); XInclude (`base-uri-052`, unimplemented);
     per-package `xsl:strip-space` scoping (`collection-006`, `document-2401/
