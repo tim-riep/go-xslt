@@ -160,3 +160,100 @@ func TestIdentityXPathSubset(t *testing.T) {
 		}
 	}
 }
+
+// Fields that select a nilled element (§3.11.4). It has no value in either
+// version, so two of them are never equal. In 1.1 the key-sequence is shorter
+// than {fields} and the target leaves the qualified node set: a key fails on
+// clause 4.2.1, a keyref is not checked. In 1.0 the qualified node set asks only
+// that each field selects one node of simple type: the target stays in it, a key
+// fails on clause 4.2.3 and a keyref finds no equal entry (clause 4.3).
+func TestIdentityConstraintNilledField(t *testing.T) {
+	const (
+		unique  = `<xs:unique name="u"><xs:selector xpath="i"/><xs:field xpath="."/></xs:unique>`
+		key     = `<xs:key name="k"><xs:selector xpath="i"/><xs:field xpath="."/></xs:key>`
+		refTo   = `<xs:keyref name="f" refer="`
+		refRest = `"><xs:selector xpath="ref"/><xs:field xpath="."/></xs:keyref>`
+		pair    = `<xs:unique name="p"><xs:selector xpath="p"/><xs:field xpath="a"/><xs:field xpath="b"/></xs:unique>`
+		pairKey = `<xs:key name="pk"><xs:selector xpath="p"/><xs:field xpath="a"/><xs:field xpath="b"/></xs:key>`
+		pairRef = pairKey + `<xs:keyref name="pf" refer="pk"><xs:selector xpath="q"/><xs:field xpath="a"/><xs:field xpath="b"/></xs:keyref>`
+		wild    = `<xs:unique name="w"><xs:selector xpath="w/*"/><xs:field xpath="."/></xs:unique>`
+		nil1    = ` xsi:nil="true"/>`
+	)
+	schema := func(ic string) string {
+		return `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+		  <xs:complexType name="ab"><xs:sequence>
+		    <xs:element name="a" type="xs:string" nillable="true" minOccurs="0"/>
+		    <xs:element name="b" type="xs:string" nillable="true" minOccurs="0"/>
+		  </xs:sequence></xs:complexType>
+		  <xs:complexType name="sc"><xs:simpleContent><xs:extension base="xs:string"><xs:attribute name="x"/></xs:extension></xs:simpleContent></xs:complexType>
+		  <xs:element name="g" type="xs:string" nillable="true"/>
+		  <xs:element name="r"><xs:complexType><xs:sequence>
+		    <xs:element name="i" type="xs:string" nillable="true" minOccurs="0" maxOccurs="9"/>
+		    <xs:element name="c" type="sc" nillable="true" minOccurs="0" maxOccurs="9"/>
+		    <xs:element name="ref" type="xs:string" nillable="true" minOccurs="0" maxOccurs="9"/>
+		    <xs:element name="p" type="ab" minOccurs="0" maxOccurs="9"/>
+		    <xs:element name="q" type="ab" minOccurs="0" maxOccurs="9"/>
+		    <xs:element name="w" minOccurs="0"><xs:complexType><xs:sequence><xs:any processContents="lax" maxOccurs="9"/></xs:sequence></xs:complexType></xs:element>
+		  </xs:sequence></xs:complexType>` + ic + `</xs:element></xs:schema>`
+	}
+	const ok = ""
+	cases := []struct {
+		name, ic, body string
+		code10, code11 string // "" = valid
+	}{
+		{"unique-two-nilled", unique, `<i` + nil1 + `<i` + nil1, ok, ok},
+		{"unique-nil-1", unique, `<i xsi:nil="1"/><i xsi:nil="1"/>`, ok, ok},
+		{"unique-nilled-and-empty", unique, `<i` + nil1 + `<i/>`, ok, ok},
+		// xsi:nil="false" is not nilled: the value is the empty string.
+		{"unique-two-empty", unique, `<i/><i xsi:nil="false"/>`, "4.1", "4.1"},
+		{"unique-equal-beside-nilled", unique, `<i>x</i><i` + nil1 + `<i>x</i>`, "4.1", "4.1"},
+		{"unique-simple-content", `<xs:unique name="u"><xs:selector xpath="c"/><xs:field xpath="."/></xs:unique>`, `<c` + nil1 + `<c` + nil1, ok, ok},
+		// A nilled target whose field is an attribute has its value.
+		{"unique-attribute-of-nilled", `<xs:unique name="u"><xs:selector xpath="c"/><xs:field xpath="@x"/></xs:unique>`, `<c x="1"` + nil1 + `<c x="1"` + nil1, "4.1", "4.1"},
+		{"unique-pair-one-nilled", pair, `<p><a>1</a><b` + nil1 + `</p><p><a>1</a><b` + nil1 + `</p>`, ok, ok},
+		{"unique-pair-equal", pair, `<p><a>1</a><b/></p><p><a>1</a><b/></p>`, "4.1", "4.1"},
+		// Below a lax wildcard: g has a global nillable declaration, h has none
+		// and so cannot be nilled.
+		{"unique-wildcard-declared", wild, `<w><g` + nil1 + `<g` + nil1 + `</w>`, ok, ok},
+		{"unique-wildcard-undeclared", wild, `<w><h xsi:type="xs:string"` + nil1 + `<h xsi:type="xs:string"` + nil1 + `</w>`, "4.1", "4.1"},
+		{"key-nilled", key, `<i>x</i><i` + nil1, "4.2.3", "4.2.1"},
+		{"key-pair-nilled", pairKey, `<p><a` + nil1 + `<b>1</b></p>`, "4.2.3", "4.2.1"},
+		// The missing field takes the target out of 1.0's qualified node set too.
+		{"key-pair-nilled-and-missing", pairKey, `<p><a` + nil1 + `</p>`, "4.2.1", "4.2.1"},
+		{"keyref-nilled", key + refTo + "k" + refRest, `<i>x</i><ref>x</ref><ref` + nil1, "4.3", ok},
+		{"keyref-ok", key + refTo + "k" + refRest, `<i>x</i><ref>x</ref>`, ok, ok},
+		{"keyref-empty", key + refTo + "k" + refRest, `<i>x</i><ref/>`, "4.3", "4.3"},
+		{"keyref-nilled-to-nilled", unique + refTo + "u" + refRest, `<i` + nil1 + `<ref` + nil1, "4.3", ok},
+		// A nilled target is no entry an empty value could refer to.
+		{"keyref-empty-to-nilled", unique + refTo + "u" + refRest, `<i` + nil1 + `<ref/>`, "4.3", "4.3"},
+		{"keyref-pair-nilled-and-missing", pairRef, `<q><a` + nil1 + `</q>`, ok, ok},
+	}
+	for _, tc := range cases {
+		for _, v := range []Version{Version10, Version11} {
+			t.Run(tc.name+"/"+v.String(), func(t *testing.T) {
+				s, err := Compile([]string{schema(tc.ic)}, "", v)
+				if err != nil {
+					t.Fatalf("schema does not compile: %v", err)
+				}
+				res, err := s.Validate(`<r xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="http://www.w3.org/2001/XMLSchema">` + tc.body + `</r>`)
+				if err != nil {
+					t.Fatalf("validate: %v", err)
+				}
+				want := tc.code10
+				if v == Version11 {
+					want = tc.code11
+				}
+				if want != ok {
+					want = "cvc-identity-constraint." + want
+				}
+				got := ""
+				for _, e := range res.Errors {
+					got += e.Code
+				}
+				if got != want || res.Valid != (want == "") {
+					t.Fatalf("valid=%v, errors %q, want %q (%v)", res.Valid, got, want, res.Errors)
+				}
+			})
+		}
+	}
+}

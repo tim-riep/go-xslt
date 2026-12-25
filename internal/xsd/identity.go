@@ -356,24 +356,47 @@ func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltre
 
 const tupleSep = "\x00"
 
+// tupleState says what became of a target node's key-sequence.
+type tupleState uint8
+
+const (
+	// tupleMissing: a field gives no value, so the target is not in the
+	// qualified node set.
+	tupleMissing tupleState = iota
+	// tupleComplete: every field has a value.
+	tupleComplete
+	// tupleNilled (XSD 1.0 only): every field selects a node, so the target IS
+	// in the qualified node set, but a selected element is nilled. Its [schema
+	// normalized value] is absent, which equals no value, nor another absent one.
+	tupleNilled
+)
+
 // tupleFor evaluates the fields against a target node, returning the serialized
-// key tuple and whether every field selected exactly one node (complete).
+// key tuple, which is meaningful only when the state is tupleComplete.
+//
+// A field that selects a nilled element has no value in either version, but the
+// qualified node set is defined differently (Part 1 §3.11.4 clause 4): in XSD 1.1
+// by the length of the key-sequence, which the nilled element shortens
+// (tupleMissing); in 1.0 by each field selecting one node of simple type
+// (tupleNilled).
+//
 // The tuple is built in the call's scratch buffer, which the next call
 // overwrites: the caller looks it up or copies it (keyTable.intern) before
 // evaluating another, and builds no string for it.
-func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte, bool, error) {
+func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte, tupleState, error) {
 	var buf []byte
 	sc := s.scratchSpace()
 	if sc != nil {
 		buf = sc.tuple[:0]
 	}
+	state := tupleComplete
 	for fi, f := range ic.fields {
 		if fi > 0 {
 			buf = append(buf, tupleSep...)
 		}
 		nodes, err := s.evalNodes(ic, f, target, ic.fieldNS[fi])
 		if err != nil {
-			return nil, false, ErrUnsupported
+			return nil, tupleMissing, ErrUnsupported
 		}
 		if len(nodes) == 0 {
 			// An absent attribute with a default/fixed value still contributes
@@ -395,21 +418,40 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 					continue
 				}
 			}
-			return nil, false, nil // incomplete
+			return nil, tupleMissing, nil
 		}
 		if len(nodes) > 1 {
-			return nil, false, invalidf("cvc-identity-constraint.3", "field selects more than one node")
+			return nil, tupleMissing, invalidf("cvc-identity-constraint.3", "field selects more than one node")
 		}
 		st, err := s.fieldKeyType(nodes[0])
 		if err != nil {
-			return nil, false, err
+			return nil, tupleMissing, err
+		}
+		if s.fieldNilled(nodes[0]) {
+			// The remaining fields are still evaluated: clause 3 holds for
+			// each of them, and one that selects nothing decides in 1.0.
+			state = tupleNilled
+			continue
 		}
 		buf = s.appendFieldKey(buf, nodes[0], st)
 	}
 	if sc != nil {
 		sc.tuple = buf
 	}
-	return buf, true, nil
+	if state == tupleNilled && s.version == Version11 {
+		state = tupleMissing
+	}
+	return buf, state, nil
+}
+
+// fieldNilled reports whether a field's node is a nilled element: xsi:nil is
+// true and the governing declaration is nillable (cvc-elt.3.2).
+func (s *Schema) fieldNilled(n *xmltree.Node) bool {
+	if s.noXSI || n.Kind != xmltree.KindElement || !isNilled(n) {
+		return false
+	}
+	decl := s.elementDeclOf(n)
+	return decl != nil && decl.nillable
 }
 
 // absentAttrDefault resolves a field of the simple form "@name" against the
@@ -625,15 +667,18 @@ func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTa
 	// on the way.
 	tbl := &keyTable{tuples: make(map[string]bool, len(targets))}
 	for _, t := range targets {
-		tuple, complete, err := s.tupleFor(ic, t)
+		tuple, state, err := s.tupleFor(ic, t)
 		if err != nil {
 			return nil, err
 		}
-		if !complete {
+		if state != tupleComplete {
 			if ic.kind == "key" {
-				return nil, invalidf("cvc-identity-constraint.4.2.1", "key %s: a field is missing", ic.name)
+				if state == tupleNilled {
+					return nil, invalidf("cvc-identity-constraint.4.2.3", "key %s: a field selects a nilled element", ic.name)
+				}
+				return nil, invalidf("cvc-identity-constraint.4.2.1", "key %s: a field is missing or nilled", ic.name)
 			}
-			continue // unique: incomplete tuples are not compared
+			continue // unique: a tuple without all its values equals no other
 		}
 		if tbl.tuples[string(tuple)] { // a lookup: no string is built
 			return nil, invalidf("cvc-identity-constraint.4.1", "duplicate key/unique value for %s", ic.name)
@@ -653,14 +698,16 @@ func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, scopes ma
 	}
 	targets = s.icFilter(targets)
 	for _, t := range targets {
-		tuple, complete, err := s.tupleFor(ic, t)
+		tuple, state, err := s.tupleFor(ic, t)
 		if err != nil {
 			return err
 		}
-		if !complete {
+		if state == tupleMissing {
 			continue
 		}
-		if ref == nil || !ref.tuples[string(tuple)] {
+		// A nilled field (1.0) leaves the target in the qualified node set
+		// with a key-sequence that no entry of the table equals.
+		if state == tupleNilled || ref == nil || !ref.tuples[string(tuple)] {
 			return invalidf("cvc-identity-constraint.4.3", "keyref %s has no matching key", ic.name)
 		}
 	}
@@ -715,22 +762,8 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 			return t
 		}
 	}
-	nn := nameOf(el)
-	var decl *ElementDecl
-	if parent := el.Parent; parent != nil && parent.Kind == xmltree.KindElement {
-		if pt, ok := s.elementTypeOf(parent).(*ComplexType); ok {
-			decl, _ = s.childModelOf(pt).declAgain(nn)
-		}
-	}
-	if decl == nil {
-		// The document element, a substitution-group member, or a child admitted
-		// by a lax wildcard (whose own global declaration governs, as in
-		// validateChildren) — and the same fallback keeps the walk going when an
-		// ancestor is itself unresolvable.
-		decl = s.elements[nn]
-	}
 	var typ Type
-	if decl != nil {
+	if decl := s.elementDeclOf(el); decl != nil {
 		typ = decl.typ
 	}
 	// An xsi:type on the instance overrides the declared type.
@@ -749,6 +782,24 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 	s.typeMemo[1] = s.typeMemo[0]
 	s.typeMemo[0] = typeMemoEntry{el, typ}
 	return typ
+}
+
+// elementDeclOf resolves the declaration governing an element node, nil when
+// there is none.
+func (s *Schema) elementDeclOf(el *xmltree.Node) *ElementDecl {
+	nn := nameOf(el)
+	if parent := el.Parent; parent != nil && parent.Kind == xmltree.KindElement {
+		if pt, ok := s.elementTypeOf(parent).(*ComplexType); ok {
+			if decl, _ := s.childModelOf(pt).declAgain(nn); decl != nil {
+				return decl
+			}
+		}
+	}
+	// The document element, a substitution-group member, or a child admitted
+	// by a lax wildcard (whose own global declaration governs, as in
+	// validateChildren) — and the same fallback keeps the walk going when an
+	// ancestor is itself unresolvable.
+	return s.elements[nn]
 }
 
 func hasElementChild(el *xmltree.Node) bool {

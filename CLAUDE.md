@@ -150,6 +150,10 @@ dragging in the GUI's Wails/CGo dependencies:
   reused until `Captured()` (or the resolver's `ContextCaptured`) says a
   function item holds them. An identity-constraint node set is the
   evaluator's own and read-only (`icFilter` copies on the first drop).
+  A field that selects a nilled element has no key value (`tupleState`,
+  identity.go; Part 1 §3.11.4): 1.1 drops the target from the qualified node
+  set (key 4.2.1, keyref unchecked), 1.0 keeps it with a value that equals
+  nothing (key 4.2.3, keyref 4.3); no suite case covers it.
   `messages.go`: a failed `xs:assert`/`xs:assertion` reports the
   `msg:message` (namespace `…/xsd/messages`, in its `xs:appinfo`) matching
   `ValidateRequest.Language`, plus `Rule`/`Path`/`Line`/`Col` — wording only,
