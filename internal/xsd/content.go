@@ -369,6 +369,7 @@ func (s *Schema) contentMatches(p *particle, kids []*xmltree.Node) (matched, ok 
 		if pos, ok := r.particle(p, 0); ok && pos == len(kids) {
 			return true, true
 		}
+		clear(r.decls) // records of a run that failed say nothing
 	}
 	m := &matcher{s: s, ch: kids, memo: map[mkey]map[int]bool{}, active: map[mkey]bool{}, budget: 120_000, noOpenAt: -1}
 	res := m.particle(p, 0)[len(kids)]
@@ -739,7 +740,8 @@ func wildcardAdmits(w *wildcard, nn xname, useDefined bool) bool {
 // --- name → declaration binding (for recursive child type validation) -------
 
 // contentDecls collects, from a particle tree, a map of element name → decl.
-// Valid (UPA-conforming) content models bind each name to one decl.
+// Of several particles of one name the last is kept: they share their type
+// (cos-element-consistent); see childModel.split for the rest.
 func (s *Schema) contentDecls(p *particle, out map[xname]*ElementDecl) {
 	if p == nil {
 		return

@@ -298,9 +298,17 @@ func TestHintedSchemasAreLimited(t *testing.T) {
   <xs:include schemaLocation="../outside/lib.xsd"/></xs:schema>`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Resolved against the hinted document's own directory.
+	if err := os.MkdirAll(filepath.Join(project, "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "deep", "in.xsd"), []byte(`<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:include schemaLocation="../../outside/lib.xsd"/></xs:schema>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	own := `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="own"/></xs:schema>`
 	for _, schemas := range [][]string{nil, {own}} {
-		for _, loc := range []string{"in.xsd", "../outside/lib.xsd"} {
+		for _, loc := range []string{"in.xsd", "deep/in.xsd", "../outside/lib.xsd"} {
 			inst := `<secret ` + xsiAttr + ` xsi:noNamespaceSchemaLocation="` + loc + `"/>`
 			for _, allowed := range []bool{false, true} {
 				req := engine.ValidateRequest{Schemas: schemas, Instance: inst, BaseDir: project}

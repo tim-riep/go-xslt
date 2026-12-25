@@ -4,7 +4,9 @@ import (
 	"errors"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"maps"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,7 +21,7 @@ import (
 // a schema of the built-in components only: an instance validated against it
 // is assessed by its own xsi:schemaLocation hints and xsi:type.
 func Compile(docs []string, baseDir string, v Version) (*Schema, error) {
-	return compile(docs, baseDir, v, false, nil, nil)
+	return compile(suppliedDocs(docs), baseDir, v, false, nil, nil)
 }
 
 // emptySchemaDoc is the schema document an empty schema set compiles from.
@@ -29,7 +31,7 @@ const emptySchemaDoc = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
 // xs:import, xs:redefine, xs:override, and later the instance's
 // xsi:schemaLocation hints) checked by files; nil checks nothing.
 func CompileFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) (*Schema, error) {
-	return compile(docs, baseDir, v, false, files, nil)
+	return compile(suppliedDocs(docs), baseDir, v, false, files, nil)
 }
 
 // CompileWithDocs is Compile that also keeps what a tool reading the component
@@ -37,28 +39,58 @@ func CompileFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) 
 // and types (see Documentation), and the source text of pattern facets. It
 // compiles the same components, so the verdicts are identical.
 func CompileWithDocs(docs []string, baseDir string, v Version) (*Schema, error) {
-	return compile(docs, baseDir, v, true, nil, nil)
+	return compile(suppliedDocs(docs), baseDir, v, true, nil, nil)
 }
 
 // CompileWithDocsFS is CompileWithDocs with CompileFS's file check.
 func CompileWithDocsFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) (*Schema, error) {
-	return compile(docs, baseDir, v, true, files, nil)
+	return compile(suppliedDocs(docs), baseDir, v, true, files, nil)
+}
+
+// sourceDoc is a schema document handed to compile: its text and, for one an
+// instance's xsi:schemaLocation names, the path it was read from. A document
+// supplied as text only has no path.
+type sourceDoc struct{ text, path string }
+
+// suppliedDocs are the documents of a schema set given as text.
+func suppliedDocs(texts []string) []sourceDoc {
+	docs := make([]sourceDoc, len(texts))
+	for i, t := range texts {
+		docs[i].text = t
+	}
+	return docs
+}
+
+// dir is the directory the document's own relative schema locations are
+// resolved against (Structures 1.1 §4.3.2: the base URI of the element that
+// carries them): its own, or baseDir for a document without a path.
+func (d sourceDoc) dir(baseDir string) string {
+	if d.path != "" {
+		return filepath.Dir(d.path)
+	}
+	return baseDir
+}
+
+// followedKey is the mark in compile's visited set that the references of the
+// schema document text have been followed from the directory dir.
+func followedKey(dir, text string) string {
+	return "d:" + filepath.Clean(dir) + "\x00" + text
 }
 
 // compile is every Compile. prior holds schema documents read before, by path,
 // which are taken instead of the files (nil: none; it is not written to).
-func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc) (*Schema, error) {
+func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc) (*Schema, error) {
 	if len(docs) == 0 {
 		// No schema documents: only the built-in components, and whatever the
 		// instance's xsi:schemaLocation hints or xsi:type name (the msMeta
 		// tests that have no schema test at all, attMd001: xsi:Type).
-		sch, err := compile([]string{emptySchemaDoc}, baseDir, v, keepDocs, files, prior)
+		sch, err := compile([]sourceDoc{{text: emptySchemaDoc}}, baseDir, v, keepDocs, files, prior)
 		if sch != nil {
 			sch.sourceDocs = nil
 		}
 		return sch, err
 	}
-	root, err := xmltree.ParseLenient11(docs[0])
+	root, err := xmltree.ParseLenient11(docs[0].text)
 	if err != nil {
 		return nil, invalidf("", "schema not well-formed: %v", err)
 	}
@@ -71,7 +103,7 @@ func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsa
 		version:      v,
 		baseDir:      baseDir,
 		files:        files,
-		sourceDocs:   append([]string{}, docs...),
+		sourceDocs:   slices.Clone(docs),
 		loaded:       make(map[string]loadedDoc, len(prior)),
 		elements:     map[xname]*ElementDecl{},
 		types:        map[xname]Type{},
@@ -80,6 +112,13 @@ func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsa
 		anon:         &anonReg{byType: map[Type]xname{}, byName: map[xname]Type{}},
 	}
 	maps.Copy(sch.loaded, prior)
+	for _, d := range docs {
+		// A document that refers to a hinted one gets the text already read. A
+		// failed read of the compiled set stays one (compiler.readSchema).
+		if _, known := sch.loaded[d.path]; d.path != "" && !known {
+			sch.loaded[d.path] = loadedDoc{text: d.text}
+		}
+	}
 	c := &compiler{
 		keepDocs:   keepDocs,
 		sch:        sch,
@@ -92,8 +131,9 @@ func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsa
 	// visited set with the primary's content so a cyclic import that resolves
 	// back to it is not collected twice.
 	var collected []*schemaDoc
-	visited := map[string]bool{"c:" + docs[0]: true}
-	if err := c.collect(primary, baseDir, "", &collected, visited, ""); err != nil {
+	entryDir := docs[0].dir(baseDir)
+	visited := map[string]bool{"c:" + docs[0].text: true, followedKey(entryDir, docs[0].text): true}
+	if err := c.collect(primary, entryDir, docs[0].path, &collected, visited, ""); err != nil {
 		return nil, err
 	}
 	// Every supplied document contributes components, not just the entry one: a
@@ -102,11 +142,17 @@ func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsa
 	// already reached through the include/import graph are skipped — collecting
 	// one a second time standalone would lose the namespace it adopted there.
 	for _, d := range docs[1:] {
-		if visited["c:"+d] || visited["overridden:"+d] {
+		dir := d.dir(baseDir)
+		// A hinted document may have the text of one already collected and lie
+		// in another directory: its components are the same ones, but its
+		// relative references name other files, so those are still followed.
+		known := visited["c:"+d.text] || visited["overridden:"+d.text]
+		if known && (d.path == "" || visited[followedKey(dir, d.text)]) {
 			continue
 		}
-		visited["c:"+d] = true
-		extra, err := xmltree.ParseLenient11(d)
+		visited["c:"+d.text] = true
+		visited[followedKey(dir, d.text)] = true
+		extra, err := xmltree.ParseLenient11(d.text)
 		if err != nil {
 			// A supplementary document we cannot read (the suite has UTF-16 ones,
 			// which our parser does not decode) simply contributes no components —
@@ -117,8 +163,12 @@ func compile(docs []string, baseDir string, v Version, keepDocs bool, files *fsa
 		if el == nil || el.Name.Space != xsNS || el.Name.Local != "schema" {
 			continue
 		}
-		if err := c.collect(el, baseDir, "", &collected, visited, ""); err != nil {
+		mark := len(collected)
+		if err := c.collect(el, dir, d.path, &collected, visited, ""); err != nil {
 			return nil, err
+		}
+		if known && len(collected) > mark {
+			collected = slices.Delete(collected, mark, mark+1) // the document itself
 		}
 	}
 	for _, sd := range collected {
@@ -1077,6 +1127,9 @@ func (c *compiler) fillElementCommon(decl *ElementDecl, node *xmltree.Node) erro
 	}
 	if f, ok := node.AttrLocal("fixed"); ok {
 		decl.fixed, decl.hasFixed = f, true
+	}
+	if decl.hasDefault || decl.hasFixed {
+		decl.vcScope = nsScope(node)
 	}
 	if typeRef, ok := node.AttrLocal("type"); ok {
 		t, err := c.resolveTypeTolerant(node, typeRef)
@@ -2132,6 +2185,19 @@ func resolveQName(node *xmltree.Node, q string) xname {
 	}
 	ns, _ := node.LookupPrefix("")
 	return xname{ns, q}
+}
+
+// nsScope returns an element node of its own that has the namespaces in scope
+// at node declared on it: what resolveQName needs once compiling is done,
+// without keeping the schema document's tree.
+func nsScope(node *xmltree.Node) *xmltree.Node {
+	scope := &xmltree.Node{Kind: xmltree.KindElement}
+	for prefix, uri := range node.InScopeNamespaces() {
+		ns := &xmltree.Node{Kind: xmltree.KindNamespace, Value: uri}
+		ns.Name.Local = prefix
+		scope.AddNS(ns)
+	}
+	return scope
 }
 
 // xsd11OnlyBuiltin lists the built-in datatypes XSD 1.1 added; naming one in a

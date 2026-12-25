@@ -832,7 +832,7 @@ func (c *compiler) parseParticle(ch *xmltree.Node) (*particle, error) {
 		if !ok {
 			return nil, invalidf("", "unresolved group ref %s", ref)
 		}
-		return &particle{min: min, max: max, term: g}, nil
+		return &particle{min: min, max: max, term: g, ref: true}, nil
 	case "element":
 		ed, err := c.parseLocalElement(ch)
 		if err != nil {
@@ -1179,6 +1179,45 @@ func isEmptyParticle(p *particle) bool {
 		return len(mg.particles) == 0
 	}
 	return false
+}
+
+// emptyContentType reports whether ct's {content type} is empty by the XML
+// mapping rules of complex content (XSD 1.0 and 1.1 §3.4.2), which is a
+// question of how the model is written, not of what it matches: no model
+// group, an xs:all or xs:sequence without children, an xs:choice without
+// children and minOccurs="0", or (spelled out in 1.1; in 1.0 the group then
+// "corresponds to no component at all") maxOccurs="0". A reference to a group
+// that is empty is element-only content. An extension that adds nothing has
+// its base's content type.
+func (s *Schema) emptyContentType(ct *ComplexType) bool {
+	var buf [8]*ComplexType
+	for seen := ctSeen(buf[:0]); !seen.has(ct); {
+		seen = append(seen, ct)
+		if ct.kind != contentEmpty && ct.kind != contentElementOnly {
+			return false
+		}
+		if p := ct.particle; p != nil && p.max != 0 {
+			mg, ok := p.term.(*modelGroup)
+			if !ok || p.ref || len(mg.particles) > 0 || mg.compositor == cChoice && p.min > 0 {
+				return false
+			}
+		}
+		if ct.derivation != "extension" {
+			return true
+		}
+		base, ok := ct.baseType.(*ComplexType)
+		if !ok {
+			return true
+		}
+		ct = base
+	}
+	return false // circular: no answer, so nothing is forbidden
+}
+
+// isMixed reports whether t is a complex type with mixed content.
+func isMixed(t Type) bool {
+	ct, ok := t.(*ComplexType)
+	return ok && ct.kind == contentMixed
 }
 
 func isAllParticle(p *particle) bool {

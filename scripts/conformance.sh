@@ -143,6 +143,9 @@ if want xslt;      then run xslt      TestXSLT30 xslt30      XSLT30_FAILS=1; fi
 if want xslt-full; then run xslt-full TestXSLT30 xslt30-full XSLT30_FAILS=1 XSLT30_FULL=1; fi
 if want qt3;       then run qt3       TestQT3    qt3         QT3_FAILDUMP=1; fi
 if want xsd;       then run xsd       TestXSD    xsd; fi
+# go-xslt's own cases (test/conformance/localtests): counted apart from the
+# W3C suite, all of them must pass.
+if want xsd;       then run xsd-local TestLocalXSD xsd-local; fi
 
 # ---- coverage ---------------------------------------------------------------
 # The unit tests of every package add to the suites' counters; the merged
@@ -178,6 +181,10 @@ if want qt3;       then row "QT3 (XPath 3.1, F&O)"  "$(suite_result "$OUT/qt3.lo
 if want xsd; then
   row "XSD 1.0" "$(xsd_result "$OUT/xsd.log" 1.0)" "$PUB_XSD10" "$(tm xsd)"
   row "XSD 1.1" "$(xsd_result "$OUT/xsd.log" 1.1)" "$PUB_XSD11" "(same run)"
+  echo
+  echo "Own cases (not in the published numbers):"
+  sed -n 's/.*local \(XSD 1\.[01]: .* passed\)$/  \1/p' "$OUT/xsd-local.log"
+  if [ "$RC_xsd_local" -ne 0 ]; then echo "WARNING: an own XSD case fails (see $OUT/xsd-local.log)."; fi
 fi
 echo
 echo "Suite commits:"

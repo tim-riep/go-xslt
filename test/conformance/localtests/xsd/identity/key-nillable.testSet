@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="key-nillable">
+  <annotation><documentation>XSD Part 1, Identity-constraint Satisfied, clause 4.2.3 (3.11.4, the same
+    words in 1.0 and 1.1), for a key: "No element member of the key-sequence of any member of the
+    qualified node set was assessed as valid by reference to an element declaration whose
+    {nillable} is true." No case of the W3C suite has a key field on a nillable element.</documentation></annotation>
+  <testGroup name="local-key-nillable-key">
+    <annotation><documentation>A key on a nillable element: violated although no element is nilled.</documentation></annotation>
+    <schemaTest name="local-key-nillable-key.s">
+      <schemaDocument xlink:href="key-nillable-key.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-nillable-key.i1">
+      <instanceDocument xlink:href="key-nillable-key.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-key-nillable-key.i2">
+      <instanceDocument xlink:href="key-nillable-key.i2.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-key-nillable-unique">
+    <annotation><documentation>Control: xs:unique is not affected.</documentation></annotation>
+    <schemaTest name="local-key-nillable-unique.s">
+      <schemaDocument xlink:href="key-nillable-unique.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-nillable-unique.v1">
+      <instanceDocument xlink:href="key-nillable-unique.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-nillable-unique.i1">
+      <instanceDocument xlink:href="key-nillable-unique.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-key-nillable-keyref">
+    <annotation><documentation>Control: the fields of an xs:keyref are not affected.</documentation></annotation>
+    <schemaTest name="local-key-nillable-keyref.s">
+      <schemaDocument xlink:href="key-nillable-keyref.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-nillable-keyref.v1">
+      <instanceDocument xlink:href="key-nillable-keyref.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-nillable-keyref.i1">
+      <instanceDocument xlink:href="key-nillable-keyref.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-key-nillable-not-nillable">
+    <annotation><documentation>Control: a key on an element that is not nillable.</documentation></annotation>
+    <schemaTest name="local-key-nillable-not-nillable.s">
+      <schemaDocument xlink:href="key-nillable-not-nillable.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-nillable-not-nillable.v1">
+      <instanceDocument xlink:href="key-nillable-not-nillable.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-key-nillable-attribute">
+    <annotation><documentation>Control: the field is an attribute of a nillable element, so no element is in the key-sequence.</documentation></annotation>
+    <schemaTest name="local-key-nillable-attribute.s">
+      <schemaDocument xlink:href="key-nillable-attribute.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-nillable-attribute.v1">
+      <instanceDocument xlink:href="key-nillable-attribute.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-key-nillable-substitution">
+    <annotation><documentation>The member's own declaration governs, not that of the head.</documentation></annotation>
+    <schemaTest name="local-key-nillable-substitution.s">
+      <schemaDocument xlink:href="key-nillable-substitution.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-nillable-substitution.v1">
+      <instanceDocument xlink:href="key-nillable-substitution.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-nillable-substitution.i1">
+      <instanceDocument xlink:href="key-nillable-substitution.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-key-nillable-same-name">
+    <annotation><documentation>Two particles of one name that differ in {nillable}: the one at the child's place governs.</documentation></annotation>
+    <schemaTest name="local-key-nillable-same-name.s">
+      <schemaDocument xlink:href="key-nillable-same-name.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-nillable-same-name.v1">
+      <instanceDocument xlink:href="key-nillable-same-name.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-nillable-same-name.i1">
+      <instanceDocument xlink:href="key-nillable-same-name.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-key-nillable-alternative" version="1.1">
+    <annotation><documentation>The selected type alternative decides which declaration governs.</documentation></annotation>
+    <schemaTest name="local-key-nillable-alternative.s">
+      <schemaDocument xlink:href="key-nillable-alternative.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-nillable-alternative.v1">
+      <instanceDocument xlink:href="key-nillable-alternative.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-nillable-alternative.i1">
+      <instanceDocument xlink:href="key-nillable-alternative.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+</testSet>

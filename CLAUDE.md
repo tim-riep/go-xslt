@@ -150,6 +150,21 @@ dragging in the GUI's Wails/CGo dependencies:
   reused until `Captured()` (or the resolver's `ContextCaptured`) says a
   function item holds them. An identity-constraint node set is the
   evaluator's own and read-only (`icFilter` copies on the first drop).
+  A field that selects a nilled element has no key value (`tupleState`,
+  identity.go; Part 1 §3.11.4): 1.1 drops the target from the qualified node
+  set (key 4.2.1, keyref unchecked), 1.0 keeps it with a value that equals
+  nothing (key 4.2.3, keyref 4.3 — an inference, no suite case covers it).
+  A key's field on an element whose declaration is nillable, nilled or not, is
+  4.2.3 (`fieldOnNillable`, silent where the declaration cannot be told).
+  A field that selects an element with neither element nor character children
+  (white space is content), not nilled, takes its declaration's default/fixed
+  value (`defaultedContent`, §3.11.4), for a keyref too — unlike an ABSENT
+  attribute's default, which only key/unique use (idH015/016, idK004). Key
+  tables are built before the subtree is validated, so the declaration comes
+  from `elementDeclOf`: by name in the parent's model like `elementTypeOf`
+  (`declByName`), by position (`matchedDecls`, through `attributeDecls`) for a
+  split name (declmatch.go). `ElementDecl.vcScope` holds the schema's namespaces for a
+  QName value.
   `messages.go`: a failed `xs:assert`/`xs:assertion` reports the
   `msg:message` (namespace `…/xsd/messages`, in its `xs:appinfo`) matching
   `ValidateRequest.Language`, plus `Rule`/`Path`/`Line`/`Col` — wording only,
@@ -164,7 +179,11 @@ dragging in the GUI's Wails/CGo dependencies:
   read in `Schema.loaded`; `withHints` (an instance's `xsi:schemaLocation`)
   never changes `s`: hints naming only documents of the set (`holdsDoc`)
   return `s`, any other gives a new Schema for that call, compiled from the
-  record and behind the same file guard — never `Compile` without it.
+  record and behind the same file guard — never `Compile` without it. A
+  hinted document carries its path (`sourceDoc`): its own relative locations
+  resolve against its directory (Structures 1.1 §4.3.2), a supplied text's
+  against BaseDir. So one text in two directories is one set of components
+  but two sets of references: `followedKey` marks which were followed.
   `TestCompiledSchemaMatchesValidate` (engine) and `TestXSDCompiledSchema`
   (test/conformance, the whole suite) compare diagnostics with
   `engine.Validate`; run both with `-race` after touching validation state.
@@ -194,6 +213,9 @@ dragging in the GUI's Wails/CGo dependencies:
   an assertion's tree) is EMPTIED by `validateComplex` whenever no open
   element's type has assertions (`assertOpen`): a new reader of it must run
   while such an element is open, or it sees nothing.
+  A nilled element takes `assessNilledComplex` instead: no content, but its
+  attributes and (1.1) its assertions, `$value` empty, inside the same
+  `openAsserts`/`clearAssertAnnos` bookkeeping.
   A compiled simple type never reaches itself: `visitST` rejects a named
   cycle through a restriction/list (and any cycle in 1.1), `compiler.open`
   catches an inline type naming the enclosing one, and `closeUnion` collapses
@@ -787,6 +809,30 @@ Desktop GUI (**run from `desktop/`**):
   `unicode.IsSpace`, which also take a no-break space, NEL, the em space and
   the ideographic space: `xsl:strip-space` deleted such text.
   `TestOnlyXMLWhiteSpace` (internal/xsd, internal/xslt), `TestSpaceIsXMLs`.
+- **White space is content where XSD speaks of "character children"**
+  (`elementHasContent`, both versions; XSD 1.0 and 1.1 agree): a default or
+  fixed value applies only to an element with no element and no character
+  children (cvc-elt 5.1), so `<f> </f>` keeps its space; a nilled element and
+  EMPTY content admit none either (the suite never asks 1.0 to tolerate it).
+  Under `fixed`, simple content is compared by value, mixed content as
+  written (5.2.2.2.1, no normalization), element-only content (by xsi:type)
+  not at all. Whether an element-only model is the empty {content type} is
+  said by how it is WRITTEN (`Schema.emptyContentType`, §3.4.2:
+  `particle.ref` marks an `xs:group ref`, which never is), not by what it
+  matches; `isEmptyParticle` is not that test.
+  `TestValueConstraintWhiteSpace`, `TestEmptyContentWhiteSpace`.
+- **A value constraint and the type that governs the element**: 5.1.1 (valid
+  default) is asked only of a type given by xsi:type, not of a type
+  alternative, and only when the constraint supplies the content
+  (`validDefaultFor`; the value is tested as the declared type normalized it,
+  `constraintText`); 5.2.2.1 (no element children under `fixed`) of every
+  type. Under XSD 1.1 the supplied text is kept in `Schema.suppliedText`
+  while an element with assertions is open: `$value` reads it, and
+  `assertTree` makes it a text node (XDM §6.2.4) and moves the order of every
+  node after it up by one (`assertCopier.shift`), since XPath relies on
+  orders being distinct. Mixed content gets none: XDM leaves that open.
+  `TestValueConstraintInstanceType`, `TestFixedElementChildren`,
+  `TestAssertSuppliedContent`.
 - **Results must not depend on the platform.** The nightly job runs on
   linux/amd64, the maintainer's Mac is darwin/arm64, and two classes of
   difference have bitten: converting a NaN/huge float64 to int is
@@ -1600,6 +1646,16 @@ Desktop GUI (**run from `desktop/`**):
   (`typedSet`, `oneKey`): only strings and exact doubles are keys. Tests:
   schemaindex_test.go in internal/xsd, and the typed trees (`typedTree`) in the
   xpath differential tests.
+- **One name, several declarations** (internal/xsd/declmatch.go). A content
+  model may declare a name in several particles; they share their type, not
+  {nillable}, the value constraint, block or identity constraints, and a child
+  is governed by the declaration of the particle it matched. `childModel.split`
+  holds the names for which that matters (`interchangeable`: a new property of
+  `ElementDecl` that changes how a child is validated goes in there), nil for
+  nearly every model, where the lookup by name stays the answer. For a split
+  name the counting matcher's record is taken (cleared when its run failed), and
+  `attributeDecls` follows the children through the automaton of explain.go for
+  the rest. `TestAttributionMatchesCounting` compares the two.
 - **Round 28's shortcuts and their contracts** (internal/xpath). `loopTest`
   (looptest.go; `disableLoopTest`) is a predicate prepared for one loop: an
   operand that is `focusFree` is evaluated once per loop, at the first item
@@ -1734,6 +1790,11 @@ Desktop GUI (**run from `desktop/`**):
   accepted_failures_test.go) fails a harness run on any failing case not
   named there in backticks — so a regression is loud, and a newly accepted
   failure needs a written reason. Remove an entry when its case passes.
+- **Our own conformance cases** live in `test/conformance/localtests/`
+  (`TestLocalXSD`, the W3C XSD catalog format, tracked in git): a rule of the
+  specification that no W3C case covers gets a case there, with valid
+  controls. They never skip, all must pass, and they are counted apart from
+  the published numbers.
 - **Regression discipline for any change touching conformance**: diff fail
   lists by **name**, never by count — a count-only diff can hide a real
   regression a fix elsewhere silently introduces. `XSLT30_FAILS=1` /

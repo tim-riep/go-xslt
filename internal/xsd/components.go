@@ -209,6 +209,8 @@ type particle struct {
 	// 2 not. Accessed atomically — a compiled particle is shared by every
 	// concurrent validation of its schema.
 	det int32
+	// ref: written as xs:group ref="…" (see emptyContentType).
+	ref bool
 }
 
 const unbounded = -1
@@ -282,6 +284,7 @@ type ElementDecl struct {
 	def, fixed    string
 	hasDefault    bool
 	hasFixed      bool
+	vcScope       *xmltree.Node   // the namespaces in scope where def/fixed is written (nsScope); nil without one
 	blocked       map[string]bool // derivation methods blocked for xsi:type substitution
 	final         map[string]bool // derivation methods this element forbids for substitution-group members
 	constraints   []*identityConstraint
@@ -342,7 +345,7 @@ type Schema struct {
 	version    Version
 	baseDir    string
 	files      *fsaccess.Guard // checks every schema document read from disk; nil: no check
-	sourceDocs []string        // the schema documents Compile was given (for hint merges)
+	sourceDocs []sourceDoc     // the schema documents Compile was given (for hint merges)
 	// loaded is every schema document the compile read from disk, or tried
 	// to, by path (compiler.readSchema). Written during compile only: a hint
 	// merge takes the compiled set's documents from here, so what a compiled
@@ -452,6 +455,12 @@ type Schema struct {
 	// by the validation process will still be present" even after annotations
 	// are stripped. Same lifetime and nil-ness as nodeTypes.
 	nodeDefaults map[*xmltree.Node][]defaultAttr
+	// suppliedText holds the [schema normalized value] of the elements with
+	// simple content whose value constraint supplied it (cvc-elt 5.1), for
+	// $value and assertTree. Recorded only while an element with assertions
+	// is open, emptied with assertAnnos, and made on first use, by a per-call
+	// copy.
+	suppliedText map[*xmltree.Node]string
 	// scratchBuf is the per-call space the evaluation of assertions and
 	// identity constraints reuses from one element to the next (see
 	// checkAsserts), used only on a per-call copy (perCall; see
@@ -494,6 +503,10 @@ type validateScratch struct {
 	// buffer a key tuple is built in (tupleFor).
 	icCtx *xpath.Context
 	tuple []byte
+	// posDecls is matchedDecls' answer for posParent, the parent asked for
+	// last.
+	posParent *xmltree.Node
+	posDecls  map[*xmltree.Node]*ElementDecl
 	// args is the argument stack of the built-in calls in assertions,
 	// selectors and fields (xpath.Context.ArgStack): one per call, so a
 	// call's arguments need no slice of their own. Evaluations nest, so

@@ -264,13 +264,14 @@ func hintBelow(el *xmltree.Node) bool {
 //
 // The documents s was compiled from are not read again (Schema.loaded), and
 // everything the hinted ones refer to is read behind s's file guard, like the
-// hinted documents themselves.
+// hinted documents themselves. A hinted document's own relative references are
+// resolved against its directory, not against baseDir (sourceDoc.dir).
 func (s *Schema) withHints(root *xmltree.Node) *Schema {
-	hinted := s.hintDocs(root)
-	if !slices.ContainsFunc(hinted, func(d string) bool { return !s.holdsDoc(d) }) {
+	hinted := slices.DeleteFunc(s.hintDocs(root), s.holdsDoc)
+	if len(hinted) == 0 {
 		return s
 	}
-	merged := append(append([]string{}, s.sourceDocs...), hinted...)
+	merged := slices.Concat(s.sourceDocs, hinted)
 	ms, err := compile(merged, s.baseDir, s.version, false, s.files, s.loaded)
 	if err != nil {
 		return s
@@ -278,19 +279,29 @@ func (s *Schema) withHints(root *xmltree.Node) *Schema {
 	return ms
 }
 
-// holdsDoc reports whether the schema document text is one s was compiled from.
-// compile passes over a further document it has met before, by its text, so
-// adding such a document gives the same schema again. The empty schema set is
-// the exception: there a hinted document becomes the entry document.
-func (s *Schema) holdsDoc(text string) bool {
+// holdsDoc reports whether the hinted document is one s was compiled from, so
+// that adding it gives the same schema again: a file the compile read, or a
+// document of the same text whose references, if it has any, were resolved
+// against the same directory. The empty schema set holds none: there a hinted
+// document becomes the entry document.
+func (s *Schema) holdsDoc(doc sourceDoc) bool {
 	if len(s.sourceDocs) == 0 {
 		return false
 	}
-	if slices.Contains(s.sourceDocs, text) {
+	if d, ok := s.loaded[doc.path]; ok && d.err == nil {
 		return true
 	}
-	for _, d := range s.loaded {
-		if d.err == nil && d.text == text {
+	dir := filepath.Dir(doc.path)
+	// The attribute's name stands in the text of every document that refers
+	// to another one by location.
+	noRefs := !strings.Contains(xmltree.DecodeBOM(doc.text), "schemaLocation")
+	for _, d := range s.sourceDocs {
+		if d.text == doc.text && (noRefs || filepath.Clean(d.dir(s.baseDir)) == dir) {
+			return true
+		}
+	}
+	for path, d := range s.loaded {
+		if d.err == nil && d.text == doc.text && (noRefs || filepath.Dir(path) == dir) {
 			return true
 		}
 	}
@@ -299,8 +310,9 @@ func (s *Schema) holdsDoc(text string) bool {
 
 // hintDocs reads the schema documents referenced by the document element's
 // xsi:schemaLocation / xsi:noNamespaceSchemaLocation whose namespaces the
-// schema does not already hold components for. Unreadable hints are ignored.
-func (s *Schema) hintDocs(root *xmltree.Node) []string {
+// schema does not already hold components for, with their paths. Unreadable
+// hints are ignored.
+func (s *Schema) hintDocs(root *xmltree.Node) []sourceDoc {
 	if s.baseDir == "" {
 		return nil
 	}
@@ -314,18 +326,18 @@ func (s *Schema) hintDocs(root *xmltree.Node) []string {
 	if v, ok := root.Attr(xsiNS, "noNamespaceSchemaLocation"); ok {
 		locs = append(locs, xmltree.TrimSpace(v))
 	}
-	var out []string
+	var out []sourceDoc
 	for _, loc := range locs {
 		path := filepath.Clean(filepath.Join(s.baseDir, loc))
 		if d, ok := s.loaded[path]; ok && d.err == nil {
-			out = append(out, d.text) // part of the compiled set
+			out = append(out, sourceDoc{d.text, path}) // part of the compiled set
 			continue
 		}
 		data, err := s.files.ReadFile(path)
 		if err != nil {
 			continue // hints are hints
 		}
-		out = append(out, string(data))
+		out = append(out, sourceDoc{string(data), path})
 	}
 	return out
 }
@@ -537,7 +549,11 @@ func (s *Schema) annotateAssertTypeSlow(el *xmltree.Node, st *SimpleType) {
 	// xsl:prefix-list-or-all, a union of the xs:list xsl:prefix-list with an
 	// enumeration of "#all".
 	if st.variety == vUnion {
-		m := acceptingUnionMember(st, el.StringValue(), el)
+		text, supplied := s.suppliedText[el]
+		if !supplied {
+			text = el.StringValue()
+		}
+		m := acceptingUnionMember(st, text, el)
 		if m == nil {
 			return
 		}
@@ -787,6 +803,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			typ = alt // XSD 1.1 conditional type assignment
 		}
 	}
+	nilled := false
 	if hasNil {
 		// cvc-elt.3.1: xsi:nil may APPEAR only on a nillable element — its
 		// value does not matter (elemO011, nillable00201m2).
@@ -794,10 +811,9 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			return invalidf("cvc-elt.3.1", "element %s is not nillable", decl.name)
 		}
 		if isNilled(el) {
-			// cvc-elt.3.2.1 demands NO character children at all — under 1.1
-			// even pure whitespace nils the nil (all004.n02); 1.0 keeps the
-			// whitespace-tolerant reading.
-			if elementHasContent(el) || (s.version == Version11 && elementHasAnyText(el)) {
+			// cvc-elt.3.2.1 (1.1: 3.2.3.1) demands no character children at
+			// all, white space included (all004.n02).
+			if elementHasContent(el) {
 				return invalidf("cvc-elt.3.2.1", "nilled element %s must be empty", decl.name)
 			}
 			// cvc-elt.3.2.2: a nilled element must not carry a fixed value
@@ -806,18 +822,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			if decl.hasFixed {
 				return invalidf("cvc-elt.3.2.2", "nilled element %s has a fixed value constraint", decl.name)
 			}
-			// cvc-type 3.1.1/3.1.2 still apply to a nilled element — only the
-			// VALUE checks are waived (typeDef01201m/01202m: an undeclared
-			// attribute stays an error even under xsi:nil).
-			if err := s.assessNilledElement(typ, el); err != nil {
-				return err
-			}
-			// The element is valid AND nilled: record the XDM [nilled]
-			// property for the in-place annotation path. It keeps its type
-			// annotation (noted by assessNilledElement) — nilled says the
-			// element has no value, not that it has no type.
-			s.noteNodeNilled(el)
-			return nil
+			nilled = true
 		}
 	}
 
@@ -848,29 +853,54 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		}
 	}
 
-	if err := s.validateAgainstType(typ, el, childScopes, decl); err != nil {
+	if nilled {
+		// cvc-type still applies to a nilled element — only the VALUE checks
+		// are waived (typeDef01201m/01202m: an undeclared attribute stays an
+		// error even under xsi:nil) — and so do the identity constraints
+		// around it (cvc-elt clause 6). The fixed-value checks below do not
+		// concern it: cvc-elt.3.2.2 left no fixed value.
+		if err := s.assessNilledElement(typ, el); err != nil {
+			return err
+		}
+		// The element is nilled and its type accepts it: record the XDM
+		// [nilled] property for the in-place annotation path. It keeps its
+		// type annotation (noted by assessNilledElement) — nilled says the
+		// element has no value, not that it has no type.
+		s.noteNodeNilled(el)
+	} else if err := s.validateAgainstType(typ, el, childScopes, decl); err != nil {
 		return err
 	}
 
 	// cvc-elt.5.2.2.2: an element with a fixed value constraint and simple content
 	// must have that exact value (compared in the type's value space). When the
 	// content model holds several same-named declarations with different fixed
-	// values, matching any of them is enough (positional ambiguity we don't resolve).
-	// cvc-elt.5.2.2.1: an element with a fixed value and mixed content must have
-	// no element children at all — the fixed value IS the whole content.
+	// values and attributeDecls could not tell which one governs the element,
+	// matching any of them is enough (extraFixed).
+	// cvc-elt.5.2.2.1: an element with a fixed value must have no element
+	// children at all, whatever its type (an element-only one can govern it
+	// through xsi:type or a type alternative).
 	if decl.hasFixed && hasChildElements(el) {
-		if ct, ok := typ.(*ComplexType); ok && ct.kind == contentMixed {
-			return invalidf("cvc-elt.5.2.2.1", "element %s has a fixed value and must have no element children", decl.name.Local)
-		}
+		return invalidf("cvc-elt.5.2.2.1", "element %s has a fixed value and must have no element children", decl.name.Local)
 	}
-	if decl.hasFixed && !hasChildElements(el) && elementHasContent(el) {
+	// cvc-elt.5.1.1: where the value constraint supplies the content and
+	// xsi:type the type, the one must be a valid default for the other. (A
+	// type alternative is no instance-specified type, and clause 5.1 leaves
+	// a nilled element out.)
+	if hasType && !nilled && (decl.hasFixed || decl.hasDefault) && !elementHasContent(el) && !validDefaultFor(decl, typ, el) {
+		return invalidf("cvc-elt.5.1.1", "the value constraint of element %s is not a valid default for its xsi:type", decl.name.Local)
+	}
+	// The clause has a case for simple content (compared by value, white space
+	// normalized as the type says) and one for mixed content (the initial value
+	// must match as it is written); xsi:type can also bring in an element-only
+	// type, whose white space is not compared with anything.
+	if decl.hasFixed && (isMixed(typ) || simpleContentType(typ) != nil) && !hasChildElements(el) && elementHasContent(el) {
 		content := elementText(el)
 		st := simpleContentType(typ)
 		match := func(fixed string) bool {
 			if st != nil {
 				return st.fixedEqual(content, fixed)
 			}
-			return lexEqualCollapsed(content, fixed)
+			return content == fixed
 		}
 		eq := match(decl.fixed)
 		for _, alt := range extraFixed {
@@ -893,8 +923,10 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 }
 
 // assessNilledElement runs the type checks that survive xsi:nil="true": the
+// type must not be abstract (cvc-type 2), then the
 // attribute assessment (cvc-type 3.1.1 for simple types, the full attribute
-// rules for complex ones). Content and value-constraint checks are waived.
+// rules for complex ones) and, in 1.1, the complex type's assertions. Content
+// and value-constraint checks are waived.
 func (s *Schema) assessNilledElement(typ Type, el *xmltree.Node) error {
 	// A nilled element keeps its declared type annotation — only the VALUE
 	// checks are waived, so the annotation is as real as any other element's.
@@ -908,9 +940,43 @@ func (s *Schema) assessNilledElement(typ Type, el *xmltree.Node) error {
 			return invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Name.Local)
 		}
 	case *ComplexType:
-		return s.validateAttributes(t, el)
+		if t.abstract {
+			return invalidf("cvc-type.2", "type is abstract and cannot be used directly")
+		}
+		return s.assessNilledComplex(t, el)
 	}
 	return nil
+}
+
+// assessNilledComplex is validateComplex for a nilled element. XSD 1.1
+// cvc-complex-type (Structures §3.4.4.2) waives only its clause 1, the
+// content, for one: the attributes (clauses 2-4) and the assertions (clause
+// 6) apply as to any element, and an assertion's $value is then the empty
+// sequence (cvc-assertion 2.3.2, §3.13.4.1).
+func (s *Schema) assessNilledComplex(ct *ComplexType, el *xmltree.Node) error {
+	if s.assertAnnos == nil { // no assertions to evaluate (always so in 1.0)
+		return s.validateAttributes(ct, el)
+	}
+	cm := s.childModelOf(ct)
+	if len(cm.asserts) == 0 {
+		return s.validateAttributes(ct, el)
+	}
+	// Open before the attributes are assessed: their annotations are
+	// recorded only while an asserting element is.
+	s.openAsserts(el)
+	err := s.validateAttributes(ct, el)
+	cont := err == nil
+	if !cont {
+		cont, err = s.soft(err, el)
+	}
+	if cont {
+		err = s.checkAssertsIn(ct, el, cm, true)
+	}
+	s.assertOpen--
+	if s.assertOpen == 0 {
+		s.clearAssertAnnos()
+	}
+	return err
 }
 
 func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xname]*keyTable, decl *ElementDecl) error {
@@ -942,6 +1008,7 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 		if err := t.validateIn(text, el); err != nil {
 			return err
 		}
+		s.noteSuppliedText(decl, el)
 		s.annotateAssertType(el, t)
 		return s.noteIDValues(t, text, idBindingParent(el), el)
 	case *ComplexType:
@@ -951,9 +1018,10 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 }
 
 // effectiveSimpleText returns the value to validate as an element's simple
-// content. cvc-elt.5.1: an element with no character/element content but a
-// default or fixed value constraint on its declaration takes the constraint
-// value as its schema-normalized value.
+// content. cvc-elt.5.1: an element with neither element nor character children
+// but a default or fixed value constraint on its declaration takes the
+// constraint value as its schema-normalized value. White space is character
+// children: such an element keeps it as its value.
 func effectiveSimpleText(decl *ElementDecl, el *xmltree.Node) string {
 	// The content is looked at only for a declaration with a value
 	// constraint (few have one): without one the answer is the text.
@@ -966,6 +1034,65 @@ func effectiveSimpleText(decl *ElementDecl, el *xmltree.Node) string {
 		}
 	}
 	return elementText(el)
+}
+
+// constraintText is the {lexical form} of decl's value constraint: the value
+// written in the schema, normalized as the declared type says (for content
+// that is not simple, as xs:string: not at all). el resolves prefixes.
+func constraintText(decl *ElementDecl, el *xmltree.Node) string {
+	v := decl.def
+	if decl.hasFixed {
+		v = decl.fixed
+	}
+	st := simpleContentType(decl.typ)
+	for st != nil && st.variety == vUnion {
+		st = acceptingUnionMember(st, v, el)
+	}
+	if st == nil {
+		return v
+	}
+	return applyWhiteSpace(st.effectiveWhiteSpace(), v)
+}
+
+// validDefaultFor reports whether decl's value constraint is a valid default
+// for typ, the type el names with xsi:type (Element Default Valid
+// (Immediate): 1.0 §3.3.6, 1.1 §3.3.6.2), as far as validating el against typ
+// has not decided it: that the value is valid for simple content was checked
+// there, and so was that a mixed type's particle is emptiable, since el
+// matched it without children.
+func validDefaultFor(decl *ElementDecl, typ Type, el *xmltree.Node) bool {
+	if ct, ok := typ.(*ComplexType); ok && ct.kind != contentSimple {
+		return ct.kind == contentMixed
+	}
+	// The value must be in the type's lexical space as it stands, without the
+	// normalization an element's own content gets: " x " is no xs:token. (For
+	// a list or union the validation's answer is kept.)
+	st := simpleContentType(typ)
+	if st == nil || st.variety != vAtomic {
+		return true
+	}
+	v := constraintText(decl, el)
+	return applyWhiteSpace(st.effectiveWhiteSpace(), v) == v
+}
+
+// noteSuppliedText records that decl's value constraint supplied el's simple
+// content, for the assertions of the elements open around it and its own
+// (see Schema.suppliedText).
+func (s *Schema) noteSuppliedText(decl *ElementDecl, el *xmltree.Node) {
+	if s.assertOpen == 0 || decl == nil || !(decl.hasFixed || decl.hasDefault) {
+		return
+	}
+	s.noteSuppliedTextSlow(decl, el)
+}
+
+func (s *Schema) noteSuppliedTextSlow(decl *ElementDecl, el *xmltree.Node) {
+	if elementHasContent(el) {
+		return
+	}
+	if s.suppliedText == nil {
+		s.suppliedText = map[*xmltree.Node]string{}
+	}
+	s.suppliedText[el] = constraintText(decl, el)
 }
 
 func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[xname]*keyTable, decl *ElementDecl) error {
@@ -984,24 +1111,39 @@ func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[x
 	cm := s.childModelOf(ct)
 	open := len(cm.asserts) > 0
 	if open {
-		if s.assertOpen == 0 {
-			// The outermost asserting element: its descendants' annotations
-			// are filed by order from here (see Schema.assertList).
-			s.assertBase, s.assertBaseTree = el.Order(), el.Tree()
-		}
-		s.assertOpen++
+		s.openAsserts(el)
 	}
 	err := s.validateComplexContent(ct, el, scopes, decl, cm)
 	if open {
 		s.assertOpen--
 	}
 	if s.assertOpen == 0 && (len(s.assertAnnos) > 0 || len(s.assertList) > 0) {
-		clear(s.assertAnnos)
-		clear(s.assertListItems)
-		clear(s.assertList)
-		s.assertList = s.assertList[:0]
+		s.clearAssertAnnos()
+	}
+	if s.assertOpen == 0 && len(s.suppliedText) > 0 {
+		clear(s.suppliedText)
 	}
 	return err
+}
+
+// openAsserts counts el, whose type has assertions, as open: annotations are
+// recorded from here until the matching decrement of assertOpen.
+func (s *Schema) openAsserts(el *xmltree.Node) {
+	if s.assertOpen == 0 {
+		// The outermost asserting element: its descendants' annotations
+		// are filed by order from here (see Schema.assertList).
+		s.assertBase, s.assertBaseTree = el.Order(), el.Tree()
+	}
+	s.assertOpen++
+}
+
+// clearAssertAnnos empties the recorded annotations, once no asserting
+// element is open any more (see validateComplex).
+func (s *Schema) clearAssertAnnos() {
+	clear(s.assertAnnos)
+	clear(s.assertListItems)
+	clear(s.assertList)
+	s.assertList = s.assertList[:0]
 }
 
 // assertAnnoIndex is n's index in Schema.assertList, or -1 for a node the
@@ -1072,9 +1214,10 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 		if len(kids) > 0 || nonWS {
 			return invalidf("cvc-complex-type.2.1", "element must be empty")
 		}
-		// 1.1 cvc-complex-type 2.1 forbids EVERY character information item in
-		// empty content — whitespace included (open012.n3).
-		if s.version == Version11 && elementText(el) != "" {
+		// cvc-complex-type 2.1 (1.1: 1.1) forbids EVERY character information
+		// item in empty content, white space included, in both versions
+		// (open012.n3; no 1.0 case of the suite asks for tolerance).
+		if elementHasContent(el) {
 			return invalidf("cvc-complex-type.2.1", "empty content admits no character data at all")
 		}
 	case contentSimple:
@@ -1089,6 +1232,7 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 			if err := ct.simpleType.validateIn(text, el); err != nil {
 				return err
 			}
+			s.noteSuppliedText(decl, el)
 			s.annotateAssertType(el, ct.simpleType)
 			if err := s.noteIDValues(ct.simpleType, text, idBindingParent(el), el); err != nil {
 				return err
@@ -1098,11 +1242,12 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 		if nonWS {
 			return invalidf("cvc-complex-type.2.3", "element-only content must not contain character data")
 		}
-		// An empty particle IS the empty {content type} per the mapping rules —
-		// and 1.1's cvc-complex-type 2.1 forbids even whitespace there
-		// (open012.n3: "Invalid, even whitespace is not allowed").
-		if s.version == Version11 && elementText(el) != "" &&
-			s.effectiveOpenContent(ct) == nil && isEmptyParticle(s.effectiveParticle(ct)) {
+		// A model such as <xs:sequence/> IS the empty {content type} per the
+		// mapping rules, so white space is not allowed there either
+		// (open012.n3: "Invalid, even whitespace is not allowed"). With element
+		// children the model itself says no.
+		if len(kids) == 0 && elementHasContent(el) &&
+			s.effectiveOpenContent(ct) == nil && s.emptyContentType(ct) {
 			return invalidf("cvc-complex-type.2.1", "empty content admits no character data at all")
 		}
 		if err := s.validateChildrenIn(ct, el, kids, scopes, cm); err != nil {
@@ -1113,7 +1258,7 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 			return s.afterModelError(err, ct, el, kids, scopes)
 		}
 	}
-	return s.checkAssertsIn(ct, el, cm)
+	return s.checkAssertsIn(ct, el, cm, false)
 }
 
 // skipWildcardParseExcuses reports whether some parse of the content model
@@ -1355,7 +1500,13 @@ type childModel struct {
 	// decls holds for its name (no two particles of one name with different
 	// declarations), so the declaration the matcher matched a child by
 	// under its own name is decl's answer for that name (bigRun.decls).
-	uniqueDecls             bool
+	uniqueDecls bool
+	// split holds the names whose declaration in decls need not be the one
+	// governing a child (declmatch.go), nil for nearly every model. nfa is the
+	// model's automaton, made when the children of one must be followed.
+	split                   map[xname]bool
+	nfa                     *nfa
+	nfaTried                bool
 	fixedsByName            map[xname][]string
 	skipWc, laxWc, strictWc []*wildcard
 	asserts                 []*assertion // the type's effective assertions (1.1)
@@ -1470,6 +1621,9 @@ func (s *Schema) childModelOf(ct *ComplexType) *childModel {
 	cm.decls = map[xname]*ElementDecl{}
 	s.contentDecls(cm.p, cm.decls)
 	cm.uniqueDecls = len(cm.decls) > 0 && uniqueDecls(cm.p, cm.decls)
+	if len(cm.decls) > 0 && (!cm.uniqueDecls || len(s.substMembers) > 0) {
+		cm.split = s.splitNames(cm.p, cm.decls)
+	}
 	if n := len(cm.decls); n > 0 && n <= smallDeclList {
 		// In particle order (see declList), each name once, with the
 		// declaration the map holds for it.
@@ -1518,7 +1672,7 @@ func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*x
 	// member) is looked up as before. The region outlives the children's
 	// own validation, which takes regions of its own above it, and is
 	// given back when this element is done.
-	if sc := s.scratchSpace(); sc != nil && cm.uniqueDecls && len(kids) > 0 {
+	if sc := s.scratchSpace(); sc != nil && (cm.uniqueDecls || cm.split != nil) && len(kids) > 0 {
 		base := len(sc.declStack)
 		sc.declStack = slices.Grow(sc.declStack, len(kids))[:base+len(kids)]
 		rec := sc.declStack[base:]
@@ -1571,6 +1725,12 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 		}
 		return errModelMismatch
 	}
+	if cm.split != nil {
+		if rec == nil {
+			rec = make([]*ElementDecl, len(kids))
+		}
+		s.attributeDecls(cm, kids, rec)
+	}
 	fixedsByName := cm.fixedsByName
 	skipWc, laxWc, strictWc := cm.skipWc, cm.laxWc, cm.strictWc
 	// elemUsed counts the children attributed to each declared name, for the
@@ -1585,7 +1745,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 		d, ok := (*ElementDecl)(nil), false
 		if rec != nil && rec[i] != nil {
 			d, ok = rec[i], true // the matcher's record (see validateChildrenIn)
-			if checkMatchDecls && cm.decls[nn] != d {
+			if checkMatchDecls && cm.split == nil && cm.decls[nn] != d {
 				panic(fmt.Sprintf("xsd: recorded declaration of %v differs from the model's", nn))
 			}
 		} else {
@@ -1628,7 +1788,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 			// looked up only when there are any (a lookup in an empty map
 			// is still a call).
 			var fixeds []string
-			if len(fixedsByName) > 0 {
+			if len(fixedsByName) > 0 && (cm.split == nil || rec[i] == nil) {
 				fixeds = fixedsByName[nn]
 			}
 			// validateElementAgainst's body, not a call to it: a frame per
@@ -2202,23 +2362,15 @@ func elementText(el *xmltree.Node) string {
 	return b.String()
 }
 
-// elementHasAnyText reports whether el has ANY text children, whitespace
-// included (the 1.1 reading of cvc-elt.3.2.1's "no character children").
-func elementHasAnyText(el *xmltree.Node) bool {
-	for _, ch := range el.Children {
-		if ch.Kind == xmltree.KindText && ch.Value != "" {
-			return true
-		}
-	}
-	return false
-}
-
+// elementHasContent reports whether el has element or character children.
+// White space is character children like any other text; comments and
+// processing instructions are neither.
 func elementHasContent(el *xmltree.Node) bool {
 	for _, ch := range el.Children {
 		if ch.Kind == xmltree.KindElement {
 			return true
 		}
-		if ch.Kind == xmltree.KindText && nonWSText(ch.Value) {
+		if ch.Kind == xmltree.KindText && ch.Value != "" {
 			return true
 		}
 	}
