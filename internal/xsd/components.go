@@ -209,6 +209,8 @@ type particle struct {
 	// 2 not. Accessed atomically — a compiled particle is shared by every
 	// concurrent validation of its schema.
 	det int32
+	// ref: written as xs:group ref="…" (see emptyContentType).
+	ref bool
 }
 
 const unbounded = -1
@@ -452,6 +454,12 @@ type Schema struct {
 	// by the validation process will still be present" even after annotations
 	// are stripped. Same lifetime and nil-ness as nodeTypes.
 	nodeDefaults map[*xmltree.Node][]defaultAttr
+	// suppliedText holds the [schema normalized value] of the elements with
+	// simple content whose value constraint supplied it (cvc-elt 5.1), for
+	// $value and assertTree. Recorded only while an element with assertions
+	// is open, emptied with assertAnnos, and made on first use, by a per-call
+	// copy.
+	suppliedText map[*xmltree.Node]string
 	// scratchBuf is the per-call space the evaluation of assertions and
 	// identity constraints reuses from one element to the next (see
 	// checkAsserts), used only on a per-call copy (perCall; see

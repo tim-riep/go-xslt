@@ -787,6 +787,30 @@ Desktop GUI (**run from `desktop/`**):
   `unicode.IsSpace`, which also take a no-break space, NEL, the em space and
   the ideographic space: `xsl:strip-space` deleted such text.
   `TestOnlyXMLWhiteSpace` (internal/xsd, internal/xslt), `TestSpaceIsXMLs`.
+- **White space is content where XSD speaks of "character children"**
+  (`elementHasContent`, both versions; XSD 1.0 and 1.1 agree): a default or
+  fixed value applies only to an element with no element and no character
+  children (cvc-elt 5.1), so `<f> </f>` keeps its space; a nilled element and
+  EMPTY content admit none either (the suite never asks 1.0 to tolerate it).
+  Under `fixed`, simple content is compared by value, mixed content as
+  written (5.2.2.2.1, no normalization), element-only content (by xsi:type)
+  not at all. Whether an element-only model is the empty {content type} is
+  said by how it is WRITTEN (`Schema.emptyContentType`, §3.4.2:
+  `particle.ref` marks an `xs:group ref`, which never is), not by what it
+  matches; `isEmptyParticle` is not that test.
+  `TestValueConstraintWhiteSpace`, `TestEmptyContentWhiteSpace`.
+- **A value constraint and the type that governs the element**: 5.1.1 (valid
+  default) is asked only of a type given by xsi:type, not of a type
+  alternative, and only when the constraint supplies the content
+  (`validDefaultFor`; the value is tested as the declared type normalized it,
+  `constraintText`); 5.2.2.1 (no element children under `fixed`) of every
+  type. Under XSD 1.1 the supplied text is kept in `Schema.suppliedText`
+  while an element with assertions is open: `$value` reads it, and
+  `assertTree` makes it a text node (XDM §6.2.4) and moves the order of every
+  node after it up by one (`assertCopier.shift`), since XPath relies on
+  orders being distinct. Mixed content gets none: XDM leaves that open.
+  `TestValueConstraintInstanceType`, `TestFixedElementChildren`,
+  `TestAssertSuppliedContent`.
 - **Results must not depend on the platform.** The nightly job runs on
   linux/amd64, the maintainer's Mac is darwin/arm64, and two classes of
   difference have bitten: converting a NaN/huge float64 to int is

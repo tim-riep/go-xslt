@@ -240,7 +240,7 @@ func (s *Schema) effectiveAsserts(ct *ComplexType) []*assertion {
 // also looks up each node's typed-XDM annotation and leaves it in sc.annos
 // for the second, in the same order, so a node is looked up once.
 func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node {
-	c := assertCopier{s: s, el: el, annos: sc.annos[:0], defaults: len(s.nodeDefaults) > 0}
+	c := assertCopier{s: s, el: el, annos: sc.annos[:0], defaults: len(s.nodeDefaults) > 0, supplied: len(s.suppliedText) > 0}
 	c.count(el)
 	sc.annos = c.annos
 	c.alloc = &sc.tree
@@ -276,6 +276,8 @@ type assertCopier struct {
 	annos             []assertAnno
 	nodes, ptrs, exts int
 	defaults          bool // s.nodeDefaults has entries
+	supplied          bool // s.suppliedText has entries
+	shift             int  // the text nodes clone has supplied so far
 	alloc             *xmltree.TreeAlloc
 	k                 int // the next entry of annos: clone visits in count's order
 }
@@ -320,6 +322,10 @@ func (c *assertCopier) count(n *xmltree.Node) {
 		kids++
 		c.count(ch)
 	}
+	if kids == 0 && c.supplied && c.s.suppliedText[n] != "" {
+		kids = 1
+		c.nodes++
+	}
 	c.ptrs += kids
 }
 
@@ -329,6 +335,9 @@ func (c *assertCopier) clone(n *xmltree.Node) *xmltree.Node {
 	// The fields that identify the node; Parent, Children and Attrs are
 	// the copy's own (the allocator's node is zero).
 	cp.CopyIdentity(n)
+	if c.shift > 0 {
+		xmltree.SetOrder(cp, n.Order()+c.shift, n.Tree())
+	}
 	var own assertAnno
 	if n != c.el && n.Kind == xmltree.KindElement {
 		own = c.annos[c.k]
@@ -361,6 +370,9 @@ func (c *assertCopier) clone(n *xmltree.Node) *xmltree.Node {
 	for _, at := range n.Attrs {
 		ac := alloc.Node()
 		ac.CopyIdentity(at)
+		if c.shift > 0 {
+			xmltree.SetOrder(ac, at.Order()+c.shift, at.Tree())
+		}
 		ac.Parent = cp
 		if a := c.annos[c.k]; a.prim == 0 {
 			ac.CloneExt()
@@ -411,8 +423,38 @@ func (c *assertCopier) clone(n *xmltree.Node) *xmltree.Node {
 			c2.Parent = cp
 			cp.Children = append(cp.Children, c2)
 		}
+	} else if c.supplied {
+		if text := s.suppliedText[n]; text != "" {
+			cp.Children = append(alloc.Ptrs(1), c.suppliedNode(n, cp, text))
+		}
 	}
 	return cp
+}
+
+// suppliedNode is the text node for the value a value constraint supplied as
+// the content of src, whose clone is cp. "Where a fixed or default value for
+// an element is defined in the schema, and the element takes this default
+// value, a text node will be created to contain the value" (XDM §6.2.4,
+// construction from a PSVI, which §3.13.4.1 clause 1.3 refers to). That is
+// said of simple content; for mixed content it is left open, and nothing is
+// supplied. The node is numbered after src's attributes, and what follows in
+// the copy moves up by one, so document order holds in it.
+func (c *assertCopier) suppliedNode(src, cp *xmltree.Node, text string) *xmltree.Node {
+	t := c.alloc.Node()
+	t.Kind, t.Value, t.Parent = xmltree.KindText, text, cp
+	if src.Tree() == 0 {
+		return t // not numbered: ordered by structure
+	}
+	last := src.Order()
+	for _, ns := range src.NSDecls() {
+		last = max(last, ns.Order())
+	}
+	for _, at := range src.Attrs {
+		last = max(last, at.Order())
+	}
+	c.shift++
+	xmltree.SetOrder(t, last+c.shift, src.Tree())
+	return t
 }
 
 // ancestorsDeclareNS reports whether an ancestor of el within the scope
@@ -471,7 +513,11 @@ func (s *Schema) checkAssertsIn(ct *ComplexType, el *xmltree.Node, cm *childMode
 	// pins empty($value) valid on complex content).
 	value := noValue
 	if ct.kind == contentSimple && ct.simpleType != nil {
-		value = typedValueOf(ct.simpleType, elementText(el))
+		text, supplied := s.suppliedText[el]
+		if !supplied {
+			text = elementText(el)
+		}
+		value = typedValueOf(ct.simpleType, text)
 	}
 	// The per-call scratch space, unless this is a nested use of it (an
 	// assertion's evaluation cannot validate, so none is expected) or there
