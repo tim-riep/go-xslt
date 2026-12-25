@@ -858,19 +858,23 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	// values, matching any of them is enough (positional ambiguity we don't resolve).
 	// cvc-elt.5.2.2.1: an element with a fixed value and mixed content must have
 	// no element children at all — the fixed value IS the whole content.
-	if decl.hasFixed && hasChildElements(el) {
-		if ct, ok := typ.(*ComplexType); ok && ct.kind == contentMixed {
-			return invalidf("cvc-elt.5.2.2.1", "element %s has a fixed value and must have no element children", decl.name.Local)
-		}
+	if decl.hasFixed && isMixed(typ) && hasChildElements(el) {
+		return invalidf("cvc-elt.5.2.2.1", "element %s has a fixed value and must have no element children", decl.name.Local)
 	}
-	if decl.hasFixed && !hasChildElements(el) && elementHasContent(el) {
+	// White space is character content like any other (clause 5.2 applies, not
+	// 5.1). Clause 5.2.2.2 has a case for mixed and for simple content only: a
+	// type with neither (an xsi:type restricting to element-only or empty
+	// content) leaves nothing to compare.
+	if decl.hasFixed && (isMixed(typ) || simpleContentType(typ) != nil) && !hasChildElements(el) && elementHasAnyText(el) {
 		content := elementText(el)
 		st := simpleContentType(typ)
 		match := func(fixed string) bool {
 			if st != nil {
 				return st.fixedEqual(content, fixed)
 			}
-			return lexEqualCollapsed(content, fixed)
+			// Mixed content is compared as written (5.2.2.2.1, the initial
+			// value); white space around other text is still tolerated.
+			return content == fixed || nonWSText(content) && lexEqualCollapsed(content, fixed)
 		}
 		eq := match(decl.fixed)
 		for _, alt := range extraFixed {
@@ -951,13 +955,14 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 }
 
 // effectiveSimpleText returns the value to validate as an element's simple
-// content. cvc-elt.5.1: an element with no character/element content but a
-// default or fixed value constraint on its declaration takes the constraint
-// value as its schema-normalized value.
+// content. cvc-elt.5.1: an element with neither element nor character children
+// but a default or fixed value constraint on its declaration takes the
+// constraint value as its schema-normalized value. White space is character
+// children: such an element is validated as written (5.2).
 func effectiveSimpleText(decl *ElementDecl, el *xmltree.Node) string {
 	// The content is looked at only for a declaration with a value
 	// constraint (few have one): without one the answer is the text.
-	if decl != nil && (decl.hasFixed || decl.hasDefault) && !elementHasContent(el) {
+	if decl != nil && (decl.hasFixed || decl.hasDefault) && !hasChildElements(el) && !elementHasAnyText(el) {
 		if decl.hasFixed {
 			return decl.fixed
 		}
@@ -2164,6 +2169,12 @@ func childElementsAndText(el *xmltree.Node) (kids []*xmltree.Node, nonWS bool) {
 	return out, nonWS
 }
 
+// isMixed reports whether t is a complex type with mixed content.
+func isMixed(t Type) bool {
+	ct, ok := t.(*ComplexType)
+	return ok && ct.kind == contentMixed
+}
+
 func hasChildElements(el *xmltree.Node) bool {
 	for _, ch := range el.Children {
 		if ch.Kind == xmltree.KindElement {
@@ -2203,7 +2214,8 @@ func elementText(el *xmltree.Node) string {
 }
 
 // elementHasAnyText reports whether el has ANY text children, whitespace
-// included (the 1.1 reading of cvc-elt.3.2.1's "no character children").
+// included: the "character [children]" of cvc-elt.5.1, and the 1.1 reading of
+// cvc-elt.3.2.1's "no character children".
 func elementHasAnyText(el *xmltree.Node) bool {
 	for _, ch := range el.Children {
 		if ch.Kind == xmltree.KindText && ch.Value != "" {
@@ -2213,6 +2225,8 @@ func elementHasAnyText(el *xmltree.Node) bool {
 	return false
 }
 
+// elementHasContent reports whether el has an element child or text that is
+// more than white space (the 1.0 reading of cvc-elt.3.2.1).
 func elementHasContent(el *xmltree.Node) bool {
 	for _, ch := range el.Children {
 		if ch.Kind == xmltree.KindElement {

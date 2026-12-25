@@ -787,6 +787,9 @@ Desktop GUI (**run from `desktop/`**):
   `unicode.IsSpace`, which also take a no-break space, NEL, the em space and
   the ideographic space: `xsl:strip-space` deleted such text.
   `TestOnlyXMLWhiteSpace` (internal/xsd, internal/xslt), `TestSpaceIsXMLs`.
+  White space is still character CONTENT: an element holding only white space
+  takes no default or fixed value (cvc-elt 5.1, both XSD versions) and is
+  validated as written (`TestWhiteSpaceIsContentForValueConstraint`).
 - **Results must not depend on the platform.** The nightly job runs on
   linux/amd64, the maintainer's Mac is darwin/arm64, and two classes of
   difference have bitten: converting a NaN/huge float64 to int is
