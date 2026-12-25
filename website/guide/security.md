@@ -18,7 +18,9 @@ the limits, never the input.
 
 The settings are in the `Security` field of `engine.Request`,
 `engine.TransformRequest`, `engine.XPathRequest`, `engine.ValidateRequest` and
-`xsd.Request`.
+`xsd.Request`. A schema compiled with `engine.CompileSchema` keeps the settings
+it was compiled with, also for the schema documents an instance names in
+`xsi:schemaLocation`.
 
 ```go
 res := engine.Transform(engine.Request{
@@ -111,7 +113,7 @@ cannot multiply it.
 ### Time: cancel with a context
 
 `TransformContext`, `TransformToContext`, `Stylesheet.TransformContext`,
-`EvalXPathContext` and `ValidateContext` stop when their `context.Context` is
+`EvalXPathContext`, `ValidateContext` and `Schema.ValidateContext` stop when their `context.Context` is
 done, the usual Go way to give a request a deadline:
 
 ```go

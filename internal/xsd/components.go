@@ -343,6 +343,11 @@ type Schema struct {
 	baseDir    string
 	files      *fsaccess.Guard // checks every schema document read from disk; nil: no check
 	sourceDocs []string        // the schema documents Compile was given (for hint merges)
+	// loaded is every schema document the compile read from disk, or tried
+	// to, by path (compiler.readSchema). Written during compile only: a hint
+	// merge takes the compiled set's documents from here, so what a compiled
+	// Schema is made of never changes with the files (see withHints).
+	loaded     map[string]loadedDoc
 	elements   map[xname]*ElementDecl
 	types      map[xname]Type
 	attributes map[xname]*AttributeDecl
@@ -455,6 +460,12 @@ type Schema struct {
 	// would make the copy itself escape to the heap.
 	scratchBuf validateScratch
 	perCall    bool
+}
+
+// loadedDoc is one read of a schema document: its text, or why there is none.
+type loadedDoc struct {
+	text string
+	err  error
 }
 
 // scratchSpace returns the per-call scratch space, or nil on a Schema not

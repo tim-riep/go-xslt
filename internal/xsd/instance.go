@@ -52,15 +52,7 @@ func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, max
 	if root == nil {
 		return &Result{Valid: false, Errors: []Error{{Message: "no document element"}}}, nil
 	}
-	// xsi:schemaLocation hints on the document element may supply schema
-	// documents beyond the compiled set; they can only ADD components, and a
-	// broken hint never invalidates the instance (targetNS00101m1_p).
-	if hinted := s.hintDocs(root); len(hinted) > 0 {
-		merged := append(append([]string{}, s.sourceDocs...), hinted...)
-		if ms, err := Compile(merged, s.baseDir, s.version); err == nil {
-			s = ms
-		}
-	}
+	s = s.withHints(root)
 	if err := s.checkLateHints(root); err != nil {
 		return &Result{Valid: false, Errors: []Error{*err}}, nil
 	}
@@ -263,6 +255,48 @@ func hintBelow(el *xmltree.Node) bool {
 	return false
 }
 
+// withHints returns the schema that governs the instance with document element
+// root: s itself, or, when the instance's xsi:schemaLocation hints supply schema
+// documents beyond the compiled set, a new Schema of both. s is not changed: it
+// may be validating other instances at the same time. Hints can only ADD
+// components, and a broken hint never invalidates the instance
+// (targetNS00101m1_p).
+//
+// The documents s was compiled from are not read again (Schema.loaded), and
+// everything the hinted ones refer to is read behind s's file guard, like the
+// hinted documents themselves.
+func (s *Schema) withHints(root *xmltree.Node) *Schema {
+	hinted := s.hintDocs(root)
+	if !slices.ContainsFunc(hinted, func(d string) bool { return !s.holdsDoc(d) }) {
+		return s
+	}
+	merged := append(append([]string{}, s.sourceDocs...), hinted...)
+	ms, err := compile(merged, s.baseDir, s.version, false, s.files, s.loaded)
+	if err != nil {
+		return s
+	}
+	return ms
+}
+
+// holdsDoc reports whether the schema document text is one s was compiled from.
+// compile passes over a further document it has met before, by its text, so
+// adding such a document gives the same schema again. The empty schema set is
+// the exception: there a hinted document becomes the entry document.
+func (s *Schema) holdsDoc(text string) bool {
+	if len(s.sourceDocs) == 0 {
+		return false
+	}
+	if slices.Contains(s.sourceDocs, text) {
+		return true
+	}
+	for _, d := range s.loaded {
+		if d.err == nil && d.text == text {
+			return true
+		}
+	}
+	return false
+}
+
 // hintDocs reads the schema documents referenced by the document element's
 // xsi:schemaLocation / xsi:noNamespaceSchemaLocation whose namespaces the
 // schema does not already hold components for. Unreadable hints are ignored.
@@ -282,7 +316,12 @@ func (s *Schema) hintDocs(root *xmltree.Node) []string {
 	}
 	var out []string
 	for _, loc := range locs {
-		data, err := s.files.ReadFile(filepath.Clean(filepath.Join(s.baseDir, loc)))
+		path := filepath.Clean(filepath.Join(s.baseDir, loc))
+		if d, ok := s.loaded[path]; ok && d.err == nil {
+			out = append(out, d.text) // part of the compiled set
+			continue
+		}
+		data, err := s.files.ReadFile(path)
 		if err != nil {
 			continue // hints are hints
 		}

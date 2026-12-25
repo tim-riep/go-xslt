@@ -140,6 +140,13 @@ v := engine.Validate(engine.ValidateRequest{Schemas: []string{xsd}, Instance: xm
 x := engine.EvalXPath(engine.XPathRequest{Expression: "sum(//item/@price)", Source: xml})
 ```
 
+Compile a schema once and validate many documents, concurrently:
+
+```go
+schema, diags := engine.CompileSchema(engine.ValidateRequest{Schemas: []string{xsd}, BaseDir: dir})
+v := schema.Validate(engine.InstanceRequest{Instance: xml})
+```
+
 From the command line:
 
 ```bash

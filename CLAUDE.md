@@ -154,6 +154,22 @@ dragging in the GUI's Wails/CGo dependencies:
   `msg:message` (namespace `…/xsd/messages`, in its `xs:appinfo`) matching
   `ValidateRequest.Language`, plus `Rule`/`Path`/`Line`/`Col` — wording only,
   never the verdict.
+  **A compiled Schema is shared** (`engine.CompileSchema` → `*engine.Schema`,
+  `Validate(InstanceRequest)`; issue 65, also behind `engine.Validate`): after
+  `compile` returned, nothing reachable from it may be written, except
+  atomically or under a lock (`particle.det`, `anonReg`); what one instance
+  needs goes on the per-call copy in `ValidateOptsCtx`. Version, schemas,
+  BaseDir and Security belong to the compile, Instance/Language/MaxErrors to
+  the call. Schema files go through `compiler.readSchema`, which records every
+  read in `Schema.loaded`; `withHints` (an instance's `xsi:schemaLocation`)
+  never changes `s`: hints naming only documents of the set (`holdsDoc`)
+  return `s`, any other gives a new Schema for that call, compiled from the
+  record and behind the same file guard — never `Compile` without it.
+  `TestCompiledSchemaMatchesValidate` (engine) and `TestXSDCompiledSchema`
+  (test/conformance, the whole suite) compare diagnostics with
+  `engine.Validate`; run both with `-race` after touching validation state.
+  A schema error's position is in `Line`/`Col` from CompileSchema and
+  xsd.Compile (`SchemaDiagnostic`), in the message text from Validate.
   `collect.go`: `Validate` collects ALL errors (document order, `MaxErrors`)
   through a `collector` on the per-call Schema copy — nil on the `ValidateNode`
   path, which still stops at the first. Recording points are `soft()` calls
