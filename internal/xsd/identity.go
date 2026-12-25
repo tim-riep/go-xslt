@@ -436,7 +436,11 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 			state = tupleNilled
 			continue
 		}
-		buf = s.appendFieldKey(buf, nodes[0], st)
+		if v, scope, ok := s.defaultedContent(nodes[0], st); ok {
+			buf = s.appendFieldKey(buf, scope, st, v)
+			continue
+		}
+		buf = s.appendFieldKey(buf, nodes[0], st, nodeStringValue(nodes[0]))
 	}
 	if sc != nil {
 		sc.tuple = buf
@@ -545,20 +549,49 @@ func (s *Schema) fieldKeyType(n *xmltree.Node) (*SimpleType, error) {
 	return nil, nil
 }
 
+// defaultedContent returns the default or fixed value that the element n, of
+// simple type (or simple content type) st, takes for its key, and the node
+// whose in-scope namespaces a QName in it is read with. A key-sequence holds
+// the field's [schema actual value] (XSD 1.1 Part 1 §3.11.4; 1.0: the values
+// of its [schema normalized value]), "default or fixed value constraints may
+// play a part in key sequences", and that is the declaration's value for an
+// element with "neither element nor character [children]" that is not nilled
+// (cvc-elt.5.1). White space is character content: the element keeps it as
+// its value. Unlike an absent attribute's default (tupleFor), this one counts
+// for a keyref too: the field did select a node, so the target is in the
+// qualified node set, and the definition of its value makes no difference
+// between the three categories.
+func (s *Schema) defaultedContent(n *xmltree.Node, st *SimpleType) (string, *xmltree.Node, bool) {
+	if n.Kind != xmltree.KindElement || st == nil || elementHasContent(n) || isNilled(n) {
+		return "", nil, false
+	}
+	decl := s.elementDeclOf(n)
+	switch {
+	case decl == nil:
+		return "", nil, false
+	case decl.hasFixed:
+		return decl.fixed, decl.vcScope, true
+	case decl.hasDefault:
+		return decl.def, decl.vcScope, true
+	}
+	return "", nil, false
+}
+
 // appendFieldKey appends the comparison key for one identity-constraint field
-// value, of simple type st (fieldKeyType). Values are compared in their
+// value v, of simple type st (fieldKeyType); node gives the namespaces a QName
+// in it is resolved with. Values are compared in their
 // type's VALUE space, so the value is canonicalised and prefixed with the
 // type: boolean "1" and decimal "1" are distinct keys, while decimal "1.0"
 // and "1.00" are the same one. Without a determinable type (st nil) it
 // falls back to the collapsed lexical string.
-func (s *Schema) appendFieldKey(dst []byte, node *xmltree.Node, st *SimpleType) []byte {
+func (s *Schema) appendFieldKey(dst []byte, node *xmltree.Node, st *SimpleType, v string) []byte {
 	if st == nil {
-		return append(dst, applyWhiteSpace("collapse", nodeStringValue(node))...)
+		return append(dst, applyWhiteSpace("collapse", v)...)
 	}
 	// The comparison value is the field's value AFTER the type's own whiteSpace
 	// processing — xs:string preserves, so "  test  " and " test " are distinct
 	// keys (idK003).
-	raw := applyWhiteSpace(st.effectiveWhiteSpace(), nodeStringValue(node))
+	raw := applyWhiteSpace(st.effectiveWhiteSpace(), v)
 	switch st.variety {
 	case vAtomic:
 		if out, ok := appendCanonAtomic(dst, st, node, raw); ok {
@@ -766,7 +799,7 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 		}
 	}
 	var typ Type
-	if decl := s.elementDeclOf(el); decl != nil {
+	if decl, _ := s.declByName(el); decl != nil {
 		typ = decl.typ
 	}
 	// An xsi:type on the instance overrides the declared type.
@@ -787,14 +820,16 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 	return typ
 }
 
-// elementDeclOf resolves the declaration governing an element node, nil when
-// there is none.
-func (s *Schema) elementDeclOf(el *xmltree.Node) *ElementDecl {
+// declByName finds the declaration of an element node by its name in the
+// content model of its parent's type (elementTypeOf), whose child model is
+// returned with a declaration found there.
+func (s *Schema) declByName(el *xmltree.Node) (*ElementDecl, *childModel) {
 	nn := nameOf(el)
 	if parent := el.Parent; parent != nil && parent.Kind == xmltree.KindElement {
 		if pt, ok := s.elementTypeOf(parent).(*ComplexType); ok {
-			if decl, _ := s.childModelOf(pt).declAgain(nn); decl != nil {
-				return decl
+			cm := s.childModelOf(pt)
+			if decl, ok := cm.declAgain(nn); ok {
+				return decl, cm
 			}
 		}
 	}
@@ -802,7 +837,54 @@ func (s *Schema) elementDeclOf(el *xmltree.Node) *ElementDecl {
 	// by a lax wildcard (whose own global declaration governs, as in
 	// validateChildren) — and the same fallback keeps the walk going when an
 	// ancestor is itself unresolvable.
-	return s.elements[nn]
+	return s.elements[nn], nil
+}
+
+// elementDeclOf resolves the declaration of an element node before its
+// parent's content has been validated. Particles of one name in a content
+// model share their type (cos-element-consistent), which is all elementTypeOf
+// needs, but not their value constraints: where the model has several
+// declarations of a name, the one el matched is found by its position.
+func (s *Schema) elementDeclOf(el *xmltree.Node) *ElementDecl {
+	decl, cm := s.declByName(el)
+	if cm == nil || !cm.split[decl.name] {
+		return decl
+	}
+	if d := s.matchedDecls(el.Parent, cm)[el]; d != nil {
+		return d
+	}
+	return decl
+}
+
+// matchedDecls maps the children of parent, whose child model is cm, to the
+// declarations governing them, as validateChildrenRec will find them
+// (attributeDecls); a child whose particle cannot be told is left out, and the
+// caller takes the declaration found by name. The last parent's map is kept
+// for its other children.
+func (s *Schema) matchedDecls(parent *xmltree.Node, cm *childModel) map[*xmltree.Node]*ElementDecl {
+	sc := s.scratchSpace()
+	if sc != nil && sc.posParent == parent {
+		return sc.posDecls
+	}
+	kids := childElements(parent)
+	decls := make([]*ElementDecl, len(kids))
+	if cm.oc == nil && s.particleDeterministic(cm.p) {
+		r := &bigRun{s: s, kids: kids, decls: decls}
+		if pos, ok := r.particle(cm.p, 0); !ok || pos != len(kids) {
+			clear(decls)
+		}
+	}
+	s.attributeDecls(cm, kids, decls)
+	out := make(map[*xmltree.Node]*ElementDecl, len(kids))
+	for i, d := range decls {
+		if d != nil {
+			out[kids[i]] = d
+		}
+	}
+	if sc != nil {
+		sc.posParent, sc.posDecls = parent, out
+	}
+	return out
 }
 
 func hasElementChild(el *xmltree.Node) bool {

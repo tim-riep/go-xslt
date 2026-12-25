@@ -884,8 +884,9 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	}
 	// cvc-elt.5.1.1: where the value constraint supplies the content and
 	// xsi:type the type, the one must be a valid default for the other. (A
-	// type alternative is no instance-specified type.)
-	if hasType && (decl.hasFixed || decl.hasDefault) && !elementHasContent(el) && !validDefaultFor(decl, typ, el) {
+	// type alternative is no instance-specified type, and clause 5.1 leaves
+	// a nilled element out.)
+	if hasType && !nilled && (decl.hasFixed || decl.hasDefault) && !elementHasContent(el) && !validDefaultFor(decl, typ, el) {
 		return invalidf("cvc-elt.5.1.1", "the value constraint of element %s is not a valid default for its xsi:type", decl.name.Local)
 	}
 	// The clause has a case for simple content (compared by value, white space

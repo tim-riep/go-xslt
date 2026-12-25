@@ -1128,6 +1128,9 @@ func (c *compiler) fillElementCommon(decl *ElementDecl, node *xmltree.Node) erro
 	if f, ok := node.AttrLocal("fixed"); ok {
 		decl.fixed, decl.hasFixed = f, true
 	}
+	if decl.hasDefault || decl.hasFixed {
+		decl.vcScope = nsScope(node)
+	}
 	if typeRef, ok := node.AttrLocal("type"); ok {
 		t, err := c.resolveTypeTolerant(node, typeRef)
 		if err != nil {
@@ -2182,6 +2185,19 @@ func resolveQName(node *xmltree.Node, q string) xname {
 	}
 	ns, _ := node.LookupPrefix("")
 	return xname{ns, q}
+}
+
+// nsScope returns an element node of its own that has the namespaces in scope
+// at node declared on it: what resolveQName needs once compiling is done,
+// without keeping the schema document's tree.
+func nsScope(node *xmltree.Node) *xmltree.Node {
+	scope := &xmltree.Node{Kind: xmltree.KindElement}
+	for prefix, uri := range node.InScopeNamespaces() {
+		ns := &xmltree.Node{Kind: xmltree.KindNamespace, Value: uri}
+		ns.Name.Local = prefix
+		scope.AddNS(ns)
+	}
+	return scope
 }
 
 // xsd11OnlyBuiltin lists the built-in datatypes XSD 1.1 added; naming one in a

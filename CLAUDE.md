@@ -154,6 +154,15 @@ dragging in the GUI's Wails/CGo dependencies:
   identity.go; Part 1 §3.11.4): 1.1 drops the target from the qualified node
   set (key 4.2.1, keyref unchecked), 1.0 keeps it with a value that equals
   nothing (key 4.2.3, keyref 4.3 — an inference, no suite case covers it).
+  A field that selects an element with neither element nor character children
+  (white space is content), not nilled, takes its declaration's default/fixed
+  value (`defaultedContent`, §3.11.4), for a keyref too — unlike an ABSENT
+  attribute's default, which only key/unique use (idH015/016, idK004). Key
+  tables are built before the subtree is validated, so the declaration comes
+  from `elementDeclOf`: by name in the parent's model like `elementTypeOf`
+  (`declByName`), by position (`matchedDecls`, through `attributeDecls`) for a
+  split name (declmatch.go). `ElementDecl.vcScope` holds the schema's namespaces for a
+  QName value.
   `messages.go`: a failed `xs:assert`/`xs:assertion` reports the
   `msg:message` (namespace `…/xsd/messages`, in its `xs:appinfo`) matching
   `ValidateRequest.Language`, plus `Rule`/`Path`/`Line`/`Col` — wording only,
