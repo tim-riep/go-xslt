@@ -803,6 +803,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			typ = alt // XSD 1.1 conditional type assignment
 		}
 	}
+	nilled := false
 	if hasNil {
 		// cvc-elt.3.1: xsi:nil may APPEAR only on a nillable element — its
 		// value does not matter (elemO011, nillable00201m2).
@@ -821,18 +822,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			if decl.hasFixed {
 				return invalidf("cvc-elt.3.2.2", "nilled element %s has a fixed value constraint", decl.name)
 			}
-			// cvc-type 3.1.1/3.1.2 still apply to a nilled element — only the
-			// VALUE checks are waived (typeDef01201m/01202m: an undeclared
-			// attribute stays an error even under xsi:nil).
-			if err := s.assessNilledElement(typ, el); err != nil {
-				return err
-			}
-			// The element is valid AND nilled: record the XDM [nilled]
-			// property for the in-place annotation path. It keeps its type
-			// annotation (noted by assessNilledElement) — nilled says the
-			// element has no value, not that it has no type.
-			s.noteNodeNilled(el)
-			return nil
+			nilled = true
 		}
 	}
 
@@ -863,7 +853,21 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		}
 	}
 
-	if err := s.validateAgainstType(typ, el, childScopes, decl); err != nil {
+	if nilled {
+		// cvc-type still applies to a nilled element — only the VALUE checks
+		// are waived (typeDef01201m/01202m: an undeclared attribute stays an
+		// error even under xsi:nil) — and so do the identity constraints
+		// around it (cvc-elt clause 6). The fixed-value checks below do not
+		// concern it: cvc-elt.3.2.2 left no fixed value.
+		if err := s.assessNilledElement(typ, el); err != nil {
+			return err
+		}
+		// The element is nilled and its type accepts it: record the XDM
+		// [nilled] property for the in-place annotation path. It keeps its
+		// type annotation (noted by assessNilledElement) — nilled says the
+		// element has no value, not that it has no type.
+		s.noteNodeNilled(el)
+	} else if err := s.validateAgainstType(typ, el, childScopes, decl); err != nil {
 		return err
 	}
 
@@ -918,8 +922,10 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 }
 
 // assessNilledElement runs the type checks that survive xsi:nil="true": the
+// type must not be abstract (cvc-type 2), then the
 // attribute assessment (cvc-type 3.1.1 for simple types, the full attribute
-// rules for complex ones). Content and value-constraint checks are waived.
+// rules for complex ones) and, in 1.1, the complex type's assertions. Content
+// and value-constraint checks are waived.
 func (s *Schema) assessNilledElement(typ Type, el *xmltree.Node) error {
 	// A nilled element keeps its declared type annotation — only the VALUE
 	// checks are waived, so the annotation is as real as any other element's.
@@ -933,9 +939,43 @@ func (s *Schema) assessNilledElement(typ Type, el *xmltree.Node) error {
 			return invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Name.Local)
 		}
 	case *ComplexType:
-		return s.validateAttributes(t, el)
+		if t.abstract {
+			return invalidf("cvc-type.2", "type is abstract and cannot be used directly")
+		}
+		return s.assessNilledComplex(t, el)
 	}
 	return nil
+}
+
+// assessNilledComplex is validateComplex for a nilled element. XSD 1.1
+// cvc-complex-type (Structures §3.4.4.2) waives only its clause 1, the
+// content, for one: the attributes (clauses 2-4) and the assertions (clause
+// 6) apply as to any element, and an assertion's $value is then the empty
+// sequence (cvc-assertion 2.3.2, §3.13.4.1).
+func (s *Schema) assessNilledComplex(ct *ComplexType, el *xmltree.Node) error {
+	if s.assertAnnos == nil { // no assertions to evaluate (always so in 1.0)
+		return s.validateAttributes(ct, el)
+	}
+	cm := s.childModelOf(ct)
+	if len(cm.asserts) == 0 {
+		return s.validateAttributes(ct, el)
+	}
+	// Open before the attributes are assessed: their annotations are
+	// recorded only while an asserting element is.
+	s.openAsserts(el)
+	err := s.validateAttributes(ct, el)
+	cont := err == nil
+	if !cont {
+		cont, err = s.soft(err, el)
+	}
+	if cont {
+		err = s.checkAssertsIn(ct, el, cm, true)
+	}
+	s.assertOpen--
+	if s.assertOpen == 0 {
+		s.clearAssertAnnos()
+	}
+	return err
 }
 
 func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xname]*keyTable, decl *ElementDecl) error {
@@ -1070,27 +1110,39 @@ func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[x
 	cm := s.childModelOf(ct)
 	open := len(cm.asserts) > 0
 	if open {
-		if s.assertOpen == 0 {
-			// The outermost asserting element: its descendants' annotations
-			// are filed by order from here (see Schema.assertList).
-			s.assertBase, s.assertBaseTree = el.Order(), el.Tree()
-		}
-		s.assertOpen++
+		s.openAsserts(el)
 	}
 	err := s.validateComplexContent(ct, el, scopes, decl, cm)
 	if open {
 		s.assertOpen--
 	}
 	if s.assertOpen == 0 && (len(s.assertAnnos) > 0 || len(s.assertList) > 0) {
-		clear(s.assertAnnos)
-		clear(s.assertListItems)
-		clear(s.assertList)
-		s.assertList = s.assertList[:0]
+		s.clearAssertAnnos()
 	}
 	if s.assertOpen == 0 && len(s.suppliedText) > 0 {
 		clear(s.suppliedText)
 	}
 	return err
+}
+
+// openAsserts counts el, whose type has assertions, as open: annotations are
+// recorded from here until the matching decrement of assertOpen.
+func (s *Schema) openAsserts(el *xmltree.Node) {
+	if s.assertOpen == 0 {
+		// The outermost asserting element: its descendants' annotations
+		// are filed by order from here (see Schema.assertList).
+		s.assertBase, s.assertBaseTree = el.Order(), el.Tree()
+	}
+	s.assertOpen++
+}
+
+// clearAssertAnnos empties the recorded annotations, once no asserting
+// element is open any more (see validateComplex).
+func (s *Schema) clearAssertAnnos() {
+	clear(s.assertAnnos)
+	clear(s.assertListItems)
+	clear(s.assertList)
+	s.assertList = s.assertList[:0]
 }
 
 // assertAnnoIndex is n's index in Schema.assertList, or -1 for a node the
@@ -1205,7 +1257,7 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 			return s.afterModelError(err, ct, el, kids, scopes)
 		}
 	}
-	return s.checkAssertsIn(ct, el, cm)
+	return s.checkAssertsIn(ct, el, cm, false)
 }
 
 // skipWildcardParseExcuses reports whether some parse of the content model

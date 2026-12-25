@@ -150,6 +150,10 @@ dragging in the GUI's Wails/CGo dependencies:
   reused until `Captured()` (or the resolver's `ContextCaptured`) says a
   function item holds them. An identity-constraint node set is the
   evaluator's own and read-only (`icFilter` copies on the first drop).
+  A field that selects a nilled element has no key value (`tupleState`,
+  identity.go; Part 1 §3.11.4): 1.1 drops the target from the qualified node
+  set (key 4.2.1, keyref unchecked), 1.0 keeps it with a value that equals
+  nothing (key 4.2.3, keyref 4.3 — an inference, no suite case covers it).
   `messages.go`: a failed `xs:assert`/`xs:assertion` reports the
   `msg:message` (namespace `…/xsd/messages`, in its `xs:appinfo`) matching
   `ValidateRequest.Language`, plus `Rule`/`Path`/`Line`/`Col` — wording only,
@@ -198,6 +202,9 @@ dragging in the GUI's Wails/CGo dependencies:
   an assertion's tree) is EMPTIED by `validateComplex` whenever no open
   element's type has assertions (`assertOpen`): a new reader of it must run
   while such an element is open, or it sees nothing.
+  A nilled element takes `assessNilledComplex` instead: no content, but its
+  attributes and (1.1) its assertions, `$value` empty, inside the same
+  `openAsserts`/`clearAssertAnnos` bookkeeping.
   A compiled simple type never reaches itself: `visitST` rejects a named
   cycle through a restriction/list (and any cycle in 1.1), `compiler.open`
   catches an inline type naming the enclosing one, and `closeUnion` collapses
