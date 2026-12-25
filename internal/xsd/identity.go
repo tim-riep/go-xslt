@@ -367,7 +367,10 @@ const (
 	tupleComplete
 	// tupleNilled (XSD 1.0 only): every field selects a node, so the target IS
 	// in the qualified node set, but a selected element is nilled. Its [schema
-	// normalized value] is absent, which equals no value, nor another absent one.
+	// normalized value] is absent, which equals no value, nor another absent
+	// one. That is an inference: the text does not say how an absent value
+	// compares, and no case of the W3C suite decides it. It matters for a
+	// keyref, which clause 4.3 then rejects.
 	tupleNilled
 )
 
