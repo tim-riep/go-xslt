@@ -877,6 +877,8 @@ func mrgLess(a, b *mrgItem, keys []*mrgKey, effDataType, effOrder []string, effC
 			cmp = compareAtomicKey(mrgTypedObj(a.typed[ki]), mrgTypedObj(b.typed[ki]))
 		} else if dataType == "number" {
 			cmp = compareNumberKey(a.num(ki), b.num(ki))
+		} else if dataType == sortExactDataType && ki < len(a.typed) && ki < len(b.typed) {
+			cmp = compareExactKey(a.num(ki), b.num(ki), mrgTypedObj(a.typed[ki]), mrgTypedObj(b.typed[ki]))
 		} else {
 			cmp = compareKey(a.keys[ki], b.keys[ki], dataType, caseOrder, coll)
 		}
@@ -907,6 +909,7 @@ func mrgEffectiveDataTypes(items []*mrgItem, keySpecs []*mrgKey) []string {
 			continue // explicit (including AVT) — leave as-is
 		}
 		allNum, allOrd, anySeen := true, true, false
+		allDecimal, allExact := true, true
 		for _, it := range items {
 			if ki >= len(it.typed) || it.typed[ki] == nil {
 				continue
@@ -915,6 +918,8 @@ func mrgEffectiveDataTypes(items []*mrgItem, keySpecs []*mrgKey) []string {
 			a, ok := it.typed[ki].(*xpath.Atomic)
 			if !ok || !a.IsNumeric() {
 				allNum = false
+			} else if decimal, exact := xpath.DecimalKey(a); !decimal || !exact {
+				allDecimal, allExact = allDecimal && decimal, false
 			}
 			if !ok || !a.IsOrderableNonString() {
 				allOrd = false
@@ -922,7 +927,7 @@ func mrgEffectiveDataTypes(items []*mrgItem, keySpecs []*mrgKey) []string {
 		}
 		switch {
 		case anySeen && allNum:
-			eff[ki] = "number"
+			eff[ki] = inferredNumeric(allDecimal, allExact)
 		case anySeen && allOrd:
 			eff[ki] = sortValueDataType
 		}

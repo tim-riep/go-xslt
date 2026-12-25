@@ -1,6 +1,7 @@
 package xpath
 
 import (
+	"cmp"
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"math"
@@ -198,7 +199,7 @@ func dvBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class by
 		// Narrowing only makes buckets coarser, never splits an equal pair; the
 		// collation never enters the numeric branch of dvEqual, so this holds
 		// with one set too.
-		f := x.Float()
+		f := x.written().Float()
 		if math.IsNaN(f) {
 			return 'n', "NaN", true // NaN is eq only to NaN here, and never a key
 		}
@@ -251,7 +252,7 @@ func dvEqual(a, b *Atomic, coll func(x, y string) int) bool {
 		if an || bn {
 			return an && bn
 		}
-		cmp, ok := CompareAtomic(a, b)
+		cmp, ok := CompareAtomic(a.written(), b.written())
 		return ok && cmp == 0
 	}
 	if cmpTypeError("=", a, b) != nil {
@@ -695,13 +696,17 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 			}
 			return NewDouble(math.NaN()), nil
 		}
+		// Decimals and integers alone compare by value; with an xs:float or
+		// xs:double among them every value is one (F&O 3.1 §14.4.3).
 		best := atoms[0]
 		for _, a := range atoms[1:] {
-			if op == "min" {
-				if a.Float() < best.Float() {
-					best = a
-				}
-			} else if a.Float() > best.Float() {
+			var c int
+			if kind == XSfloat || kind == XSdouble {
+				c = cmp.Compare(a.Float(), best.Float())
+			} else {
+				c = compareExact(a, best)
+			}
+			if op == "min" && c < 0 || op == "max" && c > 0 {
 				best = a
 			}
 		}

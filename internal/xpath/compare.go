@@ -759,17 +759,17 @@ func (a *Atomic) ratValue() (*big.Rat, bool) {
 // regular value comparison.
 func CompareAtomic(a, b *Atomic) (int, bool) {
 	if isDecimalTower(a.T) && isDecimalTower(b.T) {
-		return compareExact(a, b, false), true
+		return compareExact(a, b), true
 	}
 	return atomicCompare(a, b)
 }
 
 // compareExact compares two values of the decimal tower, integers included,
 // by value: as doubles only where those are exact enough. A quotient whose
-// digits never end (1 div 3) is kept as a ratio; with printed it takes part as
-// the decimal it is written as, so that a value compares equal to its own
-// string cast back, as for any xs:decimal.
-func compareExact(a, b *Atomic, printed bool) int {
+// digits never end (1 div 3) is kept as a ratio, but takes part as the decimal
+// it is written as, so that a value compares equal to its own string cast back,
+// as for any xs:decimal.
+func compareExact(a, b *Atomic) int {
 	if fa, ok := exactDouble(a); ok {
 		if fb, ok := exactDouble(b); ok {
 			return cmp.Compare(fa, fb)
@@ -788,10 +788,7 @@ func compareExact(a, b *Atomic, printed bool) int {
 	}
 	ra, _ := a.ratValue()
 	rb, _ := b.ratValue()
-	if printed {
-		ra, rb = asPrinted(ra), asPrinted(rb)
-	}
-	return ra.Cmp(rb)
+	return asPrinted(ra).Cmp(asPrinted(rb))
 }
 
 // asPrinted is r as the decimal it is written as.
@@ -801,6 +798,31 @@ func asPrinted(r *big.Rat) *big.Rat {
 	}
 	p, _ := new(big.Rat).SetString(r.FloatString(repeatingDigits))
 	return p
+}
+
+// written is a, or for a quotient whose digits never end the decimal it is
+// written as: the value the indexes and keys file it under, so that values
+// compareExact finds equal are one key.
+func (a *Atomic) written() *Atomic {
+	if a.T != XSdecimal || a.d == nil {
+		return a
+	}
+	if r := asPrinted(a.d); r != a.d {
+		return NewDecimal(r)
+	}
+	return a
+}
+
+// DecimalKey reports whether a is an xs:decimal or xs:integer, and whether
+// comparing it as a double compares its value (exactDouble): a host that
+// orders numbers by their doubles has to ask CompareAtomic about two that are
+// the same double when one is not exact.
+func DecimalKey(a *Atomic) (decimal, exact bool) {
+	if !isDecimalTower(a.T) {
+		return false, false
+	}
+	_, exact = exactDouble(a)
+	return true, exact
 }
 
 // isDecimalTower reports whether t is xs:decimal or derived from it.
@@ -823,7 +845,7 @@ func atomicCompare(a, b *Atomic) (int, bool) {
 		}
 		return a.bigInt().Cmp(b.bigInt()), true
 	case isDecimalTower(a.T) && isDecimalTower(b.T):
-		return compareExact(a, b, true), true
+		return compareExact(a, b), true
 	case a.IsNumeric() && b.IsNumeric():
 		fa, fb := a.Float(), b.Float()
 		// Numeric promotion: a decimal/integer facing an xs:float is promoted

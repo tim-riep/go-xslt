@@ -7105,6 +7105,33 @@ func sortKeyIsUnorderedDuration(items []xpath.Item) bool {
 // string form" — sortNodes' default inference for date/time/duration keys.
 const sortValueDataType = "\x00value"
 
+// sortExactDataType is the sentinel for a column of xs:decimal and xs:integer
+// keys, given no @data-type, of which one is not exact as a double: they
+// compare by the lt operator, that is by value (XSLT 3.0 §13.1.2). With an
+// xs:double or xs:float among the keys all of them compare as doubles, and
+// data-type="number" converts every key to one.
+const sortExactDataType = "\x00exact"
+
+// inferredNumeric is the data type of a numeric column given none: decimal,
+// every key is an xs:decimal or xs:integer; exact, comparing the doubles
+// compares the values.
+func inferredNumeric(decimal, exact bool) string {
+	if decimal && !exact {
+		return sortExactDataType
+	}
+	return "number"
+}
+
+// compareExactKey orders two keys of a sortExactDataType column: by their
+// doubles, which are in the values' order, and by value where those are equal.
+// An empty key's double is NaN, and it sorts first.
+func compareExactKey(na, nb float64, a, b xpath.Object) int {
+	if cmp := compareNumberKey(na, nb); cmp != 0 || math.IsNaN(na) {
+		return cmp
+	}
+	return compareAtomicKey(a, b)
+}
+
 // compareAtomicKey compares two sort key values by their typed atomic value
 // (xpath.CompareAtomic), for the sortValueDataType default. An empty
 // sequence sorts before every non-empty key, in both ascending and
@@ -7173,6 +7200,10 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 	allOrderable := make([]bool, len(sorts))
 	anyOrderableSeen := make([]bool, len(sorts))
 	anyUnorderedDuration := make([]bool, len(sorts))
+	// notDecimal and notExact: a numeric key that is no xs:decimal, and one
+	// its double does not stand for (sortExactDataType).
+	notDecimal := make([]bool, len(sorts))
+	notExact := make([]bool, len(sorts))
 	// XTDE1030 tracking: with no @data-type the keys are compared with the
 	// XPath "lt" operator, which is an ERROR between a number and a string
 	// (error-1030a: sorting "1 to 5, 'fred'"). xs:untypedAtomic keys — the
@@ -7300,6 +7331,9 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 					switch {
 					case a.IsNumeric():
 						sawNumericKey[si] = true
+						decimal, exact := xpath.DecimalKey(a)
+						notDecimal[si] = notDecimal[si] || !decimal
+						notExact[si] = notExact[si] || !exact
 					case a.T == xpath.XSuntypedAtomic:
 						sawUntypedKey[si] = true
 					case a.IsStringFamily():
@@ -7328,7 +7362,7 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 			// silent fallback to lexical string or value comparison.
 			return nil, errAt(sk.el, "err:XTDE1030: xsl:sort key value of type xs:duration does not support ordering; specify @data-type or @collation")
 		case allNumeric[si] && anyNumericSeen[si]:
-			dataTypes[si] = "number"
+			dataTypes[si] = inferredNumeric(!notDecimal[si], !notExact[si])
 		case allOrderable[si] && anyOrderableSeen[si]:
 			dataTypes[si] = sortValueDataType
 		}
@@ -7337,7 +7371,7 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 	// re-parse both strings on every comparison (n log n conversions).
 	anyNumber := false
 	for ki := range sorts {
-		if dataTypes[ki] == "number" {
+		if dataTypes[ki] == "number" || dataTypes[ki] == sortExactDataType {
 			anyNumber = true
 		}
 	}
@@ -7346,7 +7380,7 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 		for i := range items {
 			items[i].nums = numsFlat[i*nk : (i+1)*nk : (i+1)*nk]
 			for ki := range sorts {
-				if dataTypes[ki] == "number" {
+				if dataTypes[ki] == "number" || dataTypes[ki] == sortExactDataType {
 					items[i].nums[ki] = xpath.ToNumber(items[i].keys[ki])
 				}
 			}
@@ -7380,6 +7414,8 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 				cmp = compareAtomicKey(a.vals[ki], b.vals[ki])
 			case sortColNumber:
 				cmp = compareNumberKey(a.nums[ki], b.nums[ki])
+			case sortColExact:
+				cmp = compareExactKey(a.nums[ki], b.nums[ki], a.vals[ki], b.vals[ki])
 			case sortColText:
 				cmp = strings.Compare(a.keys[ki], b.keys[ki])
 			case sortColCase:
@@ -7425,7 +7461,7 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 // total preorder it can vouch for (see the comment at its use).
 func sortKeysTotal(dataTypes []string, colls []func(a, b string) int) bool {
 	for ki, dt := range dataTypes {
-		if dt == sortValueDataType || (dt != "number" && colls[ki] != nil) {
+		if dt == sortValueDataType || (dt != "number" && dt != sortExactDataType && colls[ki] != nil) {
 			return false
 		}
 	}
@@ -7502,6 +7538,7 @@ type sortColumn struct {
 
 const (
 	sortColValue  = iota // typed values (sortValueDataType), compareAtomicKey
+	sortColExact         // decimals not exact as doubles, compareExactKey
 	sortColNumber        // data-type="number", compareNumberKey over the converted keys
 	sortColText          // text, codepoint order
 	sortColCase          // text under an explicit @case-order (compareCaseOrderKey)
@@ -7515,6 +7552,8 @@ func newSortColumn(dataType, order, caseOrder string, coll func(a, b string) int
 	switch {
 	case dataType == sortValueDataType:
 		col.kind = sortColValue
+	case dataType == sortExactDataType:
+		col.kind = sortColExact
 	case dataType == "number":
 		col.kind = sortColNumber
 	case caseOrder == "upper-first" || caseOrder == "lower-first":

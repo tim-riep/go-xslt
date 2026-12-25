@@ -1580,13 +1580,19 @@ Desktop GUI (**run from `desktop/`**):
   one exact double per candidate, or there is none. A positional predicate
   after a lookup is applied parent by parent for the child axis (`each`) and
   never inside an `and`. `compareExact` is the one comparison of two values of
-  the decimal tower; eq, <, sort and max compare a quotient without an end as
-  the 18 digits it is written with (`asPrinted`), `CompareAtomic`
-  (distinct-values, grouping, facets) as the ratio it is; every index declines a decimal that is not exact as a
-  double (`exactAsDouble`). Tests: `TestLoopTestsMatchEvaluation`,
+  the decimal tower, for the operators and for min/max, sorting, index-of,
+  distinct-values, grouping and facets alike (issue 63): never `Float()`, which
+  is right only when an xs:float or xs:double takes part. A quotient without an
+  end compares as the 18 digits it is written with (`asPrinted`), and buckets
+  and map keys file it under them (`Atomic.written`). xsl:sort and
+  xsl:merge-key order a column of decimals of which one is not exact as a
+  double by value (`sortExactDataType`); with a double among the keys, or
+  data-type="number", all are doubles (XSLT 3.0 §13.1.2). Every index declines
+  a decimal that is not exact as a double (`exactAsDouble`). Tests: `TestLoopTestsMatchEvaluation`,
   `TestLookupsMatchWalk`, `TestItemLookupsMatchWalk`,
   `TestPathMemoMatchesWalk`, `TestDecimalsCompareExactly`,
-  `TestQuotientsCompareAsWritten`.
+  `TestQuotientsCompareAsWritten`, `TestDecimalFunctionsAgreeWithOperators`,
+  `TestDecimalKeysCompareByValue`.
 - **Round 29's shortcuts and their contracts.** `callmemo.go` (internal/xpath;
   `disableLazy`): a call of one of `memoCalls` — functions of ONE long value,
   every other argument a literal — keeps its result under the identity of that

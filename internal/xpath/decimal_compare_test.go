@@ -78,3 +78,37 @@ func TestQuotientsCompareAsWritten(t *testing.T) {
 		}
 	}
 }
+
+// TestDecimalFunctionsAgreeWithOperators checks the functions defined by eq,
+// lt and deep-equal against the operators (issue 63), with values equal as
+// doubles and quotients without an end. F&O 3.1: §4.3 (a comparison promotes
+// only operands of different types), §14.2.1 and §14.2.2 (distinct-values,
+// index-of), §14.4.3 and §14.4.4 (max, min), §17.1.1 (op:same-key).
+func TestDecimalFunctionsAgreeWithOperators(t *testing.T) {
+	const a, b = "563.7857142857142857", "563.7857142857143"
+	ab := "(" + a + ", " + b + ")"
+	ba := "(" + b + ", " + a + ")"
+	for _, src := range []string{
+		a + " lt " + b, "not(" + a + " eq " + b + ")", "not(" + a + " ge " + b + ")", "not(9007199254740993 eq 9007199254740992.0)",
+		"max(" + ab + ") eq " + b, "max(" + ba + ") eq " + b, "min(" + ab + ") eq " + a, "min(" + ba + ") eq " + a,
+		"max((9007199254740992.0, 9007199254740993)) eq 9007199254740993", "min((9007199254740993, 9007199254740992.0)) eq 9007199254740992",
+		"max((9223372036854775808, 9223372036854775809)) eq 9223372036854775809", "max((9007199254740992, 9007199254740993)) eq 9007199254740993",
+		"index-of(" + ab + ", " + b + ") eq 2", "count(distinct-values(" + ab + ")) eq 2", "not(deep-equal(" + a + ", " + b + "))",
+		"deep-equal(sort(" + ba + "), " + ab + ")", "empty(map{" + a + ": 1}(" + b + "))",
+		// With an xs:double every value is one.
+		a + " eq xs:double('" + b + "')", "max((" + a + ", " + b + ", 1e0)) instance of xs:double", "max((" + a + ", " + b + ", 1e0)) eq xs:double('" + b + "')",
+		"min((xs:float('1.5'), 1.25)) instance of xs:float", "string(max((1, 2.5, xs:double('NaN')))) eq 'NaN'",
+		// A quotient is the decimal it is written as, for all of them.
+		"every $i in 1 to 60, $d in (3, 7, 14, 300, 700000) satisfies (let $q := $i div $d, $w := xs:decimal(string($q)) return " +
+			"$q eq $w and index-of($q, $w) = 1 and index-of($w, $q) = 1 and count(distinct-values(($q, $w))) = 1 and count(distinct-values(($w, $q))) = 1 " +
+			"and deep-equal($q, $w) and map{$q : 1}($w) = 1 and map{$w : 1}($q) = 1 and max(($q, $w)) eq $w)",
+	} {
+		p, err := Parse(src)
+		if err != nil {
+			t.Fatal(src, err)
+		}
+		if v, err := p.Eval(&Context{Pos: 1, Size: 1, NS: memoNS{}}); err != nil || !ToBool(v) {
+			t.Errorf("%s: %v %v", src, v, err)
+		}
+	}
+}
