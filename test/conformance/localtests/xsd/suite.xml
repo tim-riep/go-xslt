@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- go-xslt's own XSD cases, in the catalog format of the W3C suite (xsdtests)
+     and run by the same code; see test/conformance/README.md. -->
+<testSuite xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" name="go-xslt local" releaseDate="2026-12-25" schemaVersion="1.0 1.1">
+  <testSetRef xlink:type="simple" xlink:href="identity/key-nillable.testSet"/>
+</testSuite>

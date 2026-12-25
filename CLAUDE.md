@@ -1718,6 +1718,11 @@ Desktop GUI (**run from `desktop/`**):
   accepted_failures_test.go) fails a harness run on any failing case not
   named there in backticks — so a regression is loud, and a newly accepted
   failure needs a written reason. Remove an entry when its case passes.
+- **Our own conformance cases** live in `test/conformance/localtests/`
+  (`TestLocalXSD`, the W3C XSD catalog format, tracked in git): a rule of the
+  specification that no W3C case covers gets a case there, with valid
+  controls. They never skip, all must pass, and they are counted apart from
+  the published numbers.
 - **Regression discipline for any change touching conformance**: diff fail
   lists by **name**, never by count — a count-only diff can hide a real
   regression a fix elsewhere silently introduces. `XSLT30_FAILS=1` /

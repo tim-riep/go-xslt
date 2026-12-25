@@ -96,6 +96,22 @@ depends on the network). Results are summarised in
 cases. See the project root `CLAUDE.md` for the current permanent residual and
 why each item is out of scope.
 
+## Our own cases (`localtests/`)
+
+Rules of a specification that no W3C case covers get a case of our own here.
+`localtests/xsd` uses the catalog format of the W3C XSD suite (`suite.xml` →
+`*.testSet` → schema and instance files, with `version="1.1"` for a case of one
+version) and runs through the same code, as `TestLocalXSD`
+(`local_xsd_test.go`). The cases are in the repository, so the test never
+skips: it runs in every `go test ./...` and with
+`scripts/conformance.sh --only xsd`, every case must pass, and they are
+counted apart from the W3C numbers. Add a rule with a valid control next to
+each invalid case, and quote the clause in the test set.
+
+```
+go test ./test/conformance/ -run TestLocalXSD -v
+```
+
 ## Reproducing the published numbers (one command)
 
 ```
