@@ -33,7 +33,9 @@ type ValidateRequest struct {
 	// Version is "1.0" (default) or "1.1".
 	Version XSDVersion `json:"version"`
 	// BaseDir resolves relative schema locations (xs:import/xs:include/
-	// xsi:schemaLocation). Empty disables disk resolution.
+	// xsi:schemaLocation) of the Schemas and the instance; a schema document
+	// read from disk resolves its own against its directory. Empty disables
+	// disk resolution.
 	BaseDir string `json:"baseDir"`
 	// Language selects the xml:lang of assertion messages (msg:message in an
 	// xs:assert's xs:appinfo), e.g. "de". Empty means the default message. It

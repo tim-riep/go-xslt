@@ -264,13 +264,14 @@ func hintBelow(el *xmltree.Node) bool {
 //
 // The documents s was compiled from are not read again (Schema.loaded), and
 // everything the hinted ones refer to is read behind s's file guard, like the
-// hinted documents themselves.
+// hinted documents themselves. A hinted document's own relative references are
+// resolved against its directory, not against baseDir (sourceDoc.dir).
 func (s *Schema) withHints(root *xmltree.Node) *Schema {
-	hinted := s.hintDocs(root)
-	if !slices.ContainsFunc(hinted, func(d string) bool { return !s.holdsDoc(d) }) {
+	hinted := slices.DeleteFunc(s.hintDocs(root), s.holdsDoc)
+	if len(hinted) == 0 {
 		return s
 	}
-	merged := append(append([]string{}, s.sourceDocs...), hinted...)
+	merged := slices.Concat(s.sourceDocs, hinted)
 	ms, err := compile(merged, s.baseDir, s.version, false, s.files, s.loaded)
 	if err != nil {
 		return s
@@ -278,19 +279,29 @@ func (s *Schema) withHints(root *xmltree.Node) *Schema {
 	return ms
 }
 
-// holdsDoc reports whether the schema document text is one s was compiled from.
-// compile passes over a further document it has met before, by its text, so
-// adding such a document gives the same schema again. The empty schema set is
-// the exception: there a hinted document becomes the entry document.
-func (s *Schema) holdsDoc(text string) bool {
+// holdsDoc reports whether the hinted document is one s was compiled from, so
+// that adding it gives the same schema again: a file the compile read, or a
+// document of the same text whose references, if it has any, were resolved
+// against the same directory. The empty schema set holds none: there a hinted
+// document becomes the entry document.
+func (s *Schema) holdsDoc(doc sourceDoc) bool {
 	if len(s.sourceDocs) == 0 {
 		return false
 	}
-	if slices.Contains(s.sourceDocs, text) {
+	if d, ok := s.loaded[doc.path]; ok && d.err == nil {
 		return true
 	}
-	for _, d := range s.loaded {
-		if d.err == nil && d.text == text {
+	dir := filepath.Dir(doc.path)
+	// The attribute's name stands in the text of every document that refers
+	// to another one by location.
+	noRefs := !strings.Contains(xmltree.DecodeBOM(doc.text), "schemaLocation")
+	for _, d := range s.sourceDocs {
+		if d.text == doc.text && (noRefs || filepath.Clean(d.dir(s.baseDir)) == dir) {
+			return true
+		}
+	}
+	for path, d := range s.loaded {
+		if d.err == nil && d.text == doc.text && (noRefs || filepath.Dir(path) == dir) {
 			return true
 		}
 	}
@@ -299,8 +310,9 @@ func (s *Schema) holdsDoc(text string) bool {
 
 // hintDocs reads the schema documents referenced by the document element's
 // xsi:schemaLocation / xsi:noNamespaceSchemaLocation whose namespaces the
-// schema does not already hold components for. Unreadable hints are ignored.
-func (s *Schema) hintDocs(root *xmltree.Node) []string {
+// schema does not already hold components for, with their paths. Unreadable
+// hints are ignored.
+func (s *Schema) hintDocs(root *xmltree.Node) []sourceDoc {
 	if s.baseDir == "" {
 		return nil
 	}
@@ -314,18 +326,18 @@ func (s *Schema) hintDocs(root *xmltree.Node) []string {
 	if v, ok := root.Attr(xsiNS, "noNamespaceSchemaLocation"); ok {
 		locs = append(locs, xmltree.TrimSpace(v))
 	}
-	var out []string
+	var out []sourceDoc
 	for _, loc := range locs {
 		path := filepath.Clean(filepath.Join(s.baseDir, loc))
 		if d, ok := s.loaded[path]; ok && d.err == nil {
-			out = append(out, d.text) // part of the compiled set
+			out = append(out, sourceDoc{d.text, path}) // part of the compiled set
 			continue
 		}
 		data, err := s.files.ReadFile(path)
 		if err != nil {
 			continue // hints are hints
 		}
-		out = append(out, string(data))
+		out = append(out, sourceDoc{string(data), path})
 	}
 	return out
 }

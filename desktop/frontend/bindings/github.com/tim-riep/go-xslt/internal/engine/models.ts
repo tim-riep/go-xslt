@@ -288,7 +288,9 @@ export interface ValidateRequest {
 
     /**
      * BaseDir resolves relative schema locations (xs:import/xs:include/
-     * xsi:schemaLocation). Empty disables disk resolution.
+     * xsi:schemaLocation) of the Schemas and the instance; a schema document
+     * read from disk resolves its own against its directory. Empty disables
+     * disk resolution.
      */
     "baseDir": string;
 
