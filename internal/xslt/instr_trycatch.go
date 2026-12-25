@@ -49,7 +49,7 @@ func init() {
 	instrRegistry["try"] = func(c *compiler, el *xmltree.Node) (instruction, error) {
 		t := &tryCatch{el: el, rollback: true}
 		if v, ok := el.AttrLocal("rollback-output"); ok {
-			t.rollback = isXSLTTrue(strings.TrimSpace(v))
+			t.rollback = isXSLTTrue(xmltree.TrimSpace(v))
 		}
 		if sel, ok := el.AttrLocal("select"); ok {
 			p, err := parseXPathFor(el, sel)
@@ -93,7 +93,7 @@ func init() {
 func tcCompileCatch(c *compiler, el *xmltree.Node) (*tcCatch, error) {
 	cat := &tcCatch{el: el}
 	if errs, ok := el.AttrLocal("errors"); ok {
-		for _, tok := range strings.Fields(errs) {
+		for _, tok := range xmltree.Fields(errs) {
 			if tok == "*" {
 				cat.all = true
 				continue

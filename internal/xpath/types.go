@@ -43,7 +43,7 @@ func mapKey(it Item) mkey {
 		case isIntegerType(v.T):
 			return mkey{'n', v.formatInt()}
 		case v.T == XSdecimal:
-			return mkey{'n', v.rat().RatString()}
+			return mkey{'n', v.written().rat().RatString()}
 		case v.IsNumeric():
 			return num(v.Float())
 		case v.T == XSboolean:

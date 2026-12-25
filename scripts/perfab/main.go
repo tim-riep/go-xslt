@@ -82,6 +82,8 @@ var workloads = []workload{
 	{"strings", "string functions over all records", []string{"-w", "transform", "-s", "{workloads}/strings.xsl"}, "orders-200k.xml"},
 	{"numbers", "format-number, format-integer, round, decimals", []string{"-w", "transform", "-s", "{workloads}/numbers.xsl"}, "orders-20k.xml"},
 	{"number-position", "xsl:number and position()/last()", []string{"-w", "transform", "-bc", "-s", "{workloads}/number-position.xsl"}, "orders-2k.xml"},
+	{"siblings", "sibling axes with positions, predicate patterns, xsl:number level=any, id()", []string{"-w", "transform", "-s", "{workloads}/siblings.xsl"}, "orders-20k.xml"},
+	{"rules", "a hundred template rules by name and @class, eight namespaces in scope", []string{"-w", "transform", "-s", "{workloads}/rules.xsl"}, "orders-20k.xml"},
 	{"recursion", "deep named-template recursion", []string{"-w", "transform", "-s", "{workloads}/recursion.xsl"}, "orders-200k.xml"},
 	{"html", "HTML output method, attribute-heavy", []string{"-w", "transform", "-bc", "-s", "{workloads}/html.xsl"}, "orders-20k.xml"},
 	{"json-roundtrip", "parse-json, json-to-xml, xml-to-json, serialize", []string{"-w", "transform", "-s", "{workloads}/json-roundtrip.xsl", "-p", "json={data}/orders-20k.json"}, ""},

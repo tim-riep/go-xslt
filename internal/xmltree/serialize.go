@@ -95,7 +95,7 @@ func (s *serializer) xmlVersion11() bool {
 	// Decided once: opts never change after construction, and this is asked
 	// for every text node and attribute.
 	if !s.v11OK {
-		s.v11 = strings.TrimSpace(s.opts.XMLVersion) == "1.1" &&
+		s.v11 = TrimSpace(s.opts.XMLVersion) == "1.1" &&
 			(s.opts.Method == "" || s.opts.Method == "xml" || s.opts.Method == "xhtml")
 		s.v11OK = true
 	}
@@ -146,7 +146,7 @@ func nameIn(list []Name, n Name) bool {
 
 // htmlVersion5 reports whether an html-version value denotes HTML 5 or later.
 func htmlVersion5(v string) bool {
-	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	f, err := strconv.ParseFloat(TrimSpace(v), 64)
 	return err == nil && f >= 5
 }
 
@@ -439,7 +439,7 @@ func writeXMLDeclaration(out outWriter, opts SerializeOptions) {
 		enc = "UTF-8"
 	}
 	xmlVer := "1.0"
-	if strings.TrimSpace(opts.XMLVersion) == "1.1" {
+	if TrimSpace(opts.XMLVersion) == "1.1" {
 		xmlVer = "1.1"
 	}
 	decl := `<?xml version="` + xmlVer + `" encoding="` + enc + `"`
@@ -934,6 +934,11 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		if normalizePfx && ns.Name.Local != "" && htmlFamilyNS[ns.Value] {
 			continue // prefixed binding for XHTML/SVG/MathML: removed
 		}
+		if ns.Name.Local == "" && ns.Value != "" && n.foreignDefault(ns.Value) {
+			// The name declares or undeclares the default namespace below:
+			// the two would be the same attribute twice.
+			continue
+		}
 		if ns.Value == "" {
 			// A namespace UNDECLARATION (xmlns:p=""). Only XML 1.1 can
 			// express one, and only when undeclare-prefixes is on; at 1.0 it
@@ -974,7 +979,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 					continue
 				}
 				seen[pfx] = true
-				if ns.Value == "" || pfx == "xml" || (normalizePfx && pfx != "" && htmlFamilyNS[ns.Value]) {
+				if ns.Value == "" || pfx == "xml" || pfx == "" && n.foreignDefault(ns.Value) || (normalizePfx && pfx != "" && htmlFamilyNS[ns.Value]) {
 					continue
 				}
 				if cur, ok := s.prefixes[pfx]; ok && cur == ns.Value {
@@ -1510,7 +1515,7 @@ func isContentTypeMeta(n *Node) bool {
 	}
 	for _, a := range n.Attrs {
 		if a.Name.Space == "" && strings.EqualFold(a.Name.Local, "http-equiv") &&
-			strings.EqualFold(strings.TrimSpace(a.Value), "content-type") {
+			strings.EqualFold(TrimSpace(a.Value), "content-type") {
 			return true
 		}
 	}
@@ -1755,7 +1760,7 @@ func (s *serializer) normalize(v string) string {
 // declared @encoding, so an unrecognized name is treated as unrestricted
 // rather than guessed at).
 func encodingLimit(enc string) rune {
-	switch strings.ToUpper(strings.TrimSpace(enc)) {
+	switch strings.ToUpper(TrimSpace(enc)) {
 	case "ISO-8859-1", "ISO8859-1", "LATIN1", "LATIN-1", "L1":
 		return 0xFF
 	case "US-ASCII", "ASCII":

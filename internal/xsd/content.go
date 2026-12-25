@@ -617,27 +617,30 @@ func (s *Schema) matchesElementName(decl *ElementDecl, nn xname) bool {
 	// Substitution groups expand only from the GLOBAL head declaration — a
 	// local element that happens to share a head's name has no members
 	// (elemZ021b/f, elemZ023; mirrors the upaMatchNames guard).
-	if s.elements[decl.name] != decl {
+	if len(s.substMembers) == 0 || s.elements[decl.name] != decl {
 		return false
 	}
-	seen := map[xname]bool{}
-	var walk func(h xname) bool
-	walk = func(h xname) bool {
-		for _, m := range s.substMembers[h] {
-			if seen[m.name] {
-				continue
-			}
-			seen[m.name] = true
-			if m.name == nn && !m.abstract && s.substitutionAllowed(decl, m) {
-				return true
-			}
-			if walk(m.name) {
-				return true
-			}
+	if len(s.substMembers[decl.name]) == 0 {
+		return false
+	}
+	// From the element up to its heads, one or a few, not from the head down
+	// to all its members.
+	m := s.elements[nn]
+	return m != nil && !m.abstract && s.affiliated(m, decl.name, len(s.elements)) && s.substitutionAllowed(decl, m)
+}
+
+// affiliated reports whether head is reached from m by substitution group
+// affiliations, at most steps of them (a schema's are not circular).
+func (s *Schema) affiliated(m *ElementDecl, head xname, steps int) bool {
+	for _, h := range m.substGroups {
+		if h == head {
+			return true
 		}
-		return false
+		if hd := s.elements[h]; hd != nil && steps > 0 && s.affiliated(hd, head, steps-1) {
+			return true
+		}
 	}
-	return walk(decl.name)
+	return false
 }
 
 // substitutionAllowed reports whether m may stand in for head in a content

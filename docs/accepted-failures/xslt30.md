@@ -32,6 +32,12 @@ that the reference processor itself no longer produces (checked against a live r
 The fixtures are stale; there is no single behaviour that matches both these
 cases and the rest of the output test set.
 
+### `date-018`
+**Status:** Accepted (suite defect, since 2026-12-23).
+The case compares `current-dateTime()` with 2026-12-23T13:13:00 and expects
+that moment to lie in the future. It passed until then; no processor with a
+correct clock can pass it now.
+
 ### `copy-3002`
 **Status:** Accepted (suite contradiction).
 The catalog entry itself says "the test should fail".
@@ -48,14 +54,6 @@ Two packages each declare a *private* attribute set with the same name.
 Attribute-set references are resolved without their package. Keeping the two
 apart means threading the package through every `use-attribute-sets` site
 and through the streamability analysis, for one test.
-
-### `date-018`
-**Status:** Accepted (suite defect: an expired date).
-The stylesheet compares two fixed dates with `current-dateTime()` and expects
-`2026-12-23T13:13:00` to lie in the future. It was written in 2012; since
-that moment (UTC) every processor whose clock is right answers `true` where
-the case expects `false`. The case passed until then with the same engine
-code, so runs from before that date count one pass more.
 
 ## Combined mode only
 

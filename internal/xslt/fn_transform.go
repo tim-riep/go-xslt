@@ -639,7 +639,7 @@ func xfLiteralOf(v xpath.Object) string {
 
 // xfPathOf maps a file: URI (or a plain path) to a filesystem path.
 func xfPathOf(uri string) string {
-	u := strings.TrimSpace(uri)
+	u := xmltree.TrimSpace(uri)
 	if strings.HasPrefix(u, "file://") {
 		return fileuri.StripFile(u)
 	}
@@ -667,7 +667,7 @@ func xfMergeAdjacentText(n *xmltree.Node) {
 	merged := make([]*xmltree.Node, 0, len(n.Children))
 	for _, c := range n.Children {
 		if plainText(c) && len(merged) > 0 && plainText(merged[len(merged)-1]) {
-			merged[len(merged)-1].Value += c.Value
+			merged[len(merged)-1].AppendText(c.Value)
 			continue
 		}
 		merged = append(merged, c)

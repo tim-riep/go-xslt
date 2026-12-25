@@ -1083,6 +1083,16 @@ func CoerceToSeqTypeCtx(st *SeqType, value Object, ctx *Context) (Object, bool) 
 	return cv, ok
 }
 
+// CoerceToSeqTypeSame is CoerceToSeqTypeCtx that also reports whether value
+// matched as it is.
+func CoerceToSeqTypeSame(st *SeqType, value Object, ctx *Context) (v Object, asIs, ok bool) {
+	if MatchesSeqTypeCtx(st, value, ctx) {
+		return value, true, true
+	}
+	v, ok = convertForParamCtx(st, value, ctx)
+	return v, false, ok
+}
+
 // ParseDeclaredType parses a declared type written as asType for a host with
 // NO schema in scope: the very SeqType CoerceToDeclaredTypeCtx (under a
 // context without SchemaTypes) and MatchesDeclaredTypeNoContext parse for
@@ -1526,7 +1536,7 @@ func ParseSeqTypeString(s string) (*SeqType, error) {
 // parseSeqTypeStringWithSchema is ParseSeqTypeString with schema component
 // names resolved through sn (nil for an ordinary parse) — see schema_names.go.
 func parseSeqTypeStringWithSchema(s string, sn SchemaNameLookup) (*SeqType, error) {
-	if strings.TrimSpace(s) == "" {
+	if xmltree.TrimSpace(s) == "" {
 		return nil, nil
 	}
 	tp, err := lex(s)

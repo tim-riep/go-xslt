@@ -31,7 +31,7 @@ import (
 //
 // STORAGE / CONCURRENCY NOTE
 // --------------------------
-// Same shape, and the same reason, as instr_accumulator.go's acc2Registry:
+// Same shape, and the same reason, as the feature registry (features.go):
 // the INSTRAPI contract keeps new state out of the Stylesheet struct, so the
 // compiled schema lives in a package-level sync.Map. It is keyed by each
 // stylesheet MODULE's own document node rather than by the *Stylesheet
@@ -262,12 +262,12 @@ func inlineWithInScopeNS(inline *xmltree.Node) *xmltree.Node {
 // groups declarations by.
 func importSchemaNamespace(el *xmltree.Node) string {
 	if ns, ok := el.AttrLocal("namespace"); ok {
-		return strings.TrimSpace(ns)
+		return xmltree.TrimSpace(ns)
 	}
 	for _, ch := range elementChildren(el) {
 		if ch.Name.Space == xsdNS && ch.Name.Local == "schema" {
 			if tns, ok := ch.AttrLocal("targetNamespace"); ok {
-				return strings.TrimSpace(tns)
+				return xmltree.TrimSpace(tns)
 			}
 		}
 	}
@@ -281,7 +281,7 @@ func importSchemaNamespace(el *xmltree.Node) string {
 func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, base string, err error) {
 	loc, hasLoc := el.AttrLocal("schema-location")
 	ns, hasNS := el.AttrLocal("namespace")
-	if hasNS && strings.TrimSpace(ns) == "" {
+	if hasNS && xmltree.TrimSpace(ns) == "" {
 		// "The zero-length string is not a valid namespace URI, and is
 		// therefore not a valid value for the namespace attribute."
 		return "", "", errAt(el, "err:XTSE0020: xsl:import-schema/@namespace must not be a zero-length string")
@@ -323,7 +323,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 			return "", "", errAt(el, "err:XTSE0215: xsl:import-schema with an inline xs:schema must not have a schema-location attribute")
 		}
 		tns, hasTNS := inline.AttrLocal("targetNamespace")
-		if hasNS && (!hasTNS || strings.TrimSpace(tns) != strings.TrimSpace(ns)) {
+		if hasNS && (!hasTNS || xmltree.TrimSpace(tns) != xmltree.TrimSpace(ns)) {
 			return "", "", errAt(el, "err:XTSE0215: the namespace attribute conflicts with the target namespace of the inline schema")
 		}
 		// Serializing the subtree materializes the namespace declarations it
@@ -343,7 +343,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 		return xmltree.Serialize(inlineWithInScopeNS(inline),
 			xmltree.SerializeOptions{Method: "xml", OmitXMLDeclaration: true}), dir, nil
 	}
-	loc = strings.TrimSpace(loc)
+	loc = xmltree.TrimSpace(loc)
 	if !hasLoc || loc == "" {
 		return c.hostSchemaFor(ns)
 	}
@@ -367,7 +367,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	// document with no target namespace. Checked only for a document the
 	// declaration's own @schema-location actually resolved — a host-supplied
 	// one (hostSchemaFor) is already matched on its namespace by construction.
-	if tns := schemaTargetNamespace(string(data)); strings.TrimSpace(tns) != strings.TrimSpace(ns) {
+	if tns := schemaTargetNamespace(string(data)); xmltree.TrimSpace(tns) != xmltree.TrimSpace(ns) {
 		// @schema-location is only a HINT (§3.16: the processor "is not
 		// required to use" it, and may locate the components "in any way
 		// described by [XML Schema Part 1]"), so a hint pointing at the wrong
@@ -379,7 +379,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 			return hsrc, hbase, nil
 		}
 		return "", "", errAt(el, "err:XTSE0220: xsl:import-schema names namespace %q but %s has target namespace %q",
-			strings.TrimSpace(ns), loc, strings.TrimSpace(tns))
+			xmltree.TrimSpace(ns), loc, xmltree.TrimSpace(tns))
 	}
 	return string(data), filepath.Dir(path), nil
 }
@@ -390,7 +390,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 // the W3C catalog supplies <schema role="stylesheet-import"/> entries; an
 // import with no @namespace matches a no-target-namespace schema.
 func (c *compiler) hostSchemaFor(ns string) (src, base string, err error) {
-	ns = strings.TrimSpace(ns)
+	ns = xmltree.TrimSpace(ns)
 	for _, hs := range c.hostSchemas {
 		if hs.Path == "" {
 			continue
@@ -430,7 +430,7 @@ func schemaTargetNamespace(doc string) string {
 		return ""
 	}
 	tns, _ := el.AttrLocal("targetNamespace")
-	return strings.TrimSpace(tns)
+	return xmltree.TrimSpace(tns)
 }
 
 // schemaForElement returns the schema components in scope for an expression
@@ -600,10 +600,10 @@ func (a *schemaAdapter) LookupSchemaAttribute(lexical string) (xmltree.Name, xml
 // unbound prefix names nothing at all rather than silently landing in no
 // namespace.
 func (a *schemaAdapter) expand(lexical string) (ns, local string, ok bool) {
-	lexical = strings.TrimSpace(lexical)
+	lexical = xmltree.TrimSpace(lexical)
 	if strings.HasPrefix(lexical, "Q{") {
 		if end := strings.IndexByte(lexical, '}'); end > 0 {
-			return strings.Join(strings.Fields(lexical[2:end]), " "), lexical[end+1:], true
+			return strings.Join(xmltree.Fields(lexical[2:end]), " "), lexical[end+1:], true
 		}
 		return "", "", false
 	}

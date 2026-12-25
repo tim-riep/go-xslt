@@ -5,7 +5,7 @@ go-xslt is measured against the official W3C test suites. The numbers count
 the engine is (for example, XQuery-only cases are not run against an XPath
 processor). Skipped cases are reported separately and never counted.
 
-The XSLT rows were measured on 2026-12-25, the others on 2026-10-23, against the suite commits `fddf1cf9` (xslt30-test), `201a6e46` (qt3tests) and `7bc3365c` (xsdtests).
+Measured on 2026-10-23 against the suite commits `fddf1cf9` (xslt30-test), `201a6e46` (qt3tests) and `7bc3365c` (xsdtests).
 
 | Suite | Source | Pass rate |
 |---|---|---|
@@ -28,7 +28,6 @@ listed there makes the test fail.
 The remaining failures fall into a few groups:
 
 - cases that need live web pages (they pass when network access is enabled)
-- a case that expects a date in 2026 to be in the future (`date-018`)
 - contradictions inside the suites, confirmed against an independent
   processor
 - features outside the scope of the engine: XQuery modules, XPath's optional

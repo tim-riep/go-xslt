@@ -195,7 +195,7 @@ validation included. It uses somewhat more memory, with streaming available
 when memory matters. It implements XSLT 3.0, XPath 3.1 and XSD 1.1, which
 they do not.
 `go run scripts/bench/main.go` reproduces the table; `go run ./scripts/perfab`
-is the A/B harness every performance change has to pass (23 workloads, no
+is the A/B harness every performance change has to pass (25 workloads, no
 workload may get slower, bigger or different).
 [Performance details →](https://tim-riep.github.io/go-xslt/performance)
 

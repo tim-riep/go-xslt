@@ -133,7 +133,7 @@ func rdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 		n.paramDoc = a
 	}
 	if v, ok := el.AttrLocal("use-character-maps"); ok {
-		for _, tok := range strings.Fields(v) {
+		for _, tok := range xmltree.Fields(v) {
 			n.useCMaps = append(n.useCMaps, clarkName(resolveQName(el, tok)))
 		}
 	}
@@ -144,11 +144,11 @@ func rdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 		// A boolean-valued serialization parameter with a statically-known
 		// value outside the XSLT boolean lexical space is SEPM0016
 		// (result-document-0269's escape-uri-attributes="y e s").
-		if !strings.ContainsAny(v, "{}") && strings.TrimSpace(v) != "" && !isOutputBool(v) {
+		if !strings.ContainsAny(v, "{}") && xmltree.TrimSpace(v) != "" && !isOutputBool(v) {
 			return nil, errAt(el, "err:SEPM0016: invalid escape-uri-attributes value %q", v)
 		}
 		n.hasEscURI = true
-		switch strings.TrimSpace(v) {
+		switch xmltree.TrimSpace(v) {
 		case "no", "false", "0":
 			n.noEscURI = true
 		default:
@@ -156,11 +156,11 @@ func rdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 		}
 	}
 	if v, ok := el.AttrLocal("include-content-type"); ok {
-		if !strings.ContainsAny(v, "{}") && strings.TrimSpace(v) != "" && !isOutputBool(v) {
+		if !strings.ContainsAny(v, "{}") && xmltree.TrimSpace(v) != "" && !isOutputBool(v) {
 			return nil, errAt(el, "err:SEPM0016: invalid include-content-type value %q", v)
 		}
 		n.hasContentType = true
-		switch strings.TrimSpace(v) {
+		switch xmltree.TrimSpace(v) {
 		case "no", "false", "0":
 			n.noContentType = true
 		case "yes", "true", "1":
@@ -245,7 +245,7 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 		if err != nil {
 			return cfg, err
 		}
-		if strings.TrimSpace(pd) != "" {
+		if xmltree.TrimSpace(pd) != "" {
 			if err := loadParameterDocument(&cfg, n.el, eng.baseDir, pd, eng.sheet.files); err != nil {
 				return cfg, err
 			}
@@ -291,12 +291,12 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 		// silent "not yes" (xml-version-041's undeclare-prefixes="T",
 		// result-document-0255's omit-xml-declaration="01", -0262's
 		// byte-order-mark="00", -0283's indent="NO").
-		if rdBoolAttrs[name] && strings.TrimSpace(v) != "" && !isOutputBool(v) {
+		if rdBoolAttrs[name] && xmltree.TrimSpace(v) != "" && !isOutputBool(v) {
 			return cfg, errAt(n.el, "err:SEPM0016: invalid %s value %q", name, v)
 		}
 		// standalone additionally allows the value "omit".
-		if name == "standalone" && strings.TrimSpace(v) != "" &&
-			!isOutputBool(v) && strings.TrimSpace(v) != "omit" {
+		if name == "standalone" && xmltree.TrimSpace(v) != "" &&
+			!isOutputBool(v) && xmltree.TrimSpace(v) != "omit" {
 			return cfg, errAt(n.el, "err:SEPM0016: invalid standalone value %q", v)
 		}
 		applyOutputAttr(&cfg, n.el, rdOutputAttrName(name), v)
@@ -324,7 +324,7 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		href = h
 	}
-	if strings.TrimSpace(href) != "" {
+	if xmltree.TrimSpace(href) != "" {
 		if fr, ok := eng.resolver.(*fileResolver); ok && fr.WasRead(href) {
 			return errAt(n.el, "err:XTDE1500: xsl:result-document writes to %q, which has already been read (via fn:doc/document()) during this transformation", href)
 		}
@@ -333,7 +333,7 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// An absent or empty href targets the base output URI — i.e. the principal
 	// output. Write the body straight into the current output tree and carry
 	// the serialization attributes to the principal serialization.
-	if strings.TrimSpace(href) == "" {
+	if xmltree.TrimSpace(href) == "" {
 		// A bare/empty-href xsl:result-document redirects to the principal
 		// tree. That is fine when it is the SOLE contributor (nested inside
 		// another, genuinely secondary xsl:result-document that merges its
@@ -505,7 +505,7 @@ func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method st
 // isOutputBool reports whether v is one of the lexical forms an xs:boolean
 // serialization parameter accepts.
 func isOutputBool(v string) bool {
-	switch strings.TrimSpace(v) {
+	switch xmltree.TrimSpace(v) {
 	case "yes", "no", "true", "false", "1", "0":
 		return true
 	}
@@ -516,7 +516,7 @@ func isOutputBool(v string) bool {
 // output URI. With no base output URI there is no absolute URI to report, so
 // the result is "" (fn:current-output-uri is then the empty sequence).
 func resolveOutputURI(href, base string) string {
-	href = strings.TrimSpace(href)
+	href = xmltree.TrimSpace(href)
 	if base == "" {
 		return ""
 	}

@@ -52,7 +52,7 @@ func defaultModeWalk(el *xmltree.Node) string {
 		if !ok {
 			continue
 		}
-		tok := strings.TrimSpace(v)
+		tok := xmltree.TrimSpace(v)
 		if tok == "" || tok == "#unnamed" || tok == "#default" {
 			return ""
 		}
@@ -100,7 +100,7 @@ func init() {
 				// declarations naming the same accumulators through different
 				// prefixes agree, and two naming different namespaces do not
 				// (mode-1514 vs mode-1515).
-				toks := strings.Fields(v)
+				toks := xmltree.Fields(v)
 				exp := make([]string, 0, len(toks))
 				for _, t := range toks {
 					if strings.HasPrefix(t, "#") {
@@ -112,7 +112,7 @@ func init() {
 				sort.Strings(exp)
 				v = strings.Join(exp, " ")
 			} else {
-				v = strings.TrimSpace(v)
+				v = xmltree.TrimSpace(v)
 			}
 			md.attrs[a] = v
 		}
@@ -215,7 +215,7 @@ func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
 			}
 			if isTemplateRule || el.Name.Local == "apply-templates" {
 				if m, ok := el.AttrLocal("mode"); ok {
-					for _, tok := range strings.Fields(m) {
+					for _, tok := range xmltree.Fields(m) {
 						switch tok {
 						case "#all", "#current":
 							continue
@@ -269,7 +269,7 @@ func checkAbstractRefs(roots []*xmltree.Node) error {
 		if el.Kind == xmltree.KindElement && el.Name.Space == NS && el.Name.Local == "template" {
 			if n, ok := el.AttrLocal("name"); ok {
 				name := clarkName(resolveQName(el, n))
-				if v, ok := el.AttrLocal("visibility"); ok && strings.TrimSpace(v) == "abstract" {
+				if v, ok := el.AttrLocal("visibility"); ok && xmltree.TrimSpace(v) == "abstract" {
 					abstract[name] = true
 				} else {
 					// A CONCRETE (non-abstract) declaration of the same name
@@ -305,7 +305,7 @@ func checkAbstractRefs(roots []*xmltree.Node) error {
 	walk = func(el *xmltree.Node) error {
 		if el.Kind == xmltree.KindElement && el.Name.Space == NS && el.Name.Local == "call-template" {
 			if n, ok := el.AttrLocal("name"); ok && abstract[clarkName(resolveQName(el, n))] {
-				return errAt(el, "err:XTSE3080: a top-level package cannot reference the abstract component %q", strings.TrimSpace(n))
+				return errAt(el, "err:XTSE3080: a top-level package cannot reference the abstract component %q", xmltree.TrimSpace(n))
 			}
 		}
 		for _, ch := range el.Children {
@@ -373,7 +373,7 @@ func modeTypedKind(md *ModeDef) string {
 	if !ok {
 		return "" // the switch's answer for an absent attribute, without the split
 	}
-	switch strings.Join(strings.Fields(typed), " ") {
+	switch strings.Join(xmltree.Fields(typed), " ") {
 	case "yes", "true", "1":
 		return "yes"
 	case "no", "false", "0":
@@ -473,7 +473,7 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 	if mk.all {
 		return mk.cands[node.Kind]
 	}
-	return eng.matchingTemplatesWalk(node, mode)
+	return eng.matchingTemplatesWalk(node, mk.rulesFor(eng, node, mode))
 }
 
 // patState is the engine's per-run pattern-matching state (engine.pat): the
@@ -484,6 +484,23 @@ type patState struct {
 	// modes (see modeKinds).
 	unnamed modeKinds
 	named   map[string]*modeKinds
+	// args is the argument stack of every context a pattern is matched in
+	// (patArgs), nil until one is.
+	args *xpath.ArgStack
+	// copied is copiedScope's memo (nothing to do with patterns: the
+	// engine struct is full).
+	copied copiedNS
+}
+
+// patArgs is the run's argument stack for matching patterns: besides the
+// scratch arrays it holds what the matcher remembers from one node to the
+// next (xpath's sibling positions), which a context without a stack forgets.
+func (eng *engine) patArgs() *xpath.ArgStack {
+	st := eng.patState()
+	if st.args == nil {
+		st.args = xpath.NewArgStack()
+	}
+	return st.args
 }
 
 // modeKinds is matchingTemplates' answer for every kind of node in a mode
@@ -497,6 +514,11 @@ type modeKinds struct {
 	decided bool
 	all     bool
 	cands   [8][]*Template // by xmltree.Kind
+	// rules are the mode's rules and index files them, once the mode has
+	// been asked for calls times (ruleIndex).
+	rules []*Template
+	index *ruleIndex
+	calls int
 }
 
 // patState returns eng.pat, made on first use.
@@ -554,13 +576,14 @@ func (mk *modeKinds) decide(eng *engine, mode string) {
 	}
 	mk.all = true
 	for k := range mk.cands {
-		c := eng.matchingTemplatesWalk(&xmltree.Node{Kind: xmltree.Kind(k)}, mode)
+		n := &xmltree.Node{Kind: xmltree.Kind(k)}
+		c := eng.matchingTemplatesWalk(n, mk.rulesFor(eng, n, mode))
 		mk.cands[k] = c[:len(c):len(c)]
 	}
 }
 
 // matchingTemplatesWalk is matchingTemplates over the rules themselves.
-func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, mode string) []*Template {
+func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) []*Template {
 	// A pattern that reads no more of a context than its default element
 	// namespace (Template.ctxFree) — node(), @*, text(), order, … — is
 	// matched against the engine's one minimal Context (staticMatchCtx). The
@@ -571,12 +594,9 @@ func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, mode string) []*Tem
 	// deferred restoration (which was a measurable share of every call).
 	var cands []*Template
 	var first *Template // the only match so far (cands stays nil until a second)
-	for i, t := range eng.sheet.templates {
-		if t.pattern == nil || !t.matchesMode(mode) {
-			continue
-		}
+	for i, t := range rules {
 		if !t.ctxFree {
-			return eng.matchingTemplatesCtx(node, mode, i, first, cands)
+			return eng.matchingTemplatesCtx(node, rules[i:], first, cands)
 		}
 		// A pattern that reads only a node's kind (@*|node(), text(), *)
 		// is answered from its kind mask; anything else is matched.
@@ -612,7 +632,7 @@ func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, mode string) []*Tem
 // The pair itself comes from a per-engine free list: a matchingTemplates
 // call checks one out and returns it on exit, so a nested call (a pattern
 // predicate that applies templates) gets its own and never sees ours.
-func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, mode string, from int, first *Template, cands []*Template) []*Template {
+func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, first *Template, cands []*Template) []*Template {
 	// XSLT §5.5: a pattern is evaluated with an empty "current captured
 	// substrings" (see fegMatches).
 	savedGroups := eng.regexGroups
@@ -634,10 +654,7 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, mode string, from in
 	}()
 	env, ctx := &sc.env, &sc.ctx
 	item := realItemOf(node)
-	for _, t := range eng.sheet.templates[from:] {
-		if t.pattern == nil || !t.matchesMode(mode) {
-			continue
-		}
+	for _, t := range rules {
 		if t.ctxFree {
 			if mask, kindOnly := t.pattern.KindMask(); kindOnly {
 				if mask&(1<<node.Kind) == 0 {
@@ -664,7 +681,7 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, mode string, from in
 			env, ctx = &sc.env, &sc.ctx
 		}
 		*env = evalEnv{eng: eng, el: t.el, current: node}
-		*ctx = xpath.Context{Node: node, CtxItem: item, Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: eng.templateDefaultNS(t), Now: eng.now, SchemaTypes: schemaTypesFor(t.el)}
+		*ctx = xpath.Context{Node: node, CtxItem: item, Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: eng.templateDefaultNS(t), Now: eng.now, SchemaTypes: schemaTypesFor(t.el), ArgStack: eng.patArgs()}
 		eng.patternDepth++
 		ok, err := t.pattern.Match(node, ctx)
 		eng.patternDepth--
@@ -843,10 +860,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		// on every single element that used it instead of once where the
 		// source declared it — correct-looking but a different infoset, and
 		// several times the output size on a namespace-heavy document.
-		for _, ns := range copiedNamespaceNodes(node) {
-			ns.Parent = el
-			el.AddNS(ns)
-		}
+		eng.copyScope(el, node, out, true)
 		out.Append(el)
 		// The built-in shallow-copy rule applies templates to the attributes
 		// as well as the children (a matching rule can transform them).

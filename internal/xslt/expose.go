@@ -118,7 +118,7 @@ func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]s
 		if !ok {
 			continue
 		}
-		for _, tok := range strings.Fields(m) {
+		for _, tok := range xmltree.Fields(m) {
 			if tok == "#all" || tok == "#default" || tok == "#unnamed" || tok == "#current" {
 				continue
 			}
@@ -140,8 +140,8 @@ func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]s
 	}
 	var rules []rule
 	for _, ex := range exposes {
-		kind := strings.TrimSpace(attrOr(ex, "component", ""))
-		vis := strings.TrimSpace(attrOr(ex, "visibility", ""))
+		kind := xmltree.TrimSpace(attrOr(ex, "component", ""))
+		vis := xmltree.TrimSpace(attrOr(ex, "visibility", ""))
 		if !exposeKinds[kind] {
 			return nil, nil, errAt(ex, "err:XTSE0020: invalid xsl:expose/@component %q", kind)
 		}
@@ -149,7 +149,7 @@ func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]s
 			return nil, nil, errAt(ex, "err:XTSE0020: invalid xsl:expose/@visibility %q", vis)
 		}
 		r := rule{el: ex, kind: kind, vis: vis}
-		for _, tok := range strings.Fields(attrOr(ex, "names", "")) {
+		for _, tok := range xmltree.Fields(attrOr(ex, "names", "")) {
 			if strings.HasPrefix(tok, "#") {
 				// "#unnamed" is not an EQName: the unnamed mode cannot be named.
 				return nil, nil, errAt(ex, "err:XTSE0020: %q is not a valid name in xsl:expose/@names", tok)
@@ -222,7 +222,7 @@ func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]s
 		}
 		declared := ""
 		if v, ok := comp.el.AttrLocal("visibility"); ok {
-			declared = strings.TrimSpace(v)
+			declared = xmltree.TrimSpace(v)
 		}
 		if explicit != "" && declared != "" && !exposePermitted(explicit, declared) {
 			return nil, nil, errAt(comp.el, "err:XTSE3010: xsl:expose makes this %s %s, which is inconsistent with its declared visibility %q", comp.kind, explicit, declared)
@@ -453,7 +453,7 @@ func (c *compiler) finishHidden(root *xmltree.Node, own, incRoots []*xmltree.Nod
 		}
 		if ch.Name.Space == NS && ch.Name.Local == "template" {
 			if _, hasMatch := ch.AttrLocal("match"); hasMatch {
-				for _, tok := range strings.Fields(attrOr(ch, "mode", "")) {
+				for _, tok := range xmltree.Fields(attrOr(ch, "mode", "")) {
 					if tok == "#all" || tok == "#default" || tok == "#unnamed" || tok == "#current" {
 						continue
 					}
@@ -680,7 +680,7 @@ func checkOwnAbstract(roots []*xmltree.Node) error {
 	for _, r := range roots {
 		for _, ch := range elementChildren(r) {
 			if comp, ok := componentOf(ch); ok && ch.Name.Local != "param" {
-				if v, has := ch.AttrLocal("visibility"); has && strings.TrimSpace(v) == "abstract" {
+				if v, has := ch.AttrLocal("visibility"); has && xmltree.TrimSpace(v) == "abstract" {
 					return errAt(ch, "err:XTSE3080: a top-level package cannot declare the abstract %s %q", comp.kind, comp.name)
 				}
 			}
@@ -702,13 +702,13 @@ func acceptFinal(use *xmltree.Node, comp pkgComponent) (final string, stated boo
 		if ac.Name.Space != NS || ac.Name.Local != "accept" {
 			continue
 		}
-		vis := strings.TrimSpace(attrOr(ac, "visibility", ""))
+		vis := xmltree.TrimSpace(attrOr(ac, "visibility", ""))
 		if !acceptMatches(ac, comp) {
 			continue
 		}
 		// The most specific token of this accept that matches decides its class.
 		class := 2
-		for _, tok := range strings.Fields(attrOr(ac, "names", "")) {
+		for _, tok := range xmltree.Fields(attrOr(ac, "names", "")) {
 			if !acceptTokenMatches(ac, tok, comp) {
 				continue
 			}
