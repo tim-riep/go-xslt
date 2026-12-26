@@ -394,6 +394,9 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 		return err
 	}
 
+	if err := checkResultContent(cfg, frag); err != nil {
+		return errAt(n.el, "%v", err)
+	}
 	method := cfg.Method
 	if method == "" {
 		method = "xml"

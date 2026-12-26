@@ -32,6 +32,37 @@ func xfEscape(s string) string {
 	return "'" + out + "'"
 }
 
+// The nodes a typed template makes are different nodes wherever they go.
+func TestInsTypedTemplateNodes(t *testing.T) {
+	const tmpl = `<xsl:template name="t" as="element()*"><e/><f><g/></f></xsl:template><xsl:function name="p:f" xmlns:p="urn:p"><xsl:call-template name="t"/><xsl:call-template name="t"/></xsl:function>`
+	var cases []insCase
+	for _, c := range [][2]string{
+		{"variable", `<xsl:variable name="v" as="element()*"><xsl:call-template name="t"/><xsl:call-template name="t"/></xsl:variable>`},
+		{"function", `<xsl:variable name="v" select="p:f()" xmlns:p="urn:p"/>`},
+		{"map entry", `<xsl:variable name="m" as="map(*)"><xsl:map-entry key="1"><xsl:call-template name="t"/><xsl:call-template name="t"/></xsl:map-entry></xsl:variable><xsl:variable name="v" select="$m(1)"/>`},
+		{"sorted", `<xsl:variable name="v" as="element()*"><xsl:perform-sort><xsl:sort select="1"/><xsl:call-template name="t"/><xsl:call-template name="t"/></xsl:perform-sort></xsl:variable>`},
+	} {
+		cases = append(cases, insCase{name: c[0], sheet: `<xsl:template match="/">` + c[1] + `<xsl:value-of select="count($v), count(distinct-values($v/generate-id())), count($v|()), $v[1] &lt;&lt; $v[2]"/></xsl:template>` + tmpl, want: "4 4 4 true"})
+	}
+	insEnv{}.check(t, cases)
+}
+
+// An attribute or a namespace node is no content of a result document (XSLT 3.0
+// §5.7.1), and no item of a result that is serialized without one, but the
+// adaptive method writes it (Serialization 3.1 §2, §10).
+func TestInsAttributeAtTop(t *testing.T) {
+	insEnv{}.check(t, []insCase{
+		{name: "an attribute", sheet: `<xsl:template match="/"><xsl:attribute name="a"/></xsl:template>`, code: "XTDE0420"},
+		{name: "a namespace node", sheet: `<xsl:template match="/"><xsl:namespace name="p">urn:p</xsl:namespace></xsl:template>`, code: "XTDE0420"},
+		{name: "one of the source", src: `<r x="1"/>`, sheet: `<xsl:template match="/"><xsl:sequence select="r/@x"/></xsl:template>`, code: "XTDE0420"},
+		{name: "in a secondary result", sheet: `<xsl:template match="/"><xsl:result-document href="x"><xsl:attribute name="a"/></xsl:result-document></xsl:template>`, code: "XTDE0420"},
+		{name: "in the principal result by name", sheet: `<xsl:template match="/"><xsl:result-document><xsl:attribute name="a"/></xsl:result-document></xsl:template>`, code: "XTDE0420"},
+		{name: "without a tree", sheet: `<xsl:template match="/"><xsl:result-document build-tree="no"><xsl:attribute name="a"/></xsl:result-document></xsl:template>`, code: "SENR0001"},
+		{name: "adaptive", sheet: `<xsl:template match="/"><xsl:result-document method="adaptive"><xsl:attribute name="a" select="1"/></xsl:result-document></xsl:template>`, want: `a="1"`},
+		{name: "adaptive with a tree", sheet: `<xsl:template match="/"><xsl:result-document method="adaptive" build-tree="yes"><xsl:attribute name="a" select="1"/></xsl:result-document></xsl:template>`, code: "XTDE0420"},
+	})
+}
+
 func TestInsTransformOptions(t *testing.T) {
 	dir := t.TempDir()
 	for name, text := range map[string]string{
@@ -102,6 +133,8 @@ func TestInsTransformOptions(t *testing.T) {
 		{name: "template parameters", sheet: call(tparams, raw+`, 'template-params':map{QName('','a'):map{'x':'X'}}, 'tunnel-params':map{QName('','b'):('b', 1e0)}`, `$r?output`), want: "X 2 true"},
 		{name: "a function", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','f'), 'function-params':[(1, 2.5), 'y']`, `$r?output`), want: "2 5 y"},
 		{name: "a function without parameters", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','none')`, `$r?output`), want: "none"},
+		{name: "a function's map", sheet: call(insInner(`<xsl:output method="json"/><xsl:function name="p:f" visibility="public"><xsl:sequence select="map{'a':(1 to 3)[. = 2]}"/></xsl:function>`), `, 'delivery-format':'serialized', 'initial-function':QName('urn:p','f')`, `$r?output`), want: `{"a":2}`},
+		{name: "a function's attribute as a document", sheet: call(insInner(`<xsl:function name="p:f" visibility="public"><xsl:attribute name="a"/></xsl:function>`), `, 'initial-function':QName('urn:p','f')`, `$r?output`), code: "XTDE0420"},
 		{name: "a function of another arity", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','f'), 'function-params':[1]`, `$r?output`), code: "XTDE0041"},
 		{name: "a static parameter", sheet: call(static, raw+`, 'static-params':map{QName('','s'):(xs:date('2020-01-02'), 'it''s', 1.50, 2e0, true(), QName('urn:q','q:n'), map{'k':[1,(2,3)]}?k?2), QName('urn:p','s'):'P'}`, `string-join($r?output, '|')`), want: "2020-01-02|it's|1.5|2|true|q:n|2|3|P"},
 		{name: "static parameters keep their types", sheet: call(static, raw+`, 'static-params':map{QName('','s'):[xs:date('2020-01-02'), 2e0, map{1:xs:untypedAtomic('u')}, ()]}`, `$r?output[1] ! (?1 instance of xs:date, ?2 instance of xs:double, ?3(1) instance of xs:untypedAtomic, empty(?4))`), want: "true true true true"},
@@ -109,6 +142,8 @@ func TestInsTransformOptions(t *testing.T) {
 		{name: "a node within an array", sheet: call(static, `, 'static-params':map{QName('','s'):[.]}`, `1`), code: "FOXT0002"},
 		{name: "a function within a map", sheet: call(static, `, 'static-params':map{QName('','s'):map{1:abs#1}}`, `1`), code: "FOXT0002"},
 		{name: "a map as raw result", sheet: call(main(`<xsl:sequence select="map{'a':1}, 2, [3]"/>`), raw, `$r?output[1]?a, $r?output[2], count($r?output), $r?output[3]?1`), want: "1 2 3 3"},
+		{name: "typed and untyped rules", sheet: call(insInner(`<xsl:template match=".[. instance of xs:integer]" as="xs:date"><xsl:sequence select="xs:date('2020-01-02')"/></xsl:template><xsl:template match="."><xsl:attribute name="a" select="."/><xsl:sequence select=". || '!'"/><b/></xsl:template>`), raw+`, 'initial-match-selection':(1,'x')`, `$r?output[1] instance of xs:date, $r?output[2] instance of attribute(a), $r?output[3], name($r?output[4]), count($r?output)`), want: "true true x! b 4"},
+		{name: "nodes of a typed template", sheet: call(insInner(`<xsl:template name="xsl:initial-template" as="element()*"><e><f/></e><e/></xsl:template>`), raw, `count(distinct-values($r?output/generate-id())), $r?output[1] &lt;&lt; $r?output[2]`), want: "2 true"},
 		{name: "no result", sheet: call(main(``), ``, `map:size($r)`), want: "0"},
 		{name: "a global context item", sheet: call(insInner(`<xsl:variable name="g" select="."/><xsl:template match="." mode="#all"><xsl:sequence select="., $g"/></xsl:template>`), raw+`, 'initial-match-selection':(1,2), 'global-context-item':'G'`, `$r?output`), want: "1 G 2 G"},
 		{name: "a source that is no node", sheet: call(insInner(`<xsl:variable name="g" select="."/><xsl:template match="."><xsl:sequence select="., $g"/></xsl:template>`), raw+`, 'source-node':5`, `$r?output`), want: "5 5"},

@@ -407,7 +407,7 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	// only ever suppresses the genuinely-empty case.
 	principalAbsent := len(res.Root.Children) == 0
 	if !principalAbsent {
-		primary := xfDeliver(res.Root, res.Output, res.Value, format)
+		primary := xfDeliver(res.Root, res.Output, format)
 		if postProcess != nil {
 			if primary, err = postProcess.Call([]xpath.Object{xpath.NewString(primaryKey), primary}); err != nil {
 				return nil, err
@@ -423,7 +423,7 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 				sdFormat = "raw"
 			}
 		}
-		v := xfDeliver(sd.Root, sd.Content, nil, sdFormat)
+		v := xfDeliver(sd.Root, sd.Content, sdFormat)
 		// The map key is "the URI of the document, as an absolute URI" (F&O
 		// 3.1 §16.3.2) — SecondaryDoc.Href is deliberately the RAW,
 		// UNRESOLVED xsl:result-document/@href (its own doc comment: "the
@@ -716,19 +716,13 @@ func xfMergeAdjacentText(n *xmltree.Node) {
 
 // xfDeliver shapes one output document per the delivery-format option:
 // "serialized" hands back the serialized string, "raw" the result sequence
-// without its document wrapper (rawValue, when non-nil, is the ACTUAL
-// sequence an initial-function/template's typed result produced, preferred
-// over reconstructing it from the collector tree — see RunResult.Value), and
-// "document" (the default) the document node.
-func xfDeliver(root *xmltree.Node, serialized string, rawValue xpath.Object, format string) xpath.Object {
+// without its document wrapper, and "document" (the default) the document node.
+func xfDeliver(root *xmltree.Node, serialized, format string) xpath.Object {
 	switch format {
 	case "serialized":
 		return xpath.NewString(serialized)
 	case "raw":
-		if rawValue != nil {
-			return rawValue
-		}
-		return fragAsSequence(root)
+		return constructedValue(root)
 	default:
 		return xpath.NodeSet{root}
 	}

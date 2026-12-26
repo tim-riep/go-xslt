@@ -56,6 +56,9 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 		// (rdEffectiveOutput). Nothing of the principal definition is added.
 		cfg = *eng.rdOutput
 	}
+	if err := checkResultContent(cfg, root); err != nil {
+		return nil, err
+	}
 	if eng.outSink != nil && eng.rdOutput != nil {
 		// An empty-href xsl:result-document rewrites the principal output
 		// definition after the fact, and nothing can be re-decided once the
@@ -244,6 +247,20 @@ func prepareRawRoot(root *xmltree.Node, cfg Output) {
 	}
 	root.SetNoAtomicMerge(true)
 	root.SetKeepDocItems(true)
+}
+
+// checkResultContent refuses an attribute or namespace node at the top of a
+// result: a document cannot contain one (XTDE0420, XSLT 3.0 §5.7.1), and what
+// is not made a document first cannot be serialized (SENR0001, Serialization
+// 3.1 §2), except as an item by the json and adaptive methods.
+func checkResultContent(cfg Output, root *xmltree.Node) error {
+	if len(root.Attrs) == 0 && len(root.NSDecls()) == 0 || outputIsRaw(cfg) {
+		return nil
+	}
+	if xfBuildsNoTree(cfg) {
+		return fmt.Errorf("err:SENR0001: an attribute or namespace node cannot be serialized at the top level")
+	}
+	return fmt.Errorf("err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
 }
 
 // checkSerializationErrors validates the handful of xsl:output serialization
@@ -699,6 +716,11 @@ func (ss *Stylesheet) TransformEntry(srcXML string, e Entry, baseDir string) (*R
 		return nil, err
 	}
 	if e.unserialized {
+		if !e.rawResult {
+			if err := checkResultContent(Output{}, root); err != nil {
+				return nil, err
+			}
+		}
 		return &RunResult{Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue}, nil
 	}
 	if eng.rdOutput == nil {
@@ -1043,12 +1065,11 @@ entryKind:
 			return nil, nil, err
 		}
 		eng.entryValue = res
-		if ns, ok := xpath.ToNodeSet(res); ok {
-			for _, node := range ns {
-				deepCopyInto(node, resultRoot)
-			}
-		} else if res != nil {
-			resultRoot.Append(xmltree.NewText(xpath.ToString(res)))
+		if err := eng.checkSerializableItems(res, resultRoot); err != nil {
+			return nil, nil, err
+		}
+		if err := emitSequenceValueRef(res, resultRoot); err != nil {
+			return nil, nil, err
 		}
 	default: // initial mode (named or unnamed)
 		callerNamedMode := e.Mode != "" && e.Mode != "#default"
@@ -3114,7 +3135,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 	// relative order to both sort AND dedupe the shared num1/num4/num5
 	// nodes correctly; every freshly-constructed node otherwise ties at the
 	// same zero order).
-	xmltree.AssignOrder(frag)
+	numberValue(frag)
 	// With @as, the variable's value is the constructed SEQUENCE itself
 	// (attribute nodes + children), not a document node wrapping it (XSLT 2.0+),
 	// and — exactly like a @select value — that sequence is converted to the
@@ -4668,6 +4689,18 @@ func (eng *engine) instrValue(in instruction, r rt) (xpath.Object, error) {
 // back by fragAsSequence.
 func newValueFrag() *xmltree.Node {
 	return xmltree.NewItemCollector()
+}
+
+// numberValue gives the nodes of the sequence a finished collector holds the
+// numbers that tell them apart (xmltree.AssignOrder): its own, and those it
+// holds by reference which nothing has numbered yet, a typed template's result.
+func numberValue(frag *xmltree.Node) {
+	xmltree.AssignOrder(frag)
+	for _, c := range frag.Children {
+		if n, ok := c.RealItem().(*xmltree.Node); ok && n.Tree() == 0 {
+			xmltree.AssignOrder(rootOfNode(n))
+		}
+	}
 }
 
 // bodyValueTree is bodyValue's general case: the body executed into a

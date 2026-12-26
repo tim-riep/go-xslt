@@ -1130,7 +1130,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 			// treatment an xsl:variable's RTF gets at transform.go:2139 —
 			// a function's returned value is just as reachable as a
 			// standalone sequence a caller may later sort/union/compare.
-			xmltree.AssignOrder(frag)
+			numberValue(frag)
 			return fragAsSequence(frag), nil
 		}
 	}
@@ -1201,7 +1201,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 	// tree is finished it is an independently-reachable value, so it needs
 	// real document-order numbering before any later union/sort/compare of
 	// the returned nodes — see xmltree.AssignOrder's doc comment.
-	xmltree.AssignOrder(frag)
+	numberValue(frag)
 	if fragHasMarkup(frag) {
 		return fnUntypeAtomics(fragAsSequence(frag)), nil
 	}

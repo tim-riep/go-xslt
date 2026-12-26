@@ -762,6 +762,6 @@ func (eng *engine) acc2eval(def *acc2Def, rule *acc2Rule, node *xmltree.Node, va
 // value, map, array and function as itself, and every node numbered, so that
 // it can be told from the others and compared in document order.
 func constructedValue(frag *xmltree.Node) xpath.Object {
-	xmltree.AssignOrder(frag)
+	numberValue(frag)
 	return xpath.FromItems(xpath.RawResultItems(xpath.Items(fragAsSequence(frag))))
 }

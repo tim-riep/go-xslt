@@ -215,7 +215,7 @@ func msgContentNodes(eng *engine, el *xmltree.Node, sel *xpath.Parsed, body []in
 			return xpath.EmptySequence
 		}
 	}
-	xmltree.AssignOrder(frag)
+	numberValue(frag)
 	return fragAsSequence(frag)
 }
 
