@@ -42,6 +42,9 @@ func TestNumberSpecFormatting(t *testing.T) {
 		numSpec("big integer value", `<xsl:number value="xs:integer('123456789012345678901234')"/>`, "123456789012345678901234"),
 		numSpec("big integer with grouping", `<xsl:number value="xs:integer('123456789012345678901')" grouping-separator="," grouping-size="3"/>`, "123,456,789,012,345,678,901"),
 		numSpec("zero", `<xsl:number value="0"/>`, "0"),
+		// $V is round(number($V)), exact where the value is an integer.
+		numSpec("rounded", `<xsl:number value="-0.4, -0.5, 0.49999999999999994e0, 2.5, 4503599627370497e0"/>`, "0.0.0.3.4503599627370497"),
+		numSpec("integer beyond 2^53", `<xsl:number value="9007199254740993"/>`, "9007199254740993"),
 		// §12.3 start-at.
 		numSpec("start-at", `<xsl:number value="1, 2" start-at="0"/>`, "0.1"),
 		numSpec("start-at per level", `<xsl:number value="1, 1, 1" start-at="10 20"/>`, "10.20.20"),
@@ -51,6 +54,8 @@ func TestNumberSpecFormatting(t *testing.T) {
 		{name: "negative value", code: "XTDE0980", sheet: `<xsl:template match="/"><xsl:number value="-1"/></xsl:template>`},
 		{name: "big negative value", code: "XTDE0980", sheet: `<xsl:template match="/"><xsl:number value="xs:integer('-123456789012345678901234')"/></xsl:template>`},
 		{name: "NaN value", code: "XTDE0980", sheet: `<xsl:template match="/"><xsl:number value="number('x')"/></xsl:template>`},
+		{name: "infinite value", code: "XTDE0980", sheet: `<xsl:template match="/"><xsl:number value="1e400"/></xsl:template>`},
+		{name: "rounded below zero", code: "XTDE0980", sheet: `<xsl:template match="/"><xsl:number value="-0.6"/></xsl:template>`},
 		{name: "string value", code: "XTDE0980", sheet: `<xsl:template match="/"><xsl:number value="'fizz'"/></xsl:template>`},
 	})
 }

@@ -1173,7 +1173,7 @@ func plainStringArg(o Object) (string, bool) {
 	case string:
 		return v, true
 	case *xmltree.Node:
-		if plainNode(v) && v.RealItem() == nil {
+		if plainNode(v) && v.RealItem() == nil || v != nil && stringNode(v) {
 			return v.StringValue(), true
 		}
 	case NodeSet:

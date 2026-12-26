@@ -723,6 +723,9 @@ func integerFromLexical(lex string, target AtomType) (*Atomic, error) {
 		if target == XSinteger {
 			return newIntFast(n), nil
 		}
+		if int64InRange(n, target) {
+			return &Atomic{T: target, f: math.Float64frombits(uint64(n))}, nil
+		}
 		z = big.NewInt(n)
 	} else {
 		var ok bool
@@ -738,11 +741,13 @@ func integerFromLexical(lex string, target AtomType) (*Atomic, error) {
 }
 
 // castLexical casts the string value of a plain node — which atomizes to
-// the xs:untypedAtomic of it — to a numeric or date/time target without
+// the xs:untypedAtomic of it — to xs:string, a numeric or date/time target without
 // that intermediate atom: the branches CastTo takes for such a source, and
 // nothing else (ok is false for any other target, which casts as before).
 func castLexical(s string, target AtomType) (*Atomic, bool, error) {
 	switch {
+	case target == XSstring:
+		return NewString(s), true, nil
 	case target == XSdecimal:
 		a, err := decimalFromLexical(s)
 		return a, true, err
@@ -809,6 +814,36 @@ var integerRanges = func() map[AtomType]integerRange {
 		XSnegativeInteger:    {nil, big.NewInt(-1)},
 	}
 }()
+
+// int64InRange reports whether n is surely in the value range of the integer
+// type t; checkIntegerBounds has the last word where it is not.
+func int64InRange(n int64, t AtomType) bool {
+	switch t {
+	case XSbyte:
+		return n == int64(int8(n))
+	case XSshort:
+		return n == int64(int16(n))
+	case XSint:
+		return n == int64(int32(n))
+	case XSlong:
+		return true
+	case XSunsignedByte:
+		return n == int64(uint8(n))
+	case XSunsignedShort:
+		return n == int64(uint16(n))
+	case XSunsignedInt:
+		return n == int64(uint32(n))
+	case XSunsignedLong, XSnonNegativeInteger:
+		return n >= 0
+	case XSpositiveInteger:
+		return n > 0
+	case XSnonPositiveInteger:
+		return n <= 0
+	case XSnegativeInteger:
+		return n < 0
+	}
+	return false
+}
 
 // checkIntegerBounds enforces the value range of a derived integer type.
 func checkIntegerBounds(z *big.Int, target AtomType) error {

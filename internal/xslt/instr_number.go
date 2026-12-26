@@ -316,7 +316,7 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 			} else {
 				f = xpath.ToNumber(xpath.FromItems(items[:1]))
 			}
-			if math.IsNaN(f) || f < 0 {
+			if math.IsNaN(f) || math.IsInf(f, 0) || f < -0.5 {
 				return nil, true, nil
 			}
 			return append(buf, num2Round(f)), false, nil
@@ -347,18 +347,21 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 		}
 		nums := buf
 		for i, f := range fs {
-			if i < len(bigs) && bigs[i] != nil && !bigs[i].IsInt64() {
-				// Only a value OUTSIDE int64 needs the arbitrary-precision
-				// path: inside it the int64 form is exact anyway and is what
-				// the full formatter (letter-value, ordinals, Unicode digit
-				// families) works on.
+			if i < len(bigs) && bigs[i] != nil {
 				if bigs[i].Sign() < 0 {
 					return nil, false, errAt(n.el, "err:XTDE0980: xsl:number/@value %v is not a non-negative integer", bigs[i])
+				}
+				// Only a value OUTSIDE int64 needs the arbitrary-precision
+				// path: the int64 form is what the full formatter
+				// (letter-value, ordinals, Unicode digit families) works on.
+				if bigs[i].IsInt64() {
+					nums = append(nums, num2Val{small: bigs[i].Int64()})
+					continue
 				}
 				nums = append(nums, num2Val{big: bigs[i]})
 				continue
 			}
-			if math.IsNaN(f) {
+			if math.IsNaN(f) || math.IsInf(f, 0) {
 				if emptySelection {
 					continue
 				}
@@ -366,8 +369,8 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 			}
 			// A genuinely negative @value is a dynamic error too (XTDE0980,
 			// number-0604) — the value is a number, just not a valid
-			// non-negative integer.
-			if f < 0 {
+			// non-negative integer. -0.5 is rounded to zero (fn:round).
+			if f < -0.5 {
 				return nil, false, errAt(n.el, "err:XTDE0980: xsl:number/@value %v is not a non-negative integer", f)
 			}
 			nums = append(nums, num2Round(f))
@@ -1058,12 +1061,12 @@ func (v num2Val) decimalDigits() string {
 // fractional part at all, so no rounding question arises; this is the
 // standard XPath/XSLT numeric-cast-to-xs:integer rule for xs:double).
 func num2Round(f float64) num2Val {
-	const maxSafe = 9223372036854774784.0 // just under math.MaxInt64, margin for the +0.5
-	if f > -maxSafe && f < maxSafe {
-		if f >= 0 {
-			return num2Val{small: int64(f + 0.5)}
-		}
-		return num2Val{small: -int64(-f + 0.5)}
+	r := math.Floor(f)
+	if f-r >= 0.5 { // exact, where f+0.5 need not be
+		r++
+	}
+	if r > -(1<<63) && r < 1<<63 {
+		return num2Val{small: int64(r)}
 	}
 	bi, _ := new(big.Float).SetPrec(200).SetFloat64(f).Int(nil)
 	return num2Val{big: bi}

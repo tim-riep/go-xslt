@@ -156,12 +156,15 @@ func qnFnQName(c *Context, a []Object) (Object, error) {
 // qnStringy reports whether an item is usable as an xs:string argument: a bare
 // Go string, or an xs:string/xs:untypedAtomic/xs:anyURI atomic. Numeric,
 // boolean, QName and other atomics are rejected (ExpandedQNameConstructFunc015/016).
+// A node is one the argument check has passed on as it is (argSpec.fast).
 func qnStringy(it Item) bool {
 	switch v := it.(type) {
 	case string:
 		return true
 	case *Atomic:
 		return v.T == XSstring || v.T == XSuntypedAtomic || v.T == XSanyURI
+	case *xmltree.Node:
+		return v != nil && (plainNode(v) || stringNode(v))
 	}
 	return false
 }

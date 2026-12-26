@@ -2145,8 +2145,14 @@ libxslt's time to where it is now:
 - a forty-seventh round compared *identity constraints* (`xs:key`, `xs:keyref`,
   `xs:unique`) of random schemas with a second validator. It is about results
   alone; the validation workloads take the same time.
+- a forty-eighth round took the *typed values* that XSD 1.1 assertions read
+  apart. An attribute of type `xs:string` reaches a function without an object
+  of its own, a bounded integer is checked without a `big.Int`, and
+  `year-from-date` no longer writes the date out to read it again. Validating
+  the 200,000 orders with assertions executes 10 % fewer instructions and
+  allocates 130,000 objects instead of 393,000.
 
-The sixth to forty-seventh rounds were each measured on Linux (a 4-core x86-64
+The sixth to forty-eighth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured with version 0.5.1, after the thirty-third.
 

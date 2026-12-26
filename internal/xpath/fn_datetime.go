@@ -65,17 +65,45 @@ func dtIsEmpty(o Object) bool {
 	if o == nil {
 		return true
 	}
-	return len(Items(o)) == 0
+	return itemCount(o) == 0
 }
 
 // dtParseDT obtains a time.Time (and tz flag) from a date/time argument by
 // re-parsing its lexical form. atype is the value's stored type if available,
 // else def.
 func dtParseDT(o Object, def AtomType) (time.Time, bool, AtomType, error) {
-	at := dtTypeOf(o, def)
-	lex := itemString(firstItem(o))
-	tm, hasTZ, err := parseDateTimeValue(at, lex)
+	it := firstItem(o)
+	at := def
+	if a, ok := it.(*Atomic); ok {
+		if at = a.T; a.ext != nil && asParsed(at, a.ext.tm, a.hasTZ) {
+			return a.ext.tm.Round(0), a.hasTZ, at, nil
+		}
+	}
+	tm, hasTZ, err := parseDateTimeValue(at, itemString(it))
 	return tm, hasTZ, at, err
+}
+
+// asParsed reports whether tm is what parsing the lexical form of the value
+// gives, for the common case: an xs:dateTime or xs:date of a four-digit year,
+// in UTC or in a timezone of whole minutes other than UTC.
+func asParsed(t AtomType, tm time.Time, hasTZ bool) bool {
+	switch t {
+	case XSdateTime, XSdateTimeStamp:
+	case XSdate:
+		if h, m, s := tm.Clock(); h|m|s|tm.Nanosecond() != 0 {
+			return false
+		}
+	default:
+		return false
+	}
+	if y := tm.Year(); y < 0 || y > 9999 {
+		return false
+	}
+	if tm.Location() == time.UTC {
+		return true
+	}
+	_, off := tm.Zone()
+	return hasTZ && off != 0 && off%60 == 0 && off >= -14*3600 && off <= 14*3600
 }
 
 // dtParseDur obtains a Duration from a duration argument by re-parsing its

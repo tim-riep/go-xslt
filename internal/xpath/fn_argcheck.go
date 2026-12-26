@@ -511,7 +511,7 @@ func (p *argSpec) fast(a Object) bool {
 		case akItem:
 			return true
 		case akAtomic:
-			return p.stringy && v.Untyped()
+			return p.stringy && (v.Untyped() || p.atom == XSstring && stringNode(v))
 		case akNode:
 			return v.RealItem() == nil
 		}
@@ -595,7 +595,7 @@ func (p *argSpec) itemFast(it Item) bool {
 	case *xmltree.Node:
 		switch p.kind {
 		case akAtomic:
-			return p.stringy && v.Untyped()
+			return p.stringy && (v.Untyped() || p.atom == XSstring && stringNode(v))
 		case akNode:
 			return v.RealItem() == nil
 		}
@@ -615,6 +615,15 @@ func (p *argSpec) itemFast(it Item) bool {
 // parameter takes as they are.
 func plainNode(nd *xmltree.Node) bool {
 	return nd != nil && nd.Untyped()
+}
+
+// stringNode reports whether nd is a node validated against xs:string or a
+// type a schema derives from it, whose typed value is its string value as an
+// xs:string: a parameter declared xs:string takes it like a plain node. (Not
+// the built-in derived types: xs:token has its white space collapsed.)
+func stringNode(nd *xmltree.Node) bool {
+	return AtomType(nd.TypeAnno()) == XSstring && !nd.ListTyped() && !nd.Nilled() && nd.RealItem() == nil &&
+		(nd.SchemaType() == nil || !nd.SchemaType().Complex)
 }
 
 // convert is the general case: atomize, cast and promote, then match the
@@ -767,6 +776,9 @@ func (p *argSpec) convertNodes(ns NodeSet, ctx *Context) (v Object, ok bool) {
 			return nil, false
 		}
 		return c, true
+	}
+	if p.atom == XSstring && stringNode(x) {
+		return x, true // as it is, like a plain node
 	}
 	at, n, err := atomizeOne(x)
 	if err != nil || n != 1 {

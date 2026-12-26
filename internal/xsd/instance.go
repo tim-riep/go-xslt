@@ -828,36 +828,19 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	}
 
 	// Build this element's key/unique tables, extending the in-scope set for any
-	// keyref in this element or its descendants. ownScopes holds only the tables
+	// keyref in this element or its descendants. own holds only the tables
 	// whose scope element is THIS element: a keyref resolves against the node
 	// table at its own scope, and tables propagate UPWARD only — a key on an
 	// ancestor is not visible to a descendant's keyref (idZ010, addB049, TSTF).
-	// ownScopes stays nil for an element declared without constraints,
+	// own stays nil for an element declared without constraints,
 	// nearly every element: a map made for each would draw a hash seed from
-	// the runtime's random source (see ctSeen in content.go), and a keyref
-	// reads a nil map as the empty one.
+	// the runtime's random source (see ctSeen in content.go).
 	childScopes := scopes
-	var ownScopes map[xname]*keyTable
-	icMark := len(s.icTables)
+	var own *icScope
 	if len(decl.constraints) > 0 {
-		if s.icHost == nil && slices.ContainsFunc(decl.constraints, func(ic *identityConstraint) bool { return ic.kind == "keyref" }) {
-			s.icHost = el
-		}
-		childScopes = cloneScopes(scopes)
-		ownScopes = make(map[xname]*keyTable, len(decl.constraints))
-		for _, ic := range decl.constraints {
-			if ic.kind == "keyref" {
-				continue
-			}
-			tbl, err := s.buildKeyTable(ic, el)
-			if err != nil {
-				return err
-			}
-			childScopes[ic.name] = tbl
-			ownScopes[ic.name] = tbl
-			if s.icHost != nil && s.icHost != el && ic.referred {
-				s.icTables = append(s.icTables, icTable{el, ic.name, tbl})
-			}
+		var err error
+		if childScopes, own, err = s.openScope(decl, el, scopes); err != nil {
+			return err
 		}
 	}
 
@@ -919,11 +902,52 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		}
 	}
 
+	if own != nil {
+		return s.closeScope(decl, el, own)
+	}
+	return nil
+}
+
+// icScope is what an element with identity constraints of its own keeps while
+// its content is validated: its key and unique tables, and the number of node
+// tables (Schema.icTables) there were before it.
+type icScope struct {
+	tables map[xname]*keyTable
+	mark   int
+}
+
+// openScope builds the key and unique tables of el. scopes with them added is
+// what its content sees.
+func (s *Schema) openScope(decl *ElementDecl, el *xmltree.Node, scopes map[xname]*keyTable) (map[xname]*keyTable, *icScope, error) {
+	own := &icScope{mark: len(s.icTables), tables: make(map[xname]*keyTable, len(decl.constraints))}
+	if s.icHost == nil && slices.ContainsFunc(decl.constraints, func(ic *identityConstraint) bool { return ic.kind == "keyref" }) {
+		s.icHost = el
+	}
+	child := cloneScopes(scopes)
+	for _, ic := range decl.constraints {
+		if ic.kind == "keyref" {
+			continue
+		}
+		tbl, err := s.buildKeyTable(ic, el)
+		if err != nil {
+			return nil, nil, err
+		}
+		child[ic.name] = tbl
+		own.tables[ic.name] = tbl
+		if s.icHost != nil && s.icHost != el && ic.referred {
+			s.icTables = append(s.icTables, icTable{el, ic.name, tbl})
+		}
+	}
+	return child, own, nil
+}
+
+// closeScope checks the keyrefs of el, whose content has been validated.
+func (s *Schema) closeScope(decl *ElementDecl, el *xmltree.Node, own *icScope) error {
 	for _, ic := range decl.constraints {
 		if ic.kind != "keyref" {
 			continue
 		}
-		if err := s.checkKeyref(ic, el, ownScopes, s.icTables[icMark:]); err != nil {
+		if err := s.checkKeyref(ic, el, own.tables, s.icTables[own.mark:]); err != nil {
 			return err
 		}
 	}

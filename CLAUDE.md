@@ -2061,6 +2061,19 @@ Desktop GUI (**run from `desktop/`**):
   of the member that takes it, of a list the keys of its items (joined by U+0001,
   which no value contains), of a zero always "0". Tests: `localtests/xsd/identity`
   (key-tables, key-defaults, key-values).
+- **Round 48's shortcuts and their contracts** (typed values in assertions).
+  `castLexical` also answers for xs:string; `int64InRange` must agree with
+  `integerRanges` (`TestInt64InRange`). `dtParseDT` takes a date/time value as it
+  is stored where `asParsed` says that parsing its lexical form gives the same
+  (`TestAsParsedMatchesLexical`). A parameter declared xs:string takes a
+  `stringNode` (validated as xs:string, not as a built-in type derived from it,
+  whose white space is collapsed) as the bare node, like a plain one: an
+  implementation that asks for the KIND of its argument must know both
+  (`qnStringy`; fn:QName refused every node until then).
+  `TestStringNodeArguments` calls every function with nodes and with their typed
+  values: a new function with an xs:string parameter goes into its list.
+  `validateElementAgainstIn` keeps identity constraints in `openScope` and
+  `closeScope`: nothing for them belongs into the path of every element.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change
