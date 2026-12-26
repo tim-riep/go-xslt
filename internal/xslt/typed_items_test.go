@@ -184,3 +184,26 @@ func TestConstructedNodesAreDistinct(t *testing.T) {
 	}
 	specRunAll(t, "", cases)
 }
+
+// TestMapEntriesGoToTheirMap: an xsl:map-entry belongs to the xsl:map whose
+// sequence constructor it is part of; anywhere else it is a map of its own
+// (XSLT 3.0 §21.3).
+func TestMapEntriesGoToTheirMap(t *testing.T) {
+	const fns = `<xsl:function name="f:g" as="map(*)"><xsl:map-entry key="2" select="3"/></xsl:function>
+<xsl:function name="f:h" as="map(*)"><xsl:map><xsl:map-entry key="7" select="8"/><xsl:sequence select="f:g()"/></xsl:map></xsl:function>
+<xsl:template name="t"><xsl:map-entry key="20" select="3"/></xsl:template>`
+	show := func(body, show string) string {
+		return fns + `<xsl:template match="/"><xsl:variable name="m" as="map(*)"><xsl:map>` + body + `</xsl:map></xsl:variable><xsl:value-of select="` + show + `" separator=" "/></xsl:template>`
+	}
+	const keys = `sort(for $k in map:keys($m) return string($k))`
+	specRunAll(t, "", []specCase{
+		{name: "a function called on the way", src: typedSrc, sheet: show(`<xsl:map-entry key="1" select="f:g()"/>`, `$m?1?2, map:size($m)`), want: "3 1"},
+		{name: "a variable's body", src: typedSrc, sheet: show(`<xsl:variable name="x" as="map(*)"><xsl:map-entry key="5" select="6"/></xsl:variable><xsl:map-entry key="1" select="$x"/>`, `$m?1?5, map:size($m)`), want: "6 1"},
+		{name: "an entry in an entry", src: typedSrc, sheet: show(`<xsl:map-entry key="1"><xsl:map-entry key="3" select="4"/></xsl:map-entry>`, `$m?1?3, map:size($m)`), want: "4 1"},
+		{name: "every way to give an entry", src: typedSrc, sheet: show(`<xsl:for-each select="11 to 12"><xsl:map-entry key="." select="."/></xsl:for-each><xsl:call-template name="t"/><xsl:sequence select="f:h()"/><xsl:try><xsl:map-entry key="9" select="1"/><xsl:catch/></xsl:try><xsl:map-entry key="8" select="f:h()?7"/>`, keys), want: "11 12 2 20 7 8 9"},
+		{name: "keys", src: typedSrc, sheet: show(`<xsl:map-entry key="/r/i[1]/@n" select="4"><xsl:fallback/></xsl:map-entry>`, `map:keys($m) instance of xs:string`), want: "true"},
+		{name: "a node in a map", src: typedSrc, sheet: show(`<e/><xsl:map-entry key="1" select="4"/>`, `$m?1`), code: "XTTE3375"},
+		{name: "text in a map", src: typedSrc, sheet: show(`<xsl:map-entry key="1" select="4"/>text`, `$m?1`), code: "XTTE3375"},
+		{name: "two maps with a key", src: typedSrc, sheet: show(`<xsl:map-entry key="2" select="4"/><xsl:sequence select="f:g()"/>`, `$m?1`), code: "XTDE3365"},
+	})
+}

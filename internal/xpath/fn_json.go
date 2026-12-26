@@ -1163,7 +1163,7 @@ func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
 				if err != nil {
 					return nil, err
 				}
-				if skip, err := jsPutMember(dec, m, key, val, opts); err != nil {
+				if skip, err := jsPutMember(dec, m, new(hentry), key, val, opts); err != nil {
 					return nil, err
 				} else if skip {
 					continue
@@ -1207,8 +1207,8 @@ func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
 // FOJS0003 of reject. A key is a duplicate when the map holds it: m is keyed
 // by exactly the strings put so far (a set of seen keys beside it cost a map
 // per object and a probe per key). use-last, the default branch, needs no
-// test: Put replaces.
-func jsPutMember(dec *jsTokenizer, m *Map, key string, val Object, opts jsOptions) (skip bool, err error) {
+// test: Put replaces. e is the entry's room (Map.fill).
+func jsPutMember(dec *jsTokenizer, m *Map, e *hentry, key string, val Object, opts jsOptions) (skip bool, err error) {
 	switch opts.duplicates {
 	case "reject":
 		if m.hasStringKey(key) {
@@ -1219,7 +1219,7 @@ func jsPutMember(dec *jsTokenizer, m *Map, key string, val Object, opts jsOption
 			return true, nil // keep the first occurrence
 		}
 	}
-	m.Put(dec.keyAtom(key), val)
+	m.fill(e, dec.keyAtom(key), val)
 	return false, nil
 }
 
@@ -1258,7 +1258,7 @@ func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
 				if err != nil {
 					return nil, err
 				}
-				if _, err := jsPutMember(dec, m, key, val, opts); err != nil {
+				if _, err := jsPutMember(dec, m, new(hentry), key, val, opts); err != nil {
 					return nil, err
 				}
 			}
@@ -1283,9 +1283,9 @@ func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
 		}
 		dec.skipClose() // consume '}'
 		members := dec.members[base:]
-		m := NewMapSized(len(members))
+		m, room := newMapBlock(len(members))
 		for i := range members {
-			jsPutMember(dec, m, members[i].key, members[i].val, opts)
+			jsPutMember(dec, m, &room[i], members[i].key, members[i].val, opts)
 		}
 		clear(members)
 		dec.members = dec.members[:base]

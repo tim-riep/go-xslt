@@ -1063,10 +1063,13 @@ func evalNodeQuantExpr(n *QuantExpr, ctx *Context) (Object, error) {
 }
 
 func evalNodeMapExpr(n *MapExpr, ctx *Context) (Object, error) {
-	m := NewMapSized(len(n.Keys))
+	m, room := newMapBlock(len(n.Keys))
 	for i := range n.Keys {
-		kv, err := evalExpr(n.Keys[i], ctx)
-		if err != nil {
+		var kv Object
+		var err error
+		if lit, ok := n.Keys[i].(*LiteralExpr); ok {
+			kv = lit.stringAtom()
+		} else if kv, err = evalExpr(n.Keys[i], ctx); err != nil {
 			return nil, err
 		}
 		vv, err := evalExpr(n.Vals[i], ctx)
@@ -1075,17 +1078,16 @@ func evalNodeMapExpr(n *MapExpr, ctx *Context) (Object, error) {
 		}
 		// A map key must be EXACTLY ONE atomic value (MapConstructor-023:
 		// a filtered range yielding 0 or 2+ items is XPTY0004).
-		kitems, err := Atomize(kv)
+		key, count, err := atomizeOperand(kv)
 		if err != nil {
 			return nil, err
 		}
-		if len(kitems) != 1 {
-			return nil, fmt.Errorf("err:XPTY0004: a map key must be a single atomic value, got %d items", len(kitems))
+		if count != 1 {
+			return nil, fmt.Errorf("err:XPTY0004: a map key must be a single atomic value, got %d items", count)
 		}
-		if m.Contains(kitems[0]) {
+		if !m.fill(&room[i], key, vv) {
 			return nil, fmt.Errorf("err:XQDY0137: duplicate key in map constructor")
 		}
-		m.Put(kitems[0], vv)
 	}
 	return m, nil
 }

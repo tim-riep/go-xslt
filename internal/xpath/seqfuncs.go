@@ -1225,9 +1225,7 @@ var mapFuncs = map[string]coreFunc{
 		if err != nil {
 			return nil, err
 		}
-		m := NewMap()
-		m.Put(k, arg(a, 1))
-		return m, nil
+		return MapEntry(k, arg(a, 1)), nil
 	},
 	"merge": func(c *Context, a []Object) (Object, error) {
 		if len(a) == 0 {
@@ -1252,7 +1250,7 @@ var mapFuncs = map[string]coreFunc{
 				}
 			}
 		}
-		out := NewMap()
+		var out *Map
 		// The values combined under a key are gathered and stored once, at
 		// the end, with the last key item (as Put replaces it).
 		type combined struct {
@@ -1272,33 +1270,54 @@ var mapFuncs = map[string]coreFunc{
 				return last.behind(m), nil
 			}
 		}
+		var room []hentry
+		if out == nil {
+			// A few entries: one allocation holds the map (newMapBlock).
+			n := 0
+			for _, it := range maps {
+				if m, ok := it.(*Map); ok {
+					n += m.Size()
+				}
+				if n > 8 {
+					n = 0
+					break
+				}
+			}
+			out, room = newMapBlock(n)
+		}
 		for _, it := range maps {
 			m, ok := it.(*Map)
 			if !ok {
 				continue
 			}
-			for _, k := range m.Keys() {
-				if !out.Contains(k) {
-					out.Put(k, m.Get(k))
+			for _, slot := range m.order {
+				from := m.root.find(slot.h, slot.k)
+				has := out.root.find(slot.h, slot.k)
+				if has == nil || dup == "use-last" || dup == "use-any" {
+					var e *hentry
+					if len(room) > 0 {
+						e, room = &room[0], room[1:]
+					} else {
+						e = new(hentry)
+					}
+					*e = *from
+					out.place(e)
 					continue
 				}
 				switch dup {
-				case "use-last", "use-any":
-					out.Put(k, m.Get(k))
 				case "reject":
 					return nil, fmt.Errorf("err:FOJS0003: duplicate key on map:merge with duplicates=reject")
 				case "combine":
-					mk := mapKey(k)
-					g := byKey[mk]
+					g := byKey[slot.k]
 					if g == nil {
 						if byKey == nil {
 							byKey = map[mkey]*combined{}
 						}
-						g = &combined{items: appendItems(nil, out.Get(k))}
-						byKey[mk] = g
+						g = &combined{items: appendItems(nil, has.val)}
+						byKey[slot.k] = g
 						gathered = append(gathered, g)
 					}
-					g.key, g.items = k, appendItems(g.items, m.Get(k))
+					g.key, g.items = from.key, appendItems(g.items, from.val)
 				}
 				// use-first: keep the existing entry.
 			}

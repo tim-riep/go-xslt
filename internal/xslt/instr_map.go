@@ -10,39 +10,15 @@ import (
 // This file implements the XSLT 3.0 map-construction instructions xsl:map and
 // xsl:map-entry.
 //
-// Design / engine-integration note
-// --------------------------------
-// xsl:map evaluates to an xpath.Map VALUE, but the engine's exec contract
-// writes result-tree NODES into `out`. A map is not a node and cannot be
-// serialized into the node tree, nor can it survive an xsl:variable RTF (which
-// captures body output as a NodeSet). To keep the family self-contained (one
-// file, no edits elsewhere) while remaining genuinely usable from XPath, the
-// implementation keeps a build stack in eng.scratch:
+// xsl:map runs its body into a collector of its own. An xsl:map-entry that
+// writes to that very collector puts its entry straight into the map being
+// built; one that writes anywhere else (the body of a variable, of a function
+// called on the way, of another entry) contributes a map of one entry, as
+// §21.5 says, like every other map the body gives: those are items of the
+// collector, and xsl:map combines them at the end.
 //
-//   - xsl:map.exec pushes a fresh *xpath.Map onto the stack, executes its body
-//     (which runs the contained xsl:map-entry instructions and any nested
-//     map-producing content), pops the map, records it as the "last built map"
-//     and exposes it through the registered context functions below.
-//   - xsl:map-entry.exec evaluates @key (atomized to a single item) and the
-//     value (@select or sequence-constructor body, captured as an RTF when a
-//     body is used) and Puts the entry into the map at the top of the stack.
-//
-// The constructed map is reachable from XPath via the registered context
-// functions. These are XSLT context functions (registered in xsltFuncs), which
-// the engine only dispatches for UNPREFIXED calls, so they are invoked without
-// a namespace prefix:
-//
-//   - current-map()  — the map currently being built (valid inside xsl:map
-//     body, e.g. to read sibling entries); empty map otherwise.
-//   - last-map()     — the most recently completed xsl:map result. This is
-//     the handle tests/stylesheets use to query a constructed map, e.g.
-//     map:get(last-map(), 'a').
-//
-// LIMITATION: because the node-tree exec model has no carrier for non-node
-// values, binding an xsl:map directly to an xsl:variable and getting the map
-// back out of $var is not supported by the surrounding engine; the context
-// functions above are the supported access path until the engine grows a
-// value-carrying sequence buffer.
+// current-map() and last-map(), the map being built and the one finished last,
+// are engine-internal helpers from before a map could be a variable's value.
 
 func init() {
 	instrRegistry["map"] = func(c *compiler, el *xmltree.Node) (instruction, error) {
@@ -53,31 +29,53 @@ func init() {
 	}
 
 	xsltFuncs["current-map"] = func(eng *engine, args []xpath.Object, env *evalEnv) (xpath.Object, bool, error) {
-		if m := mpTop(eng); m != nil {
-			return m, true, nil
+		if st := mpStateOf(eng); len(st.stack) > 0 {
+			return st.stack[len(st.stack)-1].b.M, true, nil
 		}
 		return xpath.NewMap(), true, nil
 	}
 	xsltFuncs["last-map"] = func(eng *engine, args []xpath.Object, env *evalEnv) (xpath.Object, bool, error) {
-		if eng.scratch != nil {
-			if m, ok := eng.scratch[mpLastKey].(*xpath.Map); ok {
-				return m, true, nil
-			}
+		if st := mpStateOf(eng); st.last != nil {
+			return st.last, true, nil
 		}
 		return xpath.NewMap(), true, nil
 	}
 }
 
-// scratch keys (package-unique via the mp prefix).
-const (
-	mpStackKey = "mp:stack"
-	mpLastKey  = "mp:last"
-)
+// mpStateKey is the engine's scratch key of the mpState (package-unique).
+const mpStateKey = "mp:state"
+
+// mpState is what a run knows of its maps.
+type mpState struct {
+	stack []*mpBuild    // the xsl:map instructions being executed
+	last  *xpath.Map    // the map finished last
+	none  *xmltree.Node // the collector of an xsl:map of entries only: nothing is written to it
+}
+
+// mpBuild is a map being built, and the collector its body writes to.
+type mpBuild struct {
+	b   xpath.MapBuilder
+	out *xmltree.Node
+}
+
+func mpStateOf(eng *engine) *mpState {
+	if st, ok := eng.scratch[mpStateKey].(*mpState); ok {
+		return st
+	}
+	if eng.scratch == nil {
+		eng.scratch = map[string]any{}
+	}
+	st := &mpState{none: newValueFrag()}
+	eng.scratch[mpStateKey] = st
+	return st
+}
 
 // mpMap is the compiled xsl:map instruction.
 type mpMap struct {
-	el   *xmltree.Node
-	body []instruction
+	el      *xmltree.Node
+	body    []instruction
+	entries int  // the xsl:map-entry instructions directly in body
+	only    bool // there is nothing else in it
 }
 
 func (*mpMap) instr() {}
@@ -98,7 +96,14 @@ func mpCompileMap(c *compiler, el *xmltree.Node) (instruction, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &mpMap{el: el, body: body}, nil
+	n := &mpMap{el: el, body: body}
+	for _, in := range body {
+		if _, ok := in.(*mpEntry); ok {
+			n.entries++
+		}
+	}
+	n.only = n.entries == len(body)
+	return n, nil
 }
 
 func mpCompileEntry(c *compiler, el *xmltree.Node) (instruction, error) {
@@ -112,7 +117,7 @@ func mpCompileEntry(c *compiler, el *xmltree.Node) (instruction, error) {
 		// maps-008), the same rule xsl:variable/xsl:param enforce for
 		// themselves under XTSE0620/XTSE0760.
 		for _, ch := range el.Children {
-			bad := ch.Kind == xmltree.KindElement ||
+			bad := ch.Kind == xmltree.KindElement && !(ch.Local() == "fallback" && ch.Space() == NS) ||
 				(ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "")
 			if bad {
 				return nil, errAt(el, "err:XTSE3280: xsl:map-entry has both a select attribute and content")
@@ -133,47 +138,17 @@ func mpCompileEntry(c *compiler, el *xmltree.Node) (instruction, error) {
 	return e, nil
 }
 
-// mpStack returns the engine's map-build stack, initialising scratch lazily.
-func mpStack(eng *engine) []*xpath.Map {
-	if eng.scratch == nil {
-		eng.scratch = map[string]any{}
-	}
-	if s, ok := eng.scratch[mpStackKey].([]*xpath.Map); ok {
-		return s
-	}
-	return nil
-}
-
-// mpTop returns the map currently being built, or nil if none.
-func mpTop(eng *engine) *xpath.Map {
-	s := mpStack(eng)
-	if len(s) == 0 {
-		return nil
-	}
-	return s[len(s)-1]
-}
-
-func mpPush(eng *engine, m *xpath.Map) {
-	if eng.scratch == nil {
-		eng.scratch = map[string]any{}
-	}
-	eng.scratch[mpStackKey] = append(mpStack(eng), m)
-}
-
-func mpPop(eng *engine) {
-	s := mpStack(eng)
-	if len(s) == 0 {
-		return
-	}
-	eng.scratch[mpStackKey] = s[:len(s)-1]
-}
-
 func (n *mpMap) exec(eng *engine, r rt, out *xmltree.Node) error {
-	m := xpath.NewMap()
-	mpPush(eng, m)
+	st := mpStateOf(eng)
+	build := mpBuild{b: xpath.NewMapBuilder(n.entries), out: st.none}
+	if !n.only {
+		build.out = newValueFrag()
+	}
+	frag := build.out
+	st.stack = append(st.stack, &build)
 	// §14.3: "the result of evaluating the sequence constructor must be a
 	// sequence of maps", which xsl:map then combines into one. A contained
-	// xsl:map-entry writes straight into m through the mpPush/mpTop stack and
+	// xsl:map-entry writes straight into the map (see mpBuild) and
 	// contributes no item, but that is only ONE of the ways the body can
 	// deliver a map: <xsl:sequence select="$m"/>, a nested xsl:map, or an
 	// xsl:apply-templates/xsl:call-template whose result is a map all arrive
@@ -183,43 +158,30 @@ func (n *mpMap) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// So the body runs into a discrete-sequence collector, exactly as
 	// mpEntry.value does, and every map among the items it produced is merged
 	// in here.
-	frag := newValueFrag()
 	err := eng.execSequence(n.body, r, frag)
-	mpPop(eng)
+	st.stack[len(st.stack)-1] = nil
+	st.stack = st.stack[:len(st.stack)-1]
 	if err != nil {
 		return err
 	}
+	m := build.b.M
 	for _, it := range xpath.RawResultItems(xpath.Items(fragAsSequence(frag))) {
 		sub, ok := it.(*xpath.Map)
 		if !ok {
-			// Not a map. The spec makes this an error, but this engine has
-			// always let such content through to the result tree, and tests
-			// outside xsl:map's own set rely on that; keep the old behaviour
-			// rather than turning a tolerated shape into a new failure.
-			if err := appendAtomicItem(out, it); err != nil {
-				return err
-			}
-			continue
-		}
-		if sub == m {
-			continue
+			return errAt(n.el, "err:XTTE3375: the content of xsl:map must be maps, not %s", xpath.ItemKind(it))
 		}
 		for _, k := range sub.Keys() {
 			// Same "duplicates: reject" rule the xsl:map-entry path applies
 			// (XTDE3365) — xsl:map does not silently overwrite.
-			if m.Contains(k) {
+			if !build.b.Add(k, sub.Get(k)) {
 				return errAt(n.el, "err:XTDE3365: xsl:map: duplicate key in the constructed map")
 			}
-			m.Put(k, sub.Get(k))
 		}
 	}
 	// Record the completed map as the last-built result so it is reachable
 	// from XPath via last-map() (a legacy access path some existing tests
 	// depend on).
-	if eng.scratch == nil {
-		eng.scratch = map[string]any{}
-	}
-	eng.scratch[mpLastKey] = m
+	st.last = m
 	// Contribute the map itself as this instruction's result ITEM —
 	// appendAtomicItem carries a non-node item like this through via
 	// RealItem (see its doc comment on xmltree.Node) so a variable/function
@@ -238,14 +200,6 @@ func (n *mpMap) exec(eng *engine, r rt, out *xmltree.Node) error {
 }
 
 func (n *mpEntry) exec(eng *engine, r rt, out *xmltree.Node) error {
-	m := mpTop(eng)
-	if m == nil {
-		// An xsl:map-entry outside any xsl:map: build a singleton map and
-		// publish it as the last-built map so it is still observable via
-		// last-map().
-		m = xpath.NewMap()
-	}
-
 	keyObj, err := eng.eval(n.key, n.el, r)
 	if err != nil {
 		return err
@@ -254,44 +208,22 @@ func (n *mpEntry) exec(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return errAt(n.el, "xsl:map-entry @key: %v", err)
 	}
-
-	// XTDE3365: two xsl:map-entry instructions in the same xsl:map may not
-	// supply the same key (compared by op:same-key, which is what Map.Contains
-	// implements).
-	if m.Contains(keyItem) {
-		return errAt(n.el, "err:XTDE3365: duplicate key in xsl:map")
-	}
-
 	val, err := n.value(eng, r)
 	if err != nil {
 		return err
 	}
-	if mpTop(eng) != nil && m.Contains(keyItem) {
-		// xsl:map merges the single-entry maps its contained sequence
-		// constructor produces using "duplicates: reject" semantics (unlike
-		// fn:map-merge's own default "use-first") — a repeated key across
-		// entries of the SAME enclosing xsl:map is a dynamic error
-		// (error-3365a), not a silent last-write-wins overwrite. A
-		// standalone xsl:map-entry (mpTop == nil, m a fresh singleton here)
-		// can never collide with itself, so this only guards the nested
-		// case.
-		return errAt(n.el, "err:XTDE3365: xsl:map: duplicate key in the constructed map")
-	}
-	m.Put(keyItem, val)
-
-	if mpTop(eng) == nil {
-		// Standalone entry (not nested inside an enclosing xsl:map): expose
-		// it through last-map(), and — exactly like xsl:map itself —
-		// contribute the singleton map as this instruction's own result item
-		// (maps-005/maps-017: "as item()"/"as map(*)" over a lone
-		// xsl:map-entry).
-		if eng.scratch == nil {
-			eng.scratch = map[string]any{}
+	st := mpStateOf(eng)
+	if k := len(st.stack); k > 0 && st.stack[k-1].out == out {
+		// XTDE3365: xsl:map combines the maps its body gives and rejects a
+		// second entry of a key (compared by op:same-key; error-3365a).
+		if !st.stack[k-1].b.Add(keyItem, val) {
+			return errAt(n.el, "err:XTDE3365: xsl:map: duplicate key in the constructed map")
 		}
-		eng.scratch[mpLastKey] = m
-		return appendAtomicItem(out, m)
+		return nil
 	}
-	return nil
+	m := xpath.MapEntry(keyItem, val)
+	st.last = m
+	return appendAtomicItem(out, m)
 }
 
 // value computes the entry value from @select or the sequence-constructor body
@@ -324,12 +256,15 @@ func (n *mpEntry) value(eng *engine, r rt) (xpath.Object, error) {
 // mpSingleKey atomizes obj and requires exactly one resulting atomic item,
 // which becomes the map key.
 func mpSingleKey(obj xpath.Object) (xpath.Item, error) {
-	items, err := xpath.Atomize(obj)
+	key, n, err := xpath.AtomizeOperand(obj)
 	if err != nil {
 		return nil, err
 	}
-	if len(items) != 1 {
-		return nil, fmt.Errorf("key must atomize to a single item, got %d", len(items))
+	if n != 1 {
+		return nil, fmt.Errorf("key must atomize to a single item, got %d", n)
 	}
-	return items[0], nil
+	if a, ok := key.(*xpath.Atomic); ok && a.T == xpath.XSuntypedAtomic {
+		return xpath.NewString(a.Lexical()), nil // §21.3
+	}
+	return key, nil
 }
