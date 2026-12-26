@@ -20,7 +20,7 @@ func exposeRoot(t *testing.T, body string) *xmltree.Node {
 func visOf(t *testing.T, root *xmltree.Node, vis map[*xmltree.Node]string, kind, name string) string {
 	t.Helper()
 	for _, ch := range elementChildren(root) {
-		if ch.Name.Local == kind {
+		if ch.Local() == kind {
 			if n, _ := ch.AttrLocal("name"); n == name {
 				return vis[ch]
 			}

@@ -262,7 +262,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 			return err
 		}
 		// Both static parameters and static variables enter the static context.
-		if ch.Name.Space != NS || (ch.Name.Local != "param" && ch.Name.Local != "variable") {
+		if ch.Space() != NS || (ch.Local() != "param" && ch.Local() != "variable") {
 			if err := pruneNow(ch); err != nil {
 				return err
 			}
@@ -319,7 +319,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 				bad := cc.Kind == xmltree.KindElement ||
 					(cc.Kind == xmltree.KindText && xmltree.TrimSpace(cc.Value) != "")
 				if bad {
-					return errAt(ch, "err:XTSE0010: static xsl:%s %q must not have non-empty content", ch.Name.Local, name)
+					return errAt(ch, "err:XTSE0010: static xsl:%s %q must not have non-empty content", ch.Local(), name)
 				}
 			}
 		}
@@ -360,7 +360,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
 			v, err := env.eval(sel)
 			if err != nil {
-				return errAt(ch, "static %s %s: %v", ch.Name.Local, name, err)
+				return errAt(ch, "static %s %s: %v", ch.Local(), name, err)
 			}
 			cv, cerr := coerceStaticValue(ch, name, v)
 			if cerr != nil {
@@ -426,7 +426,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 // namespaces, so an unprefixed host name reaches an unprefixed declaration)
 // and verbatim, which covers a Q{uri}local spelling.
 func (c *compiler) hostStaticSelect(el *xmltree.Node, key string) (string, bool) {
-	if len(c.hostStatic) == 0 || el.Name.Local != "param" {
+	if len(c.hostStatic) == 0 || el.Local() != "param" {
 		return "", false
 	}
 	for hostName, expr := range c.hostStatic {
@@ -454,13 +454,13 @@ func (c *compiler) expandShadowAttrs(el *xmltree.Node) error {
 	if el.Kind != xmltree.KindElement {
 		return nil
 	}
-	xsltElem := el.Name.Space == NS
+	xsltElem := el.Space() == NS
 	// Almost no element has a shadow attribute: find out before copying the
 	// attribute list (SetAttr below may append to el.Attrs while it is
 	// ranged over, so the copy is only needed when one exists).
 	has := false
 	for _, a := range el.Attrs {
-		if len(a.Name.Local) >= 2 && a.Name.Local[0] == '_' {
+		if len(a.Local()) >= 2 && a.Local()[0] == '_' {
 			has = true
 			break
 		}
@@ -469,21 +469,21 @@ func (c *compiler) expandShadowAttrs(el *xmltree.Node) error {
 		return nil
 	}
 	for _, a := range append([]*xmltree.Node(nil), el.Attrs...) {
-		if !strings.HasPrefix(a.Name.Local, "_") || len(a.Name.Local) < 2 {
+		if !strings.HasPrefix(a.Local(), "_") || len(a.Local()) < 2 {
 			continue
 		}
 		var target xmltree.Name
 		switch {
-		case xsltElem && a.Name.Space == "":
-			target = xmltree.Name{Local: a.Name.Local[1:]}
-		case !xsltElem && a.Name.Space == NS:
-			target = xmltree.Name{Space: NS, Local: a.Name.Local[1:], Prefix: a.Name.Prefix}
+		case xsltElem && a.Space() == "":
+			target = xmltree.Name{Local: a.Local()[1:]}
+		case !xsltElem && a.Space() == NS:
+			target = xmltree.Name{Space: NS, Local: a.Local()[1:], Prefix: a.Prefix()}
 		default:
 			continue
 		}
 		val, expanded, err := c.evalStaticAVT(el, a.Value)
 		if err != nil {
-			return errAt(el, "shadow attribute %s: %v", a.Name.Local, err)
+			return errAt(el, "shadow attribute %s: %v", a.Local(), err)
 		}
 		if !expanded {
 			// The shadow attribute depends on a static parameter whose value
@@ -613,8 +613,8 @@ func (c *compiler) pruneChild(ch *xmltree.Node) (bool, error) {
 				// expression is still evaluated first, since a use-when
 				// this version CAN evaluate governs inclusion as usual
 				// (version-030's element-available test).
-				if ch.Name.Space == NS && inForwardsCompatScope(ch) {
-					if _, known := xsltElemSpecs[ch.Name.Local]; !known {
+				if ch.Space() == NS && inForwardsCompatScope(ch) {
+					if _, known := xsltElemSpecs[ch.Local()]; !known {
 						return false, nil
 					}
 				}
@@ -698,19 +698,29 @@ func resolveShadowAttrs(node *xmltree.Node, staticParams map[string]xpath.Object
 	// ordinary (if unusually spelled) OUTPUT attribute name, left completely
 	// alone (shadow-007: <out _one="1.0" _two="two"/> must serialize with
 	// those exact literal names, not have them silently promoted/stripped).
-	if node.Kind == xmltree.KindElement && node.Name.Space == NS {
+	if node.Kind == xmltree.KindElement && node.Space() == NS {
 		var shadows []*xmltree.Node
-		kept := node.Attrs[:0:0]
-		for _, a := range node.Attrs {
-			if a.Name.Space == "" && strings.HasPrefix(a.Name.Local, "_") && len(a.Name.Local) > 1 {
-				shadows = append(shadows, a)
+		isShadow := func(a *xmltree.Node) bool {
+			nm := a.NameRef
+			return nm != nil && len(nm.Local) > 1 && nm.Local[0] == '_' && nm.Space == ""
+		}
+		for i, a := range node.Attrs {
+			if !isShadow(a) {
 				continue
 			}
-			kept = append(kept, a)
+			kept := append(node.Attrs[:0:0], node.Attrs[:i]...)
+			for _, a := range node.Attrs[i:] {
+				if isShadow(a) {
+					shadows = append(shadows, a)
+				} else {
+					kept = append(kept, a)
+				}
+			}
+			node.Attrs = kept
+			break
 		}
-		node.Attrs = kept
 		for _, a := range shadows {
-			real := a.Name.Local[1:]
+			real := a.Local()[1:]
 			s, err := evalStaticAVT(a.Value, node, staticParams)
 			if err != nil {
 				return errAt(node, "shadow attribute _%s: %v", real, err)
@@ -732,13 +742,16 @@ func resolveShadowAttrs(node *xmltree.Node, staticParams map[string]xpath.Object
 // shadow attribute (expandShadowAttrs' test) and the use-when attribute
 // (useWhenAttr's: the first of its name).
 func pruneAttrs(el *xmltree.Node) (hasShadow bool, useWhen string, ok bool) {
-	xsltElem := el.Name.Space == NS
+	xsltElem := el.Space() == NS
 	for _, a := range el.Attrs {
-		if len(a.Name.Local) >= 2 && a.Name.Local[0] == '_' {
-			hasShadow = true
+		nm := a.NameRef
+		if nm == nil || len(nm.Local) < 2 {
+			continue
 		}
-		if !ok && a.Name.Local == "use-when" {
-			if xsltElem && a.Name.Space == "" || !xsltElem && a.Name.Space == NS {
+		if b := nm.Local[0]; b == '_' {
+			hasShadow = true
+		} else if b == 'u' && !ok && nm.Local == "use-when" {
+			if xsltElem && nm.Space == "" || !xsltElem && nm.Space == NS {
 				useWhen, ok = a.Value, true
 			}
 		}
@@ -747,7 +760,7 @@ func pruneAttrs(el *xmltree.Node) (hasShadow bool, useWhen string, ok bool) {
 }
 
 func useWhenAttr(el *xmltree.Node) (string, bool) {
-	if el.Name.Space == NS {
+	if el.Space() == NS {
 		return el.AttrLocal("use-when")
 	}
 	return el.Attr(NS, "use-when")
@@ -788,7 +801,7 @@ func coerceStaticValue(el *xmltree.Node, name string, v xpath.Object) (xpath.Obj
 	}
 	cv, ok := coerceAs(as, v, el)
 	if !ok {
-		return nil, errAt(el, "err:XTTE0590: value of static xsl:%s %q does not match declared type %q", el.Name.Local, name, as)
+		return nil, errAt(el, "err:XTTE0590: value of static xsl:%s %q does not match declared type %q", el.Local(), name, as)
 	}
 	return cv, nil
 }

@@ -602,10 +602,10 @@ func (t *loopTest) decide(n *loopNode, sub *Context) (hit, ok bool, err error) {
 	}
 	switch n.key {
 	case keyName, keyLocal:
-		if nd.Kind != xmltree.KindElement && nd.Kind != xmltree.KindAttribute || n.key == keyName && nd.Name.Space != "" || n.num {
+		if nd.Kind != xmltree.KindElement && nd.Kind != xmltree.KindAttribute || n.key == keyName && nd.Space() != "" || n.num {
 			return false, false, nil
 		}
-		hit, ok = n.str(nd.Name.Local, false)
+		hit, ok = n.str(nd.Local(), false)
 	case keyUnion:
 		if ok, err = t.members(n, sub); !ok || err != nil {
 			return false, false, err

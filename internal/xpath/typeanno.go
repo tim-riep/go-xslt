@@ -172,7 +172,11 @@ func nodeTypedValue(n *xmltree.Node) (*Atomic, bool) {
 	if !IsTypeAnnotated(n) {
 		return nil, false
 	}
-	a, err := CastTo(n.StringValue(), AtomType(n.TypeAnno()))
+	v, t := n.StringValue(), AtomType(n.TypeAnno())
+	a, ok, err := castLexical(v, t)
+	if !ok {
+		a, err = CastTo(v, t)
+	}
 	if err != nil {
 		return nil, false
 	}

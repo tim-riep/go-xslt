@@ -207,7 +207,7 @@ func TestTyCastingTable(t *testing.T) {
 		{`'a b' cast as xs:NMTOKEN`, "!FORG0001"},
 		{`true() cast as xs:token`, "true"},
 		{`12 cast as xs:NMTOKEN`, "12"},
-		{`xs:date('2000-01-01') cast as xs:token`, "!XPTY0004"},
+		{`xs:date('2000-01-01') cast as xs:token`, "2000-01-01"},
 		{`('a' cast as xs:NCName) instance of xs:Name`, "true"},
 		{`('a' cast as xs:NCName) instance of xs:NMTOKEN`, "false"},
 

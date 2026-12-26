@@ -16,7 +16,7 @@ func scanUPA(sch *Schema, root *particle) error {
 	if root == nil {
 		return nil
 	}
-	root = upaUnfold(root)
+	root, _ = upaUnfold(root)
 	follow := map[*particle][]*particle{}
 	scanFollow(root, follow, map[*modelGroup]bool{})
 

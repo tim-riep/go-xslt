@@ -85,6 +85,14 @@ func Items(o Object) []Item {
 	}
 }
 
+// emptySeq is the empty sequence as an Object, ready made: boxing a new
+// Sequence{} is an allocation. It has no room, so nothing can be added to it in
+// place.
+var emptySeq Object = Sequence{}
+
+// EmptySequence is emptySeq for the host.
+var EmptySequence = emptySeq
+
 // appendItems appends the items of o to dst: Items(o) without the one-item
 // slice that a single non-node item would be boxed into first.
 func appendItems(dst []Item, o Object) []Item {
@@ -111,7 +119,7 @@ func appendItems(dst []Item, o Object) []Item {
 // NodeSet, single item -> that item, otherwise a Sequence.
 func FromItems(items []Item) Object {
 	if len(items) == 0 {
-		return Sequence{}
+		return emptySeq
 	}
 	allNodes := true
 	for _, it := range items {

@@ -38,8 +38,9 @@ An empty `Stylesheet` means the one the source embeds and names in an
 |---|---|
 | `Output` | The principal result, serialized with the stylesheet's `xsl:output`. |
 | `Method` | The effective output method: `xml`, `html`, `text` or `json`. |
+| `Encoding` | The output encoding the stylesheet asks for; see [Output encodings](#output-encodings). |
 | `Messages` | Text written by `xsl:message`. |
-| `SecondaryOutputs` | The documents created by `xsl:result-document`, each with `Href`, `Content` and `Method`. |
+| `SecondaryOutputs` | The documents created by `xsl:result-document`, each with `Href`, `Content`, `Method` and `Encoding`. |
 | `Diagnostics` | Errors and warnings. `res.HasErrors()` tells whether any of them is an error. |
 | `DurationMs` | Wall-clock time of the run. |
 
@@ -54,11 +55,25 @@ go-xslt never writes files. Each `xsl:result-document` comes back in
 ```go
 for _, out := range res.SecondaryOutputs {
 	path := filepath.Join(outDir, filepath.Base(out.Href))
-	if err := os.WriteFile(path, []byte(out.Content), 0o644); err != nil {
+	data, err := engine.EncodeText(out.Content, out.Encoding)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return err
 	}
 }
 ```
+
+## Output encodings
+
+`Output` and `Content` are Go strings, so they are UTF-8, whatever encoding
+`xsl:output` names. The XML declaration (or the `meta` element of HTML) names
+the encoding the stylesheet asks for, and characters it lacks are already
+written as character references. To write the result in that encoding, pass it
+through `engine.EncodeText`, as above; for UTF-8 it changes nothing. With
+`TransformTo`, set `EncodeOutput: true` in the request, and the writer receives
+the encoded bytes.
 
 ## Reading the source from a stream
 

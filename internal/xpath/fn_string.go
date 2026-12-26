@@ -80,7 +80,7 @@ func strIsEmpty(o Object) bool {
 }
 
 // strEmptySeq is the canonical empty-sequence return value.
-func strEmptySeq() Object { return Sequence{} }
+func strEmptySeq() Object { return emptySeq }
 
 // fnStringToCodepoints implements fn:string-to-codepoints. It returns a
 // sequence of xs:integer Unicode code points (runes) for the input string.
@@ -276,10 +276,10 @@ func fnCollationKey(c *Context, a []Object) (Object, error) {
 func fnGenerateID(c *Context, a []Object) (Object, error) {
 	var n *xmltree.Node
 	if len(a) == 0 {
-		if c.Node == nil {
-			return nil, fmt.Errorf("err:XPDY0002: generate-id() with no context node")
+		var err error
+		if n, err = focusNode(c); err != nil {
+			return nil, err
 		}
-		n = c.Node
 	} else {
 		v := arg(a, 0)
 		count := itemCount(v)
@@ -318,7 +318,7 @@ func fnGenerateID(c *Context, a []Object) (Object, error) {
 		// An in-scope namespace node inherited from an ancestor shares its
 		// element's document-order slot (xmltree.NewInheritedNamespace), so the
 		// prefix is needed to keep IDs unique (generate-id-011).
-		b = append(append(b, "ns"...), n.Name.Local...)
+		b = append(append(b, "ns"...), n.Local()...)
 	}
 	// The id is returned as the plain string (an xs:string item, as
 	// fn:concat's and fn:string-join's results are), not boxed in an

@@ -127,8 +127,8 @@ func TestXSLTFuncFunctionBodies(t *testing.T) {
 		{name: "recursion", want: "120",
 			sheet: `<xsl:function name="f:fact" as="xs:integer"><xsl:param name="n" as="xs:integer"/><xsl:sequence select="if ($n le 1) then 1 else $n * f:fact($n - 1)"/></xsl:function>
 <xsl:template match="/"><xsl:value-of select="f:fact(5)"/></xsl:template>`},
-		// XTTE0790: an argument that does not match the declared parameter type.
-		{name: "argument type mismatch", code: "XTTE0790",
+		// XPTY0004: an argument that does not match the declared parameter type.
+		{name: "argument type mismatch", code: "XPTY0004",
 			sheet: `<xsl:function name="f:i" as="xs:integer"><xsl:param name="n" as="xs:integer"/><xsl:sequence select="$n"/></xsl:function>
 <xsl:template match="/"><xsl:value-of select="f:i('abc')"/></xsl:template>`},
 		{name: "function item and dynamic call", want: "6",

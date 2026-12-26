@@ -147,7 +147,7 @@ func (m *stepMatcher) match(c *xmltree.Node) bool {
 	switch m.kind {
 	case testName:
 		pn := &m.pn
-		return c.Kind == pn.kind && (!pn.noNS || len(c.Name.Space) == 0) && (!pn.cmpURI || c.Name.Space == pn.uri) && (!pn.cmpLocal || c.Name.Local == pn.local)
+		return c.Kind == pn.kind && (!pn.noNS || len(c.Space()) == 0) && (!pn.cmpURI || c.Space() == pn.uri) && (!pn.cmpLocal || c.Local() == pn.local)
 	case testNode:
 		return true
 	case testText:

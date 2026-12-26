@@ -22,6 +22,10 @@ func TestSortSpec(t *testing.T) {
 		{name: "codepoint collation", src: src, want: "A B a b ", sheet: `<xsl:template match="/"><xsl:for-each select="r/i"><xsl:sort select="@s" collation="http://www.w3.org/2005/xpath-functions/collation/codepoint"/><xsl:value-of select="@s"/><xsl:text> </xsl:text></xsl:for-each></xsl:template>`},
 		// HTML ASCII case-insensitive collation treats A and a as equal: document order decides.
 		{name: "case-insensitive collation", src: src, want: "A a b B ", sheet: `<xsl:template match="/"><xsl:for-each select="r/i"><xsl:sort select="@s" collation="http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive"/><xsl:value-of select="@s"/><xsl:text> </xsl:text></xsl:for-each></xsl:template>`},
+		// XTDE0030: a computed value the attribute may not have.
+		{name: "computed order", src: src, code: "XTDE0030", sheet: each(`<xsl:sort select="@s" order="{'up'}"/>`)},
+		{name: "computed data-type", src: src, code: "XTDE0030", sheet: each(`<xsl:sort select="@s" data-type="{'date'}"/>`)},
+		{name: "computed case-order", src: src, code: "XTDE0030", sheet: each(`<xsl:sort select="@s" case-order="{'none'}"/>`)},
 		// XTDE1035: an unknown collation.
 		{name: "unknown collation", src: src, code: "XTDE1035", sheet: each(`<xsl:sort select="@s" collation="http://example.com/no-such-collation"/>`)},
 		{name: "invalid lang", src: src, code: "XTDE0030", sheet: each(`<xsl:sort select="@s" lang="{'not a language'}"/>`)},

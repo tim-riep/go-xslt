@@ -97,9 +97,9 @@ func sdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 	n := &sdSourceDocument{el: el}
 	h, ok := el.AttrLocal("href")
 	if !ok {
-		return nil, errAt(el, "xsl:source-document requires an href")
+		return nil, errAt(el, "err:XTSE0010: xsl:source-document requires an href")
 	}
-	a, err := parseAVTFor(el, h)
+	a, err := c.parseAVTFor(el, h)
 	if err != nil {
 		return nil, errAt(el, "xsl:source-document bad href %q: %v", h, err)
 	}

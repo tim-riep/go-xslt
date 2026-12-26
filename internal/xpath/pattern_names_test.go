@@ -27,7 +27,7 @@ func TestElementNamesMatchLikeMatch(t *testing.T) {
 	walk(doc)
 	// Parentless elements too (the child-or-top rule).
 	for _, name := range []xmltree.Name{{Local: "order"}, {Local: "item"}, {Space: "urn:d", Local: "item"}, {Local: "x"}} {
-		nodes = append(nodes, &xmltree.Node{Kind: xmltree.KindElement, Name: name})
+		nodes = append(nodes, &xmltree.Node{Kind: xmltree.KindElement, NameRef: &name})
 	}
 	plain := []string{"order", "item", "order|item", "item|order|other", "Q{urn:p}item", "Q{urn:d}item|order", "Q{}item"}
 	declined := []string{"*", "node()", "@a", "order/item", "/order", "item[1]", "order|*", "p:item", "order|@a", "//item", ".", "text()", "order | item[@a]"}
@@ -50,13 +50,13 @@ func TestElementNamesMatchLikeMatch(t *testing.T) {
 				got := false
 				if n.Kind == xmltree.KindElement {
 					for _, nm := range names {
-						if n.Name.Local == nm.Local && n.Name.Space == nm.Space {
+						if n.Local() == nm.Local && n.Space() == nm.Space {
 							got = true
 						}
 					}
 				}
 				if got != want {
-					t.Fatalf("%s (default namespace %q) on %v %v: names %v, Match %v", src, dns, n.Kind, n.Name, got, want)
+					t.Fatalf("%s (default namespace %q) on %v %v: names %v, Match %v", src, dns, n.Kind, n.QName(), got, want)
 				}
 			}
 		}

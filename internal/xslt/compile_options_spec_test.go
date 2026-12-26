@@ -21,7 +21,7 @@ func TestOutputSpecMoreParameters(t *testing.T) {
 </output:serialization-parameters>`)
 	specRunAll(t, dir, []specCase{
 		{name: "parameter document character map", want: "a[X]b", sheet: outSheet(`parameter-document="cm.xml"`, `axb`)},
-		{name: "parameter document character map of two characters", code: "XTSE0020", sheet: outSheet(`parameter-document="badcm.xml"`, `x`)},
+		{name: "parameter document character map of two characters", code: "SEPM0017", sheet: outSheet(`parameter-document="badcm.xml"`, `x`)},
 		// The byte order mark is serialized first.
 		{name: "byte-order-mark", want: "\ufeffx", sheet: outSheet(`method="text" byte-order-mark="yes"`, `x`)},
 		// suppress-indentation keeps the content of the named element on one line.

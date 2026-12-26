@@ -188,11 +188,8 @@ func TestDerivationMisc(t *testing.T) {
 		}},
 	}
 	for _, tc := range cases {
-		for _, v := range versionsOf(tc.ver % skipBug) {
+		for _, v := range versionsOf(tc.ver) {
 			t.Run(tc.name+"/"+v.String(), func(t *testing.T) {
-				if tc.ver >= skipBug {
-					t.Skip("BUG: engine verdict disagrees with the spec")
-				}
 				if got := schemaVerdict(t, tc.schema, v); got != tc.valid {
 					t.Fatalf("schema valid=%v, want %v", got, tc.valid)
 				}

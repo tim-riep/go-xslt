@@ -33,7 +33,7 @@ func TestFacetConstraints(t *testing.T) {
 		{"pattern-on-boolean", verBoth, one("xs:boolean", `<xs:pattern value="true"/>`), true},
 		{"explicitTimezone-1.1", ver11, one("xs:dateTime", `<xs:explicitTimezone value="required"/>`), true},
 		{"explicitTimezone-on-string", ver11, one("xs:string", `<xs:explicitTimezone value="required"/>`), false},
-		{"explicitTimezone-1.0", ver10 + skipBug, one("xs:dateTime", `<xs:explicitTimezone value="required"/>`), false},
+		{"explicitTimezone-1.0", ver10, one("xs:dateTime", `<xs:explicitTimezone value="required"/>`), false},
 		{"explicitTimezone-bad-value", ver11, one("xs:dateTime", `<xs:explicitTimezone value="sometimes"/>`), false},
 		{"unknown-facet", verBoth, one("xs:string", `<xs:maxSize value="3"/>`), false},
 		// Facet values must be in the facet's value space.
@@ -41,7 +41,7 @@ func TestFacetConstraints(t *testing.T) {
 		{"length-not-integer", verBoth, one("xs:string", `<xs:length value="x"/>`), false},
 		{"totalDigits-zero", verBoth, one("xs:decimal", `<xs:totalDigits value="0"/>`), false},
 		{"maxInclusive-not-of-type", verBoth, one("xs:int", `<xs:maxInclusive value="abc"/>`), false},
-		{"whiteSpace-bad", verBoth + skipBug, one("xs:string", `<xs:whiteSpace value="trim"/>`), false},
+		{"whiteSpace-bad", verBoth, one("xs:string", `<xs:whiteSpace value="trim"/>`), false},
 		{"pattern-bad-regex", verBoth, one("xs:string", `<xs:pattern value="a(b"/>`), false},
 		{"enumeration-not-of-type", verBoth, one("xs:int", `<xs:enumeration value="x"/>`), false},
 		{"facet-twice", verBoth, one("xs:string", `<xs:maxLength value="3"/><xs:maxLength value="4"/>`), false},
@@ -53,7 +53,8 @@ func TestFacetConstraints(t *testing.T) {
 		{"maxInclusive-and-maxExclusive", verBoth, one("xs:int", `<xs:maxInclusive value="4"/><xs:maxExclusive value="5"/>`), false},
 		{"minInclusive-and-minExclusive", verBoth, one("xs:int", `<xs:minInclusive value="4"/><xs:minExclusive value="3"/>`), false},
 		{"min-gt-max", verBoth, one("xs:int", `<xs:minInclusive value="5"/><xs:maxInclusive value="4"/>`), false},
-		{"minExclusive-eq-maxExclusive", verBoth, one("xs:decimal", `<xs:minExclusive value="4"/><xs:maxExclusive value="4"/>`), false},
+		{"enumeration-on-boolean", verBoth, one("xs:boolean", `<xs:enumeration value="true"/>`), false},
+		{"minExclusive-eq-maxExclusive", verBoth, one("xs:decimal", `<xs:minExclusive value="4"/><xs:maxExclusive value="4"/>`), true},
 		{"minInclusive-eq-maxInclusive", verBoth, one("xs:decimal", `<xs:minInclusive value="4"/><xs:maxInclusive value="4"/>`), true},
 		{"minExclusive-ge-maxInclusive", verBoth, one("xs:decimal", `<xs:minExclusive value="5"/><xs:maxInclusive value="4"/>`), false},
 		{"fractionDigits-gt-totalDigits", verBoth, one("xs:decimal", `<xs:totalDigits value="2"/><xs:fractionDigits value="3"/>`), false},
@@ -67,7 +68,7 @@ func TestFacetConstraints(t *testing.T) {
 		{"maxLength-narrowed", verBoth, two("xs:string", `<xs:maxLength value="4"/>`, `<xs:maxLength value="3"/>`), true},
 		{"minLength-widened", verBoth, two("xs:string", `<xs:minLength value="3"/>`, `<xs:minLength value="2"/>`), false},
 		{"maxLength-below-base-minLength", verBoth, two("xs:string", `<xs:minLength value="3"/>`, `<xs:maxLength value="2"/>`), false},
-		{"length-changed", verBoth + skipBug, two("xs:string", `<xs:length value="3"/>`, `<xs:length value="4"/>`), false},
+		{"length-changed", verBoth, two("xs:string", `<xs:length value="3"/>`, `<xs:length value="4"/>`), false},
 		{"totalDigits-widened", verBoth, two("xs:decimal", `<xs:totalDigits value="3"/>`, `<xs:totalDigits value="4"/>`), false},
 		{"fractionDigits-widened", verBoth, two("xs:decimal", `<xs:fractionDigits value="2"/>`, `<xs:fractionDigits value="3"/>`), false},
 		{"whiteSpace-weakened", verBoth, two("xs:string", `<xs:whiteSpace value="collapse"/>`, `<xs:whiteSpace value="preserve"/>`), false},
@@ -86,7 +87,7 @@ func TestFacetConstraints(t *testing.T) {
 		{"fixed-facet-same", verBoth, two("xs:string", `<xs:maxLength value="4" fixed="true"/>`, `<xs:maxLength value="4"/>`), true},
 		{"fixed-bound-changed", verBoth, two("xs:int", `<xs:maxInclusive value="10" fixed="true"/>`, `<xs:maxInclusive value="9"/>`), false},
 		{"builtin-fixed-whitespace", verBoth, one("xs:integer", `<xs:whiteSpace value="replace"/>`), false},
-		{"enumeration-outside-base", verBoth + skipBug, two("xs:int", `<xs:maxInclusive value="10"/>`, `<xs:enumeration value="11"/>`), false},
+		{"enumeration-outside-base", verBoth, two("xs:int", `<xs:maxInclusive value="10"/>`, `<xs:enumeration value="11"/>`), false},
 		{"enumeration-inside-base", verBoth, two("xs:int", `<xs:maxInclusive value="10"/>`, `<xs:enumeration value="9"/>`), true},
 		{"explicitTimezone-loosened", ver11, two("xs:dateTime", `<xs:explicitTimezone value="required"/>`, `<xs:explicitTimezone value="optional"/>`), false},
 		{"explicitTimezone-stamp-prohibited", ver11, one("xs:dateTimeStamp", `<xs:explicitTimezone value="prohibited"/>`), false},
@@ -101,17 +102,14 @@ func TestFacetConstraints(t *testing.T) {
 		// Unions accept only pattern, enumeration (and 1.1 assertions).
 		{"union-pattern", verBoth, `<xs:simpleType name="U"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType><xs:simpleType name="D"><xs:restriction base="U"><xs:pattern value="\d+"/></xs:restriction></xs:simpleType>`, true},
 		{"union-maxLength", verBoth, `<xs:simpleType name="U"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType><xs:simpleType name="D"><xs:restriction base="U"><xs:maxLength value="3"/></xs:restriction></xs:simpleType>`, false},
-		{"union-enumeration-no-member", verBoth + skipBug, `<xs:simpleType name="U"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType><xs:simpleType name="D"><xs:restriction base="U"><xs:enumeration value="x"/></xs:restriction></xs:simpleType>`, false},
+		{"union-enumeration-no-member", verBoth, `<xs:simpleType name="U"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType><xs:simpleType name="D"><xs:restriction base="U"><xs:enumeration value="x"/></xs:restriction></xs:simpleType>`, false},
 		// Value constraints checked against the facets.
 		{"default-violates-facet", verBoth, one("xs:string", `<xs:maxLength value="2"/>`) + `<xs:element name="e" type="D" default="abc"/>`, false},
 		{"fixed-satisfies-facet", verBoth, one("xs:string", `<xs:maxLength value="3"/>`) + `<xs:attribute name="a" type="D" fixed="abc"/>`, true},
 	}
 	for _, tc := range cases {
-		for _, v := range versionsOf(tc.ver % skipBug) {
+		for _, v := range versionsOf(tc.ver) {
 			t.Run(tc.name+"/"+v.String(), func(t *testing.T) {
-				if tc.ver >= skipBug {
-					t.Skip("BUG: engine verdict disagrees with the spec")
-				}
 				if got := schemaVerdict(t, reprSchema(tc.body), v); got != tc.valid {
 					t.Fatalf("schema valid=%v, want %v", got, tc.valid)
 				}
@@ -153,7 +151,6 @@ func TestFacetValidation(t *testing.T) {
 		{"enumeration-value-space-decimal", verBoth, `<xs:restriction base="xs:decimal"><xs:enumeration value="1.0"/></xs:restriction>`, "01.00", true, "", false},
 		{"enumeration-value-space-float-nan", verBoth, `<xs:restriction base="xs:float"><xs:enumeration value="NaN"/></xs:restriction>`, "NaN", true, "", false},
 		{"enumeration-qname-value", verBoth, `<xs:restriction base="xs:QName"><xs:enumeration value="foo"/></xs:restriction>`, " foo ", true, "", false},
-		{"enumeration-boolean", verBoth, `<xs:restriction base="xs:boolean"><xs:enumeration value="true"/></xs:restriction>`, "1", true, "", false},
 		{"maxInclusive-decimal", verBoth, `<xs:restriction base="xs:decimal"><xs:maxInclusive value="10.5"/></xs:restriction>`, "10.50", true, "", false},
 		{"maxExclusive-decimal", verBoth, `<xs:restriction base="xs:decimal"><xs:maxExclusive value="10.5"/></xs:restriction>`, "10.5", false, "", false},
 		{"minExclusive-double", verBoth, `<xs:restriction base="xs:double"><xs:minExclusive value="0"/></xs:restriction>`, "1E-300", true, "", false},
@@ -200,11 +197,8 @@ func TestFacetValidation(t *testing.T) {
 		{"assertion-on-list-1.1", ver11, `<xs:restriction><xs:simpleType><xs:list itemType="xs:int"/></xs:simpleType><xs:assertion test="count($value) = 2"/></xs:restriction>`, "1 2", true, "", false},
 	}
 	for _, tc := range cases {
-		for _, v := range versionsOf(tc.ver % skipBug) {
+		for _, v := range versionsOf(tc.ver) {
 			t.Run(tc.name+"/"+v.String(), func(t *testing.T) {
-				if tc.ver >= skipBug {
-					t.Skip("BUG: engine verdict disagrees with the spec")
-				}
 				if got := instanceVerdict(t, schemaFor(tc.typ), `<v>`+tc.value+`</v>`, v); got != tc.valid {
 					t.Fatalf("value %q: valid=%v, want %v", tc.value, got, tc.valid)
 				}

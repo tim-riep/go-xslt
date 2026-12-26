@@ -85,7 +85,7 @@ func TestStaticErrorsOfStylesheetElements(t *testing.T) {
 		{"when inside a literal result element", tmpl(`<x><xsl:when test="true()"/></x>`), "XTSE0010"},
 		{"call-template without name", tmpl(`<xsl:call-template/>`), "XTSE0010"},
 		{"accumulator without rules", svDSheet(`<xsl:accumulator name="a" initial-value="0"/>`), "XTSE0010"},
-		{"namespace-alias with content", svDSheet(`<xsl:namespace-alias stylesheet-prefix="#default" result-prefix="#default"><x/></xsl:namespace-alias>`), "XTSE0010"},
+		{"namespace-alias with content", svDSheet(`<xsl:namespace-alias stylesheet-prefix="#default" result-prefix="#default"><x/></xsl:namespace-alias>`), "XTSE0260"},
 		{"choose with a literal result element child", tmpl(`<xsl:choose><x/><xsl:when test="1"/></xsl:choose>`), "XTSE0010"},
 		{"choose with text", tmpl(`<xsl:choose>text<xsl:when test="1"/></xsl:choose>`), "XTSE0010"},
 		{"otherwise before when", tmpl(`<xsl:choose><xsl:otherwise/><xsl:when test="1"/></xsl:choose>`), "XTSE0010"},
@@ -95,7 +95,7 @@ func TestStaticErrorsOfStylesheetElements(t *testing.T) {
 		{"sort after body", tmpl(`<xsl:for-each select="*"><x/><xsl:sort/></xsl:for-each>`), "XTSE0010"},
 		{"non-matching before matching", tmpl(`<xsl:analyze-string select="'a'" regex="a"><xsl:non-matching-substring/><xsl:matching-substring/></xsl:analyze-string>`), "XTSE0010"},
 		{"fallback before non-matching", tmpl(`<xsl:analyze-string select="'a'" regex="a"><xsl:fallback/><xsl:non-matching-substring/></xsl:analyze-string>`), "XTSE0010"},
-		{"element child of an empty element", tmpl(`<xsl:copy-of select="."><x/></xsl:copy-of>`), "XTSE0010"},
+		{"element child of an empty element", tmpl(`<xsl:copy-of select="."><x/></xsl:copy-of>`), "XTSE0260"},
 		// [ERR XTSE0260]: whitespace kept by xml:space="preserve" in an empty element.
 		{"preserved whitespace in an empty element", svDSheet(`<xsl:strip-space elements="*" xml:space="preserve"> </xsl:strip-space>`), "XTSE0260"},
 		// [ERR XTSE1130]

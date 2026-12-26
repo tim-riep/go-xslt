@@ -80,7 +80,7 @@ func TestSerializeCheckingCoversIllegalScan(t *testing.T) {
 // attributes, leaves, carriers), since the ChunkWriter consumes the tree it
 // drains.
 func randomC0TreeCopy(n *xmltree.Node) *xmltree.Node {
-	c := &xmltree.Node{Kind: n.Kind, Name: n.Name, Value: n.Value}
+	c := &xmltree.Node{Kind: n.Kind, NameRef: n.NameRef, Value: n.Value}
 	if n.Raw() {
 		c.SetRaw(true)
 	}
@@ -88,7 +88,7 @@ func randomC0TreeCopy(n *xmltree.Node) *xmltree.Node {
 		c.SetRealItem(randomC0TreeCopy(ri))
 	}
 	for _, a := range n.Attrs {
-		c.SetAttr(a.Name, a.Value)
+		c.SetAttrRef(a.NameRef, a.Value)
 	}
 	for _, ch := range n.Children {
 		c.Append(randomC0TreeCopy(ch))
@@ -121,7 +121,7 @@ func randomC0Tree(rng *rand.Rand) *xmltree.Node {
 		case 0:
 			return &xmltree.Node{Kind: xmltree.KindComment, Value: str()}
 		case 1:
-			return &xmltree.Node{Kind: xmltree.KindPI, Name: xmltree.Name{Local: "pi"}, Value: str()}
+			return &xmltree.Node{Kind: xmltree.KindPI, NameRef: &xmltree.Name{Local: "pi"}, Value: str()}
 		case 2:
 			return xmltree.NewRawText(str())
 		default:

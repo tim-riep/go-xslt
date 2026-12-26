@@ -1,0 +1,19 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="doc">
+    <xs:complexType><xs:sequence>
+      <xs:element name="item" type="item" maxOccurs="unbounded">
+        <xs:alternative test="@kind = 'number'" type="number"/>
+      </xs:element>
+    </xs:sequence></xs:complexType>
+    <xs:unique name="u"><xs:selector xpath="item"/><xs:field xpath="value/@v"/></xs:unique>
+  </xs:element>
+  <xs:complexType name="item">
+    <xs:sequence><xs:element name="value" type="value"/></xs:sequence>
+    <xs:attribute name="kind"/>
+  </xs:complexType>
+  <xs:complexType name="number"><xs:complexContent><xs:restriction base="item">
+    <xs:sequence><xs:element name="value" type="integerValue"/></xs:sequence>
+  </xs:restriction></xs:complexContent></xs:complexType>
+  <xs:complexType name="value"><xs:attribute name="v" type="xs:anyAtomicType"/></xs:complexType>
+  <xs:complexType name="integerValue"><xs:complexContent><xs:restriction base="value"><xs:attribute name="v" type="xs:integer"/></xs:restriction></xs:complexContent></xs:complexType>
+</xs:schema>

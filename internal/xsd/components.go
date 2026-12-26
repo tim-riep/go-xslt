@@ -5,7 +5,6 @@ import (
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 
 	"fmt"
-	"regexp"
 	"sync"
 
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -71,8 +70,8 @@ type SimpleType struct {
 	noFacets bool
 	yearZero bool
 	// idLike: noteIDValues has something to record for a value of this type
-	// (an atomic ID, IDREF or ENTITY, or a list or union, which it resolves
-	// itself); valid when cacheOK.
+	// (an atomic ID, IDREF or ENTITY, or a list or union with such an item or
+	// member, which it resolves itself); valid when cacheOK.
 	idLike bool
 	// allValid (cacheOK only): validateIn can reject nothing — an atomic
 	// string-family chain with no facet or assertion at any step
@@ -102,7 +101,7 @@ type SimpleType struct {
 
 // facetSet holds the constraining facets declared at one restriction step.
 type facetSet struct {
-	patterns [][]*regexp.Regexp
+	patterns [][]*xpath.FacetPattern
 	// patternSrc is patterns' source text, group for group (CompileWithDocs only).
 	patternSrc [][]string
 
@@ -113,6 +112,9 @@ type facetSet struct {
 	// xs:QName/xs:NOTATION-based type, whose enumeration is a set of expanded
 	// names rather than of lexical strings (see checkPatternEnumIn).
 	enumQName []string
+	// enumScope has the namespaces of each enumeration entry of a list or union
+	// that can hold an xs:QName or xs:NOTATION; nil for any other type.
+	enumScope []*xmltree.Node
 	hasEnum   bool
 	// enum is a longer enumeration prepared for looking values up, set once
 	// the schema is compiled (indexEnum).
@@ -281,6 +283,7 @@ type ElementDecl struct {
 	// typeDefaulted marks a declaration with neither @type nor an inline type:
 	// its anyType default may be replaced by a substitution-group head's type.
 	typeDefaulted bool
+	undeclared    bool // made for an element without a declaration that xsi:type governs
 	def, fixed    string
 	hasDefault    bool
 	hasFixed      bool
@@ -298,8 +301,7 @@ type identityConstraint struct {
 	refer    xname             // keyref only
 	selector *xpath.Parsed     // restricted XPath, relative to the scope element
 	fields   []*xpath.Parsed   // one per <field>
-	fieldRaw []string          // the fields' raw XPath (for absent-attr defaults)
-	fieldSrc []string          // each field's source XPath, for value-constraint lookup
+	attrs    []fieldAttrs      // the attributes each field can select (keydefaults.go)
 	ns       map[string]string // in-scope namespaces for the XPath
 	selNS    string            // resolved xpathDefaultNamespace for the selector (1.1)
 	fieldNS  []string          // resolved xpathDefaultNamespace per field (1.1)
@@ -308,6 +310,8 @@ type identityConstraint struct {
 	// 044, ibm s2_2_4). A ref use is NOT a re-declaration.
 	refName    xname
 	refPending bool
+	// referred: a keyref refers to this key or unique.
+	referred bool
 }
 
 // AttributeDecl is a compiled attribute declaration.
@@ -324,6 +328,7 @@ type AttributeDecl struct {
 	def, fixed string
 	hasDefault bool
 	hasFixed   bool
+	vcScope    *xmltree.Node // the namespaces of a QName value, as ElementDecl's
 }
 
 type attrUse struct {
@@ -335,6 +340,7 @@ type attrUse struct {
 	def, fixed string
 	hasDefault bool
 	hasFixed   bool
+	vcScope    *xmltree.Node // as AttributeDecl's
 	// inheritable: the USE-level {inheritable}, which overrides the referenced
 	// declaration's (cta0012: ref="lang" inheritable="false" wins).
 	inheritable bool
@@ -379,6 +385,11 @@ type Schema struct {
 	// wildcards by processContents) — per-call, like ids; nil means "do not
 	// cache" (the information is then computed per element, as before).
 	childModels map[*ComplexType]*childModel
+	// hasInheritable: some attribute is declared inheritable (XSD 1.1).
+	hasInheritable bool
+	// autos holds the automata of the content models the general matcher
+	// was asked for in this call (modelauto.go).
+	autos map[*particle]*modelAuto
 	// unparsed holds the instance DTD's unparsed (NDATA) entity names — the
 	// xs:ENTITY value space (1.1 enforcement; per-call, like ids).
 	// anon is the registry of synthetic identities for ANONYMOUS types (see
@@ -408,6 +419,9 @@ type Schema struct {
 	// without a single xs:assert, leaves the map nil and records nothing
 	// (recording cost a map entry per simple-typed element).
 	hasAsserts bool
+	// attrDefaults: some attribute use has a default or fixed value (compile
+	// time; keydefaults.go).
+	attrDefaults bool
 	// assertAnnos: per-Validate-call typed-XDM annotations (element or
 	// attribute -> what its simple content validated against); consumed by
 	// assertTree, which copies them onto the assertion tree. One entry per
@@ -468,7 +482,11 @@ type Schema struct {
 	// through the receiver rather than a pointer stored in the copy, which
 	// would make the copy itself escape to the heap.
 	scratchBuf validateScratch
-	perCall    bool
+	// icTables are the node tables built below the open element icHost, the
+	// outermost one with a keyref (keytables.go).
+	icTables []icTable
+	icHost   *xmltree.Node
+	perCall  bool
 }
 
 // loadedDoc is one read of a schema document: its text, or why there is none.
@@ -512,6 +530,13 @@ type validateScratch struct {
 	// call's arguments need no slice of their own. Evaluations nest, so
 	// one stack serves both contexts.
 	args *xpath.ArgStack
+	// nsScope holds the namespaces in scope at nsParent, the parent of the
+	// element whose assertion tree was made last.
+	nsParent *xmltree.Node
+	nsScope  []xmltree.Name
+	nsNames  []xmltree.Name
+	// field is the array a field's node set is built in (fieldNodes).
+	field xpath.NodeSet
 	// declStack holds, for every element whose children are being
 	// validated (they nest), the declaration the content-model matcher
 	// matched each child by, in the children's order (see childModel.
@@ -522,6 +547,15 @@ type validateScratch struct {
 	// the matcher (the explainer's, the A/B comparison's) records anything.
 	declStack  []*ElementDecl
 	matchDecls []*ElementDecl
+	// nfas keeps explainContent's automata: a document with one mistake often
+	// has it many times.
+	nfas map[any]*nfa
+	// effAttrs keeps effAttrsDerived's answers.
+	effAttrs map[*ComplexType]effAttrSet
+	// ctaEl and ctaCtx are the element as the tests of xs:alternative see it
+	// and their context (selectAlternativeType).
+	ctaEl  *xmltree.Node
+	ctaCtx *xpath.Context
 }
 
 // typeMemoEntry is one entry of Schema.typeMemo.

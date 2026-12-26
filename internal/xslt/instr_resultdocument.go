@@ -24,15 +24,12 @@ func init() {
 }
 
 // rdExtraAttrNames are the xsl:output-style serialization attributes this
-// instruction also accepts, beyond @method/@format/@use-character-maps/
-// @encoding/@escape-uri-attributes/@include-content-type (which get their own
-// dedicated fields below — they were already AVT/literal-aware before this
-// list existed). Unlike those, every one of these is genuinely used as an
-// AVT somewhere in the W3C suite (result-document-0401/0501/0601/0702/0703),
-// so each is compiled as one and evaluated fresh per execution, then
-// dispatched through applyOutputAttr — the same per-attribute logic
-// xsl:output itself uses.
+// instruction also accepts, beyond @method/@format/@use-character-maps. Each
+// is an attribute value template (XSLT 3.0 §25.1), evaluated afresh per
+// execution and then dispatched through applyOutputAttr — the same
+// per-attribute logic xsl:output itself uses.
 var rdExtraAttrNames = []string{
+	"encoding", "escape-uri-attributes", "include-content-type",
 	"indent", "omit-xml-declaration", "standalone", "doctype-public", "doctype-system",
 	"cdata-section-elements", "suppress-indentation", "html-version", "byte-order-mark",
 	"version", "normalization-form", "undeclare-prefixes", "media-type",
@@ -74,15 +71,6 @@ type rdResultDocument struct {
 	format   *avt     // @format AVT (named xsl:output reference; QName-resolved after evaluation)
 	paramDoc *avt     // @parameter-document AVT (serialization-parameters document URI)
 	useCMaps []string // @use-character-maps (clark-resolved)
-	encoding string   // @encoding
-	// noEscURI/hasEscURI: @escape-uri-attributes, if given directly on this
-	// instruction (result-document-0264/0266/0268: escape-uri-attributes="no").
-	noEscURI  bool
-	hasEscURI bool
-	// noContentType/hasContentType: @include-content-type, if given directly
-	// on this instruction (result-document-0271/0273/0275: "no"/"false"/"0").
-	noContentType  bool
-	hasContentType bool
 	// extraAttrs holds the AVT-parsed form of rdExtraAttrNames, keyed by
 	// attribute name, for whichever of them are actually present.
 	extraAttrs map[string]*avt
@@ -105,28 +93,28 @@ func rdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 	}
 
 	if h, ok := el.AttrLocal("href"); ok {
-		a, err := parseAVTFor(el, h)
+		a, err := c.parseAVTFor(el, h)
 		if err != nil {
 			return nil, errAt(el, "xsl:result-document bad href %q: %v", h, err)
 		}
 		n.href = a
 	}
 	if m, ok := el.AttrLocal("method"); ok {
-		a, err := parseAVTFor(el, m)
+		a, err := c.parseAVTFor(el, m)
 		if err != nil {
 			return nil, errAt(el, "xsl:result-document bad method %q: %v", m, err)
 		}
 		n.method = a
 	}
 	if f, ok := el.AttrLocal("format"); ok {
-		a, err := parseAVTFor(el, f)
+		a, err := c.parseAVTFor(el, f)
 		if err != nil {
 			return nil, errAt(el, "xsl:result-document bad format %q: %v", f, err)
 		}
 		n.format = a
 	}
 	if pd, ok := el.AttrLocal("parameter-document"); ok {
-		a, err := parseAVTFor(el, pd)
+		a, err := c.parseAVTFor(el, pd)
 		if err != nil {
 			return nil, errAt(el, "xsl:result-document bad parameter-document %q: %v", pd, err)
 		}
@@ -137,50 +125,16 @@ func rdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 			n.useCMaps = append(n.useCMaps, clarkName(resolveQName(el, tok)))
 		}
 	}
-	if v, ok := el.AttrLocal("encoding"); ok {
-		n.encoding = v
-	}
-	if v, ok := el.AttrLocal("escape-uri-attributes"); ok {
-		// A boolean-valued serialization parameter with a statically-known
-		// value outside the XSLT boolean lexical space is SEPM0016
-		// (result-document-0269's escape-uri-attributes="y e s").
-		if !strings.ContainsAny(v, "{}") && xmltree.TrimSpace(v) != "" && !isOutputBool(v) {
-			return nil, errAt(el, "err:SEPM0016: invalid escape-uri-attributes value %q", v)
-		}
-		n.hasEscURI = true
-		switch xmltree.TrimSpace(v) {
-		case "no", "false", "0":
-			n.noEscURI = true
-		default:
-			n.noEscURI = false
-		}
-	}
-	if v, ok := el.AttrLocal("include-content-type"); ok {
-		if !strings.ContainsAny(v, "{}") && xmltree.TrimSpace(v) != "" && !isOutputBool(v) {
-			return nil, errAt(el, "err:SEPM0016: invalid include-content-type value %q", v)
-		}
-		n.hasContentType = true
-		switch xmltree.TrimSpace(v) {
-		case "no", "false", "0":
-			n.noContentType = true
-		case "yes", "true", "1":
-			n.noContentType = false
-		default:
-			// A literal (non-AVT) value outside the xs:boolean-ish lexical
-			// space is a static error (result-document-0276: "Yes", capital
-			// Y). A value that still contains "{" is an AVT this engine
-			// doesn't statically evaluate here — left permissive (treated as
-			// content-type ON) rather than risk misjudging a genuinely
-			// dynamic value (result-document-0701/1205 use exactly this).
-			if !strings.Contains(v, "{") {
-				return nil, errAt(el, "err:XTSE0020: invalid include-content-type value %q", v)
-			}
-			n.noContentType = false
-		}
-	}
 	for _, name := range rdExtraAttrNames {
 		if v, ok := el.AttrLocal(name); ok {
-			a, err := parseAVTFor(el, v)
+			// A value known here need not wait for the instruction
+			// (result-document-0269's escape-uri-attributes="y e s", -0276's
+			// include-content-type="Yes").
+			if (name == "escape-uri-attributes" || name == "include-content-type") &&
+				!strings.ContainsAny(v, "{}") && xmltree.TrimSpace(v) != "" && !isOutputBool(v) {
+				return nil, errAt(el, "err:SEPM0016: invalid %s value %q", name, v)
+			}
+			a, err := c.parseAVTFor(el, v)
 			if err != nil {
 				return nil, errAt(el, "xsl:result-document bad %s %q: %v", name, v, err)
 			}
@@ -237,20 +191,6 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 			cfg = named
 		}
 	}
-	// @parameter-document supplies a whole serialization-parameters document;
-	// like xsl:output's own, it is applied BEFORE this instruction's
-	// attributes, which override it (result-document-1406).
-	if n.paramDoc != nil {
-		pd, err := eng.evalAVT(n.paramDoc, n.el, r)
-		if err != nil {
-			return cfg, err
-		}
-		if xmltree.TrimSpace(pd) != "" {
-			if err := loadParameterDocument(&cfg, n.el, eng.baseDir, pd, eng.sheet.files); err != nil {
-				return cfg, err
-			}
-		}
-	}
 	if n.method != nil {
 		m, err := eng.evalAVT(n.method, n.el, r)
 		if err != nil {
@@ -267,15 +207,6 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 			cms = append(cms, scopedName(eng.sheet.pkgKey(n.el), m))
 		}
 		cfg.UseCharacterMaps = cms
-	}
-	if n.encoding != "" {
-		cfg.Encoding = n.encoding
-	}
-	if n.hasEscURI {
-		cfg.NoEscapeURIAttributes = n.noEscURI
-	}
-	if n.hasContentType {
-		cfg.NoContentType = n.noContentType
 	}
 	for _, name := range rdExtraAttrNames {
 		a, ok := n.extraAttrs[name]
@@ -299,7 +230,23 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 			!isOutputBool(v) && xmltree.TrimSpace(v) != "omit" {
 			return cfg, errAt(n.el, "err:SEPM0016: invalid standalone value %q", v)
 		}
+		if name == "encoding" && xmltree.TrimSpace(v) == "" {
+			continue // nothing said
+		}
 		applyOutputAttr(&cfg, n.el, rdOutputAttrName(name), v)
+	}
+	// @parameter-document takes precedence over the attributes (XSLT 3.0
+	// §25.1), so it is applied after them.
+	if n.paramDoc != nil {
+		pd, err := eng.evalAVT(n.paramDoc, n.el, r)
+		if err != nil {
+			return cfg, err
+		}
+		if xmltree.TrimSpace(pd) != "" {
+			if err := loadParameterDocument(&cfg, n.el, eng.baseDir, pd, eng.sheet.files); err != nil {
+				return cfg, err
+			}
+		}
 	}
 	return cfg, nil
 }
@@ -456,38 +403,32 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		return n.recordSecondary(eng, href, content, method, frag)
+		return n.recordSecondary(eng, href, content, method, cfg.Encoding, frag)
 	}
 	includeContentType := !cfg.NoContentType && cfg.Method != "" && (method == "xhtml" || method == "html")
-	content := xmltree.Serialize(frag, xmltree.SerializeOptions{
-		Method:                method,
-		Indent:                cfg.Indent,
-		OmitXMLDeclaration:    cfg.OmitXMLDeclaration,
-		Encoding:              cfg.Encoding,
-		CharacterMap:          mergeCharMaps(eng.sheet.resolveCharMap(cfg.UseCharacterMaps, map[string]bool{}), cfg.InlineCharMap),
-		DoctypePublic:         cfg.DoctypePublic,
-		DoctypeSystem:         cfg.DoctypeSystem,
-		NoEscapeURIAttributes: cfg.NoEscapeURIAttributes,
-		Standalone:            cfg.Standalone,
-		MediaType:             cfg.MediaType,
-		IncludeContentType:    includeContentType,
-		CDATAElements:         cfg.CDATASectionElements,
-		SuppressIndentation:   cfg.SuppressIndentation,
-		HTMLVersion:           cfg.HTMLVersion,
-		ByteOrderMark:         cfg.ByteOrderMark,
-		NormalizationForm:     cfg.NormalizationForm,
-		XMLVersion:            cfg.Version,
-		UndeclarePrefixes:     cfg.UndeclarePrefixes,
-		SeparateItems:         cfg.HasItemSeparator,
-		ItemSeparator:         cfg.ItemSeparator,
-	})
+	so := eng.sheet.serializeOptions(cfg, method, includeContentType)
+	foldC0 := method == "xml"
+	if err := checkSerializationErrors(cfg, method, frag, !foldC0); err != nil {
+		return err
+	}
+	content, c0 := xmltree.SerializeChecking(frag, so)
+	if c0 && foldC0 && xmltree.TrimSpace(cfg.Version) != "1.1" {
+		if err := checkSerializationErrors(cfg, method, frag, true); err != nil {
+			return err
+		}
+	}
 
-	return n.recordSecondary(eng, href, content, method, frag)
+	return n.recordSecondary(eng, href, content, method, cfg.Encoding, frag)
 }
 
 // recordSecondary files one finished secondary result under its href, refusing
 // a second result for a URI already written (XTDE1490).
-func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method string, frag *xmltree.Node) error {
+func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method, encoding string, frag *xmltree.Node) error {
+	if method == "adaptive" {
+		content = xmltree.ReplaceUnencodable(content, encoding)
+	} else if err := xmltree.CheckOutputEncoding(content, encoding); err != nil {
+		return err
+	}
 	for _, sec := range eng.secondary {
 		if sec.Href == href {
 			return errAt(n.el, "err:XTDE1490: two xsl:result-document instructions write to %q", href)
@@ -498,6 +439,8 @@ func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method st
 		Content: content,
 		Method:  method,
 		Root:    frag,
+
+		Encoding: xmltree.OutputEncodingName(encoding),
 	})
 	return nil
 }

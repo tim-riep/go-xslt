@@ -125,6 +125,119 @@ type mapWithLog struct {
 	log mapLog
 }
 
+// newMapBlock is NewMapSized with the room for the n entries as well, one for
+// each fill the builder makes. A small map is ONE allocation with all it
+// holds. That keeps nothing alive that was not kept before: a derived map
+// shares the log, and through it always held the map and its first entries.
+func newMapBlock(n int) (*Map, []hentry) {
+	switch {
+	case n <= 0:
+		return &Map{}, nil
+	case n == 1:
+		x := &mapBlock1{}
+		return x.init(x.slots[:0], x.kids[:0]), x.ents[:]
+	case n == 2:
+		x := &mapBlock2{}
+		return x.init(x.slots[:0], x.kids[:0]), x.ents[:]
+	case n == 3:
+		x := &mapBlock3{}
+		return x.init(x.slots[:0], x.kids[:0]), x.ents[:]
+	case n == 4:
+		x := &mapBlock4{}
+		return x.init(x.slots[:0], x.kids[:0]), x.ents[:]
+	case n <= 6:
+		x := &mapBlock6{}
+		return x.init(x.slots[:0], x.kids[:0]), x.ents[:]
+	case n <= 8:
+		x := &mapBlock8{}
+		return x.init(x.slots[:0], x.kids[:0]), x.ents[:]
+	}
+	return NewMapSized(n), make([]hentry, n)
+}
+
+// MapBuilder fills a new map for a host. The map is M.
+type MapBuilder struct {
+	M    *Map
+	room []hentry
+}
+
+// NewMapBuilder returns a builder with room for about n entries.
+func NewMapBuilder(n int) MapBuilder {
+	m, room := newMapBlock(n)
+	return MapBuilder{M: m, room: room}
+}
+
+// Add puts the entry key→val into the map; it reports whether the key is new
+// to it (an entry of the same key is replaced).
+func (b *MapBuilder) Add(key Item, val Object) bool {
+	var e *hentry
+	if len(b.room) > 0 {
+		e, b.room = &b.room[0], b.room[1:]
+	} else {
+		e = new(hentry)
+	}
+	return b.M.fill(e, key, val)
+}
+
+// MapEntry returns the map of one entry.
+func MapEntry(key Item, val Object) *Map {
+	m, room := newMapBlock(1)
+	m.fill(&room[0], key, val)
+	return m
+}
+
+// mapHead is what every block starts with; the arrays behind it are the
+// order list, the entries and the root's slots.
+type mapHead struct {
+	mapWithLog
+	root hnode
+}
+
+func (x *mapHead) init(order []mapSlot, kids []hkid) *Map {
+	x.root.owner, x.root.kids = &x.m, kids
+	x.m.log, x.m.order, x.m.root = &x.log, order, &x.root
+	return &x.m
+}
+
+type (
+	mapBlock1 struct {
+		mapHead
+		slots [1]mapSlot
+		ents  [1]hentry
+		kids  [1]hkid
+	}
+	mapBlock2 struct {
+		mapHead
+		slots [2]mapSlot
+		ents  [2]hentry
+		kids  [2]hkid
+	}
+	mapBlock3 struct {
+		mapHead
+		slots [3]mapSlot
+		ents  [3]hentry
+		kids  [3]hkid
+	}
+	mapBlock4 struct {
+		mapHead
+		slots [4]mapSlot
+		ents  [4]hentry
+		kids  [4]hkid
+	}
+	mapBlock6 struct {
+		mapHead
+		slots [6]mapSlot
+		ents  [6]hentry
+		kids  [6]hkid
+	}
+	mapBlock8 struct {
+		mapHead
+		slots [8]mapSlot
+		ents  [8]hentry
+		kids  [8]hkid
+	}
+)
+
 // find returns the entry with canonical key k (hash h), or nil.
 func (n *hnode) find(h uint64, k mkey) *hentry {
 	for shift := uint(0); n != nil; shift += 5 {
@@ -292,19 +405,29 @@ func splitEntries(own *Map, shift uint, a, b *hentry) *hnode {
 // Put sets a key/value entry in m itself. Replacing an entry replaces its
 // KEY item too: map:put(map{3:..}, xs:float('3.0'), ..) is map(xs:float, ..)
 // (map-put-011, map-merge-011 use-last, same-key-004 keys become xs:float+).
-func (m *Map) Put(key Item, val Object) {
+func (m *Map) Put(key Item, val Object) { m.fill(new(hentry), key, val) }
+
+// fill is Put with the entry's room e, which must be a new one; it reports
+// whether the key is new to the map.
+func (m *Map) fill(e *hentry, key Item, val Object) bool {
 	k := mapKey(key)
-	h := mapHash(k)
+	*e = hentry{h: mapHash(k), k: k, key: key, val: val}
+	return m.place(e)
+}
+
+// place is fill with an entry that has been filled in.
+func (m *Map) place(e *hentry) bool {
 	var own *Map
 	if !m.frozen.Load() {
 		own = m
 	}
-	root, old := m.root.assoc(own, 0, &hentry{h: h, k: k, key: key, val: val})
+	root, old := m.root.assoc(own, 0, e)
 	m.root = root
 	if old == nil {
-		m.appendSlot(mapSlot{h: h, k: k})
+		m.appendSlot(mapSlot{h: e.h, k: e.k})
 	}
-	m.summarize(key, val, len(m.order) == 1 && old == nil)
+	m.summarize(e.key, e.val, len(m.order) == 1 && old == nil)
+	return old == nil
 }
 
 // appendSlot adds a new key at the end of m's insertion order, in the shared
@@ -506,7 +629,7 @@ func (m *Map) Get(key Item) Object {
 	if e := m.root.find(mapHash(k), k); e != nil {
 		return e.val
 	}
-	return Sequence{}
+	return emptySeq
 }
 
 // hasStringKey reports whether the xs:string key s is present: the key of

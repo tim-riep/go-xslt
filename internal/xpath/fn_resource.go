@@ -27,9 +27,9 @@ func init() {
 		if len(items) != 1 || !qnStringy(items[0]) {
 			return nil, fmt.Errorf("err:XPTY0004: environment-variable expects a single xs:string")
 		}
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
-	coreFuncs["available-environment-variables"] = func(c *Context, a []Object) (Object, error) { return Sequence{}, nil }
+	coreFuncs["available-environment-variables"] = func(c *Context, a []Object) (Object, error) { return emptySeq, nil }
 }
 
 // ResolveAgainstBase is the exported form of resolveAgainstBase, for a host
@@ -139,7 +139,7 @@ func fnUnparsedText(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FOUT1190: invalid encoding name %q", enc)
 	}
 	if !ok {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	uri := resolveAgainstBase(c.StaticBase(), href)
 	s, err := retrieveText(c, uri)
@@ -162,7 +162,7 @@ func fnUnparsedTextLines(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FOUT1190: invalid encoding name %q", enc)
 	}
 	if !ok {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	uri := resolveAgainstBase(c.StaticBase(), href)
 	s, err := retrieveText(c, uri)
@@ -173,7 +173,7 @@ func fnUnparsedTextLines(c *Context, a []Object) (Object, error) {
 	// [not(position()=last() and .='')] — an empty resource gives (), a lone
 	// newline one empty line.
 	if s == "" {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -258,7 +258,7 @@ func fnDoc(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	if !ok {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	uri := resolveAgainstBase(c.StaticBase(), href)
 	if c.HomeDoc != nil && (uri == "" || uri == c.HomeDoc.Base()) {
@@ -300,7 +300,7 @@ func fnDocAvailable(c *Context, a []Object) (Object, error) {
 func fnParseXML(c *Context, a []Object) (Object, error) {
 	in := arg(a, 0)
 	if len(Items(in)) == 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	doc, err := xmltree.Parse(ToString(in))
 	if err != nil {
@@ -327,28 +327,28 @@ func checkBoundPrefixes(n *xmltree.Node) error {
 		// encoding/xml leaves an UNRESOLVED prefix verbatim in Space with an
 		// empty Prefix; a real default-namespace element has the in-scope
 		// default equal to its Space.
-		if n.Name.Prefix == "" && n.Name.Space != "" {
-			if def, _ := n.LookupPrefix(""); def != n.Name.Space {
-				return fmt.Errorf("err:FODC0006: unbound namespace prefix %q", n.Name.Space)
+		if n.Prefix() == "" && n.Space() != "" {
+			if def, _ := n.LookupPrefix(""); def != n.Space() {
+				return fmt.Errorf("err:FODC0006: unbound namespace prefix %q", n.Space())
 			}
 		}
 		for _, a := range n.Attrs {
-			if a.Name.Prefix == "" && a.Name.Space != "" &&
-				a.Name.Space != "http://www.w3.org/XML/1998/namespace" &&
-				a.Name.Space != "http://www.w3.org/2000/xmlns/" && a.Name.Space != "xmlns" {
-				if uri, ok := n.LookupPrefix(a.Name.Space); !ok || uri == "" {
+			if a.Prefix() == "" && a.Space() != "" &&
+				a.Space() != "http://www.w3.org/XML/1998/namespace" &&
+				a.Space() != "http://www.w3.org/2000/xmlns/" && a.Space() != "xmlns" {
+				if uri, ok := n.LookupPrefix(a.Space()); !ok || uri == "" {
 					// attribute Space holding a bound PREFIX name resolves;
 					// otherwise it is an unbound prefix
 					bound := false
 					for cur := n; cur != nil; cur = cur.Parent {
 						for _, ns := range cur.NSDecls() {
-							if ns.Value == a.Name.Space {
+							if ns.Value == a.Space() {
 								bound = true
 							}
 						}
 					}
 					if !bound {
-						return fmt.Errorf("err:FODC0006: unbound namespace prefix %q", a.Name.Space)
+						return fmt.Errorf("err:FODC0006: unbound namespace prefix %q", a.Space())
 					}
 				}
 			}
@@ -368,7 +368,7 @@ func checkBoundPrefixes(n *xmltree.Node) error {
 func fnParseXMLFragment(c *Context, a []Object) (Object, error) {
 	in := arg(a, 0)
 	if len(Items(in)) == 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	s := ToString(in)
 	// A leading text declaration is allowed, but per the XML TextDecl grammar

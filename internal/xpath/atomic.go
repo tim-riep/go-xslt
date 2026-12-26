@@ -489,9 +489,15 @@ func formatDecimal(r *big.Rat) string {
 	if r.IsInt() {
 		return r.Num().String()
 	}
+	if s, ok := formatQuotient(r); ok {
+		return s
+	}
 	s := r.FloatString(decimalFractionDigits(r))
 	s = strings.TrimRight(s, "0")
 	s = strings.TrimSuffix(s, ".")
+	if s == "-0" { // a quotient too small for the digits it is written with
+		return "0"
+	}
 	return s
 }
 

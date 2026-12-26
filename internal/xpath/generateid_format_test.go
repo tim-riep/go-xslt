@@ -31,7 +31,7 @@ func TestGenerateIDFormat(t *testing.T) {
 	for _, n := range nodes {
 		want := "d" + fmt.Sprintf("t%p", n.Root()) + "n" + strconv.Itoa(n.Order())
 		if n.Kind == xmltree.KindNamespace {
-			want += "ns" + n.Name.Local
+			want += "ns" + n.Local()
 		}
 		got, err := fnGenerateID(&Context{}, []Object{NodeSet{n}})
 		if err != nil {

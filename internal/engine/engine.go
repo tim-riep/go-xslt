@@ -6,6 +6,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/netfetch"
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 	"github.com/tim-riep/go-xslt/internal/xslt"
 )
@@ -87,6 +89,12 @@ type Request struct {
 	// hrefs of xsl:result-document (returned in SecondaryOutputs; nothing is
 	// written to disk). Empty disables disk resolution.
 	BaseDir string `json:"baseDir"`
+	// EncodeOutput makes TransformTo write the octets of the output encoding
+	// the stylesheet asks for (xsl:output/@encoding), which is what the XML
+	// declaration of the result names. Without it w receives UTF-8 text
+	// whatever the declaration says. No effect on Transform, whose Output is
+	// a Go string (see EncodeText).
+	EncodeOutput bool `json:"encodeOutput,omitempty"`
 	// SourceURI is the URI (or file path) the Source document was read from.
 	// It becomes the document URI and the base URI of the source document
 	// (fn:document-uri, fn:base-uri, and relative references resolved from
@@ -228,6 +236,24 @@ type SecondaryOutput struct {
 	Href    string `json:"href"`
 	Content string `json:"content"`
 	Method  string `json:"method"`
+	// Encoding is the document's output encoding (xsl:output/@encoding);
+	// Content is a Go string whatever it says. EncodeText makes the octets.
+	Encoding string `json:"encoding"`
+}
+
+// EncodeText returns text in the named encoding, for writing an output to a
+// file: Result.Output or SecondaryOutput.Content, whose XML declaration names
+// their Encoding. An unknown name is UTF-8.
+func EncodeText(text, encoding string) ([]byte, error) {
+	var b bytes.Buffer
+	w := xmltree.NewOutputWriter(&b, encoding, true)
+	if _, err := io.WriteString(w, text); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
 }
 
 // Severity levels for diagnostics.
@@ -271,6 +297,10 @@ type Result struct {
 	DurationMs int64 `json:"durationMs"`
 	// Method is the effective output method ("xml", "html", "text", "json").
 	Method string `json:"method"`
+	// Encoding is the output encoding (xsl:output/@encoding, else UTF-8).
+	// Output is a Go string whatever it says; see EncodeText and
+	// Request.EncodeOutput.
+	Encoding string `json:"encoding"`
 	// Messages holds text emitted by xsl:message.
 	Messages []string `json:"messages"`
 	// SecondaryOutputs holds documents produced by xsl:result-document.

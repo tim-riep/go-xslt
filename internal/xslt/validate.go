@@ -1,6 +1,8 @@
 package xslt
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,6 +21,26 @@ type vSpec struct {
 	required string // space-separated required attributes
 	children string // content model: "" = unchecked, "empty", or a space-separated child whitelist
 	noText   bool   // non-whitespace text content is not allowed
+
+	attrList     []string // attrs taken apart, and children
+	kidSet       map[string]bool
+	requiredList []string
+
+	// What the tables below say of the element.
+	parents         map[string]bool // vAllowedParents
+	bools, boolAVTs []string        // vBoolAttrs, vBoolAVTAttrs
+	qname, reserved bool            // vQNameAttrs (@name in every case), vReservedNSNames
+	selectExcl      *vSelectRule
+}
+
+// allows reports whether the element has an attribute of its own named local.
+func (s *vSpec) allows(local string) bool {
+	for _, a := range s.attrList {
+		if a == local {
+			return true
+		}
+	}
+	return false
 }
 
 // vStdAttrs are the standard attributes permitted on every XSLT element.
@@ -28,7 +50,21 @@ var vStdAttrs = map[string]bool{
 	"use-when": true, "default-validation": true, "default-mode": true,
 }
 
-var xsltElemSpecs = map[string]vSpec{
+// The lists of the table are taken apart once, not for every element checked.
+func init() {
+	for name, spec := range xsltElemSpecs {
+		spec.attrList, spec.kidSet = xmltree.Fields(spec.attrs), fieldSet(spec.children)
+		spec.requiredList = xmltree.Fields(spec.required)
+		spec.parents = vAllowedParents[name]
+		spec.bools, spec.boolAVTs = slices.Sorted(maps.Keys(vBoolAttrs[name])), slices.Sorted(maps.Keys(vBoolAVTAttrs[name]))
+		spec.qname, spec.reserved = vQNameAttrs[name], vReservedNSNames[name]
+		if rule, ok := vSelectExcl[name]; ok {
+			spec.selectExcl = &rule
+		}
+	}
+}
+
+var xsltElemSpecs = map[string]*vSpec{
 	"stylesheet": {attrs: "id input-type-annotations", required: "version"},
 	"transform":  {attrs: "id input-type-annotations", required: "version"},
 	// xsl:package is accepted as a module root (compile.go); @name /
@@ -141,26 +177,26 @@ var xsltElemSpecs = map[string]vSpec{
 	"context-item":        {attrs: "as use", children: "empty", noText: true},
 }
 
-// vQNameAttrs lists attributes whose value must be a lexical QName (they are
-// not AVTs, so braces or path characters are static errors, XTSE0020).
-var vQNameAttrs = map[string]map[string]bool{
-	"template":       {"name": true},
-	"call-template":  {"name": true},
-	"variable":       {"name": true},
-	"param":          {"name": true},
-	"with-param":     {"name": true},
-	"attribute-set":  {"name": true},
-	"key":            {"name": true},
-	"function":       {"name": true},
-	"character-map":  {"name": true},
-	"accumulator":    {"name": true},
-	"decimal-format": {"name": true},
+// vQNameAttrs lists the elements whose @name must be a lexical QName (it is
+// no AVT, so braces or path characters are static errors, XTSE0020).
+var vQNameAttrs = map[string]bool{
+	"template":       true,
+	"call-template":  true,
+	"variable":       true,
+	"param":          true,
+	"with-param":     true,
+	"attribute-set":  true,
+	"key":            true,
+	"function":       true,
+	"character-map":  true,
+	"accumulator":    true,
+	"decimal-format": true,
 	// xsl:mode/@name names the mode being declared, so it must be a genuine
 	// EQName — not one of the pseudo-mode tokens (#unnamed/#default/#all/
 	// #current) that are only meaningful on a DIFFERENT attribute,
 	// xsl:template/xsl:apply-templates's own @mode (package-909: name="#unnamed"
 	// is XTSE0020, not a synonym for omitting @name).
-	"mode": {"name": true},
+	"mode": true,
 }
 
 // vBoolAttrs lists non-AVT attributes restricted to the XSLT boolean lexical
@@ -204,13 +240,15 @@ func xsltBool(v string) bool {
 	return false
 }
 
+type vSelectRule struct {
+	code        string
+	allowedKids map[string]bool
+}
+
 // vSelectExcl lists elements where a select attribute is mutually exclusive
 // with (some kinds of) content: allowedKids names the XSLT children still
 // permitted alongside select (nil = none, i.e. select requires empty content).
-var vSelectExcl = map[string]struct {
-	code        string
-	allowedKids map[string]bool
-}{
+var vSelectExcl = map[string]vSelectRule{
 	"attribute":              {"XTSE0840", nil},
 	"value-of":               {"XTSE0870", nil},
 	"processing-instruction": {"XTSE0880", nil},
@@ -283,17 +321,17 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 	// CONTENT — nothing inside it is statically checked, even an otherwise
 	// valid-looking XSLT instruction (forwards-203/204/205: xsl:accumulator
 	// and xsl:use-package appear inside an xsl:future).
-	if el.Name.Space == NS && inForwardsCompatScope(el) {
-		if _, known := xsltElemSpecs[el.Name.Local]; !known {
+	if el.Space() == NS {
+		if _, known := xsltElemSpecs[el.Local()]; !known && inForwardsCompatScope(el) {
 			return nil
 		}
 	}
-	if el.Name.Space == NS {
+	if el.Space() == NS {
 		if err := validateXSLTElement(el); err != nil {
 			return err
 		}
 	}
-	if el.Name.Space != NS && el.Kind == xmltree.KindElement {
+	if el.Space() != NS && el.Kind == xmltree.KindElement {
 		if _, ok := el.Attr(NS, "type"); ok && !featuresAt(el).SchemaAware {
 			return errAt(el, "err:XTSE1660: xsl:type requires a schema-aware processor")
 		}
@@ -330,8 +368,8 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 			}
 		}
 		for _, a := range el.Attrs {
-			if a.Name.Space == NS && !vLREAttrs[a.Name.Local] && !inForwardsCompatScope(el) {
-				return errAt(el, "err:XTSE0805: xsl:%s is not allowed on a literal result element", a.Name.Local)
+			if a.Space() == NS && !vLREAttrs[a.Local()] && !inForwardsCompatScope(el) {
+				return errAt(el, "err:XTSE0805: xsl:%s is not allowed on a literal result element", a.Local())
 			}
 		}
 		if v, ok := el.Attr(NS, "exclude-result-prefixes"); ok {
@@ -363,7 +401,7 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 			}
 		}
 	}
-	isSheet := el.Name.Space == NS && (el.Name.Local == "stylesheet" || el.Name.Local == "transform" || el.Name.Local == "package")
+	isSheet := el.Space() == NS && (el.Local() == "stylesheet" || el.Local() == "transform" || el.Local() == "package")
 	for _, ch := range el.Children {
 		switch ch.Kind {
 		case xmltree.KindText:
@@ -376,7 +414,7 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 			// with its content — whether the name is unknown (version-024) or
 			// known but out of place (forwards-005 xsl:value-of, forwards-006
 			// xsl:transform, forwards-007 xsl:when, forwards-011 xsl:expose).
-			if isSheet && ch.Name.Space == NS && !validTopLevelDecls[ch.Name.Local] && inForwardsCompatScope(ch) {
+			if isSheet && ch.Space() == NS && !validTopLevelDecls[ch.Local()] && inForwardsCompatScope(ch) {
 				continue
 			}
 			if err := validateTree(ch, isSheet); err != nil {
@@ -408,16 +446,16 @@ func checkIterateExit(el *xmltree.Node) error {
 		}
 		if !isLastInstruction(p, cur) {
 			if hasIterateAncestor(el) {
-				return errAt(el, "err:XTSE3120: xsl:%s must be the last instruction in its sequence constructor", el.Name.Local)
+				return errAt(el, "err:XTSE3120: xsl:%s must be the last instruction in its sequence constructor", el.Local())
 			}
-			return errAt(el, "err:XTSE0010: xsl:%s must appear within xsl:iterate", el.Name.Local)
+			return errAt(el, "err:XTSE0010: xsl:%s must appear within xsl:iterate", el.Local())
 		}
-		if p.Name.Space == NS {
-			if p.Name.Local == "iterate" {
+		if p.Space() == NS {
+			if p.Local() == "iterate" {
 				iter = p
 				break
 			}
-			switch p.Name.Local {
+			switch p.Local() {
 			case "if", "try", "catch", "fork":
 				cur = p
 				continue
@@ -427,7 +465,7 @@ func checkIterateExit(el *xmltree.Node) error {
 				// (iterate-003: xsl:break in an xsl:when followed by an
 				// xsl:otherwise is perfectly legal).
 				c := p.Parent
-				if c == nil || c.Kind != xmltree.KindElement || c.Name.Space != NS || c.Name.Local != "choose" {
+				if c == nil || c.Kind != xmltree.KindElement || c.Space() != NS || c.Local() != "choose" {
 					break
 				}
 				cur = c
@@ -438,11 +476,11 @@ func checkIterateExit(el *xmltree.Node) error {
 	}
 	if iter == nil {
 		if hasIterateAncestor(el) {
-			return errAt(el, "err:XTSE3120: xsl:%s is not in a permitted position within xsl:iterate", el.Name.Local)
+			return errAt(el, "err:XTSE3120: xsl:%s is not in a permitted position within xsl:iterate", el.Local())
 		}
-		return errAt(el, "err:XTSE0010: xsl:%s must appear within xsl:iterate", el.Name.Local)
+		return errAt(el, "err:XTSE0010: xsl:%s must appear within xsl:iterate", el.Local())
 	}
-	if el.Name.Local != "next-iteration" {
+	if el.Local() != "next-iteration" {
 		return nil
 	}
 	declared := map[string]bool{}
@@ -450,14 +488,14 @@ func checkIterateExit(el *xmltree.Node) error {
 		_ = ch
 	}
 	for _, ch := range iter.Children {
-		if ch.Kind == xmltree.KindElement && ch.Name.Space == NS && ch.Name.Local == "param" {
+		if ch.Kind == xmltree.KindElement && ch.Space() == NS && ch.Local() == "param" {
 			if n, ok := ch.AttrLocal("name"); ok {
 				declared[clarkName(resolveQName(ch, n))] = true
 			}
 		}
 	}
 	for _, ch := range el.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != NS || ch.Name.Local != "with-param" {
+		if ch.Kind != xmltree.KindElement || ch.Space() != NS || ch.Local() != "with-param" {
 			continue
 		}
 		n, ok := ch.AttrLocal("name")
@@ -474,7 +512,7 @@ func checkIterateExit(el *xmltree.Node) error {
 // hasIterateAncestor reports whether el has an xsl:iterate ancestor at all.
 func hasIterateAncestor(el *xmltree.Node) bool {
 	for cur := el.Parent; cur != nil && cur.Kind == xmltree.KindElement; cur = cur.Parent {
-		if cur.Name.Space == NS && cur.Name.Local == "iterate" {
+		if cur.Space() == NS && cur.Local() == "iterate" {
 			return true
 		}
 	}
@@ -499,7 +537,7 @@ func isLastInstruction(parent, child *xmltree.Node) bool {
 			// xsl:fallback, xsl:param, xsl:on-completion, xsl:sort,
 			// xsl:with-param or xsl:catch after the break still leaves it the
 			// last instruction (iterate-016).
-			if ch.Name.Space == NS && vNonInstructionSiblings[ch.Name.Local] {
+			if ch.Space() == NS && vNonInstructionSiblings[ch.Local()] {
 				continue
 			}
 			return false
@@ -578,11 +616,40 @@ var vAllowedParents = map[string]map[string]bool{
 	"import-schema":          {"stylesheet": true, "transform": true, "package": true},
 }
 
+// attrIf is el.AttrLocal for an attribute known to be there, or not.
+func attrIf(el *xmltree.Node, there bool, local string) (string, bool) {
+	if !there {
+		return "", false
+	}
+	return el.AttrLocal(local)
+}
+
 func validateXSLTElement(el *xmltree.Node) error {
-	if v, ok := el.AttrLocal("version"); ok && !isXSDDecimalLexical(xmltree.TrimSpace(v)) {
+	// Which of the attributes looked at below are there: most elements have
+	// none of them, and one look at each attribute says so.
+	var has uint8
+	const hasVersion, hasDefVal, hasExpand, hasVal, hasColl = 1, 2, 4, 8, 16
+	for _, a := range el.Attrs {
+		if len(a.Space()) != 0 {
+			continue
+		}
+		switch a.Local() {
+		case "version":
+			has |= hasVersion
+		case "default-validation":
+			has |= hasDefVal
+		case "expand-text":
+			has |= hasExpand
+		case "validation":
+			has |= hasVal
+		case "default-collation":
+			has |= hasColl
+		}
+	}
+	if v, ok := attrIf(el, has&hasVersion != 0, "version"); ok && !isXSDDecimalLexical(xmltree.TrimSpace(v)) {
 		return errAt(el, "err:XTSE0110: version=%q is not a valid number", v)
 	}
-	if v, ok := el.AttrLocal("default-validation"); ok {
+	if v, ok := attrIf(el, has&hasDefVal != 0, "default-validation"); ok {
 		if !validationValueOK(v, featuresAt(el)) {
 			return errAt(el, "err:XTSE1660: default-validation=%q requires a schema-aware processor", v)
 		}
@@ -594,7 +661,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 	// is not covered by the per-element boolean table; its value is still an
 	// XSLT boolean and nothing else — in particular it is not an AVT
 	// (cvt-008 "{$yesOrNo}", cvt-009 "TRUE", cvt-010 "").
-	if v, ok := el.AttrLocal("expand-text"); ok {
+	if v, ok := attrIf(el, has&hasExpand != 0, "expand-text"); ok {
 		if err := checkXSLTBooleanAttr(el, "expand-text", v); err != nil {
 			return err
 		}
@@ -607,10 +674,10 @@ func validateXSLTElement(el *xmltree.Node) error {
 	// Note this deliberately checks ONLY "strict", not the whole vocabulary the
 	// literal-result-element path above rejects: an out-of-vocabulary value on
 	// an XSLT element is caught by that element's own attribute-value checks.
-	if v, ok := el.AttrLocal("validation"); ok && xmltree.TrimSpace(v) == "strict" && !featuresAt(el).SchemaAware {
+	if v, ok := attrIf(el, has&hasVal != 0, "validation"); ok && xmltree.TrimSpace(v) == "strict" && !featuresAt(el).SchemaAware {
 		return errAt(el, "err:XTSE1660: validation=%q requires a schema-aware processor", v)
 	}
-	if v, ok := el.AttrLocal("default-collation"); ok {
+	if v, ok := attrIf(el, has&hasColl != 0, "default-collation"); ok {
 		recognized := false
 		for _, tok := range xmltree.Fields(v) {
 			if _, err := xpath.ResolveCollator(tok); err == nil {
@@ -622,37 +689,42 @@ func validateXSLTElement(el *xmltree.Node) error {
 			return errAt(el, "err:XTSE0125: default-collation=%q names no collation recognized by this processor", v)
 		}
 	}
-	switch el.Name.Local {
+	switch el.Local() {
 	case "break", "next-iteration":
 		if err := checkIterateExit(el); err != nil {
 			return err
 		}
 	}
-	if parents, restricted := vAllowedParents[el.Name.Local]; restricted {
+	spec, known := xsltElemSpecs[el.Local()]
+	var parents map[string]bool
+	if known {
+		parents = spec.parents
+	} else {
+		parents = vAllowedParents[el.Local()]
+	}
+	if parents != nil {
 		if p := el.Parent; p != nil && p.Kind == xmltree.KindElement {
-			if p.Name.Space == NS && !parents[p.Name.Local] {
-				return errAt(el, "err:XTSE0010: xsl:%s is not allowed inside xsl:%s", el.Name.Local, p.Name.Local)
+			if p.Space() == NS && !parents[p.Local()] {
+				return errAt(el, "err:%s: xsl:%s is not allowed inside xsl:%s", misplacedCode(el.Local()), el.Local(), p.Local())
 			}
 			// Literal result elements cannot contain these either (extension
 			// elements in other namespaces are given the benefit of the doubt
 			// only for sort/with-param).
-			if p.Name.Space != NS && el.Name.Local != "sort" && el.Name.Local != "with-param" {
-				return errAt(el, "err:XTSE0010: xsl:%s is not allowed inside a literal result element", el.Name.Local)
+			if p.Space() != NS && el.Local() != "sort" && el.Local() != "with-param" {
+				return errAt(el, "err:%s: xsl:%s is not allowed inside a literal result element", misplacedCode(el.Local()), el.Local())
 			}
 		}
 	}
-	spec, known := xsltElemSpecs[el.Name.Local]
 	if !known {
 		return nil
 	}
-	allowed := fieldSet(spec.attrs)
 
 	// Attributes: no-namespace attributes must be declared for the element or
 	// standard; XSLT-namespace attributes are never allowed on XSLT elements.
 	for _, a := range el.Attrs {
-		switch a.Name.Space {
+		switch a.Space() {
 		case "":
-			if allowed[a.Name.Local] || vStdAttrs[a.Name.Local] || strings.HasPrefix(a.Name.Local, "_") {
+			if spec.allows(a.Local()) || vStdAttrs[a.Local()] || strings.HasPrefix(a.Local(), "_") {
 				continue
 			}
 			// Forwards-compatible processing (XSLT §3.4): an attribute a
@@ -662,23 +734,23 @@ func validateXSLTElement(el *xmltree.Node) error {
 			if inForwardsCompatScope(el) {
 				continue
 			}
-			return errAt(el, "err:XTSE0090: attribute %q is not allowed on xsl:%s", a.Name.Local, el.Name.Local)
+			return errAt(el, "err:XTSE0090: attribute %q is not allowed on xsl:%s", a.Local(), el.Local())
 		case NS:
-			return errAt(el, "err:XTSE0090: XSLT-namespace attribute %q is not allowed on xsl:%s", a.Name.Local, el.Name.Local)
+			return errAt(el, "err:XTSE0090: XSLT-namespace attribute %q is not allowed on xsl:%s", a.Local(), el.Local())
 		}
 	}
 
 	// Required attributes.
-	for _, req := range xmltree.Fields(spec.required) {
+	for _, req := range spec.requiredList {
 		if _, ok := el.AttrLocal(req); !ok {
-			return errAt(el, "err:XTSE0010: xsl:%s requires a %s attribute", el.Name.Local, req)
+			return errAt(el, "err:XTSE0010: xsl:%s requires a %s attribute", el.Local(), req)
 		}
 	}
-	if el.Name.Local == "template" {
+	if el.Local() == "template" {
 		_, hasMatch := el.AttrLocal("match")
 		_, hasName := el.AttrLocal("name")
 		if !hasMatch && !hasName {
-			return errAt(el, "err:XTSE0010: xsl:template requires a match or name attribute")
+			return errAt(el, "err:XTSE0500: xsl:template requires a match or name attribute")
 		}
 		if !hasMatch {
 			// mode/priority are only allowed together with match.
@@ -706,11 +778,9 @@ func validateXSLTElement(el *xmltree.Node) error {
 	}
 
 	// Attribute values.
-	if qn := vQNameAttrs[el.Name.Local]; qn != nil {
-		for name := range qn {
-			if v, ok := el.AttrLocal(name); ok && !isLexicalQName(v) {
-				return errAt(el, "err:XTSE0020: %s=%q is not a valid QName on xsl:%s", name, v, el.Name.Local)
-			}
+	if spec.qname {
+		if v, ok := el.AttrLocal("name"); ok && !isLexicalQName(v) {
+			return errAt(el, "err:XTSE0020: name=%q is not a valid QName on xsl:%s", v, el.Local())
 		}
 	}
 	// It is a static error to use a reserved namespace (the XSLT namespace, or
@@ -718,53 +788,49 @@ func validateXSLTElement(el *xmltree.Node) error {
 	// attribute set, a key, a decimal-format, a variable or parameter, a
 	// stylesheet function, a named output definition, or a character map
 	// (XTSE0080).
-	if vReservedNSNames[el.Name.Local] {
+	if spec.reserved {
 		if name, ok := el.AttrLocal("name"); ok && name != "" {
 			rq := resolveQName(el, name)
 			// xsl:initial-template is the one reserved name a stylesheet may
 			// declare — and it is recognized by EXPANDED name, so any prefix
 			// bound to the XSLT namespace works (output-0702/0713..0717 bind
 			// it as t:initial-template).
-			if rq.Space == NS && rq.Local == "initial-template" && el.Name.Local == "template" {
+			if rq.Space == NS && rq.Local == "initial-template" && el.Local() == "template" {
 				// allowed
 			} else if rq.Space == NS || rq.Space == "http://www.w3.org/XML/1998/namespace" {
-				return errAt(el, "err:XTSE0080: %q on xsl:%s uses a reserved namespace", name, el.Name.Local)
+				return errAt(el, "err:XTSE0080: %q on xsl:%s uses a reserved namespace", name, el.Local())
 			}
 		}
 	}
-	if bs := vBoolAttrs[el.Name.Local]; bs != nil {
-		for name := range bs {
-			if v, ok := el.AttrLocal(name); ok {
-				switch xmltree.TrimSpace(v) {
-				case "yes", "no", "true", "false", "1", "0":
-				default:
-					return errAt(el, "err:XTSE0020: %s=%q is not an XSLT boolean on xsl:%s", name, v, el.Name.Local)
-				}
+	for _, name := range spec.bools {
+		if v, ok := el.AttrLocal(name); ok {
+			switch xmltree.TrimSpace(v) {
+			case "yes", "no", "true", "false", "1", "0":
+			default:
+				return errAt(el, "err:XTSE0020: %s=%q is not an XSLT boolean on xsl:%s", name, v, el.Local())
 			}
 		}
 	}
-	if bs := vBoolAVTAttrs[el.Name.Local]; bs != nil {
-		// An attribute value template whose effective value is restricted to a
-		// fixed token set is still checked STATICALLY whenever it has no
-		// variable part (message-0316: terminate="NO").
-		for name := range bs {
-			if v, ok := el.AttrLocal(name); ok && !strings.ContainsAny(v, "{}") {
-				switch xmltree.TrimSpace(v) {
-				case "yes", "no", "true", "false", "1", "0":
-				default:
-					return errAt(el, "err:XTSE0020: %s=%q is not an XSLT boolean on xsl:%s", name, v, el.Name.Local)
-				}
+	// An attribute value template whose effective value is restricted to a fixed
+	// token set is still checked STATICALLY whenever it has no variable part
+	// (message-0316: terminate="NO").
+	for _, name := range spec.boolAVTs {
+		if v, ok := el.AttrLocal(name); ok && !strings.ContainsAny(v, "{}") {
+			switch xmltree.TrimSpace(v) {
+			case "yes", "no", "true", "false", "1", "0":
+			default:
+				return errAt(el, "err:XTSE0020: %s=%q is not an XSLT boolean on xsl:%s", name, v, el.Local())
 			}
 		}
 	}
-	if el.Name.Local == "decimal-format" {
+	if el.Local() == "decimal-format" {
 		for _, a := range el.Attrs {
-			if a.Name.Space == "" && vOneCharAttrs[a.Name.Local] && len([]rune(a.Value)) != 1 {
-				return errAt(el, "err:XTSE0020: xsl:decimal-format %s=%q must be a single character", a.Name.Local, a.Value)
+			if a.Space() == "" && vOneCharAttrs[a.Local()] && len([]rune(a.Value)) != 1 {
+				return errAt(el, "err:XTSE0020: xsl:decimal-format %s=%q must be a single character", a.Local(), a.Value)
 			}
 		}
 	}
-	if el.Name.Local == "global-context-item" {
+	if el.Local() == "global-context-item" {
 		use, hasUse := el.AttrLocal("use")
 		use = xmltree.TrimSpace(use)
 		if hasUse {
@@ -778,7 +844,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 			return errAt(el, "err:XTSE3089: xsl:global-context-item cannot combine use=\"absent\" with an as attribute")
 		}
 	}
-	if el.Name.Local == "output" {
+	if el.Local() == "output" {
 		// standalone is xs:boolean plus the extra value "omit".
 		if v, ok := el.AttrLocal("standalone"); ok {
 			switch xmltree.TrimSpace(v) {
@@ -793,12 +859,12 @@ func validateXSLTElement(el *xmltree.Node) error {
 	// _package-version override is checked at its effective value
 	// (package-version-007 vs -908) — this function's static validation
 	// pass runs too early in the compile pipeline for that.
-	if el.Name.Local == "accumulator" {
+	if el.Local() == "accumulator" {
 		// An accumulator must have at least one xsl:accumulator-rule
 		// (accumulator-024).
 		n := 0
 		for _, ch := range el.Children {
-			if ch.Kind == xmltree.KindElement && ch.Name.Space == NS && ch.Name.Local == "accumulator-rule" {
+			if ch.Kind == xmltree.KindElement && ch.Space() == NS && ch.Local() == "accumulator-rule" {
 				n++
 			}
 		}
@@ -806,7 +872,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 			return errAt(el, "err:XTSE0010: xsl:accumulator requires at least one xsl:accumulator-rule")
 		}
 	}
-	if el.Name.Local == "mode" {
+	if el.Local() == "mode" {
 		// XSLT 3.0 xsl:mode attribute value vocabularies (XTSE0020). These are
 		// fixed token sets, not AVTs, and the tokens are case-sensitive
 		// ("Yes" is not an XSLT boolean).
@@ -832,7 +898,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 		if err := vocab("typed", "yes", "no", "true", "false", "1", "0", "lax", "strict", "unspecified"); err != nil {
 			return err
 		}
-		if err := vocab("visibility", "public", "private", "final", "abstract"); err != nil {
+		if err := vocab("visibility", "public", "private", "final"); err != nil {
 			return err
 		}
 		if _, named := el.AttrLocal("name"); !named {
@@ -843,7 +909,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 			}
 		}
 	}
-	if el.Name.Local == "apply-templates" {
+	if el.Local() == "apply-templates" {
 		if m, ok := el.AttrLocal("mode"); ok {
 			m = xmltree.TrimSpace(m)
 			if m != "#current" && m != "#default" && m != "#unnamed" && !isLexicalQName(m) {
@@ -854,7 +920,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 
 	// Content model.
 	if spec.children != "" {
-		allowedKids := fieldSet(spec.children)
+		allowedKids := spec.kidSet
 		empty := spec.children == "empty"
 		for _, ch := range el.Children {
 			// Within an element required to be empty, a whitespace-only text
@@ -863,39 +929,43 @@ func validateXSLTElement(el *xmltree.Node) error {
 			// whitespace (not yet stripped at this point in compilation) must
 			// not be flagged, so this only fires under an explicit
 			// xml:space="preserve" in scope.
-			if empty && ch.Kind == xmltree.KindText && ch.Value != "" && xmlSpacePreserved(ch) && el.Name.Local != "text" {
-				return errAt(el, "err:XTSE0260: xsl:%s must be empty", el.Name.Local)
+			if empty && ch.Kind == xmltree.KindText && ch.Value != "" && xmlSpacePreserved(ch) && el.Local() != "text" {
+				return errAt(el, "err:XTSE0260: xsl:%s must be empty", el.Local())
 			}
 			if ch.Kind != xmltree.KindElement {
 				continue
 			}
 			if empty {
-				return errAt(el, "err:XTSE0010: xsl:%s must be empty", el.Name.Local)
+				return errAt(el, "err:XTSE0260: xsl:%s must be empty", el.Local())
 			}
-			if ch.Name.Space != NS || !allowedKids[ch.Name.Local] {
-				return errAt(el, "err:XTSE0010: element <%s> is not allowed inside xsl:%s", ch.Name.Local, el.Name.Local)
+			if ch.Space() != NS || !allowedKids[ch.Local()] {
+				return errAt(el, "err:XTSE0010: element <%s> is not allowed inside xsl:%s", ch.Local(), el.Local())
 			}
 		}
 	}
 	if spec.noText {
 		for _, ch := range el.Children {
 			if ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "" {
-				return errAt(el, "err:XTSE0010: text content is not allowed inside xsl:%s", el.Name.Local)
+				code := "XTSE0010"
+				if spec.children == "empty" {
+					code = "XTSE0260"
+				}
+				return errAt(el, "err:%s: text content is not allowed inside xsl:%s", code, el.Local())
 			}
 		}
 	}
 
-	if excl, ok := vSelectExcl[el.Name.Local]; ok {
+	if excl := spec.selectExcl; excl != nil {
 		if _, hasSelect := el.AttrLocal("select"); hasSelect {
 			for _, ch := range el.Children {
 				switch ch.Kind {
 				case xmltree.KindText:
 					if xmltree.TrimSpace(ch.Value) != "" {
-						return errAt(el, "err:%s: xsl:%s must have empty content when select is present", excl.code, el.Name.Local)
+						return errAt(el, "err:%s: xsl:%s must have empty content when select is present", excl.code, el.Local())
 					}
 				case xmltree.KindElement:
-					if ch.Name.Space != NS || !excl.allowedKids[ch.Name.Local] {
-						return errAt(el, "err:%s: xsl:%s must have empty content when select is present", excl.code, el.Name.Local)
+					if ch.Space() != NS || !excl.allowedKids[ch.Local()] {
+						return errAt(el, "err:%s: xsl:%s must have empty content when select is present", excl.code, el.Local())
 					}
 				}
 			}
@@ -903,24 +973,22 @@ func validateXSLTElement(el *xmltree.Node) error {
 	}
 
 	// Prefixed QName-valued attributes must have a bound prefix (XTSE0280).
-	if qn := vQNameAttrs[el.Name.Local]; qn != nil {
-		for name := range qn {
-			if v, ok := el.AttrLocal(name); ok {
-				if err := checkPrefixBound(el, v); err != nil {
-					return err
-				}
+	if spec.qname {
+		if v, ok := el.AttrLocal("name"); ok {
+			if err := checkPrefixBound(el, v); err != nil {
+				return err
 			}
 		}
 	}
 
 	// tunnel="yes" is only meaningful on template parameters (XTSE0020 on
 	// stylesheet-level or function parameters).
-	if el.Name.Local == "param" {
+	if el.Local() == "param" {
 		if t, ok := el.AttrLocal("tunnel"); ok && (t == "yes" || t == "true" || t == "1") {
-			if p := el.Parent; p != nil && p.Kind == xmltree.KindElement && p.Name.Space == NS {
-				switch p.Name.Local {
+			if p := el.Parent; p != nil && p.Kind == xmltree.KindElement && p.Space() == NS {
+				switch p.Local() {
 				case "stylesheet", "transform", "function":
-					return errAt(el, "err:XTSE0020: tunnel parameters are not allowed on xsl:%s", p.Name.Local)
+					return errAt(el, "err:XTSE0020: tunnel parameters are not allowed on xsl:%s", p.Local())
 				}
 			}
 		}
@@ -928,37 +996,37 @@ func validateXSLTElement(el *xmltree.Node) error {
 		// accepted (function-0119b) but any other value is pointless/invalid
 		// (function-0120b: required="no").
 		if rq, ok := el.AttrLocal("required"); ok && !xsltBool(rq) {
-			if p := el.Parent; p != nil && p.Kind == xmltree.KindElement && p.Name.Space == NS && p.Name.Local == "function" {
+			if p := el.Parent; p != nil && p.Kind == xmltree.KindElement && p.Space() == NS && p.Local() == "function" {
 				return errAt(el, "err:XTSE0020: required=%q is not allowed on a parameter of xsl:function", rq)
 			}
 		}
 	}
-	if el.Name.Local == "param" || el.Name.Local == "variable" {
+	if el.Local() == "param" || el.Local() == "variable" {
 		// static="yes" declares a value bound at COMPILE time, which only a
 		// top-level (global) declaration can be: a template/function parameter
 		// or a local variable has no value until the transform runs
 		// (static-025 puts static="yes" on an xsl:template's xsl:param).
 		if st, ok := el.AttrLocal("static"); ok && xsltBool(st) {
 			top := false
-			if p := el.Parent; p != nil && p.Kind == xmltree.KindElement && p.Name.Space == NS {
-				switch p.Name.Local {
+			if p := el.Parent; p != nil && p.Kind == xmltree.KindElement && p.Space() == NS {
+				switch p.Local() {
 				case "stylesheet", "transform", "package", "override":
 					top = true
 				}
 			}
 			if !top {
-				return errAt(el, "err:XTSE0090: static=%q is only allowed on a top-level xsl:%s", st, el.Name.Local)
+				return errAt(el, "err:XTSE0090: static=%q is only allowed on a top-level xsl:%s", st, el.Local())
 			}
 			// A static variable is bound before any package is assembled, so
 			// it cannot be exposed across package boundaries: only the default
 			// visibility="private" is compatible with static="yes"
 			// (static-026 combines it with visibility="final").
 			if v, ok := el.AttrLocal("visibility"); ok && xmltree.TrimSpace(v) != "private" {
-				return errAt(el, "err:XTSE0020: visibility=%q is not allowed on a static xsl:%s", v, el.Name.Local)
+				return errAt(el, "err:XTSE0020: visibility=%q is not allowed on a static xsl:%s", v, el.Local())
 			}
 		}
 	}
-	if el.Name.Local == "function" {
+	if el.Local() == "function" {
 		// @new-each-time's lexical space is {yes, no, maybe} (a tri-state,
 		// NOT a plain XSLT boolean) — "maybe" is the default and a valid
 		// value (function-1033), but any other spelling, including a
@@ -1000,12 +1068,12 @@ func validateXSLTElement(el *xmltree.Node) error {
 			// standard xs/xsi/fn/math namespaces) can never name an
 			// extension instruction namespace (extension-functions-0105).
 			if isReservedNS(uri) {
-				return errAt(el, "err:XTSE0800: prefix %q in extension-element-prefixes names a reserved namespace", tok)
+				return errAt(el, "err:XTSE0085: prefix %q in extension-element-prefixes names a reserved namespace", tok)
 			}
 		}
 	}
 
-	switch el.Name.Local {
+	switch el.Local() {
 	case "number":
 		if _, hasValue := el.AttrLocal("value"); hasValue {
 			for _, excl := range []string{"select", "count", "from", "level"} {
@@ -1022,7 +1090,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 			}
 		}
 		if n != 1 {
-			return errAt(el, "err:XTSE1300: xsl:for-each-group requires exactly one grouping attribute (got %d)", n)
+			return errAt(el, "err:XTSE1080: xsl:for-each-group requires exactly one grouping attribute (got %d)", n)
 		}
 	case "apply-templates":
 		if m, ok := el.AttrLocal("mode"); ok && !strings.HasPrefix(m, "#") {
@@ -1048,16 +1116,16 @@ func validateXSLTElement(el *xmltree.Node) error {
 
 	// Duplicate sibling xsl:with-param names (XTSE0670) and duplicate
 	// xsl:param declarations (XTSE0580).
-	if el.Name.Space == NS {
+	if el.Space() == NS {
 		seenWP := map[string]bool{}
 		seenP := map[string]bool{}
 		for _, ch := range elementChildren(el) {
-			if ch.Name.Space != NS {
+			if ch.Space() != NS {
 				continue
 			}
 			var set map[string]bool
 			var code string
-			switch ch.Name.Local {
+			switch ch.Local() {
 			case "with-param":
 				set, code = seenWP, "XTSE0670"
 			case "param":
@@ -1068,13 +1136,13 @@ func validateXSLTElement(el *xmltree.Node) error {
 			name, _ := ch.AttrLocal("name")
 			key := clarkName(resolveQName(ch, name))
 			if set[key] {
-				return errAt(ch, "err:%s: duplicate xsl:%s name %q", code, ch.Name.Local, name)
+				return errAt(ch, "err:%s: duplicate xsl:%s name %q", code, ch.Local(), name)
 			}
 			set[key] = true
 		}
 	}
 
-	switch el.Name.Local {
+	switch el.Local() {
 	case "analyze-string":
 		// Content model (xsl:matching-substring?, xsl:non-matching-substring?,
 		// xsl:fallback*): each of the first two is optional but, if present,
@@ -1083,7 +1151,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 		state := 0
 		sawMatching, sawNonMatching := false, false
 		for _, ch := range elementChildren(el) {
-			switch ch.Name.Local {
+			switch ch.Local() {
 			case "matching-substring":
 				if state > 0 {
 					return errAt(el, "err:XTSE0010: xsl:matching-substring must precede xsl:non-matching-substring and xsl:fallback")
@@ -1106,7 +1174,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 	case "choose":
 		seenWhen, seenOther := false, false
 		for _, ch := range elementChildren(el) {
-			switch ch.Name.Local {
+			switch ch.Local() {
 			case "when":
 				if seenOther {
 					return errAt(el, "err:XTSE0010: xsl:when must precede xsl:otherwise")
@@ -1135,13 +1203,13 @@ func validateXSLTElement(el *xmltree.Node) error {
 			if ch.Kind != xmltree.KindElement {
 				continue
 			}
-			if ch.Name.Space == NS && ch.Name.Local == "param" {
+			if ch.Space() == NS && ch.Local() == "param" {
 				if seenBody {
-					return errAt(el, "err:XTSE0010: xsl:param must come first in xsl:%s", el.Name.Local)
+					return errAt(el, "err:XTSE0010: xsl:param must come first in xsl:%s", el.Local())
 				}
 				continue
 			}
-			if ch.Name.Space == NS && ch.Name.Local == "context-item" && el.Name.Local == "template" {
+			if ch.Space() == NS && ch.Local() == "context-item" && el.Local() == "template" {
 				// xsl:template content is ( xsl:context-item?, xsl:param*,
 				// sequence-constructor ): the declaration precedes the
 				// parameters and is not body content. Its own placement rules
@@ -1163,9 +1231,9 @@ func validateXSLTElement(el *xmltree.Node) error {
 			if ch.Kind != xmltree.KindElement {
 				continue
 			}
-			if ch.Name.Space == NS && ch.Name.Local == "sort" {
+			if ch.Space() == NS && ch.Local() == "sort" {
 				if seenBody {
-					return errAt(el, "err:XTSE0010: xsl:sort must come first in xsl:%s", el.Name.Local)
+					return errAt(el, "err:XTSE0010: xsl:sort must come first in xsl:%s", el.Local())
 				}
 				continue
 			}
@@ -1300,4 +1368,16 @@ func checkXSLTBooleanAttr(el *xmltree.Node, name, v string) error {
 		return nil
 	}
 	return errAt(el, "err:XTSE0020: %s=%q is not an XSLT boolean", name, v)
+}
+
+// misplacedCode is the error of an element at a place where it is not allowed:
+// xsl:include and xsl:import have codes of their own (XSLT 3.0 §3.11).
+func misplacedCode(local string) string {
+	switch local {
+	case "include":
+		return "XTSE0170"
+	case "import":
+		return "XTSE0190"
+	}
+	return "XTSE0010"
 }

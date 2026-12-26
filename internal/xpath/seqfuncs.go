@@ -25,7 +25,7 @@ func stringsToSeq(ss []string) Object {
 func stringItems(items []Item) Object {
 	switch len(items) {
 	case 0:
-		return Sequence{}
+		return emptySeq
 	case 1:
 		return items[0]
 	}
@@ -62,7 +62,7 @@ func fieldsToSeq(s string) Object {
 		}
 	}
 	if n == 0 {
-		return Sequence{}
+		return emptySeq
 	}
 	items := make([]Item, 0, n)
 	start := -1
@@ -88,6 +88,10 @@ func isXMLSpaceByte(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
+// distinctFew is the number of values up to which fn:distinct-values compares
+// each with every one kept.
+const distinctFew = 8
+
 // fnDistinctValues implements fn:distinct-values under eq semantics: values
 // are atomized, two values are duplicates when they compare equal with eq
 // (NaN equals NaN, a numeric and a string never compare equal —
@@ -107,6 +111,19 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 		}
 	} else {
 		coll = ctxCollation(c)
+	}
+	if len(atoms) <= distinctFew {
+		out := make([]Item, 0, len(atoms))
+	next:
+		for _, it := range atoms {
+			for _, y := range out {
+				if dvEqual(it.(*Atomic), y.(*Atomic), coll) {
+					continue next
+				}
+			}
+			out = append(out, it)
+		}
+		return FromItems(out), nil
 	}
 	// The kept values are BUCKETED so the pairwise eq scan only ever visits
 	// candidates that could actually match. Without it a large input with many
@@ -295,12 +312,12 @@ func fnSubsequence(c *Context, a []Object) (Object, error) {
 		hi = lo + roundHalfUp(length)
 	}
 	if math.IsNaN(lo) || math.IsNaN(hi) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	first := math.Max(lo, 1)
 	last := math.Min(hi-1, float64(n))
 	if first > last {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	return itemRange(c, src, int(first)-1, int(last)), nil
 }
@@ -576,10 +593,15 @@ func aggregatePlainNodes(ns NodeSet, op string) (Object, bool) {
 
 // aggregateGeneral is aggregate on atomized items.
 func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) int) (Object, error) {
-	var atoms []*Atomic
-	for _, it := range Items(o) {
-		as, err := Atomize(it)
-		if err != nil {
+	items := Items(o)
+	atoms := make([]*Atomic, 0, len(items))
+	for _, it := range items {
+		var one [1]Item
+		as := one[:]
+		x, n, err := atomizeOne(it)
+		if err == nil && n == 1 {
+			as[0] = x
+		} else if as, err = Atomize(it); err != nil {
 			return nil, err
 		}
 		for _, x := range as {
@@ -603,7 +625,7 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 			}
 			return NewInteger(0), nil
 		}
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 
 	allNum := true
@@ -628,12 +650,12 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 						return nil, fmt.Errorf("err:FODT0002: duration overflow in %s", op)
 					}
 					tot.Months += a.durv().Months
-					tot.Secs += a.durv().Secs
+					tot.Secs = addSecs(tot.Secs, a.durv().Secs)
 				}
 				if op == "avg" {
 					n := float64(len(atoms))
 					tot.Months = int(math.Round(float64(tot.Months) / n))
-					tot.Secs /= n
+					tot.Secs = normSecs(tot.Secs / n)
 				}
 				return NewDuration(dt, tot), nil
 			}
@@ -826,11 +848,10 @@ func asFunc(o Object) (*Function, bool) {
 // (fn-for-each-pair-033) or an arity mismatch (fold-left-010, for-each-pair-
 // 901: deep-equal#3 where function(item(), item()) is required) is XPTY0004.
 func hofFuncArg(fn string, o Object, arity int) (*Function, error) {
-	items := Items(o)
-	if len(items) != 1 {
-		return nil, fmt.Errorf("err:XPTY0004: fn:%s expects a single function item, got %d items", fn, len(items))
+	if n := itemCount(o); n != 1 {
+		return nil, fmt.Errorf("err:XPTY0004: fn:%s expects a single function item, got %d items", fn, n)
 	}
-	f, ok := asFunc(items[0])
+	f, ok := asFunc(itemAt(o, 0))
 	if !ok {
 		return nil, fmt.Errorf("err:XPTY0004: fn:%s: the argument is not a function", fn)
 	}
@@ -846,10 +867,14 @@ func fnForEach(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	var out []Item
-	for _, it := range Items(arg(a, 0)) {
-		r, err := fn.Call([]Object{FromItems([]Item{it})})
+	in, call := arg(a, 0), callArgs{fn: fn}
+	for i, n := 0, itemCount(in); i < n; i++ {
+		r, err := call.call(singleItem(itemAt(in, i)))
 		if err != nil {
 			return nil, err
+		}
+		if out == nil {
+			out = make([]Item, 0, min(n-i, 8)) // most give an item each
 		}
 		out = appendItems(out, r)
 	}
@@ -862,8 +887,10 @@ func fnFilter(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	var out []Item
-	for _, it := range Items(arg(a, 0)) {
-		r, err := pred.Call([]Object{FromItems([]Item{it})})
+	in, call := arg(a, 0), callArgs{fn: pred}
+	for i, n := 0, itemCount(in); i < n; i++ {
+		it := itemAt(in, i)
+		r, err := call.call(singleItem(it))
 		if err != nil {
 			return nil, err
 		}
@@ -895,11 +922,10 @@ func isCallableItem(it Item) bool {
 // singleBoolean returns the boolean value of an object that is exactly one
 // xs:boolean item, and ok=false otherwise.
 func singleBoolean(o Object) (val, ok bool) {
-	items := Items(o)
-	if len(items) != 1 {
+	if itemCount(o) != 1 {
 		return false, false
 	}
-	switch v := items[0].(type) {
+	switch v := itemAt(o, 0).(type) {
 	case bool:
 		return v, true
 	case *Atomic:
@@ -916,8 +942,9 @@ func fnFoldLeft(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	acc := arg(a, 1)
-	for _, it := range Items(arg(a, 0)) {
-		r, err := fn.Call([]Object{acc, FromItems([]Item{it})})
+	in, call := arg(a, 0), callArgs{fn: fn}
+	for i, n := 0, itemCount(in); i < n; i++ {
+		r, err := call.call2(acc, singleItem(itemAt(in, i)))
 		if err != nil {
 			return nil, err
 		}
@@ -932,9 +959,9 @@ func fnFoldRight(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	acc := arg(a, 1)
-	items := Items(arg(a, 0))
-	for i := len(items) - 1; i >= 0; i-- {
-		r, err := fn.Call([]Object{FromItems([]Item{items[i]}), acc})
+	in, call := arg(a, 0), callArgs{fn: fn}
+	for i := itemCount(in) - 1; i >= 0; i-- {
+		r, err := call.call2(singleItem(itemAt(in, i)), acc)
 		if err != nil {
 			return nil, err
 		}
@@ -948,14 +975,11 @@ func fnForEachPair(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	xs, ys := Items(arg(a, 0)), Items(arg(a, 1))
-	n := len(xs)
-	if len(ys) < n {
-		n = len(ys)
-	}
+	xs, ys, call := arg(a, 0), arg(a, 1), callArgs{fn: fn}
+	n := min(itemCount(xs), itemCount(ys))
 	var out []Item
 	for i := 0; i < n; i++ {
-		r, err := fn.Call([]Object{FromItems([]Item{xs[i]}), FromItems([]Item{ys[i]})})
+		r, err := call.call2(singleItem(itemAt(xs, i)), singleItem(itemAt(ys, i)))
 		if err != nil {
 			return nil, err
 		}
@@ -991,10 +1015,11 @@ func fnSort(c *Context, a []Object) (Object, error) {
 		keyFn = fn
 	}
 	keys := make([][]Item, len(items))
+	call := callArgs{fn: keyFn}
 	for i, it := range items {
-		k := FromItems([]Item{it})
+		k := singleItem(it)
 		if keyFn != nil {
-			r, err := keyFn.Call([]Object{k})
+			r, err := call.call(k)
 			if err != nil {
 				return nil, err
 			}
@@ -1044,7 +1069,7 @@ func parseFloatOK(s string) (float64, bool) {
 func math1(f func(float64) float64) coreFunc {
 	return func(c *Context, a []Object) (Object, error) {
 		if numIsEmpty(arg(a, 0)) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		return NewDouble(f(ToNumber(arg(a, 0)))), nil
 	}
@@ -1057,12 +1082,12 @@ var mathFuncs = map[string]coreFunc{
 	"cos":   math1(math.Cos),
 	"exp":   math1(exactExp),
 	"log":   math1(math.Log),
-	"log10": math1(math.Log10),
+	"log10": math1(log10),
 	"pow": func(c *Context, a []Object) (Object, error) {
 		if numIsEmpty(arg(a, 0)) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
-		return NewDouble(math.Pow(ToNumber(arg(a, 0)), ToNumber(arg(a, 1)))), nil
+		return NewDouble(pow(ToNumber(arg(a, 0)), ToNumber(arg(a, 1)))), nil
 	},
 }
 
@@ -1151,7 +1176,7 @@ var mapFuncs = map[string]coreFunc{
 			}
 			return FromItems(m.Keys()), nil
 		}
-		return Sequence{}, nil
+		return emptySeq, nil
 	},
 	"put": func(c *Context, a []Object) (Object, error) {
 		m, err := mapArg("put", a, 0)
@@ -1200,9 +1225,7 @@ var mapFuncs = map[string]coreFunc{
 		if err != nil {
 			return nil, err
 		}
-		m := NewMap()
-		m.Put(k, arg(a, 1))
-		return m, nil
+		return MapEntry(k, arg(a, 1)), nil
 	},
 	"merge": func(c *Context, a []Object) (Object, error) {
 		if len(a) == 0 {
@@ -1227,7 +1250,7 @@ var mapFuncs = map[string]coreFunc{
 				}
 			}
 		}
-		out := NewMap()
+		var out *Map
 		// The values combined under a key are gathered and stored once, at
 		// the end, with the last key item (as Put replaces it).
 		type combined struct {
@@ -1247,33 +1270,54 @@ var mapFuncs = map[string]coreFunc{
 				return last.behind(m), nil
 			}
 		}
+		var room []hentry
+		if out == nil {
+			// A few entries: one allocation holds the map (newMapBlock).
+			n := 0
+			for _, it := range maps {
+				if m, ok := it.(*Map); ok {
+					n += m.Size()
+				}
+				if n > 8 {
+					n = 0
+					break
+				}
+			}
+			out, room = newMapBlock(n)
+		}
 		for _, it := range maps {
 			m, ok := it.(*Map)
 			if !ok {
 				continue
 			}
-			for _, k := range m.Keys() {
-				if !out.Contains(k) {
-					out.Put(k, m.Get(k))
+			for _, slot := range m.order {
+				from := m.root.find(slot.h, slot.k)
+				has := out.root.find(slot.h, slot.k)
+				if has == nil || dup == "use-last" || dup == "use-any" {
+					var e *hentry
+					if len(room) > 0 {
+						e, room = &room[0], room[1:]
+					} else {
+						e = new(hentry)
+					}
+					*e = *from
+					out.place(e)
 					continue
 				}
 				switch dup {
-				case "use-last", "use-any":
-					out.Put(k, m.Get(k))
 				case "reject":
 					return nil, fmt.Errorf("err:FOJS0003: duplicate key on map:merge with duplicates=reject")
 				case "combine":
-					mk := mapKey(k)
-					g := byKey[mk]
+					g := byKey[slot.k]
 					if g == nil {
 						if byKey == nil {
 							byKey = map[mkey]*combined{}
 						}
-						g = &combined{items: appendItems(nil, out.Get(k))}
-						byKey[mk] = g
+						g = &combined{items: appendItems(nil, has.val)}
+						byKey[slot.k] = g
 						gathered = append(gathered, g)
 					}
-					g.key, g.items = k, appendItems(g.items, m.Get(k))
+					g.key, g.items = from.key, appendItems(g.items, from.val)
 				}
 				// use-first: keep the existing entry.
 			}
@@ -1287,11 +1331,12 @@ var mapFuncs = map[string]coreFunc{
 		m, ok := firstItem(arg(a, 0)).(*Map)
 		fn, ok2 := asFunc(arg(a, 1))
 		if !ok || !ok2 {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		var out []Item
+		call := callArgs{fn: fn}
 		for _, k := range m.Keys() {
-			r, err := fn.Call([]Object{FromItems([]Item{k}), m.Get(k)})
+			r, err := call.call2(singleItem(k), m.Get(k))
 			if err != nil {
 				return nil, err
 			}
@@ -1329,7 +1374,7 @@ var arrayFuncs = map[string]coreFunc{
 	"append": func(c *Context, a []Object) (Object, error) {
 		ar, ok := firstItem(arg(a, 0)).(*Array)
 		if !ok {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		return ar.Append(arg(a, 1)), nil
 	},
@@ -1385,15 +1430,16 @@ var arrayFuncs = map[string]coreFunc{
 	"for-each": func(c *Context, a []Object) (Object, error) {
 		ar, ok := firstItem(arg(a, 0)).(*Array)
 		if !ok {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		fn, err := hofFuncArg("array:for-each", arg(a, 1), 1)
 		if err != nil {
 			return nil, err
 		}
 		members := make([]Object, ar.Size())
+		call := callArgs{fn: fn}
 		for i, m := range ar.Members() {
-			r, err := fn.Call([]Object{m})
+			r, err := call.call(m)
 			if err != nil {
 				return nil, err
 			}

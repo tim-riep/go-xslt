@@ -99,17 +99,17 @@ func namespaceNodes(n *xmltree.Node, cache map[*xmltree.Node][]*xmltree.Node) No
 	var out NodeSet
 	for cur := n; cur != nil && cur.Kind == xmltree.KindElement; cur = cur.Parent {
 		for _, ns := range cur.NSDecls() {
-			if seen[ns.Name.Local] {
+			if seen[ns.Local()] {
 				continue
 			}
-			seen[ns.Name.Local] = true
+			seen[ns.Local()] = true
 			if ns.Value == "" {
 				continue // undeclaration: no namespace node
 			}
 			if cur == n {
 				out = append(out, ns)
 			} else {
-				out = append(out, n.NewInheritedNamespace(ns.Name.Local, ns.Value))
+				out = append(out, n.NewInheritedNamespace(ns.Local(), ns.Value))
 			}
 		}
 		// inherit-namespaces="no" (xmltree.Node.NSBarrier): this element's
@@ -180,10 +180,20 @@ func collectDescendantsFiltered(n *xmltree.Node, test *NodeTest, axis string, ct
 // collectDescendantsPlain is collectDescendantsFiltered for a plain name
 // test. A node without children is not descended into: the recursion then
 // stops one level earlier than the general walk, visiting the same nodes.
+// unnamed is what the tests compare for a node without a name; noName is no
+// node's name.
+var unnamed, noName xmltree.Name
+
 func collectDescendantsPlain(n *xmltree.Node, pn *plainNameTest, out *NodeSet) {
 	for _, c := range n.Children {
-		if c.Kind == pn.kind && (!pn.noNS || len(c.Name.Space) == 0) && (!pn.cmpURI || c.Name.Space == pn.uri) && (!pn.cmpLocal || c.Name.Local == pn.local) {
-			*out = append(*out, c)
+		if c.Kind == pn.kind {
+			nm := c.NameRef
+			if nm == nil {
+				nm = &unnamed
+			}
+			if (!pn.noNS || len(nm.Space) == 0) && (!pn.cmpURI || nm.Space == pn.uri) && (!pn.cmpLocal || nm.Local == pn.local) {
+				*out = append(*out, c)
+			}
 		}
 		if len(c.Children) > 0 {
 			collectDescendantsPlain(c, pn, out)
@@ -289,7 +299,7 @@ func matchTestC(t *NodeTest, axis string, c *xmltree.Node, ctx *Context, pc *pre
 		if c.Kind != xmltree.KindPI {
 			return false, nil
 		}
-		return t.PITarget == "" || c.Name.Local == t.PITarget, nil
+		return t.PITarget == "" || c.Local() == t.PITarget, nil
 	case testName:
 		ok, err := matchNameTestC(t, axis, c, ctx, pc)
 		if err != nil || !t.TypedElem {
@@ -299,7 +309,7 @@ func matchTestC(t *NodeTest, axis string, c *xmltree.Node, ctx *Context, pc *pre
 		// schema-element(N) — see Pattern.TypedModeRewrite.
 		if !ok {
 			if c.Kind != xmltree.KindElement ||
-				!substitutesFor(c.Name, xmltree.Name{Space: t.URI, Local: t.Local}, ctx) {
+				!substitutesFor(c.QName(), xmltree.Name{Space: t.URI, Local: t.Local}, ctx) {
 				return false, nil
 			}
 		}
@@ -319,7 +329,7 @@ func matchTestC(t *NodeTest, axis string, c *xmltree.Node, ctx *Context, pc *pre
 			// schema-element(N) also matches every member of the substitution
 			// group headed by N (XPath 3.1 §2.5.5.5) — element(N) does not.
 			if t.Kind != testSchemaElement ||
-				!substitutesFor(c.Name, xmltree.Name{Space: t.URI, Local: t.Local}, ctx) {
+				!substitutesFor(c.QName(), xmltree.Name{Space: t.URI, Local: t.Local}, ctx) {
 				return false, nil
 			}
 		}
@@ -404,7 +414,7 @@ func kindTestNameOK(t *NodeTest, c *xmltree.Node, ctx *Context) (bool, error) {
 		// (an explicit Q{}local does not).
 		uri = ctx.DefaultElemNS
 	}
-	return c.Name.Local == t.Local && c.Name.Space == uri, nil
+	return c.Local() == t.Local && c.Space() == uri, nil
 }
 
 // schemaElementTypeOK is XPath 3.1 §2.5.5.4's third matching condition for a
@@ -419,7 +429,7 @@ func kindTestNameOK(t *NodeTest, c *xmltree.Node, ctx *Context) (bool, error) {
 // exactly the pre-existing behaviour for any caller that does not implement
 // the optional seam.
 func schemaElementTypeOK(t *NodeTest, c *xmltree.Node, ctx *Context) bool {
-	et, ok := schemaElemDeclType(c.Name, ctx)
+	et, ok := schemaElemDeclType(c.QName(), ctx)
 	if !ok {
 		return kindTestTypeOK(t, c, ctx)
 	}
@@ -611,12 +621,12 @@ func matchNameTestC(t *NodeTest, axis string, c *xmltree.Node, ctx *Context, pc 
 	}
 	// "*:local" — wildcard namespace, specific local name (any namespace, incl. none).
 	if t.WildNS {
-		return c.Name.Local == t.Local, nil
+		return c.Local() == t.Local, nil
 	}
 	// Q{uri}local / Q{uri}*: the URI is explicit — no prefix resolution and no
 	// default element namespace, even for Q{}local (eqname-014/026/027).
 	if t.Braced {
-		return c.Name.Space == t.URI && (t.AnyName || c.Name.Local == t.Local), nil
+		return c.Space() == t.URI && (t.AnyName || c.Local() == t.Local), nil
 	}
 	var uri string
 	var err error
@@ -638,9 +648,9 @@ func matchNameTestC(t *NodeTest, axis string, c *xmltree.Node, ctx *Context, pc 
 		uri = ctx.DefaultElemNS
 	}
 	if t.AnyName {
-		return c.Name.Space == uri, nil
+		return c.Space() == uri, nil
 	}
-	return c.Name.Space == uri && c.Name.Local == t.Local, nil
+	return c.Space() == uri && c.Local() == t.Local, nil
 }
 
 func resolvePrefix(ctx *Context, prefix string) (string, error) {

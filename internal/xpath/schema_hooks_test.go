@@ -344,7 +344,7 @@ func TestTyTypedModeRewrite(t *testing.T) {
 	}{{item, true}, {special, true}, {untyped, false}} {
 		got, err := p.Match(c.n, ctx(c.n))
 		if err != nil || got != c.want {
-			t.Errorf("typed my:item against %s (anno %v) = %v %v, want %v", c.n.Name.Local, c.n.SchemaType(), got, err, c.want)
+			t.Errorf("typed my:item against %s (anno %v) = %v %v, want %v", c.n.Local(), c.n.SchemaType(), got, err, c.want)
 		}
 	}
 

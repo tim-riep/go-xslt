@@ -10,7 +10,7 @@ import (
 // of different arities inside an argument, the context item as an
 // argument, a memoized function (its key is built from the arguments), a
 // function reached through a second prefix of its namespace, a type error
-// in an argument (XTTE0790) and a prefix bound to the F&O namespace, which
+// in an argument (XPTY0004) and a prefix bound to the F&O namespace, which
 // keeps the heap slice. The results are the values the functions compute,
 // which is what a slot overwritten by a nested call would change.
 func TestUserFunctionArgsOnStack(t *testing.T) {
@@ -62,7 +62,7 @@ func TestUserFunctionArgsOnStack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = sheet.Transform(`<r><e n="1"/></r>`, nil); err == nil || !strings.Contains(err.Error(), "XTTE0790") {
-		t.Errorf("want XTTE0790, got %v", err)
+	if _, _, err = sheet.Transform(`<r><e n="1"/></r>`, nil); err == nil || !strings.Contains(err.Error(), "XPTY0004") {
+		t.Errorf("want XPTY0004, got %v", err)
 	}
 }

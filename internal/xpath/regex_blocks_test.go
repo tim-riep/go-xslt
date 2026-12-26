@@ -54,7 +54,7 @@ func TestRxBlockEscapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !re.MatchString("aZ") || re.MatchString("é") {
+	if !re.matches("aZ") || re.matches("é") {
 		t.Errorf(`^\p{IsBasicLatin}+$ (i): wrong set`)
 	}
 }

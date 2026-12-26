@@ -111,15 +111,11 @@ type StreamReader struct {
 	hasDTD   bool
 	elemOnly map[string]bool
 
-	// nameIntern dedupes element Local/Prefix strings across the stream, the
-	// same reasoning as parseRaw's identical table in parse.go. nameCache
-	// fronts it (internName): a name is looked for at a slot computed from
-	// its length and first and last bytes and compared with the interned
-	// string there, so a document's few recurring names cost no hashing.
-	// The slots hold interned strings only — a window substring kept here
-	// would pin its window.
+	// nameIntern holds the names of the stream, copied out of the tokenizer's
+	// window: the strings of its known names (nameTable) and of the prefixes
+	// declared.
 	nameIntern map[string]string
-	nameCache  [64]string
+	scopes     uint32 // the namespace scopes numbered so far (streamFrame.scope)
 	// wsRuns shares the whitespace-only text runs (the indentation between
 	// elements, most of a pretty-printed document's text nodes), as
 	// parseRaw's internText does, so each costs a node and not also a copy
@@ -149,6 +145,7 @@ type StreamReader struct {
 type streamFrame struct {
 	node  *Node
 	frame map[string]string // prefix -> uri (default prefix "")
+	scope uint32            // the frame's number (see nameTable)
 	def   string            // frame[""], read without the lookup for every unprefixed name
 	// raw is the name as written, interned (never a window substring): the
 	// interned local part itself for an unprefixed name.
@@ -206,7 +203,9 @@ func newStreamReaderChunk(r io.Reader, chunk int) (*StreamReader, error) {
 		tree:       atomic.AddUint64(&treeSeq, 1),
 		nameIntern: make(map[string]string),
 	}
-	s.open[0] = streamFrame{node: doc, frame: map[string]string{"xml": "http://www.w3.org/XML/1998/namespace", "": ""}}
+	s.tok.tz.names.intern = s.internName
+	s.scopes = 1
+	s.open[0] = streamFrame{node: doc, scope: 1, frame: map[string]string{"xml": "http://www.w3.org/XML/1998/namespace", "": ""}}
 	s.stamp(doc)
 	// Priming. The DOCTYPE is the other place a document can turn out to be
 	// unstreamable, and it is only seen once tokenizing starts. Reading the
@@ -329,7 +328,7 @@ func (s *StreamReader) Advance() (StreamEvent, error) {
 			// the element instead of reading to its end tag.
 			empty := tz.needClose
 			textNext := !empty && tz.pos < len(tz.s) && tz.s[tz.pos] != '<'
-			el, err := s.startElement(tz.name, tz.attrs, textNext, empty)
+			el, err := s.startElement(textNext, empty)
 			if err != nil {
 				return StreamEvent{}, err
 			}
@@ -371,7 +370,7 @@ func (s *StreamReader) Advance() (StreamEvent, error) {
 			if tz.target == "xml" {
 				continue // the XML declaration is not a PI node
 			}
-			n := &Node{Kind: KindPI, Name: Name{Local: tz.target}, Value: tz.str}
+			n := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: tz.str}
 			s.stamp(n)
 			s.top().Append(n)
 			return StreamEvent{Kind: StreamLeaf, Node: n, Depth: len(s.open) - 1}, nil
@@ -500,16 +499,11 @@ func streamHasExternalEntity(sub string) bool {
 
 // empty says the element is <x/>: it is appended to its parent but not
 // pushed on the open chain, its exit being the caller's (see advance).
-func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext, empty bool) (*Node, error) {
-	// Intern the tag's own name before anything retains it: one string per
-	// distinct name, copied out of the tokenizer's window (see
-	// streamTokenizer), where the element and rawNames would otherwise keep
-	// the window alive.
-	t := xml.StartElement{Name: name, Attr: rawAttrs}
-	t.Name.Local = s.internName(t.Name.Local)
-	if t.Name.Space != "" { // the empty prefix is nothing to intern
-		t.Name.Space = s.internName(t.Name.Space)
-	}
+func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
+	// The tag's names are the known ones, whose strings are no part of the
+	// tokenizer's window (see nameTable), which they would keep alive.
+	tz := &s.tok.tz
+	t := xml.StartElement{Name: tz.name, Attr: tz.attrs}
 	// Lazy-clone, same reasoning as the buffered parser's identical gate in
 	// parse.go: most elements declare no namespace of their own, so reuse the
 	// parent's frame reference until a decl actually forces a copy.
@@ -517,7 +511,7 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	// and as the node the element is appended to.
 	parent := &s.open[len(s.open)-1]
 	frame := parent.frame
-	def := parent.def
+	def, scope := parent.def, parent.scope
 	cloned := false
 	var decls []*Node
 	// The DTD tables exist only after a DOCTYPE declared something; a
@@ -555,6 +549,8 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 		if !cloned {
 			frame = cloneNS(frame)
 			cloned = true
+			s.scopes++
+			scope = s.scopes
 		}
 		// Copied out of the window: the frame lives as long as the element
 		// is open, which for the document element is the whole document.
@@ -570,7 +566,7 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 		if local == "" {
 			def = uri
 		}
-		decls = append(decls, &Node{Kind: KindNamespace, Name: Name{Local: s.internName(local)}, Value: uri})
+		decls = append(decls, &Node{Kind: KindNamespace, NameRef: &Name{Local: s.internName(local)}, Value: uri})
 	}
 	if len(s.open)-1 >= MaxDepth { // after the declarations' check, as before
 		return nil, errTooDeep
@@ -583,13 +579,7 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	slab, attrs, kids, text := streamElementSlab(nAttrs, textNext)
 	el := &slab[0]
 	el.Kind, el.Children = KindElement, kids
-	if t.Name.Space == "" {
-		// resolveRawName, without the lookup; the node is zeroed, so the
-		// prefix is left as it is rather than stored again.
-		el.Name.Local, el.Name.Space = t.Name.Local, def
-	} else {
-		el.Name = resolveRawName(frame, t.Name, false)
-	}
+	el.NameRef = tz.names.element(tz.tag, frame, def, scope)
 	el.SetNSDecls(decls)
 	// Stamping order is element, then its namespace nodes, then its
 	// attributes, then (as they arrive) its children — exactly assignOrder's
@@ -612,7 +602,8 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 		slab = slab[1:]
 		an := &slab[0]
 		an.Kind = KindAttribute
-		an.Name = resolveRawName(frame, a.Name, true)
+		k := tz.tagAttrs[i]
+		an.NameRef = tz.names.attribute(k, frame, scope)
 		an.Value = a.Value
 		if norm {
 			an.Value = streamNormalizeAttrValue(a.Value)
@@ -624,7 +615,9 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 				}
 			}
 		}
-		normalizeIDAttr(an)
+		if hasDTD || k.inXML {
+			normalizeIDAttr(an)
+		}
 		an.Parent = el
 		s.stamp(an)
 		el.Attrs = append(el.Attrs, an)
@@ -641,7 +634,7 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 			}
 			present := false
 			for _, a := range el.Attrs {
-				if a.Name.Space == "" && a.Name.Local == name {
+				if a.Space() == "" && a.Local() == name {
 					present = true
 					break
 				}
@@ -649,7 +642,7 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 			if present {
 				continue
 			}
-			an := &Node{Kind: KindAttribute, Name: Name{Local: name}, Value: d.value, Parent: el}
+			an := &Node{Kind: KindAttribute, NameRef: &Name{Local: name}, Value: d.value, Parent: el}
 			s.stamp(an)
 			el.Attrs = append(el.Attrs, an)
 		}
@@ -665,13 +658,9 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 	} else {
 		s.open = append(s.open, streamFrame{})
 	}
-	raw := t.Name.Local
-	if t.Name.Space != "" {
-		raw = s.internName(s.tok.tz.rawName)
-	}
 	fr := &s.open[len(s.open)-1]
-	fr.node, fr.frame, fr.def, fr.raw, fr.text = el, frame, def, raw, text
-	s.tok.tz.expectEnd = raw // the end tag that must come next (see tokenizer.expectEnd)
+	fr.node, fr.frame, fr.scope, fr.def, fr.raw, fr.text = el, frame, scope, def, tz.rawName, text
+	tz.expectEnd = tz.rawName // the end tag that must come next (see tokenizer.expectEnd)
 	return el, nil
 }
 
@@ -679,21 +668,20 @@ func (s *StreamReader) startElement(name xml.Name, rawAttrs []xml.Attr, textNext
 // from one allocation holding the attribute pointer list and the slot for
 // the first child as well; the pointers stay in the element's own
 // allocation, which its attributes and children keep alive through Parent
-// anyway, so nothing lives longer than before. The child slot is free: a
-// node is 152 bytes, so each of these shapes ends 8 bytes short of its
-// allocation size class (160, 320, 480, 640), and most elements are leaves
+// anyway, so nothing lives longer than before. The child slot is as good as
+// free: a node is 112 bytes, so these shapes end at or close below an
+// allocation size class (128, 240, 384, 480), and most elements are leaves
 // holding one text node, which then needs no child list of its own.
 //
 // When the input shows that character data follows the start tag, the
 // shapes with up to two attributes carry the node for that first text
-// child too (streamElem0T..2T): a text node alone takes a 160-byte
+// child too (streamElem0T..2T): a text node alone takes a 112-byte
 // allocation, and each of these shapes with one more node ends in the
-// class the two allocations took together (320, 480, 640), so the record
+// class the two allocations take together (240, 352, 480), so the record
 // costs one allocation less for the same bytes. The text node lives
 // exactly as long as its element did already: the element reaches it
-// through Children, and it reaches the element through Parent. With three
-// attributes the shape would end at 792 bytes, in the 896-byte class, more
-// than the 800 of two allocations, so that shape keeps its text node apart.
+// through Children, and it reaches the element through Parent. The shape with three
+// attributes has none, the rarer case.
 type streamElem0 struct {
 	nodes [1]Node
 	kid   [1]*Node
@@ -805,7 +793,7 @@ func (s *StreamReader) charData(t string) *Node {
 	if top == s.doc && strings.Trim(t, " \t\r\n") == "" {
 		return nil
 	}
-	if top.Kind == KindElement && s.elemOnly != nil && s.elemOnly[top.Name.Local] && strings.Trim(t, " \t\r\n") == "" {
+	if top.Kind == KindElement && s.elemOnly != nil && s.elemOnly[top.Local()] && strings.Trim(t, " \t\r\n") == "" {
 		return nil
 	}
 	if k := len(top.Children); k > 0 && top.Children[k-1].Kind == KindText && !top.Children[k-1].Atomic() {
@@ -874,18 +862,10 @@ func (s *StreamReader) textString(t string) string {
 // internCopy is intern (parse.go) for strings cut from a tokenizer window:
 // the kept string is a copy, so the table never holds a window. The empty
 // string (most elements' namespace prefix) holds nothing and is not looked up.
-// internName is internCopy over nameIntern, through nameCache (see there).
+//
+// internName is internCopy over nameIntern.
 func (s *StreamReader) internName(v string) string {
-	if v == "" {
-		return ""
-	}
-	k := (len(v)*31 + int(v[0])*7 + int(v[len(v)-1])) & (len(s.nameCache) - 1)
-	if c := s.nameCache[k]; c == v {
-		return c
-	}
-	v = internCopy(s.nameIntern, v)
-	s.nameCache[k] = v
-	return v
+	return internCopy(s.nameIntern, v)
 }
 
 func internCopy(m map[string]string, s string) string {

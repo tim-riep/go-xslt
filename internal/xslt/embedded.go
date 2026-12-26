@@ -44,7 +44,7 @@ func EmbeddedStylesheet(source, baseDir string, files *fsaccess.Guard) (string, 
 		if c.Kind == xmltree.KindElement {
 			break // the PI belongs to the prolog
 		}
-		if c.Kind != xmltree.KindPI || c.Name.Local != "xml-stylesheet" {
+		if c.Kind != xmltree.KindPI || c.Local() != "xml-stylesheet" {
 			continue
 		}
 		attrs := piPseudoAttrs(c.Value)

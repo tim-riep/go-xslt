@@ -69,7 +69,7 @@ func TestParsePositionsMatchScan(t *testing.T) {
 				}
 			}
 			if !found {
-				t.Errorf("%v %q at (%d,%d): no '<' there", n.Kind, n.Name.Local, n.Line, n.Col)
+				t.Errorf("%v %q at (%d,%d): no '<' there", n.Kind, n.Local(), n.Line, n.Col)
 			}
 		}
 		for _, ch := range n.Children {
@@ -85,7 +85,7 @@ func TestParsePositionsMatchScan(t *testing.T) {
 	}
 	var c *Node
 	for _, ch := range r.Children {
-		if ch.Kind == KindElement && ch.Name.Local == "c" {
+		if ch.Kind == KindElement && ch.Local() == "c" {
 			c = ch
 		}
 	}

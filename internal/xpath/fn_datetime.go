@@ -2,7 +2,6 @@ package xpath
 
 import (
 	"fmt"
-	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -65,17 +64,45 @@ func dtIsEmpty(o Object) bool {
 	if o == nil {
 		return true
 	}
-	return len(Items(o)) == 0
+	return itemCount(o) == 0
 }
 
 // dtParseDT obtains a time.Time (and tz flag) from a date/time argument by
 // re-parsing its lexical form. atype is the value's stored type if available,
 // else def.
 func dtParseDT(o Object, def AtomType) (time.Time, bool, AtomType, error) {
-	at := dtTypeOf(o, def)
-	lex := itemString(firstItem(o))
-	tm, hasTZ, err := parseDateTimeValue(at, lex)
+	it := firstItem(o)
+	at := def
+	if a, ok := it.(*Atomic); ok {
+		if at = a.T; a.ext != nil && asParsed(at, a.ext.tm, a.hasTZ) {
+			return a.ext.tm.Round(0), a.hasTZ, at, nil
+		}
+	}
+	tm, hasTZ, err := parseDateTimeValue(at, itemString(it))
 	return tm, hasTZ, at, err
+}
+
+// asParsed reports whether tm is what parsing the lexical form of the value
+// gives, for the common case: an xs:dateTime or xs:date of a four-digit year,
+// in UTC or in a timezone of whole minutes other than UTC.
+func asParsed(t AtomType, tm time.Time, hasTZ bool) bool {
+	switch t {
+	case XSdateTime, XSdateTimeStamp:
+	case XSdate:
+		if h, m, s := tm.Clock(); h|m|s|tm.Nanosecond() != 0 {
+			return false
+		}
+	default:
+		return false
+	}
+	if y := tm.Year(); y < 0 || y > 9999 {
+		return false
+	}
+	if tm.Location() == time.UTC {
+		return true
+	}
+	_, off := tm.Zone()
+	return hasTZ && off != 0 && off%60 == 0 && off >= -14*3600 && off <= 14*3600
 }
 
 // dtParseDur obtains a Duration from a duration argument by re-parsing its
@@ -104,7 +131,7 @@ func dtDecimalFromFloat(f float64) *Atomic {
 // sequence when the value carries no timezone.
 func dtTZDuration(tm time.Time, hasTZ bool) Object {
 	if !hasTZ {
-		return Sequence{}
+		return emptySeq
 	}
 	_, off := tm.Zone()
 	return NewDuration(XSdayTimeDuration, Duration{Secs: float64(off)})
@@ -141,7 +168,7 @@ func dtDateTime(c *Context, a []Object) (Object, error) {
 	d := arg(a, 0)
 	t := arg(a, 1)
 	if dtIsEmpty(d) || dtIsEmpty(t) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	dtm, dTZ, _, err := dtParseDT(d, XSdate)
 	if err != nil {
@@ -180,7 +207,7 @@ func dtComponent(def AtomType, f func(tm time.Time, hasTZ bool) Object) coreFunc
 	return func(c *Context, a []Object) (Object, error) {
 		o := arg(a, 0)
 		if dtIsEmpty(o) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		tm, hasTZ, _, err := dtParseDT(o, def)
 		if err != nil {
@@ -247,7 +274,7 @@ func dtDurationComponent(f func(d Duration) Object) coreFunc {
 	return func(c *Context, a []Object) (Object, error) {
 		o := arg(a, 0)
 		if dtIsEmpty(o) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		d, err := dtParseDur(o)
 		if err != nil {
@@ -287,55 +314,38 @@ func dtMonthsFromDuration(c *Context, a []Object) (Object, error) {
 
 func dtDaysFromDuration(c *Context, a []Object) (Object, error) {
 	return dtDurationComponent(func(d Duration) Object {
-		secs := d.Secs
-		if secs < 0 {
-			secs = -secs
-		}
-		return NewInteger(int64(dtSign(d)) * int64(secs/86400))
+		secs, _, _ := splitSecs(d.Secs)
+		return NewInteger(int64(dtSign(d)) * (secs / 86400))
 	})(c, a)
 }
 
 func dtHoursFromDuration(c *Context, a []Object) (Object, error) {
 	return dtDurationComponent(func(d Duration) Object {
-		secs := d.Secs
-		if secs < 0 {
-			secs = -secs
-		}
-		hours := int64(secs/3600) % 24
+		secs, _, _ := splitSecs(d.Secs)
+		hours := secs / 3600 % 24
 		return NewInteger(int64(dtSign(d)) * hours)
 	})(c, a)
 }
 
 func dtMinutesFromDuration(c *Context, a []Object) (Object, error) {
 	return dtDurationComponent(func(d Duration) Object {
-		secs := d.Secs
-		if secs < 0 {
-			secs = -secs
-		}
-		mins := int64(secs/60) % 60
+		secs, _, _ := splitSecs(d.Secs)
+		mins := secs / 60 % 60
 		return NewInteger(int64(dtSign(d)) * mins)
 	})(c, a)
 }
 
 func dtSecondsFromDuration(c *Context, a []Object) (Object, error) {
 	return dtDurationComponent(func(d Duration) Object {
-		secs := d.Secs
-		if secs < 0 {
-			secs = -secs
-		}
-		if secs >= 9.2e9 { // beyond int64 nanoseconds: float fallback
-			rem := secs - float64(int64(secs/60)*60)
-			return dtDecimalFromFloat(float64(dtSign(d)) * rem)
-		}
-		// Decompose in integer nanoseconds so the fraction stays exact
-		// (P3DT8H2M1.03S -> 1.03, not 1.0300000000279397 —
-		// K-SecondsFromDurationFunc-5/6/7).
-		ns := int64(math.Round(secs*1e9)) % (60 * 1e9)
-		lex := strconv.FormatInt(ns/1e9, 10)
-		if frac := ns % 1e9; frac != 0 {
+		// The fraction stays exact (P3DT8H2M1.03S -> 1.03, not
+		// 1.0300000000279397 — K-SecondsFromDurationFunc-5/6/7).
+		secs, frac, _ := splitSecs(d.Secs)
+		secs %= 60
+		lex := strconv.FormatInt(secs, 10)
+		if frac != 0 {
 			lex += "." + strings.TrimRight(fmt.Sprintf("%09d", frac), "0")
 		}
-		if dtSign(d) < 0 && ns != 0 {
+		if dtSign(d) < 0 && (secs != 0 || frac != 0) {
 			lex = "-" + lex
 		}
 		dec, _ := NewDecimalFromString(lex)

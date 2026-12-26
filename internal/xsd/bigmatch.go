@@ -1,63 +1,29 @@
 package xsd
 
 import (
-	"fmt"
-	"os"
 	"sync/atomic"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
-// Large-instance counting matcher (M32). The memoized position-set NFA in
-// content.go is ~O(P·N²) and gives no verdict above 600 children; this file
-// adds a LINEAR greedy interpreter with occurrence counters, used only above
-// that cap. It is sound only for name-DETERMINISTIC models, so a static
-// pre-scan DECLINES anything it cannot prove (xs:all, cyclic group refs,
-// overlapping choice branches, wildcard-vs-element competition) — a declined
-// model keeps today's no-verdict behavior. Greedy loop-vs-exit and
-// inner-vs-outer counter attribution are correct for UPA-valid models (the
-// classic counter-ambiguous shape a{1,2}·a is UPA-invalid and never reaches
-// validation); the whole engine was additionally A/B-validated against the
-// NFA over every ≤600-child instance of the W3C suite.
+// The counting matcher: a linear greedy interpreter with occurrence counters
+// for name-DETERMINISTIC models, where the name of a child says which particle
+// takes it. A static pre-scan DECLINES anything it cannot prove so (xs:all,
+// cyclic group refs, overlapping choice branches, wildcard-vs-element
+// competition). A match it finds is a witness parse; where it finds none
+// another allocation of children to iterations might still be one (a repeated
+// group of e{1,2} may leave a child to its next iteration), so the general
+// matcher (modelauto.go) has the last word.
 
-// countMatch reports whether kids match particle p, and whether that verdict
-// was actually decided. It never returns a guessed verdict: decided=false
-// means "use another engine or give no verdict".
-// MATCHED is always trustworthy — the greedy run found a witness parse. An
-// INVALID verdict is trustworthy only when no COUNTER-SPLITTING ambiguity was
-// met along the way: UPA cannot forbid a position competing with ITSELF
-// across loop iterations (seq(e{1,2}){2,10} on "ee", cho(foo{3,5},..){0,inf}
-// on 6xfoo — the A/B campaign's five divergence shapes), so whenever an
-// iteration was cut at maxOccurs with the next child still acceptable, or a
-// repeat failed its minOccurs after consuming SOMETHING, a different
-// iteration allocation might have succeeded — the run reports undecided.
-func (s *Schema) countMatch(p *particle, kids []*xmltree.Node) (matched, decided bool) {
-	if p == nil {
-		return len(kids) == 0, true
-	}
-	if !s.bigDeterministic(p) {
-		return false, false
-	}
-	r := &bigRun{s: s, kids: kids, decls: s.matchDeclsFor(kids)}
-	pos, ok := r.particle(p, 0)
-	matched = ok && pos == len(kids)
-	if !matched && r.unsure {
-		return false, false
-	}
-	return matched, true
-}
-
-// bigRun is one greedy counting run; unsure records that an INVALID outcome
-// might be an artifact of the greedy iteration allocation.
+// bigRun is one greedy counting run.
 type bigRun struct {
-	s      *Schema
-	kids   []*xmltree.Node
-	unsure bool
+	s    *Schema
+	kids []*xmltree.Node
 	// decls, when not nil, has one slot per child: a child matched by an
 	// element particle under its own name (not as a substitution-group
 	// member) has that particle's declaration recorded in its slot, which
 	// is what childModel.decl answers for the name when the model's names
-	// are unique (uniqueDecls), whether this run or the NFA then decides
+	// are unique (uniqueDecls), whether this run or the general matcher then decides
 	// the match; a slot left nil is looked up as before.
 	decls []*ElementDecl
 }
@@ -73,13 +39,6 @@ func (r *bigRun) particle(p *particle, pos int) (int, bool) {
 	count := 0
 	for {
 		if p.max != unbounded && count >= p.max {
-			// Cut off at maxOccurs while the next child could still start
-			// another iteration: with max > 1 a different allocation could
-			// have left room (max == 1 has nothing to reallocate — UPA
-			// guarantees no OTHER position wants the name, particlesZ036_a).
-			if p.max > 1 && pos < len(r.kids) && r.s.firstAcceptsTerm(p.term, nameOf(r.kids[pos])) {
-				r.unsure = true
-			}
 			break
 		}
 		if pos >= len(r.kids) {
@@ -117,9 +76,6 @@ func (r *bigRun) particle(p *particle, pos int) (int, bool) {
 		count++
 	}
 	if count < p.min && !bigNullableTerm(p.term) {
-		if count >= 1 {
-			r.unsure = true // shorter earlier iterations might have fed more
-		}
 		return pos, false // minOccurs unsatisfied and no vacuous iterations possible
 	}
 	return pos, true
@@ -408,57 +364,4 @@ func collectFirst(s *Schema, p *particle, names *map[xname]bool, wilds *[]*wildc
 			}
 		}
 	}
-}
-
-// abMatch enables the dev-only A/B comparison of the counting matcher
-// against the position-set NFA on every small instance (XSD_ABMATCH=1).
-var abMatch = os.Getenv("XSD_ABMATCH") != ""
-
-// abCompare cross-checks a decided NFA verdict against countMatch and
-// reports divergences on stderr (dev tooling; never changes behavior).
-func (s *Schema) abCompare(p *particle, kids []*xmltree.Node, nfa bool) {
-	cm, decided := s.countMatch(p, kids)
-	if decided && cm != nfa {
-		first := ""
-		if len(kids) > 0 {
-			first = nameOf(kids[0]).String()
-		}
-		fmt.Fprintf(os.Stderr, "ABDIV kids=%d first=%s nfa=%v count=%v model=%s\n",
-			len(kids), first, nfa, cm, particleString(p))
-	}
-}
-
-// particleString renders a particle tree for A/B diagnostics.
-func particleString(p *particle) string {
-	if p == nil {
-		return "nil"
-	}
-	occ := fmt.Sprintf("{%d,%d}", p.min, p.max)
-	switch t := p.term.(type) {
-	case *ElementDecl:
-		return t.name.Local + occ
-	case *wildcard:
-		return "any(" + t.nsMode + ")" + occ
-	case *modelGroup:
-		kind := "seq"
-		switch t.compositor {
-		case cChoice:
-			kind = "cho"
-		case cAll:
-			kind = "all"
-		}
-		out := kind + "("
-		for i, sub := range t.particles {
-			if i > 0 {
-				out += ","
-			}
-			if len(out) > 300 {
-				out += "..."
-				break
-			}
-			out += particleString(sub)
-		}
-		return out + ")" + occ
-	}
-	return "?"
 }

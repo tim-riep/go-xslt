@@ -163,7 +163,12 @@ func quoteLiteral(s string) string {
 
 // doctypeDecl builds the <!DOCTYPE ...> declaration text for the xml/xhtml
 // output methods' doctype-public/doctype-system serialization parameters.
+//
+// The html method takes a public identifier alone.
 func doctypeDecl(rootName, public, system string) string {
+	if public != "" && system == "" {
+		return `<!DOCTYPE ` + rootName + ` PUBLIC ` + quoteLiteral(public) + `>`
+	}
 	if public != "" {
 		return `<!DOCTYPE ` + rootName + ` PUBLIC ` + quoteLiteral(public) + ` ` + quoteLiteral(system) + `>`
 	}
@@ -185,7 +190,7 @@ var htmlFamilyNS = map[string]bool{
 func isHTMLVoidElement(lower string) bool {
 	switch lower {
 	case "area", "base", "br", "col", "embed",
-		"hr", "img", "input", "link", "meta",
+		"hr", "img", "input", "keygen", "link", "meta",
 		"param", "source", "track", "wbr",
 		// HTML4-only void elements, dropped from HTML5's own void list but
 		// still void-empty under this serializer's (HTML5-agnostic,
@@ -195,6 +200,13 @@ func isHTMLVoidElement(lower string) bool {
 		return true
 	}
 	return false
+}
+
+// isScriptOrStyle reports whether local names one of the two HTML elements
+// whose content the html method never escapes, in any case.
+func isScriptOrStyle(local string) bool {
+	return (len(local) == 6 || len(local) == 5) && (local[0]|0x20) == 's' &&
+		(strings.EqualFold(local, "script") || strings.EqualFold(local, "style"))
 }
 
 // isHTMLBooleanAttr reports whether a lower-cased attribute name is one of
@@ -212,6 +224,45 @@ func isHTMLBooleanAttr(lower string) bool {
 		return true
 	}
 	return false
+}
+
+// isHTML5BooleanAttr reports whether a lower-cased attribute name is one of the
+// boolean attributes HTML5 adds, on the element (its name in any case) HTML5
+// gives it to: elsewhere, on a custom element say, the short form would change
+// the attribute's value.
+func isHTML5BooleanAttr(elem, lower string) bool {
+	elems := ""
+	switch lower {
+	case "hidden", "itemscope":
+		return true // on every element
+	case "autoplay", "controls", "loop", "muted":
+		elems = " audio video "
+	case "required":
+		elems = " input select textarea "
+	case "autofocus":
+		elems = " button input keygen select textarea "
+	case "open":
+		elems = " details dialog "
+	case "formnovalidate":
+		elems = " button input "
+	case "async":
+		elems = " script "
+	case "novalidate":
+		elems = " form "
+	case "reversed":
+		elems = " ol "
+	case "default":
+		elems = " track "
+	case "scoped":
+		elems = " style "
+	case "sortable":
+		elems = " table "
+	case "typemustmatch":
+		elems = " object "
+	case "allowfullscreen", "seamless":
+		elems = " iframe "
+	}
+	return elems != "" && strings.Contains(elems, " "+lowerName(elem)+" ")
 }
 
 // The URI-valued attributes of the HTML elements, as bits: htmlURIAttrsOf
@@ -415,9 +466,14 @@ func newSerializer(out outWriter, opts SerializeOptions) *serializer {
 	if opts.Method == "html" || opts.Method == "xhtml" {
 		// Decided once: startTag asked for every element, and parsing the
 		// (usually empty) version string allocated an error each time.
-		s.html5 = htmlVersion5(opts.HTMLVersion)
+		v := opts.HTMLVersion
+		if s.html && v == "" {
+			v = opts.XMLVersion // the requested HTML version (§7.4.1)
+		}
+		s.html5 = htmlVersion5(v)
+		s.htmlNS = s.html && (s.html5 || v == "")
 	}
-	s.plain = len(opts.CharacterMap) == 0 && s.normNone && s.encLimit() == 0 && !s.xmlVersion11()
+	s.plain = len(opts.CharacterMap) == 0 && s.normNone && !s.outEnc().limited && !s.xmlVersion11()
 	s.plainText = s.plain && !s.html && !s.xhtml && len(opts.CDATAElements) == 0
 	s.c0Scan = !s.html && !s.xhtml
 	return s
@@ -434,10 +490,7 @@ func writeXMLDeclaration(out outWriter, opts SerializeOptions) {
 	if opts.Method != "xml" && opts.Method != "xhtml" && opts.Method != "adaptive" {
 		return
 	}
-	enc := opts.Encoding
-	if enc == "" {
-		enc = "UTF-8"
-	}
+	enc := OutputEncodingName(opts.Encoding)
 	xmlVer := "1.0"
 	if TrimSpace(opts.XMLVersion) == "1.1" {
 		xmlVer = "1.1"
@@ -465,7 +518,7 @@ func writeDoc(out outWriter, n *Node, opts SerializeOptions) (c0 bool) {
 		if post {
 			dst = &buf
 		}
-		if opts.ByteOrderMark {
+		if opts.ByteOrderMark && encodingHasBOM(opts.Encoding) {
 			dst.WriteString("\ufeff")
 		}
 		if opts.SeparateItems {
@@ -484,13 +537,14 @@ func writeDoc(out outWriter, n *Node, opts SerializeOptions) (c0 bool) {
 		return false
 	}
 
-	if opts.ByteOrderMark {
+	if opts.ByteOrderMark && encodingHasBOM(opts.Encoding) {
 		out.WriteString("\ufeff")
 	}
 	writeXMLDeclaration(out, opts)
 	s := newSerializer(out, opts)
 	children := topLevel(n)
-	needDoctype := (opts.Method == "xml" || opts.Method == "xhtml") && opts.DoctypeSystem != ""
+	needDoctype := (opts.Method == "xml" || opts.Method == "xhtml") && opts.DoctypeSystem != "" ||
+		opts.Method == "html" && (opts.DoctypeSystem != "" || opts.DoctypePublic != "")
 	// html-version >= 5 (html or xhtml method) auto-generates <!DOCTYPE html>
 	// immediately before the root element — but only when that root element is
 	// actually html: named "html" (output-0213: a non-html root gets no
@@ -504,16 +558,29 @@ func writeDoc(out outWriter, n *Node, opts SerializeOptions) (c0 bool) {
 	for ci, c := range children {
 		if opts.SeparateItems && ci > 0 {
 			s.writeString(opts.ItemSeparator)
+			if TrimSpace(opts.ItemSeparator) != "" {
+				needHTML5Doctype = false
+			}
 		}
 		if needDoctype && c.Kind == KindElement {
-			s.writeString(doctypeDecl(c.Name.Local, opts.DoctypePublic, opts.DoctypeSystem))
+			name := c.Local()
+			if p := c.Prefix(); p != "" && !s.html && !(s.html5 && htmlFamilyNS[c.Space()]) {
+				name = p + ":" + name // the name the element is written with
+			}
+			if s.html && !strings.EqualFold(name, "html") {
+				name = "html" // §7.4.6
+			}
+			s.writeString(doctypeDecl(name, opts.DoctypePublic, opts.DoctypeSystem))
 			needDoctype = false
 		}
+		if needHTML5Doctype && c.Kind == KindText && TrimSpace(c.Value) != "" {
+			needHTML5Doctype = false // text before the element (§7.4.6)
+		}
 		if needHTML5Doctype && c.Kind == KindElement {
-			isHTMLRoot := strings.EqualFold(c.Name.Local, "html") &&
-				(opts.Method == "html" || c.Name.Space == "http://www.w3.org/1999/xhtml")
+			isHTMLRoot := strings.EqualFold(c.Local(), "html") &&
+				(opts.Method == "html" || c.Space() == "" || c.Space() == "http://www.w3.org/1999/xhtml")
 			if isHTMLRoot {
-				s.writeString("<!DOCTYPE " + c.Name.Local + ">")
+				s.writeString("<!DOCTYPE " + c.Local() + ">")
 			}
 			needHTML5Doctype = false
 		}
@@ -526,7 +593,7 @@ func writeDoc(out outWriter, n *Node, opts SerializeOptions) (c0 bool) {
 // topLevel returns the nodes to serialize: children of a document/result root,
 // or the node itself if it is an element.
 func topLevel(n *Node) []*Node {
-	if n.Kind == KindDocument || (n.Kind == KindElement && n.Name.Local == "" && n.Name.Space == "") {
+	if n.Kind == KindDocument || (n.Kind == KindElement && n.Local() == "" && n.Space() == "") {
 		return n.Children
 	}
 	return []*Node{n}
@@ -549,14 +616,20 @@ type serializer struct {
 	// interface and bufio's bookkeeping each. Whatever writes to b directly
 	// must flush first, and the walk ends with a flush.
 	out []byte
-	// limit caches encodingLimit(opts.Encoding) once limitOK is set: opts
-	// never change after construction, and the lookup (a case-folded copy of
-	// the encoding name) was repeated for every text node and attribute.
-	limit   rune
-	limitOK bool
+	// enc caches the output encoding once encOK is set: opts never change
+	// after construction.
+	enc   outEncoding
+	encOK bool
 	// html5 is htmlVersion5(opts.HTMLVersion) for the html and xhtml
 	// methods, computed in newSerializer.
 	html5 bool
+	// htmlNS: the html method serializes an element of the XHTML namespace as
+	// an HTML element (Serialization 3.1 §7.1: at version 5.0, which is also
+	// this processor's version when none is requested).
+	htmlNS bool
+	// rawText: inside a script or style element of the html method, whose
+	// descendants are not escaped (§7.1).
+	rawText bool
 	// v11 caches xmlVersion11() once v11OK is set, for the same reason.
 	v11   bool
 	v11OK bool
@@ -616,12 +689,13 @@ func (s *serializer) noteC0(v string) {
 	}
 }
 
-// encLimit is encodingLimit(s.opts.Encoding), computed once.
-func (s *serializer) encLimit() rune {
-	if !s.limitOK {
-		s.limit, s.limitOK = encodingLimit(s.opts.Encoding), true
+// outEnc is lookupOutEncoding(s.opts.Encoding), looked up once.
+func (s *serializer) outEnc() *outEncoding {
+	if !s.encOK {
+		s.enc, _ = lookupOutEncoding(s.opts.Encoding)
+		s.encOK = true
 	}
-	return s.limit
+	return &s.enc
 }
 
 func (s *serializer) node(n *Node, depth int) {
@@ -642,16 +716,15 @@ func (s *serializer) node(n *Node, depth int) {
 			// path below comes to, without its tests and calls.
 			// escapeTextXML with its scan in place, the escC0 class tested
 			// with the escaper's (SerializeChecking).
-			v := n.Value
-			if !n.Raw() {
-				if needsEscape(v, escTextXML|escC0) {
-					s.noteC0(v)
-					v = textXMLReplacer.Replace(v)
-				}
-			} else {
+			if v := n.Value; n.Raw() {
 				s.noteC0(v)
+				s.out = append(s.out, v...)
+			} else if needsEscape(v, escTextXML|escC0) {
+				s.noteC0(v)
+				s.out = appendEscaped(s.out, v, escTextXML)
+			} else {
+				s.out = append(s.out, v...)
 			}
-			s.out = append(s.out, v...)
 			if len(s.out) >= outFlushSize {
 				s.flush()
 			}
@@ -660,63 +733,60 @@ func (s *serializer) node(n *Node, depth int) {
 		// disable-output-escaping skips markup escaping, but the HTML/XHTML
 		// no-break-space mapping is a character encoding choice that still applies.
 		var v string
-		if len(s.opts.CDATAElements) > 0 && !n.Raw() && n.Parent != nil && nameIn(s.opts.CDATAElements, n.Parent.Name) {
+		if len(s.opts.CDATAElements) > 0 && !n.Raw() && n.Parent != nil && nameIn(s.opts.CDATAElements, n.Parent.QName()) &&
+			(!s.html || s.alien(n.Parent)) {
 			// cdata-section-elements: the text goes out unescaped inside a
 			// CDATA section (never through the character map — output-0115c),
 			// split around any "]]>" it contains and, per @normalization-form
 			// and the output encoding's repertoire, around any character a
 			// CDATA section cannot carry literally either (output-0115b/d/e).
+			// The html method has them in XML islands only (§7.4.4).
 			s.noteC0(n.Value) // SerializeChecking (nothing for the html method)
 			s.writeCDATA(n.Value)
 			return
 		}
-		// The html output method (not xhtml) treats script/style content as
-		// CDATA: markup characters are never escaped there — any escaping
-		// needed (e.g. a literal "</script>") is the stylesheet author's own
-		// responsibility (output-0154/0159).
-		rawScriptStyle := s.html && n.Parent != nil && n.Parent.Name.Space == "" &&
-			(strings.EqualFold(n.Parent.Name.Local, "script") || strings.EqualFold(n.Parent.Name.Local, "style"))
-		if s.plain && !s.html && !n.Raw() {
-			// The rule for the xml method: escaped and nothing else (see
-			// serializer.plain) — the general path below, without its calls:
-			// escapeTextXML with its scan in place, the escC0 class tested
-			// with the escaper's (SerializeChecking).
-			v = n.Value
-			if needsEscape(v, escTextXML|escC0) {
-				s.noteC0(v)
-				v = textXMLReplacer.Replace(v)
+		// The html output method (not xhtml) never escapes below a script or
+		// style element (s.rawText) — any escaping needed (e.g. a literal
+		// "</script>") is the stylesheet author's own responsibility
+		// (output-0154/0159).
+		if s.plain && !n.Raw() && !s.rawText {
+			// The value is escaped and nothing else (see serializer.plain):
+			// the general path below, without its calls and its strings.
+			class := uint8(escTextXML)
+			if s.html {
+				class = escTextHTML
 			}
+			if v = n.Value; needsEscape(v, class|escC0) {
+				s.noteC0(v) // nothing for the html method
+				s.out = appendEscaped(s.out, v, class)
+			} else {
+				s.out = append(s.out, v...)
+			}
+			if len(s.out) >= outFlushSize {
+				s.flush()
+			}
+			return
 		} else {
 			// SerializeChecking's scan goes with the branches the html
 			// method does not take, so that method tests nothing per value.
-			if n.Raw() || rawScriptStyle {
+			if n.Raw() || s.rawText {
 				s.noteC0(n.Value) // nothing for the html method
 				v = s.mapChars(n.Value, nil)
 			} else if s.html {
-				v = s.mapChars(n.Value, escapeText)
+				v = s.mapChars(n.Value, escapeTextHTML)
 			} else {
 				s.noteC0(n.Value)
 				v = s.mapChars(n.Value, escapeTextXML)
 			}
-			v = s.escapeRepertoire(v)
+			if !s.rawText { // a script has no character references: SERE0008 (NewOutputWriter)
+				v = s.escapeRepertoire(v)
+			}
 			if s.xmlVersion11() {
 				v = escapeControls(v)
 			}
 		}
-		// &nbsp; only for the html method: the xhtml method writes XML
-		// (Serialization 3.1 §6), where an undeclared &nbsp; is not
-		// well-formed; U+00A0 is written as the character (or as a character
-		// reference by escapeRepertoire when the encoding lacks it).
-		if s.html || s.xhtml {
-			// U+00A0 and the C1 controls are the only characters these two
-			// steps touch, and in UTF-8 both start with the byte 0xC2: a
-			// value without one needs neither search.
-			if strings.IndexByte(v, 0xC2) >= 0 {
-				if s.html {
-					v = strings.ReplaceAll(v, "\u00a0", "&nbsp;")
-				}
-				v = escapeC1(v)
-			}
+		if s.html && n.Raw() && !s.rawText {
+			v = strings.ReplaceAll(v, "\u00a0", "&nbsp;")
 		}
 		s.writeString(v)
 	case KindComment:
@@ -724,7 +794,11 @@ func (s *serializer) node(n *Node, depth int) {
 		s.writeString("<!--" + n.Value + "-->")
 	case KindPI:
 		s.noteC0(n.Value)
-		s.writeString("<?" + n.Name.Local + " " + n.Value + "?>")
+		end := "?>"
+		if s.html {
+			end = ">" // §7.3
+		}
+		s.writeString("<?" + n.Local() + " " + n.Value + end)
 	case KindDocument:
 		if s.opts.Indent {
 			var prev *Node
@@ -843,6 +917,7 @@ type elemOpen struct {
 func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	html, xhtml := s.html, s.xhtml
 	htmlish := html || xhtml
+	island := html && s.alien(n) // written as XML
 	// An element NAMED in suppress-indentation must itself lose its own
 	// closing tag's indentation too, not just its children's — s.suppress
 	// only turns on further below, after `indent` used to be computed, so
@@ -850,7 +925,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// its PARENT's (not-yet-suppressed) state (fn-transform-66: <my:b> has
 	// an element child and was still indenting its own </my:b>).
 	// (The list is empty for nearly every output: tested before the call.)
-	triggersSuppress := !s.suppress && len(s.opts.SuppressIndentation) > 0 && nameIn(s.opts.SuppressIndentation, n.Name)
+	triggersSuppress := !s.suppress && len(s.opts.SuppressIndentation) > 0 && nameIn(s.opts.SuppressIndentation, n.QName())
 	// Indentation whitespace goes only where Serialization 3.1 lets it: in
 	// the immediate content of an element without non-whitespace text
 	// (§5.1.4: never next to a text node that has other characters), never
@@ -882,8 +957,8 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// XHTML-namespaced head (output-0214/0215: an "alien" namespace root gets
 	// no meta, matching the DOCTYPE rule above).
 	meta := ""
-	isHeadNS := html || n.Name.Space == "http://www.w3.org/1999/xhtml"
-	headWantsContentType := htmlish && s.opts.IncludeContentType && strings.EqualFold(n.Name.Local, "head") && isHeadNS
+	isHeadNS := html || n.Space() == "http://www.w3.org/1999/xhtml"
+	headWantsContentType := htmlish && s.opts.IncludeContentType && strings.EqualFold(n.Local(), "head") && isHeadNS
 	if headWantsContentType {
 		hasExisting := false
 		for _, c := range n.Children {
@@ -894,6 +969,9 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		}
 		if !hasExisting {
 			meta = s.contentTypeMeta()
+			if island {
+				meta = strings.TrimSuffix(meta, ">") + "/>"
+			}
 		}
 	}
 	// A pre-existing <meta http-equiv="Content-Type"> child of such a head
@@ -906,11 +984,11 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	var uriAttrs uint32
 	if htmlish {
 		fixContentTypeAttr = s.opts.IncludeContentType && n.Parent != nil &&
-			strings.EqualFold(n.Parent.Name.Local, "head") &&
-			(html || n.Parent.Name.Space == "http://www.w3.org/1999/xhtml") &&
+			strings.EqualFold(n.Parent.Local(), "head") &&
+			(html || n.Parent.Space() == "http://www.w3.org/1999/xhtml") &&
 			isContentTypeMeta(n)
-		if !s.opts.NoEscapeURIAttributes && len(n.Attrs) > 0 {
-			uriAttrs = htmlURIAttrsOf(lowerName(n.Name.Local))
+		if !s.opts.NoEscapeURIAttributes && len(n.Attrs) > 0 && (html && !island || !html && !s.alien(n)) {
+			uriAttrs = htmlURIAttrsOf(lowerName(n.Local()))
 		}
 	}
 
@@ -931,10 +1009,10 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// Explicitly-declared namespace nodes (e.g. from xsl:namespace or copied
 	// namespaces) own their prefixes; declare them first.
 	for _, ns := range n.NSDecls() {
-		if normalizePfx && ns.Name.Local != "" && htmlFamilyNS[ns.Value] {
+		if normalizePfx && ns.Local() != "" && htmlFamilyNS[ns.Value] {
 			continue // prefixed binding for XHTML/SVG/MathML: removed
 		}
-		if ns.Name.Local == "" && ns.Value != "" && n.foreignDefault(ns.Value) {
+		if ns.Local() == "" && ns.Value != "" && n.foreignDefault(ns.Value) {
 			// The name declares or undeclares the default namespace below:
 			// the two would be the same attribute twice.
 			continue
@@ -944,22 +1022,22 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 			// express one, and only when undeclare-prefixes is on; at 1.0 it
 			// is silently dropped, which is what the serialization spec
 			// prescribes (xml-version-027/028 vs 026/035).
-			if ns.Name.Local != "" && s.opts.UndeclarePrefixes && s.xmlVersion11() {
-				if cur, ok := s.prefixes[ns.Name.Local]; ok && cur != "" {
-					decls.WriteString(s.declare(ns.Name.Local, "", &saves))
+			if ns.Local() != "" && s.opts.UndeclarePrefixes && s.xmlVersion11() {
+				if cur, ok := s.prefixes[ns.Local()]; ok && cur != "" {
+					decls.WriteString(s.declare(ns.Local(), "", &saves))
 				}
 			}
 			continue
 		}
-		if ns.Name.Local == "xml" {
+		if ns.Local() == "xml" {
 			// The xml: prefix is permanently bound to the XML namespace and
 			// must never be declared explicitly (output-0104).
 			continue
 		}
-		if cur, ok := s.prefixes[ns.Name.Local]; ok && cur == ns.Value {
+		if cur, ok := s.prefixes[ns.Local()]; ok && cur == ns.Value {
 			continue // already in scope
 		}
-		decls.WriteString(s.declare(ns.Name.Local, ns.Value, &saves))
+		decls.WriteString(s.declare(ns.Local(), ns.Value, &saves))
 	}
 
 	// An element serialized on its own out of a larger tree keeps the
@@ -970,11 +1048,11 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	if depth == 0 && n.Parent != nil && n.Parent.Kind == KindElement {
 		seen := map[string]bool{}
 		for _, ns := range n.NSDecls() {
-			seen[ns.Name.Local] = true
+			seen[ns.Local()] = true
 		}
 		for cur := n; cur.Parent != nil && cur.Parent.Kind == KindElement && !cur.NSBarrier(); cur = cur.Parent {
 			for _, ns := range cur.Parent.NSDecls() {
-				pfx := ns.Name.Local
+				pfx := ns.Local()
 				if seen[pfx] {
 					continue
 				}
@@ -1007,10 +1085,10 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// written without a prefix binds it to that element's namespace — emitting
 	// xmlns="" first would then produce two xmlns attributes on one element
 	// (element-0306).
-	if n.NSBarrier() && n.Name.Space != "" && n.Name.Prefix != "" {
+	if n.NSBarrier() && n.Space() != "" && n.Prefix() != "" {
 		ownDefault := ""
 		for _, ns := range n.NSDecls() {
-			if ns.Name.Local == "" {
+			if ns.Local() == "" {
 				ownDefault = ns.Value
 			}
 		}
@@ -1023,35 +1101,38 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 
 	// Element name.
 	var qname string
-	if n.Name.Space == "" {
-		qname = n.Name.Local
+	if n.Space() == "" {
+		qname = n.Local()
 		// A default namespace in scope must be undeclared for a no-namespace
 		// element.
 		if s.defOK && s.defURI != "" {
 			decls.WriteString(s.declare("", "", &saves))
 		}
-	} else if normalizePfx && htmlFamilyNS[n.Name.Space] {
+	} else if normalizePfx && htmlFamilyNS[n.Space()] {
 		// Prefix normalization: the name is written bare and its namespace
 		// becomes the default one here (declared only when it is not already
 		// the default in scope, so a run of sibling XHTML elements declares it
 		// just once, on their common ancestor).
-		qname = n.Name.Local
-		if !s.defOK || s.defURI != n.Name.Space {
-			decls.WriteString(s.declare("", n.Name.Space, &saves))
+		qname = n.Local()
+		if !s.defOK || s.defURI != n.Space() {
+			decls.WriteString(s.declare("", n.Space(), &saves))
 		}
 	} else {
-		pfx := s.resolvePrefix(n.Name, false, &saves, &decls)
+		pfx := s.resolvePrefix(n.QName(), false, &saves, &decls)
 		if pfx == "" {
-			qname = n.Name.Local
+			qname = n.Local()
 		} else {
-			qname = pfx + ":" + n.Name.Local
+			qname = pfx + ":" + n.Local()
 		}
 	}
 
 	// Attributes (namespaced attributes may add declarations).
-	attrEsc := escapeAttr
-	if !html {
-		attrEsc = escapeAttrXML
+	attrEsc, attrClass := escapeAttrHTML, uint8(escAttrHTML)
+	if !html || island {
+		attrEsc, attrClass = escapeAttrXML, escAttrXML
+	}
+	if s.rawText {
+		attrEsc = func(v string) string { return v } // below script or style
 	}
 	// The attributes follow the name in the buffer; the namespace
 	// declarations, which resolving an attribute's prefix may still add to,
@@ -1069,10 +1150,10 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		// HTML tables, no C1 escaping), and a value is escaped by
 		// escapeAttrXML alone (see serializer.plainText).
 		for _, a := range n.Attrs {
-			aq := a.Name.Local
-			if a.Name.Space != "" {
-				pfx := s.resolvePrefix(a.Name, true, &saves, &decls)
-				aq = pfx + ":" + a.Name.Local
+			aq := a.Local()
+			if a.Space() != "" {
+				pfx := s.resolvePrefix(a.QName(), true, &saves, &decls)
+				aq = pfx + ":" + a.Local()
 			}
 			attrs = append(attrs, ' ')
 			attrs = append(attrs, aq...)
@@ -1081,7 +1162,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 			// with the escaper's (SerializeChecking).
 			if v := a.Value; needsEscape(v, escAttrXML|escC0) {
 				s.noteC0(v)
-				attrs = append(attrs, attrXMLReplacer.Replace(v)...)
+				attrs = appendEscaped(attrs, v, escAttrXML)
 			} else {
 				attrs = append(attrs, v...)
 			}
@@ -1092,23 +1173,24 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 			s.noteAttrsC0(n.Attrs)
 		}
 		for _, a := range n.Attrs {
-			if fixContentTypeAttr && a.Name.Space == "" && strings.EqualFold(a.Name.Local, "content") {
+			if fixContentTypeAttr && a.Space() == "" && strings.EqualFold(a.Local(), "content") {
 				// Dropped so the correct value can be appended once below, instead
 				// of keeping whatever (possibly stale/bogus) value was there.
 				continue
 			}
-			aq := a.Name.Local
-			if a.Name.Space != "" {
-				pfx := s.resolvePrefix(a.Name, true, &saves, &decls)
-				aq = pfx + ":" + a.Name.Local
+			aq := a.Local()
+			if a.Space() != "" {
+				pfx := s.resolvePrefix(a.QName(), true, &saves, &decls)
+				aq = pfx + ":" + a.Local()
 			}
 			// The HTML tables, by the attribute's name lower-cased once for
 			// both; the xml method takes the same two tests as before and
 			// nothing more.
 			isURIAttr := false
-			if html && a.Name.Space == "" {
-				lower := lowerName(a.Name.Local)
-				if isHTMLBooleanAttr(lower) && strings.EqualFold(a.Value, a.Name.Local) {
+			if html && a.Space() == "" && !island {
+				lower := lowerName(a.Local())
+				if len(a.Value) == len(lower) && strings.EqualFold(a.Value, lower) &&
+					(isHTMLBooleanAttr(lower) || isHTML5BooleanAttr(n.Local(), lower)) {
 					// HTML boolean attribute (attribute-0701): serialize as a
 					// bare name, not name="value".
 					attrs = append(attrs, ' ')
@@ -1118,29 +1200,41 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 				if uriAttrs != 0 {
 					isURIAttr = uriAttrs&htmlURIAttrBit(lower) != 0
 				}
-			} else if uriAttrs != 0 && a.Name.Space == "" {
-				isURIAttr = uriAttrs&htmlURIAttrBit(lowerName(a.Name.Local)) != 0
+			} else if uriAttrs != 0 && a.Space() == "" { // zero for an alien element
+				isURIAttr = uriAttrs&htmlURIAttrBit(lowerName(a.Local())) != 0
 			}
 			val := a.Value
-			var out string
 			if isURIAttr {
 				// A URI-valued HTML/XHTML attribute is percent-escaped instead of
 				// going through the character map (character-map-009: a character
 				// map must not rewrite characters inside an already-escaped URI).
-				out = attrEsc(escapeHTMLURIAttr(val))
-			} else if s.plain {
-				out = attrEsc(val) // what the general path below comes to
+				val = escapeHTMLURIAttr(val)
+			}
+			if s.plain && !s.rawText {
+				// Escaped and nothing else, which is what the general path
+				// comes to, straight into the buffer.
+				attrs = append(attrs, ' ')
+				attrs = append(attrs, aq...)
+				attrs = append(attrs, '=', '"')
+				if needsEscape(val, attrClass) {
+					attrs = appendEscaped(attrs, val, attrClass)
+				} else {
+					attrs = append(attrs, val...)
+				}
+				attrs = append(attrs, '"')
+				continue
+			}
+			var out string
+			if isURIAttr {
+				out = attrEsc(val)
 			} else {
 				out = s.mapChars(val, attrEsc)
 			}
-			if !s.plain {
+			if !s.rawText {
 				out = s.escapeRepertoire(out)
-				if s.xmlVersion11() {
-					out = escapeControls(out)
-				}
 			}
-			if htmlish {
-				out = escapeC1(out)
+			if s.xmlVersion11() {
+				out = escapeControls(out)
 			}
 			attrs = append(attrs, ' ')
 			attrs = append(attrs, aq...)
@@ -1304,7 +1398,7 @@ func (s *serializer) element(n *Node, depth int) {
 				buf := append(s.out, '>')
 				if v := c[0].Value; needsEscape(v, escTextXML|escC0) {
 					s.noteC0(v)
-					buf = append(buf, textXMLReplacer.Replace(v)...)
+					buf = appendEscaped(buf, v, escTextXML)
 				} else {
 					buf = append(buf, v...)
 				}
@@ -1347,7 +1441,7 @@ func (s *serializer) element(n *Node, depth int) {
 						// tested with the escaper's (SerializeChecking).
 						if v := c.Value; needsEscape(v, escTextXML|escC0) {
 							s.noteC0(v)
-							s.out = append(s.out, textXMLReplacer.Replace(v)...)
+							s.out = appendEscaped(s.out, v, escTextXML)
 						} else {
 							s.out = append(s.out, v...)
 						}
@@ -1381,9 +1475,11 @@ func (s *serializer) element(n *Node, depth int) {
 			s.flushTagEmpty() // the xml method: no meta (htmlish only), no void elements
 		} else {
 			switch {
+			case s.html && s.alien(n):
+				s.flushTagEmpty() // an XML island (§7.1)
 			case o.meta != "":
 				s.flushTag(">" + o.meta + "</" + o.qname + ">")
-			case isHTMLVoidElement(lowerName(n.Name.Local)):
+			case isHTMLVoidElement(lowerName(n.Local())):
 				// HTML void element: <br>; XHTML keeps the XML self-close, with the
 				// HTML4-compatibility space before the slash: <br />
 				// (output-0107/0116/0132..0135).
@@ -1410,6 +1506,10 @@ func (s *serializer) element(n *Node, depth int) {
 	if o.meta != "" {
 		s.writeString(o.meta)
 	}
+	enteredRaw := false
+	if s.html && isScriptOrStyle(n.Local()) && !s.rawText && !s.alien(n) {
+		s.rawText, enteredRaw = true, true
+	}
 	// s.child is read only when indenting (startTag's two uses of pos are
 	// under s.opts.Indent): without indentation nothing is stored per child.
 	if s.opts.Indent {
@@ -1433,6 +1533,9 @@ func (s *serializer) element(n *Node, depth int) {
 			}
 		}
 	}
+	if enteredRaw {
+		s.rawText = false
+	}
 	s.closeTag(&o, depth)
 }
 
@@ -1455,23 +1558,23 @@ func (s *serializer) element(n *Node, depth int) {
 // nothing else for it — as values, so the caller keeps no record.
 func (s *serializer) startTagPlain(n *Node, depth int) (qname string, indent bool, ok bool) {
 	switch {
-	case n.Name.Space == "":
+	case n.Space() == "":
 		if s.defOK && s.defURI != "" {
 			return "", false, false // a default namespace to undeclare
 		}
-		qname = n.Name.Local
-	case n.Name.Prefix == "":
+		qname = n.Local()
+	case n.Prefix() == "":
 		// resolvePrefix's cached-binding case for the default prefix.
-		if pfx, ok := s.declared[n.Name.Space]; !ok || pfx != "" || !s.defOK || s.defURI != n.Name.Space {
+		if pfx, ok := s.declared[n.Space()]; !ok || pfx != "" || !s.defOK || s.defURI != n.Space() {
 			return "", false, false
 		}
-		qname = n.Name.Local
+		qname = n.Local()
 	default:
 		// resolvePrefix's first case: the node's own prefix is in scope.
-		if cur, ok := s.prefixes[n.Name.Prefix]; !ok || cur != n.Name.Space {
+		if cur, ok := s.prefixes[n.Prefix()]; !ok || cur != n.Space() {
 			return "", false, false
 		}
-		qname = n.Name.Prefix + ":" + n.Name.Local
+		qname = n.Prefix() + ":" + n.Local()
 	}
 	buf := s.out
 	if s.opts.Indent {
@@ -1485,18 +1588,18 @@ func (s *serializer) startTagPlain(n *Node, depth int) (qname string, indent boo
 	buf = append(buf, '<')
 	buf = append(buf, qname...)
 	for _, a := range n.Attrs {
-		if a.Name.Space != "" {
+		if a.Space() != "" {
 			return "", false, false // a prefix to resolve: s.out is unchanged below its length
 		}
 		buf = append(buf, ' ')
-		buf = append(buf, a.Name.Local...)
+		buf = append(buf, a.Local()...)
 		buf = append(buf, '=', '"')
 		// escapeAttrXML with its scan in place: a value written as it is
 		// (nearly every one) costs no call. The escC0 class is tested with
 		// the escaper's (SerializeChecking).
 		if v := a.Value; needsEscape(v, escAttrXML|escC0) {
 			s.noteC0(v)
-			buf = append(buf, attrXMLReplacer.Replace(v)...)
+			buf = appendEscaped(buf, v, escAttrXML)
 		} else {
 			buf = append(buf, v...)
 		}
@@ -1510,11 +1613,11 @@ func (s *serializer) startTagPlain(n *Node, depth int) (qname string, indent boo
 // http-equiv="Content-Type"> element (the one include-content-type manages),
 // regardless of what other attributes — even a bogus one — it also carries.
 func isContentTypeMeta(n *Node) bool {
-	if !strings.EqualFold(n.Name.Local, "meta") {
+	if !strings.EqualFold(n.Local(), "meta") {
 		return false
 	}
 	for _, a := range n.Attrs {
-		if a.Name.Space == "" && strings.EqualFold(a.Name.Local, "http-equiv") &&
+		if a.Space() == "" && strings.EqualFold(a.Local(), "http-equiv") &&
 			strings.EqualFold(TrimSpace(a.Value), "content-type") {
 			return true
 		}
@@ -1605,15 +1708,24 @@ func (s *serializer) htmlElement(n *Node) bool {
 	}
 	switch s.opts.Method {
 	case "html":
-		return n.Name.Space == "" || n.Name.Space == "http://www.w3.org/1999/xhtml"
+		return n.Space() == "" || n.Space() == "http://www.w3.org/1999/xhtml"
 	case "xhtml":
-		return n.Name.Space == "http://www.w3.org/1999/xhtml"
+		return n.Space() == "http://www.w3.org/1999/xhtml"
 	}
 	return false
 }
 
+// alien reports whether the rules for HTML elements and their attributes do
+// not apply to n under the html or xhtml method: an element of another
+// namespace, SVG or Atom say, which the html method writes as the xml method
+// would (an "XML island", Serialization 3.1 §7.1).
+func (s *serializer) alien(n *Node) bool {
+	sp := n.Space()
+	return sp != "" && (sp != "http://www.w3.org/1999/xhtml" || s.html && !s.htmlNS)
+}
+
 func (s *serializer) inlineElement(n *Node) bool {
-	return s.htmlElement(n) && htmlInlineElements[strings.ToLower(n.Name.Local)]
+	return s.htmlElement(n) && htmlInlineElements[strings.ToLower(n.Local())]
 }
 
 // mayIndentIn reports whether indentation whitespace may be added in the
@@ -1625,7 +1737,7 @@ func (s *serializer) mayIndentIn(p *Node) bool {
 	if p.Kind != KindElement {
 		return false
 	}
-	if s.htmlElement(p) && htmlFormattedElements[strings.ToLower(p.Name.Local)] {
+	if s.htmlElement(p) && htmlFormattedElements[strings.ToLower(p.Local())] {
 		return false
 	}
 	for _, c := range p.Children {
@@ -1710,8 +1822,8 @@ func (s *serializer) mapChars(v string, esc func(string) string) string {
 // (output-0115c); normalization (@normalization-form) does.
 func (s *serializer) writeCDATA(v string) {
 	v = s.normalize(v)
-	limit := s.encLimit()
-	if limit == 0 {
+	enc := s.outEnc()
+	if !enc.limited {
 		s.writeString("<![CDATA[" + strings.ReplaceAll(v, "]]>", "]]]]><![CDATA[>") + "]]>")
 		return
 	}
@@ -1723,7 +1835,7 @@ func (s *serializer) writeCDATA(v string) {
 		}
 	}
 	for _, r := range v {
-		if r > limit {
+		if !enc.fits(r) {
 			flush()
 			s.out = append(s.out, "&#"...)
 			s.out = strconv.AppendInt(s.out, int64(r), 10)
@@ -1753,34 +1865,18 @@ func (s *serializer) normalize(v string) string {
 	return v
 }
 
-// encodingLimit returns the highest Unicode code point representable
-// literally by the named output encoding, or 0 if the repertoire isn't
-// restricted (UTF-8/UTF-16 family, or any encoding this serializer doesn't
-// specifically recognize — it always emits UTF-8 bytes regardless of the
-// declared @encoding, so an unrecognized name is treated as unrestricted
-// rather than guessed at).
-func encodingLimit(enc string) rune {
-	switch strings.ToUpper(TrimSpace(enc)) {
-	case "ISO-8859-1", "ISO8859-1", "LATIN1", "LATIN-1", "L1":
-		return 0xFF
-	case "US-ASCII", "ASCII":
-		return 0x7F
-	}
-	return 0
-}
-
 // escapeRepertoire replaces any character outside the declared output
 // encoding's repertoire with a decimal numeric character reference
 // (character-map-010: encoding="iso-8859-1" can't carry a supplementary-plane
 // character literally, so it must fall back to &#100000;-style escaping).
 func (s *serializer) escapeRepertoire(v string) string {
-	limit := s.encLimit()
-	if limit == 0 {
+	enc := s.outEnc()
+	if !enc.limited {
 		return v
 	}
 	hasOut := false
 	for _, r := range v {
-		if r > limit {
+		if !enc.fits(r) {
 			hasOut = true
 			break
 		}
@@ -1790,7 +1886,7 @@ func (s *serializer) escapeRepertoire(v string) string {
 	}
 	var b strings.Builder
 	for _, r := range v {
-		if r > limit {
+		if !enc.fits(r) {
 			fmt.Fprintf(&b, "&#%d;", r)
 		} else {
 			b.WriteRune(r)
@@ -1822,61 +1918,14 @@ var notLowerASCII = func() (t [256]bool) {
 	return
 }()
 
-// escapeC1 replaces each C1 control character (U+0080-U+009F) with its
-// decimal numeric character reference. The html/xhtml output methods must
-// not emit these raw — a raw C1 byte is exactly the kind of thing that gets
-// silently mis-decoded by legacy single-byte encodings/tools consuming HTML
-// (output-0102e/0103b/0103c/0103e).
-func escapeC1(s string) string {
-	// In UTF-8 every C1 control character is the byte 0xC2 followed by one
-	// of 0x80..0x9F, so a string without a 0xC2 byte has none: that search
-	// is a library call, the rune loop below decodes every character.
-	if strings.IndexByte(s, 0xC2) < 0 {
-		return s
-	}
-	hasC1 := false
-	for _, r := range s {
-		if r >= 0x80 && r <= 0x9F {
-			hasC1 = true
-			break
-		}
-	}
-	if !hasC1 {
-		return s
-	}
-	var b strings.Builder
-	for _, r := range s {
-		if r >= 0x80 && r <= 0x9F {
-			fmt.Fprintf(&b, "&#%d;", r)
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-// The four escapers share package-level Replacers (a Replacer is safe for
-// concurrent use) and a strings.IndexAny pre-check. Building one per call was
-// the single largest allocation source in serialization: every pattern here is
-// one byte, so strings.NewReplacer builds a 256-entry lookup table (~6KB) on
-// first use — paid once per text node and once per attribute — and almost every
-// real text node and attribute value contains nothing to escape at all, in
-// which case Replace would also hand back an unchanged copy of the input.
-var (
-	textReplacer    = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
-	textXMLReplacer = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\r", "&#13;")
-	attrReplacer    = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&#34;")
-	attrXMLReplacer = strings.NewReplacer(
-		"&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&#34;",
-		"\t", "&#9;", "\n", "&#10;", "\r", "&#13;",
-	)
-)
-
 const (
 	textSpecials    = "&<>"
 	textXMLSpecials = "&<>\r"
 	attrSpecials    = "&<>\""
 	attrXMLSpecials = "&<>\"\t\n\r"
+	// "<" is never escaped in an attribute value of the html method
+	// (Serialization 3.1 §7.2).
+	attrHTMLSpecials = "&>\""
 )
 
 // The pre-check tables: byte -> which escapers must look at it (a bit per
@@ -1884,10 +1933,11 @@ const (
 // every call; one table lookup per byte needs no set-up, and the values
 // here are mostly short.
 const (
-	escText    = 1 << iota // textSpecials
-	escTextXML             // textXMLSpecials
-	escAttr                // attrSpecials
-	escAttrXML             // attrXMLSpecials
+	escTextXML  = 1 << iota // textXMLSpecials
+	escAttr                 // attrSpecials
+	escAttrXML              // attrXMLSpecials
+	escAttrHTML             // attrHTMLSpecials
+	escTextHTML             // textSpecials, U+00A0
 	// escC0: a byte XML 1.0 cannot carry in any form, a C0 control other
 	// than tab, LF and CR (not NUL: the class stands in for the SERE0006
 	// walk of the result tree, which does not look for it). No escaper's
@@ -1899,9 +1949,6 @@ const (
 )
 
 var escapeClass = func() (t [256]uint8) {
-	for _, c := range []byte(textSpecials) {
-		t[c] |= escText
-	}
 	for _, c := range []byte(textXMLSpecials) {
 		t[c] |= escTextXML
 	}
@@ -1911,13 +1958,106 @@ var escapeClass = func() (t [256]uint8) {
 	for _, c := range []byte(attrXMLSpecials) {
 		t[c] |= escAttrXML
 	}
+	for _, c := range []byte(attrHTMLSpecials) {
+		t[c] |= escAttrHTML
+	}
+	for _, c := range []byte(textSpecials) {
+		t[c] |= escTextHTML
+	}
 	for c := 0x01; c <= 0x1F; c++ {
 		if c != '\t' && c != '\n' && c != '\r' {
 			t[c] |= escC0
 		}
 	}
+	// The first bytes of the characters above ASCII appendEscaped writes as
+	// references (nearly every other character with one of them needs none),
+	// and DEL.
+	for _, c := range []byte{0x7F, 0xC2, 0xE2} {
+		t[c] |= escTextXML | escAttrXML
+	}
+	t[0xC2] |= escTextHTML | escAttrHTML
 	return
 }()
+
+// appendEscaped appends v to dst with every character of the escaper class
+// written as an entity or character reference.
+//
+// The xml and xhtml classes hold DEL, the C1 controls (NEL among them) and the
+// LINE SEPARATOR U+2028, which Serialization 3.1 §5 wants as references
+// "regardless of the value of the version parameter": an XML 1.1 parser reads a
+// literal NEL or LINE SEPARATOR as a line feed, and does not accept the others.
+// The html classes hold the C1 controls, and in text U+00A0, written &nbsp;.
+// An "&" before "{" stays as it is in an attribute of the html method (§7.2).
+//
+// The quote is a numeric reference (&#34;) rather than the named &quot; entity:
+// the suite wants &#34;/&#x22; (output-0102c/0103c) and never &quot;.
+func appendEscaped(dst []byte, v string, class uint8) []byte {
+	last := 0
+	for i := 0; i < len(v); i++ {
+		if escapeClass[v[i]]&class == 0 {
+			continue
+		}
+		n, ref := 1, ""
+		switch v[i] {
+		case '&':
+			if class == escAttrHTML && i+1 < len(v) && v[i+1] == '{' {
+				continue
+			}
+			ref = "&amp;"
+		case '<':
+			ref = "&lt;"
+		case '>':
+			ref = "&gt;"
+		case '"':
+			ref = "&#34;"
+		case '\t':
+			ref = "&#9;"
+		case '\n':
+			ref = "&#10;"
+		case '\r':
+			ref = "&#13;"
+		case 0x7F:
+			ref = "&#127;"
+		case 0xC2:
+			n = 2
+			switch {
+			case i+1 == len(v) || v[i+1] < 0x80 || v[i+1] > 0xA0:
+				continue
+			case v[i+1] < 0xA0:
+				ref = c1Refs[v[i+1]-0x80]
+			case class == escTextHTML:
+				ref = "&nbsp;"
+			default:
+				continue
+			}
+		case 0xE2:
+			if n = 3; !strings.HasPrefix(v[i:], "\u2028") {
+				continue
+			}
+			ref = "&#8232;"
+		}
+		dst = append(append(dst, v[last:i]...), ref...)
+		i += n - 1
+		last = i + 1
+	}
+	return append(dst, v[last:]...)
+}
+
+// c1Refs are the character references of U+0080 to U+009F.
+var c1Refs = func() (t [32]string) {
+	for i := range t {
+		t[i] = "&#" + strconv.Itoa(0x80+i) + ";"
+	}
+	return
+}()
+
+// escaped is appendEscaped for a string; v itself when nothing is to be done.
+func escaped(v string, class uint8) string {
+	if !needsEscape(v, class) {
+		return v
+	}
+	return string(appendEscaped(make([]byte, 0, len(v)+16), v, class))
+}
 
 // needsEscape reports whether s holds a byte of the escaper class.
 func needsEscape(s string, class uint8) bool {
@@ -1929,48 +2069,28 @@ func needsEscape(s string, class uint8) bool {
 	return false
 }
 
-func escapeText(s string) string {
-	if !needsEscape(s, escText) {
-		return s
-	}
-	return textReplacer.Replace(s)
-}
+// escapeTextHTML escapes text for the html method.
+func escapeTextHTML(s string) string { return escaped(s, escTextHTML) }
 
-// escapeTextXML is escapeText plus a character reference for CR: under the
-// xml output method a literal CR in text would be line-end-normalized away
-// on re-parse (Serialization 3.1 §6.1.4; xml-version-002/020 round-trip
-// &#13; through a text node).
-func escapeTextXML(s string) string {
-	if !needsEscape(s, escTextXML) {
-		return s
-	}
-	return textXMLReplacer.Replace(s)
-}
+// escapeTextXML also writes a CR as a reference: under the xml output method a
+// literal CR in text would be line-end-normalized away on re-parse
+// (Serialization 3.1 §6.1.4; xml-version-002/020 round-trip &#13; through a
+// text node).
+func escapeTextXML(s string) string { return escaped(s, escTextXML) }
 
-// escapeAttr escapes an html-method attribute value. The quote is a numeric
-// reference (&#34;) rather than the named &quot; entity — matching the
-// reference processor these tests were written against (output-0102c/0103c
-// both require &#34;/&#x22;, never &quot;, and nothing in the suite expects
-// &quot; either, so this is a safe, not just test-fitted, choice).
-func escapeAttr(s string) string {
-	if !needsEscape(s, escAttr) {
-		return s
-	}
-	return attrReplacer.Replace(s)
-}
+// escapeAttr escapes a value the serializer makes itself (a namespace, the
+// content of the Content-Type meta).
+func escapeAttr(s string) string { return escaped(s, escAttr) }
 
-// escapeAttrXML is escapeAttr plus tab/LF/CR character references
-// (attribute-1101): under XML(/XHTML) rules a literal one of these in an
-// attribute value would attribute-value-normalize to an ordinary space on
-// re-parse, silently losing which whitespace character was actually there.
-// The html output method has no such normalization step, so it keeps using
-// plain escapeAttr.
-func escapeAttrXML(s string) string {
-	if !needsEscape(s, escAttrXML) {
-		return s
-	}
-	return attrXMLReplacer.Replace(s)
-}
+// escapeAttrHTML escapes an attribute value of the html method.
+func escapeAttrHTML(s string) string { return escaped(s, escAttrHTML) }
+
+// escapeAttrXML also writes tab, LF and CR as references (attribute-1101):
+// under XML(/XHTML) rules a literal one of these in an attribute value would
+// attribute-value-normalize to an ordinary space on re-parse, silently losing
+// which whitespace character was actually there. The html output method has no
+// such normalization step.
+func escapeAttrXML(s string) string { return escaped(s, escAttrXML) }
 
 // ---------------------------------------------------------------------------
 // incremental (bounded-memory) serialization
@@ -2035,6 +2155,8 @@ type ChunkWriter struct {
 	// record. Under the text method, which has no serializer, it is called
 	// for every node before the node is written.
 	Validate func(*Node) error
+	// End, when set, is called once everything was written and flushed.
+	End func() error
 }
 
 // checked runs Validate for a node the serializer flagged (see Validate)
@@ -2122,7 +2244,7 @@ func (c *ChunkWriter) begin() {
 		return
 	}
 	c.began = true
-	if c.opts.ByteOrderMark {
+	if c.opts.ByteOrderMark && encodingHasBOM(c.opts.Encoding) {
 		c.w.WriteString("\ufeff")
 	}
 	if !c.text {
@@ -2267,6 +2389,12 @@ func (c *ChunkWriter) Finish() error {
 	}
 	if err := c.w.Flush(); err != nil && c.err == nil {
 		c.err = err
+	}
+	if c.End != nil {
+		if err := c.End(); err != nil && c.err == nil {
+			c.err = err
+		}
+		c.End = nil
 	}
 	c.root = nil
 	return c.err

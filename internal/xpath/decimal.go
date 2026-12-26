@@ -338,6 +338,11 @@ func ratRoundScaledDec(r *big.Rat, p int) (*Atomic, bool) {
 	if p < -decMaxScale || p > decMaxScale {
 		return nil, false
 	}
+	if p >= 0 {
+		if k, ok := roundQuotient(r, p); ok {
+			return newDecFast(k, p), true
+		}
+	}
 	n, d := r.Num(), r.Denom()
 	var t, den big.Int
 	if p >= 0 {
@@ -398,6 +403,34 @@ func decRoundScaled(m int64, s int, p int) (*Atomic, bool) {
 	}
 	if p < 0 {
 		// The result is q * 10^(-p), an integer value.
+		v, ok := decScale(q, -p)
+		if !ok {
+			return nil, false
+		}
+		return newDecFast(v, 0), true
+	}
+	return newDecFast(q, p), true
+}
+
+// decRoundHalfEven is decRoundScaled with a tie going to the even neighbour, as
+// numRoundRatToEven rounds.
+func decRoundHalfEven(m int64, s int, p int) (*Atomic, bool) {
+	if p >= s {
+		return newDecFast(m, s), true
+	}
+	k := s - p
+	if k > decMaxScale {
+		return nil, false
+	}
+	div := pow10i64[k]
+	q, rem, up := m/div, m%div, int64(1)
+	if m < 0 {
+		rem, up = -rem, -1
+	}
+	if half := div / 2; rem > half || rem == half && q%2 != 0 { // div is even
+		q += up
+	}
+	if p < 0 {
 		v, ok := decScale(q, -p)
 		if !ok {
 			return nil, false

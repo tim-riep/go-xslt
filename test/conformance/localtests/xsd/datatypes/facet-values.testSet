@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="facet-values">
+  <annotation><documentation>The value of a facet is a value of the base type, with the facets of that (XSD 1.1 Part 2, 4.3.5
+    and 4.3.7 to 4.3.10).</documentation></annotation>
+  <testGroup name="local-facet-values-digits">
+    <annotation><documentation>100 has three digits.</documentation></annotation>
+    <schemaTest name="local-facet-values-digits.s">
+      <schemaDocument xlink:href="facet-values-digits.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-facet-values-digits-within">
+    <annotation><documentation>Control.</documentation></annotation>
+    <schemaTest name="local-facet-values-digits-within.s">
+      <schemaDocument xlink:href="facet-values-digits-within.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-facet-values-boolean">
+    <annotation><documentation>enumeration is no facet of xs:boolean.</documentation></annotation>
+    <schemaTest name="local-facet-values-boolean.s">
+      <schemaDocument xlink:href="facet-values-boolean.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+</testSet>

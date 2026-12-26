@@ -149,7 +149,7 @@ func TestStripClearsWholeSubtree(t *testing.T) {
 		if n.SchemaType() != nil || n.TypeAnno() != 0 {
 			t.Errorf("strip left %s annotated (SchemaType=%v TypeAnno=%d); §24.4.1.1 requires "+
 				"xs:untyped / xs:untypedAtomic throughout, which this engine spells as no annotation",
-				n.Name.Local, n.SchemaType(), n.TypeAnno())
+				n.Local(), n.SchemaType(), n.TypeAnno())
 		}
 	}
 }
@@ -204,7 +204,7 @@ func elemAt(t *testing.T, src, local string) *xmltree.Node {
 		if found != nil {
 			return
 		}
-		if n.Kind == xmltree.KindElement && n.Name.Local == local {
+		if n.Kind == xmltree.KindElement && n.Local() == local {
 			found = n
 			return
 		}

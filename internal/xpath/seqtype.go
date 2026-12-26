@@ -213,7 +213,7 @@ func (p *parser) parseItemType() (ItemType, error) {
 			AtomPrefix: lexicalTypePrefix(name)}, nil
 	}
 	atom, bare, ok := atomTypeForEQName(name)
-	if !ok {
+	if !ok || bare {
 		// A name the IMPORTED schema components define is a real type, and
 		// answers by derivation rather than by the primitive-only fallback
 		// below. This is also what makes an UNPREFIXED user type work at all
@@ -222,6 +222,11 @@ func (p *parser) parseItemType() (ItemType, error) {
 		if t, ok2 := p.lookupSchemaSimpleType(name); ok2 {
 			return ItemType{Kind: itAtomic, Atom: XSanyAtomicType, SchemaType: t,
 				AtomPrefix: lexicalTypePrefix(name)}, nil
+		}
+	}
+	if !ok {
+		if p.cur().kind == tLParen {
+			return ItemType{}, fmt.Errorf("err:XPST0003: there is no kind test %s()", name)
 		}
 		// An unknown name in the XSD namespace, or an UNPREFIXED name that is
 		// no built-in under any default namespace (K-SeqExprInstanceOf-52
@@ -234,7 +239,16 @@ func (p *parser) parseItemType() (ItemType, error) {
 		if p.schemaWithheld {
 			return ItemType{}, fmt.Errorf("err:XTDE3160: %s names no type available to this expression", name)
 		}
+		p.useType(name)
 		return ItemType{Kind: itAtomic, Atom: XSanyAtomicType, AtomPrefix: lexicalTypePrefix(name)}, nil
+	}
+	if p.names != nil {
+		// The conventional prefixes stand for themselves (checkTypePrefixes).
+		if prefix := lexicalTypePrefix(name); prefix != "xs" {
+			if _, known := nsForKnownPrefix(prefix); !known {
+				p.usePrefix(prefix)
+			}
+		}
 	}
 	return ItemType{Kind: itAtomic, Atom: atom, BareAtom: bare, AtomPrefix: lexicalTypePrefix(name)}, nil
 }
@@ -548,7 +562,7 @@ func matchesSeqType(st *SeqType, o Object, ctx *Context) bool {
 			noNS := uri == ""
 			for _, nd := range ns {
 				if nd != nil && nd.Kind == kind {
-					if anyName || (nd.Name.Local == local && ((noNS && len(nd.Name.Space) == 0) || nd.Name.Space == uri)) {
+					if anyName || (nd.Local() == local && ((noNS && len(nd.Space()) == 0) || nd.Space() == uri)) {
 						continue
 					}
 					return false
@@ -670,7 +684,7 @@ func (pk *plainKindTest) matches(nd *xmltree.Node) bool {
 	if nd.Kind != pk.kind {
 		return false
 	}
-	return pk.anyName || (nd.Name.Local == pk.local && nd.Name.Space == pk.uri)
+	return pk.anyName || (nd.Local() == pk.local && nd.Space() == pk.uri)
 }
 
 func matchesItemType(it ItemType, item Item, ctx *Context) bool {
@@ -1521,6 +1535,31 @@ func ContextItemValue(n *xmltree.Node) Item {
 		}
 	}
 	return n
+}
+
+// CheckDeclaredType reports what is wrong with a declared type written as src:
+// a text that is no SequenceType (XPST0003), or a name that denotes no type
+// (XPST0051, XPST0081). A host asks when it reads the declaration, so that the
+// error is not met, as a value that does not match, only when one is bound.
+func CheckDeclaredType(src string, ctx *Context) error {
+	st := declaredType(src, ctx)
+	if st == nil {
+		if _, err := parseSeqTypeStringWithSchema(src, schemaLookupOf(ctx)); err != nil {
+			if strings.Contains(err.Error(), "err:") {
+				return err
+			}
+			return fmt.Errorf("err:XPST0003: %w", err)
+		}
+		return nil // no type at all: the attribute is empty
+	}
+	if err := checkBareTypes(st, ctx); err != nil {
+		return err
+	}
+	if it := &st.Item; !st.Empty && it.Kind == itAtomic && it.Atom == XSanyAtomicType && it.AtomPrefix != "" &&
+		it.AtomPrefix != "xs" && schemaLookupOf(ctx) == nil && !strings.Contains(src, "anyAtomicType") {
+		return fmt.Errorf("err:XPST0051: %q is not a known type", src)
+	}
+	return nil
 }
 
 // ParseSeqTypeString parses a SequenceType from its source text, for a HOST

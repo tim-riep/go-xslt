@@ -185,7 +185,8 @@ func ValidateRegexGrammar(pat string, g RegexGrammar) error {
 // forbids: a trailing backslash or a \digit back-reference/octal escape.
 func classAtomEnd(pat string, j int, g RegexGrammar) (int, error) {
 	if pat[j] != '\\' {
-		return j + 1, nil
+		_, size := utf8.DecodeRuneInString(pat[j:])
+		return j + size, nil
 	}
 	if j+1 >= len(pat) {
 		return 0, fmt.Errorf("trailing backslash")
@@ -344,6 +345,22 @@ func validateCharClass(pat string, start int, g RegexGrammar) (int, error) {
 			return 0, err
 		}
 		first = false
+		if strings.HasPrefix(pat[aEnd:], "--[") {
+			// "If the hyphen is immediately followed by '-[', then the hyphen
+			// is recognized as a singleChar" (1.1 §G.4.1); in 1.0 it is the
+			// one at the end of its positive character group.
+			j, prevRange = aEnd+1, false
+			continue
+		}
+		if aEnd < len(pat) && pat[aEnd] == '-' && !g.strictClasses() {
+			if _, single := rangeEndpointRune(pat, j, aEnd); !single {
+				// Only a single character can begin a range (1.1's
+				// charGroupPart): behind an escape for several, the hyphen
+				// begins a part of its own.
+				j, prevRange = aEnd, false
+				continue
+			}
+		}
 		if aEnd < len(pat) && pat[aEnd] == '-' &&
 			!(aEnd+1 < len(pat) && (pat[aEnd+1] == '[' || pat[aEnd+1] == ']')) {
 			if aEnd+1 >= len(pat) {
@@ -452,17 +469,17 @@ func allDigits(s string) bool {
 // (turning it into a \s escape), so a backslash does NOT protect a following
 // whitespace character from removal (K2-MatchesFunc-1) — it only means the
 // character AFTER a backslash never toggles class-bracket tracking on its own
-// (so an escaped "\[" or "\]" does not confuse inClass).
+// (so an escaped "\[" or "\]" does not confuse it).
 func stripRegexWSOutsideClasses(p string) string {
 	var b strings.Builder
 	rs := []rune(p)
-	inClass := false
+	depth := 0 // of class expressions: a subtraction holds one more
 	escaped := false
 	isWS := func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\r' }
 	for _, r := range rs {
 		if escaped {
 			escaped = false
-			if !inClass && isWS(r) {
+			if depth == 0 && isWS(r) {
 				continue // the space in "\ " is still stripped; \s survives
 			}
 			b.WriteRune(r)
@@ -474,11 +491,11 @@ func stripRegexWSOutsideClasses(p string) string {
 			b.WriteRune(r)
 			continue
 		case '[':
-			inClass = true
+			depth++
 		case ']':
-			inClass = false
+			depth = max(depth-1, 0)
 		}
-		if !inClass && isWS(r) {
+		if depth == 0 && isWS(r) {
 			continue
 		}
 		b.WriteRune(r)

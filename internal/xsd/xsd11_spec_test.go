@@ -117,9 +117,9 @@ func TestXSD11Features(t *testing.T) {
 			{`<r>ab</r>`, true},
 			{`<r>abc</r>`, false},
 		}},
-		{"cta-type-and-inline", ver11 + skipBug, `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+		{"cta-type-and-inline", ver11, `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
 		  <xs:element name="r" type="xs:string"><xs:alternative test="true()" type="xs:string"><xs:simpleType><xs:restriction base="xs:string"/></xs:simpleType></xs:alternative></xs:element></xs:schema>`, false, nil},
-		{"cta-no-type", ver11 + skipBug, `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+		{"cta-no-type", ver11, `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
 		  <xs:element name="r" type="xs:string"><xs:alternative test="true()"/></xs:element></xs:schema>`, false, nil},
 		{"cta-default-not-last", ver11, `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
 		  <xs:element name="r" type="xs:string"><xs:alternative type="xs:string"/><xs:alternative test="true()" type="xs:string"/></xs:element></xs:schema>`, false, nil},
@@ -222,11 +222,8 @@ func TestXSD11Features(t *testing.T) {
 		  <xs:element name="r"><xs:complexType><xs:attribute name="lang" type="xs:string"/></xs:complexType></xs:element></xs:schema>`, false, nil},
 	}
 	for _, tc := range cases {
-		for _, v := range versionsOf(tc.ver % skipBug) {
+		for _, v := range versionsOf(tc.ver) {
 			t.Run(tc.name+"/"+v.String(), func(t *testing.T) {
-				if tc.ver >= skipBug {
-					t.Skip("BUG: engine verdict disagrees with the spec")
-				}
 				if got := schemaVerdict(t, tc.schema, v); got != tc.valid {
 					t.Fatalf("schema valid=%v, want %v", got, tc.valid)
 				}

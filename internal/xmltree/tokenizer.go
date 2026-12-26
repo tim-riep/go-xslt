@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -59,10 +58,15 @@ type tokenizer struct {
 	// the start tag's.
 	rawName string
 	attrs   []xml.Attr // tokStart
-	str     string     // tokText when raw, tokComment, tokPI (instruction)
-	data    []byte     // tokText when !raw, tokDirective
-	raw     bool       // tokText: the text is str, not data
-	target  string     // tokPI
+	// tag and tagAttrs are the known names of a start tag and of its
+	// attributes, one for each of attrs (see nameTable).
+	tag      *knownName
+	tagAttrs []*knownName
+	names    nameTable
+	str      string // tokText when raw, tokComment, tokPI (instruction)
+	data     []byte // tokText when !raw, tokDirective
+	raw      bool   // tokText: the text is str, not data
+	target   string // tokPI
 
 	buf []byte
 	// nameASCII: the name the last successful readName took is all ASCII.
@@ -370,15 +374,18 @@ func (t *tokenizer) next() (tokKind, error) {
 
 	// A start tag.
 	t.ungetc()
-	name, ok := t.nsname()
-	if !ok {
-		if t.err == nil {
-			t.err = t.syntaxError("expected element name after <")
+	tag := t.expect()
+	if tag == nil {
+		name, ok := t.nsname()
+		if !ok {
+			if t.err == nil {
+				t.err = t.syntaxError("expected element name after <")
+			}
+			return 0, t.err
 		}
-		return 0, t.err
+		tag = t.learn(name)
 	}
-	rawName := t.rawName // the attribute names pass through the same field
-	t.attrs = t.attrs[:0]
+	t.attrs, t.tagAttrs = t.attrs[:0], t.tagAttrs[:0]
 	t.attrWS, t.attrNS = false, false
 	empty := false
 	for {
@@ -403,12 +410,16 @@ func (t *tokenizer) next() (tokKind, error) {
 			break
 		}
 		t.ungetc()
-		an, ok := t.nsname()
-		if !ok {
-			if t.err == nil {
-				t.err = t.syntaxError("expected attribute name in element")
+		an := t.expect()
+		if an == nil {
+			name, ok := t.nsname()
+			if !ok {
+				if t.err == nil {
+					t.err = t.syntaxError("expected attribute name in element")
+				}
+				return 0, t.err
 			}
-			return 0, t.err
+			an = t.learn(name)
 		}
 		// Nearly every attribute's name is followed by '=' and the quote
 		// directly: both are read in one look (the input is in its
@@ -468,7 +479,7 @@ func (t *tokenizer) next() (tokKind, error) {
 		if (t.check || !t.raw) && hasTabOrNewline(v) {
 			t.attrWS = true
 		}
-		if an.Space == "xmlns" || an.Space == "" && an.Local == "xmlns" {
+		if an.isNS {
 			t.attrNS = true
 		}
 		// The attribute is stored in place when the slice has room (it is
@@ -477,16 +488,17 @@ func (t *tokenizer) next() (tokKind, error) {
 		if n := len(t.attrs); n < cap(t.attrs) {
 			t.attrs = t.attrs[:n+1]
 			at := &t.attrs[n]
-			at.Name, at.Value = an, v
+			at.Name, at.Value = an.name, v
 		} else {
-			t.attrs = append(t.attrs, xml.Attr{Name: an, Value: v})
+			t.attrs = append(t.attrs, xml.Attr{Name: an.name, Value: v})
 		}
+		t.tagAttrs = append(t.tagAttrs, an)
 	}
 	if empty {
 		t.needClose = true
-		t.toClose = name
+		t.toClose = tag.name
 	}
-	t.name, t.rawName = name, rawName
+	t.tag, t.name, t.rawName = tag, tag.name, tag.raw
 	return tokStart, nil
 }
 
@@ -728,6 +740,22 @@ func (t *tokenizer) scanQuotedFast(class *[256]uint8, quote byte) bool {
 	return true
 }
 
+// charRefValue is the character a reference names by its digits, which are
+// digits of base (10 or 16).
+func charRefValue(digits string, base int) (rune, bool) {
+	n := 0
+	for i := 0; i < len(digits); i++ {
+		d := int(digits[i] - '0')
+		if d > 9 {
+			d = int(digits[i]|0x20-'a') + 10
+		}
+		if n = n*base + d; n > unicode.MaxRune {
+			return 0, false
+		}
+	}
+	return rune(n), len(digits) > 0
+}
+
 // scanText reads character data: text up to the next '<' (quote < 0, !cdata),
 // a quoted attribute value up to its closing quote (quote is the quote
 // byte), or a CDATA section up to "]]>" (cdata). The result is str (raw) or
@@ -874,9 +902,8 @@ Input:
 				if b != ';' {
 					t.ungetc()
 				} else {
-					n, err := strconv.ParseUint(s[digits:t.pos-1], base, 64)
-					if err == nil && n <= unicode.MaxRune {
-						text = string(rune(n))
+					if r, ok := charRefValue(s[digits:t.pos-1], base); ok {
+						text = string(r)
 						haveText = true
 					}
 				}

@@ -75,3 +75,26 @@ func TestXPathNoBaseDirLeavesDocUnavailable(t *testing.T) {
 		t.Fatalf("got %q, want %q (no BaseDir => no resolver)", res.Value, "false")
 	}
 }
+
+// A name that nothing declares is a static error, evaluated or not (XPath 3.1
+// §2.3.1).
+func TestStandaloneNamesAreChecked(t *testing.T) {
+	for _, c := range []struct{ expr, code string }{
+		{"if (false()) then $x else 1", "XPST0008"}, {"if (false()) then $p:v else 1", "XPST0081"},
+		{"if (false()) then nope() else 1", "XPST0017"}, {"if (false()) then true(1) else 1", "XPST0017"},
+		{"if (false()) then nope#1 else 1", "XPST0017"}, {"if (false()) then p:x else 1", "XPST0081"},
+		{"if (false()) then Q{urn:u}f() else 1", "XPST0017"}, {"if (false()) then (1 instance of math:t) else 1", "XPST0051"},
+		{"if (false()) then ($v, $w, count(1), fn:count(1), math:pi(), xs:date('x'), n:e, Q{urn:u}e, map{}?a) else 1", ""},
+		{"let $x := 1 return (for $y in $x return $y) ! 1", ""},
+	} {
+		res := EvalXPath(XPathRequest{Expression: c.expr, Source: `<a xmlns:n="urn:n"/>`,
+			Variables: map[string]string{"v": "1"}, VariableExprs: map[string]string{"w": "2"}})
+		code := ""
+		if len(res.Diagnostics) > 0 {
+			code = res.Diagnostics[0].Code
+		}
+		if code != c.code || code == "" && res.Value != "1" {
+			t.Errorf("%s: code %q, value %q, want code %q", c.expr, code, res.Value, c.code)
+		}
+	}
+}

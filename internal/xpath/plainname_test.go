@@ -17,18 +17,18 @@ func (m plainNS) ResolveNS(prefix string) (string, bool) { u, ok := m[prefix]; r
 func TestPlainNameMatchesGeneral(t *testing.T) {
 	const ns1, ns2 = "urn:one", "urn:two"
 	nodes := []*xmltree.Node{
-		{Kind: xmltree.KindElement, Name: xmltree.Name{Local: "a"}},
-		{Kind: xmltree.KindElement, Name: xmltree.Name{Local: "b"}},
-		{Kind: xmltree.KindElement, Name: xmltree.Name{Space: ns1, Local: "a"}},
-		{Kind: xmltree.KindElement, Name: xmltree.Name{Space: ns2, Local: "a"}},
-		{Kind: xmltree.KindElement, Name: xmltree.Name{Space: ns2, Local: "b"}},
-		{Kind: xmltree.KindAttribute, Name: xmltree.Name{Local: "a"}},
-		{Kind: xmltree.KindAttribute, Name: xmltree.Name{Space: ns1, Local: "a"}},
-		{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: "a"}},
-		{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: "p"}},
+		{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Local: "a"}},
+		{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Local: "b"}},
+		{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Space: ns1, Local: "a"}},
+		{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Space: ns2, Local: "a"}},
+		{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Space: ns2, Local: "b"}},
+		{Kind: xmltree.KindAttribute, NameRef: &xmltree.Name{Local: "a"}},
+		{Kind: xmltree.KindAttribute, NameRef: &xmltree.Name{Space: ns1, Local: "a"}},
+		{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: "a"}},
+		{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: "p"}},
 		{Kind: xmltree.KindText},
 		{Kind: xmltree.KindComment},
-		{Kind: xmltree.KindPI, Name: xmltree.Name{Local: "a"}},
+		{Kind: xmltree.KindPI, NameRef: &xmltree.Name{Local: "a"}},
 		{Kind: xmltree.KindDocument},
 	}
 	tests := []NodeTest{
@@ -74,7 +74,7 @@ func TestPlainNameMatchesGeneral(t *testing.T) {
 						t.Errorf("ctx %d axis %s test %+v node %d: general errs %v, plain decided", ci, axis, *tt, ni, werr)
 						continue
 					}
-					got := n.Kind == pn.kind && (!pn.noNS || len(n.Name.Space) == 0) && (!pn.cmpURI || n.Name.Space == pn.uri) && (!pn.cmpLocal || n.Name.Local == pn.local)
+					got := n.Kind == pn.kind && (!pn.noNS || len(n.Space()) == 0) && (!pn.cmpURI || n.Space() == pn.uri) && (!pn.cmpLocal || n.Local() == pn.local)
 					if got != want {
 						t.Errorf("ctx %d axis %s test %+v node %d: general %v, plain %v", ci, axis, *tt, ni, want, got)
 					}
@@ -94,13 +94,13 @@ func TestCollectDescendantsPlainMatchesGeneral(t *testing.T) {
 		p.Children = append(p.Children, c)
 		return c
 	}
-	root := add(doc, &xmltree.Node{Kind: xmltree.KindElement, Name: xmltree.Name{Local: "a"}})
+	root := add(doc, &xmltree.Node{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Local: "a"}})
 	add(root, &xmltree.Node{Kind: xmltree.KindText, Value: "t"})
-	b := add(root, &xmltree.Node{Kind: xmltree.KindElement, Name: xmltree.Name{Space: ns1, Local: "b"}})
-	add(b, &xmltree.Node{Kind: xmltree.KindElement, Name: xmltree.Name{Local: "a"}})
+	b := add(root, &xmltree.Node{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Space: ns1, Local: "b"}})
+	add(b, &xmltree.Node{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Local: "a"}})
 	add(b, &xmltree.Node{Kind: xmltree.KindComment})
-	add(root, &xmltree.Node{Kind: xmltree.KindElement, Name: xmltree.Name{Space: ns1, Local: "a"}})
-	add(root, &xmltree.Node{Kind: xmltree.KindPI, Name: xmltree.Name{Local: "a"}})
+	add(root, &xmltree.Node{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Space: ns1, Local: "a"}})
+	add(root, &xmltree.Node{Kind: xmltree.KindPI, NameRef: &xmltree.Name{Local: "a"}})
 	ctx := &Context{NS: plainNS{"p": ns1}}
 	tests := []NodeTest{
 		{Kind: testName, AnyName: true},
@@ -156,8 +156,8 @@ func TestStepPlainNameCacheFollowsTheDefaultNamespace(t *testing.T) {
 				t.Fatal(err)
 			}
 			ns := v.(NodeSet)
-			if len(ns) != 1 || ns[0].Name.Space != dns {
-				t.Fatalf("round %d, default namespace %q: selected %d nodes, first in %q", round, dns, len(ns), ns[0].Name.Space)
+			if len(ns) != 1 || ns[0].Space() != dns {
+				t.Fatalf("round %d, default namespace %q: selected %d nodes, first in %q", round, dns, len(ns), ns[0].Space())
 			}
 		}
 	}

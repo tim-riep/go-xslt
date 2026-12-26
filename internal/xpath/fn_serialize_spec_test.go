@@ -73,7 +73,6 @@ func TestSerializeJSONMethodErrorCodes(t *testing.T) {
 	// result in a serialization error [err:SERE0023]"; "Any item ... of type
 	// not specified in the above list will result in a serialization error
 	// [err:SERE0021]" (function items).
-	t.Skip("BUG: the JSON method raises FOJS0006 instead of SERE0023 (multi-item sequence) and SERE0021 (function item)")
 	jsnRunErr(t, "", nil, []jsnErrCase{
 		{`serialize((1,2), map{'method':'json'})`, "SERE0023"},
 		{`serialize([(1,2)], map{'method':'json'})`, "SERE0023"},
@@ -238,7 +237,6 @@ func TestSerializeParamTypeErrors(t *testing.T) {
 	// argument is present and does not match either of the types
 	// element(output:serialization-parameters)? or map(*)"; F&O's own
 	// example of SEPM0016 is a use-character-maps key whose length is not one.
-	t.Skip("BUG: a string or a two-element $params is silently accepted, and a multi-character use-character-maps key raises SEPM0018 instead of SEPM0016")
 	jsnRunErr(t, jsnSerDoc, nil, []jsnErrCase{
 		{`serialize(1, 'x')`, "XPTY0004"},
 		{`serialize(1, (/r/*:serialization-parameters, /r/*:serialization-parameters))`, "XPTY0004"},

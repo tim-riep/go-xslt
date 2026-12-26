@@ -39,7 +39,7 @@ func (f *facetSet) indexEnum(prim xpath.AtomType) {
 			if err != nil {
 				continue // equal to the same string only
 			}
-			if key, ok := x.key(a); ok {
+			if key, ok := x.key(a, e); ok {
 				x.values[key] = append(x.values[key], a)
 			} else {
 				x.rest = append(x.rest, a)
@@ -49,8 +49,13 @@ func (f *facetSet) indexEnum(prim xpath.AtomType) {
 	f.enum = x
 }
 
-func (x *enumIndex) key(a *xpath.Atomic) (string, bool) {
+// key is a's, written lex. A date or time with a timezone never equals one
+// without (zoneDiffers).
+func (x *enumIndex) key(a *xpath.Atomic, lex string) (string, bool) {
 	_, key, ok := xpath.GroupingBucketClass(a, nil, x.prim == xpath.XSfloat)
+	if isDateLike(x.prim) && lexicalHasTZ(lex) {
+		key = "z" + key
+	}
 	return key, ok
 }
 
@@ -62,7 +67,7 @@ func (x *enumIndex) check(f *facetSet, v string, at *xmltree.Node) error {
 	}
 	if x.values != nil {
 		if a, err := xpath.CastTo(xpath.NewString(v), x.prim); err == nil {
-			in, ok := x.key(a)
+			in, ok := x.key(a, v)
 			if ok && x.has(a, x.values[in]) || x.has(a, x.rest) {
 				return nil
 			}

@@ -11,8 +11,8 @@ import (
 // declaring a version attribute greater than this processor implements may
 // use element names it doesn't know, and per XSLT §3.4 that is a static
 // no-op — at runtime the instruction instantiates its xsl:fallback children's
-// content (all of them, concatenated), or raises a dynamic error if it has
-// none (version-001/004/005/008/017).
+// content (all of them, concatenated); one without any is a static error
+// (version-001/004/005/008/017).
 type fwdCompatInstr struct {
 	name        string
 	hasFallback bool
@@ -23,18 +23,15 @@ type fwdCompatInstr struct {
 func (*fwdCompatInstr) instr() {}
 
 func (n *fwdCompatInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
-	if n.hasFallback {
-		return eng.execSequence(n.body, r, out)
-	}
-	return errAt(n.el, "err:XTDE1425: unknown instruction xsl:%s has no xsl:fallback", n.name)
+	return eng.execSequence(n.body, r, out)
 }
 
 // compileForwardsCompat compiles an unrecognized xsl: element as a
 // fwdCompatInstr, gathering the content of every direct xsl:fallback child.
 func (c *compiler) compileForwardsCompat(el *xmltree.Node) (instruction, error) {
-	n := &fwdCompatInstr{name: el.Name.Local, el: el}
+	n := &fwdCompatInstr{name: el.Local(), el: el}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS || ch.Name.Local != "fallback" {
+		if ch.Space() != NS || ch.Local() != "fallback" {
 			continue
 		}
 		n.hasFallback = true
@@ -43,6 +40,11 @@ func (c *compiler) compileForwardsCompat(el *xmltree.Node) (instruction, error) 
 			return nil, err
 		}
 		n.body = append(n.body, body...)
+	}
+	if !n.hasFallback {
+		// §3.10: "a static error is reported in the same way as if forwards
+		// compatible behavior were not enabled".
+		return nil, errAt(el, "err:XTSE0010: unknown instruction xsl:%s has no xsl:fallback", n.name)
 	}
 	return n, nil
 }
@@ -73,13 +75,13 @@ func (n *extInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 // namespace) the way compileForwardsCompat compiles an unrecognized xsl:
 // element: gathering the content of every direct xsl:fallback child.
 func (c *compiler) compileExtensionElement(el *xmltree.Node) (instruction, error) {
-	name := el.Name.Local
-	if el.Name.Prefix != "" {
-		name = el.Name.Prefix + ":" + name
+	name := el.Local()
+	if el.Prefix() != "" {
+		name = el.Prefix() + ":" + name
 	}
 	n := &extInstr{name: name, el: el}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS || ch.Name.Local != "fallback" {
+		if ch.Space() != NS || ch.Local() != "fallback" {
 			continue
 		}
 		n.hasFallback = true
@@ -105,7 +107,7 @@ func inForwardsCompatScope(el *xmltree.Node) bool {
 		}
 		var v string
 		var ok bool
-		if cur.Name.Space == NS {
+		if cur.Space() == NS {
 			v, ok = cur.AttrLocal("version")
 		} else {
 			v, ok = cur.Attr(NS, "version")
@@ -135,7 +137,7 @@ func inBackwardsCompatScope(el *xmltree.Node) bool {
 		}
 		var v string
 		var ok bool
-		if cur.Name.Space == NS {
+		if cur.Space() == NS {
 			v, ok = cur.AttrLocal("version")
 		} else {
 			v, ok = cur.Attr(NS, "version")

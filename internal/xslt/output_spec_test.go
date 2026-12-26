@@ -85,10 +85,70 @@ func TestOutputSpecParameterDocument(t *testing.T) {
   <output:method value="text"/>
   <output:item-separator value="|"/>
 </output:serialization-parameters>`)
+	specWrite(t, dir, "bad.xml", `<a>`)
+	specWrite(t, dir, "badval.xml", `<output:serialization-parameters xmlns:output="http://www.w3.org/2010/xslt-xquery-serialization"><output:indent value="often"/></output:serialization-parameters>`)
 	specRunAll(t, dir, []specCase{
 		{name: "xsl:output parameter document", want: "1|2", sheet: outSheet(`parameter-document="params.xml"`, `<xsl:sequence select="1, 2"/>`)},
 		{name: "result-document parameter document", want: "", sheet: `<xsl:stylesheet version="3.0" ` + specNS + `><xsl:output method="text"/>
 <xsl:template match="/"><xsl:result-document href="out.txt" parameter-document="params.xml"><xsl:sequence select="1, 2"/></xsl:result-document></xsl:template></xsl:stylesheet>`},
-		{name: "attribute overrides the parameter document", want: "1;2", sheet: outSheet(`parameter-document="params.xml" item-separator=";"`, `<xsl:sequence select="1, 2"/>`)},
+		{name: "the parameter document overrides an attribute", want: "1|2", sheet: outSheet(`parameter-document="params.xml" item-separator=";"`, `<xsl:sequence select="1, 2"/>`)},
+		{name: "the parameter document overrides a result-document attribute", want: "1|2", sheet: `<xsl:stylesheet version="3.0" ` + specNS + `>
+<xsl:template match="/"><xsl:result-document parameter-document="params.xml" item-separator=";"><xsl:sequence select="1, 2"/></xsl:result-document></xsl:template></xsl:stylesheet>`},
+		{name: "a missing parameter document is ignored", want: "1;2", sheet: outSheet(`method="text" parameter-document="none.xml" item-separator=";"`, `<xsl:sequence select="1, 2"/>`)},
+		{name: "an ill-formed parameter document", code: "SEPM0017", sheet: outSheet(`parameter-document="bad.xml"`, `x`)},
+		{name: "a parameter document with an invalid value", code: "SEPM0017", sheet: outSheet(`parameter-document="badval.xml"`, `x`)},
+	})
+}
+
+// Serialization 3.1 §5, §7: what must be written as a character reference, and
+// what the html method writes as HTML and what as XML.
+func TestOutputSpecMarkup(t *testing.T) {
+	xml := func(o string) string { return `method="xml" omit-xml-declaration="yes" ` + o }
+	const h = `xmlns="http://www.w3.org/1999/xhtml"`
+	specRunAll(t, "", []specCase{
+		{name: "NEL, LINE SEPARATOR and controls", want: "<e a=\"&#133;&#8232;&#127;\">&#133;&#8232;&#127;&#159;\u00a0\u00a7\u2014\u2029</e>",
+			sheet: outSheet(xml(""), `<e a="&#133;&#8232;&#127;">&#133;&#8232;&#127;&#159;&#160;&#167;&#8212;&#8233;</e>`)},
+		{name: "the same through the general path", want: "<e>&#133;&#8232;<![CDATA[x]]></e>",
+			sheet: outSheet(xml(`normalization-form="NFC" cdata-section-elements="f"`), `<e>&#133;&#8232;<xsl:text disable-output-escaping="yes">&lt;![CDATA[x]]&gt;</xsl:text></e>`)},
+		{name: "the same in a nested leaf", want: "<e><f>&#8232;</f></e>", sheet: outSheet(xml(""), `<e><f>&#8232;</f></e>`)},
+		{name: "doctype names the prefixed element", want: `<!DOCTYPE p:e SYSTEM "s"><p:e xmlns:p="u"/>`, sheet: outSheet(xml(`doctype-system="s"`), `<p:e xmlns:p="u"/>`)},
+		{name: "text beside the document element", code: "SEPM0004", sheet: outSheet(`method="xml" standalone="yes"`, `<e/>x`)},
+		{name: "separator beside it", code: "SEPM0004", sheet: outSheet(xml(`doctype-system="s" item-separator="|"`), `<xsl:comment/><e/>`)},
+		{name: "white space beside it", want: "<!DOCTYPE e SYSTEM \"s\"><e/>\n", sheet: outSheet(xml(`doctype-system="s"`), `<e/><xsl:text>&#10;</xsl:text>`)},
+
+		{name: "html doctype-public", want: `<!DOCTYPE html PUBLIC "p"><html></html>`, sheet: outSheet(`method="html" doctype-public="p"`, `<html/>`)},
+		{name: "html doctype-system", want: `<!DOCTYPE html SYSTEM "s"><html></html>`, sheet: outSheet(`method="html" doctype-system="s"`, `<html/>`)},
+		{name: "html both", want: `<!DOCTYPE HTML PUBLIC "p" "s"><HTML></HTML>`, sheet: outSheet(`method="html" doctype-public="p" doctype-system="s"`, `<HTML/>`)},
+		{name: "html version 5.0", want: `<!DOCTYPE html><html></html>`, sheet: outSheet(`method="html" version="5.0"`, `<html/>`)},
+		{name: "html text first", want: `x<html></html>`, sheet: outSheet(`method="html" version="5.0"`, `x<html/>`)},
+		{name: "html attribute values", want: `<p a="<&{x}&amp;y"></p>`, sheet: outSheet(`method="html"`, `<p a="&lt;&amp;{{x}}&amp;y"/>`)},
+		{name: "html boolean attributes", want: `<input required CHECKED hidden="until-found"><x open="open"></x>`, sheet: outSheet(`method="html"`, `<input required="required" CHECKED="checked" hidden="until-found"/><x open="open"/>`)},
+		{name: "html processing instruction", want: `<p><?a b></p>`, sheet: outSheet(`method="html"`, `<p><xsl:processing-instruction name="a">b</xsl:processing-instruction></p>`)},
+		{name: "html script", want: `<div><script a="&amp;">a<b<i c="<&">&&</i></script>&lt;</div>`, sheet: outSheet(`method="html"`, `<div><script a="&amp;">a&lt;b<i c="&lt;&amp;">&amp;&amp;</i></script>&lt;</div>`)},
+		{name: "html script in the XHTML namespace", want: `<script ` + h + `>a<b</script>`, sheet: outSheet(`method="html"`, `<script `+h+`>a&lt;b</script>`)},
+		{name: "html void elements", want: `<p><br><keygen></p>`, sheet: outSheet(`method="html"`, `<p><br/><keygen/></p>`)},
+		{name: "html other namespaces", want: `<p><a:link xmlns:a="u" href="é" checked="checked" a="&lt;"/><a:script xmlns:a="u">&lt;</a:script></p>`,
+			sheet: outSheet(`method="html"`, `<p><a:link xmlns:a="u" href="é" checked="checked" a="&lt;"/><a:script xmlns:a="u">&lt;</a:script></p>`)},
+		{name: "html 4 and the XHTML namespace", want: `<p ` + h + `/>`, sheet: outSheet(`method="html" version="4.01"`, `<p `+h+`/>`)},
+		{name: "html cdata-section-elements", want: `<p>&lt;<svg xmlns="u"><![CDATA[<]]></svg></p>`, sheet: outSheet(`method="html" cdata-section-elements="p Q{u}svg"`, `<p>&lt;<svg xmlns="u">&lt;</svg></p>`)},
+	})
+}
+
+// Serialization 3.1 §5.1.3: characters the output encoding lacks.
+func TestOutputSpecEncoding(t *testing.T) {
+	enc := func(e, body string) string {
+		return outSheet(`method="xml" omit-xml-declaration="yes" encoding="`+e+`"`, body)
+	}
+	specRunAll(t, "", []specCase{
+		{name: "references", want: "<e>é&#8364;</e>", sheet: enc("ISO-8859-1", "<e>é€</e>")},
+		{name: "another code page", want: "<e>é€&#322;</e>", sheet: enc("windows-1252", "<e>é€ł</e>")},
+		{name: "several octets a character", want: "<e>日&#233;</e>", sheet: enc("Shift_JIS", "<e>日é</e>")},
+		{name: "unknown", want: `<?xml version="1.0" encoding="UTF-8"?><e/>`, sheet: outSheet(`encoding="x-none"`, `<e/>`)},
+		{name: "adaptive", want: "<!--?-->", sheet: outSheet(`method="adaptive" encoding="US-ASCII" omit-xml-declaration="yes"`, "<xsl:comment>€</xsl:comment>")},
+		{name: "comment", code: "SERE0008", sheet: enc("ISO-8859-1", "<e><xsl:comment>€</xsl:comment></e>")},
+		{name: "name", code: "SERE0008", sheet: enc("US-ASCII", "<é/>")},
+		{name: "text method", code: "SERE0008", sheet: outSheet(`method="text" encoding="ISO-8859-1"`, "€")},
+		{name: "html script", code: "SERE0008", sheet: outSheet(`method="html" encoding="ISO-8859-1"`, "<script>€</script>")},
+		{name: "secondary result", code: "SERE0008", sheet: outSheet(`method="xml"`, "<xsl:result-document href=\"a\" encoding=\"US-ASCII\"><xsl:comment>€</xsl:comment></xsl:result-document>")},
 	})
 }

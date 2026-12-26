@@ -179,6 +179,25 @@ func (b *nfaBuilder) term(p *particle) (in, out int) {
 
 func buildNFA(p *particle) (*nfa, bool) { return (&nfaBuilder{n: &nfa{}}).build(p) }
 
+// nfaOf is buildNFA's answer for p, nil without one. It is kept for this call
+// under key, which says what p is: p itself, or the group p holds once.
+func (s *Schema) nfaOf(key any, p *particle) *nfa {
+	sc := s.scratchSpace()
+	if sc != nil {
+		if n, ok := sc.nfas[key]; ok {
+			return n
+		}
+	}
+	n, _ := buildNFA(p)
+	if sc != nil {
+		if sc.nfas == nil {
+			sc.nfas = map[any]*nfa{}
+		}
+		sc.nfas[key] = n
+	}
+	return n
+}
+
 // buildAttributionNFA is buildNFA for attributeDecls, which only follows
 // children through the model: large bounds become loops.
 func buildAttributionNFA(p *particle) (*nfa, bool) {
@@ -341,8 +360,8 @@ func (s *Schema) explainContent(p *particle, kids []*xmltree.Node) []cardDefect 
 	if p == nil || len(kids) > 5000 {
 		return nil
 	}
-	n, ok := buildNFA(p)
-	if !ok {
+	n := s.nfaOf(p, p)
+	if n == nil {
 		return nil
 	}
 	var defects []cardDefect
@@ -676,8 +695,8 @@ func (s *Schema) exhaustedGroup(root *particle, last []*nfaLabel, nn xname) *anc
 			if a.p == nil || a.p == root || a.p.max == unbounded {
 				continue
 			}
-			n, ok := buildNFA(&particle{min: 1, max: 1, term: a.g})
-			if !ok {
+			n := s.nfaOf(a.g, &particle{min: 1, max: 1, term: a.g})
+			if n == nil {
 				continue
 			}
 			start := n.closure(map[int]bool{n.start: true})

@@ -2,8 +2,10 @@ package xslt
 
 import (
 	"bytes"
+	"errors"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"strings"
 
@@ -89,6 +91,16 @@ func (r *fileResolver) path(uri string) string {
 		return u
 	}
 	return filepath.Join(r.baseDir, u)
+}
+
+// missing reports whether there is no local file at uri, as opposed to one
+// that may not or cannot be read.
+func (r *fileResolver) missing(uri string) bool {
+	if netfetch.IsNetworkURI(uri) {
+		return false
+	}
+	_, err := r.files.ReadFile(r.path(uri))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 func (r *fileResolver) ResolveText(uri string) (string, bool) {
@@ -364,7 +376,7 @@ func elementByID(n *xmltree.Node, id string) *xmltree.Node {
 				continue
 			}
 			if a.IDKind() == xmltree.IDKindID ||
-				(a.Name.Local == "id" && a.Name.Space == "http://www.w3.org/XML/1998/namespace") {
+				(a.Local() == "id" && a.Space() == "http://www.w3.org/XML/1998/namespace") {
 				return n
 			}
 		}

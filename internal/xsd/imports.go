@@ -19,12 +19,6 @@ type schemaDoc struct {
 	finalDefault string
 	blockDefault string
 	baseDir      string
-	// chameleon is true when this document declared no targetNamespace of its own
-	// but adopted one from an including schema (xs:include/redefine/override). In
-	// such a document an *unqualified* reference to a component of the same document
-	// resolves to the adopted namespace, not to no-namespace (the widely-implemented
-	// chameleon-inclusion reading). See resolveType/chamAlt.
-	chameleon bool
 	// imports holds the namespaces this document itself declares an xs:import for
 	// (the empty string for an import with no @namespace). A QName reference may
 	// only reach a namespace that is this document's own or one of these.
@@ -224,6 +218,9 @@ func (c *compiler) readSchema(path string) (string, error) {
 }
 
 func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*schemaDoc, visited map[string]bool, adoptNs string) error {
+	if adoptNs != "" {
+		adoptNamespace(el, adoptNs)
+	}
 	rootKept, vcErr := stripVersioning(el, c.sch.version)
 	if vcErr != nil {
 		return vcErr
@@ -246,13 +243,9 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 		// namespace name.
 		return invalidf("", "targetNamespace must not be the empty string")
 	}
-	if !hasTns && adoptNs != "" {
-		sd.tns = adoptNs // chameleon: a no-namespace include adopts the including ns
-		sd.chameleon = true
-	}
 	sd.imports = map[string]bool{}
 	for _, ch := range el.Children {
-		if ch.Kind == xmltree.KindElement && ch.Name.Space == xsNS && ch.Name.Local == "import" {
+		if ch.Kind == xmltree.KindElement && ch.Space() == xsNS && ch.Local() == "import" {
 			ns, _ := ch.AttrLocal("namespace")
 			sd.imports[ns] = true
 		}
@@ -266,14 +259,14 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 	*out = append(*out, sd)
 
 	for _, ch := range el.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "include", "import", "redefine", "override":
 			// src-import: an import whose @namespace is absent may only appear in a
 			// schema that itself has a target namespace.
-			if ch.Name.Local == "import" {
+			if ch.Local() == "import" {
 				ns, hasNs := ch.AttrLocal("namespace")
 				if !hasNs && sd.tns == "" {
 					return invalidf("", "import without a namespace requires a targetNamespace")
@@ -288,15 +281,15 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				}
 			}
 			loc, ok := ch.AttrLocal("schemaLocation")
-			if !ok && ch.Name.Local != "import" {
+			if !ok && ch.Local() != "import" {
 				// schemaLocation is optional only on xs:import (schB3).
-				return invalidf("", "xs:%s requires a schemaLocation", ch.Name.Local)
+				return invalidf("", "xs:%s requires a schemaLocation", ch.Local())
 			}
 			if !ok || baseDir == "" {
 				continue // import with no location: components simply unavailable
 			}
 			path := filepath.Clean(filepath.Join(baseDir, loc))
-			if ch.Name.Local == "override" && c.sch.version == Version11 {
+			if ch.Local() == "override" && c.sch.version == Version11 {
 				// src-override: distinct {kind, name} among one override's
 				// children (over021).
 				if err := checkOverrideUniqueness(ch); err != nil {
@@ -312,7 +305,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 					continue
 				}
 			}
-			if ch.Name.Local == "redefine" {
+			if ch.Local() == "redefine" {
 				if path == selfPath {
 					// src-redefine.1: a schema document cannot redefine itself.
 					return invalidf("src-redefine.1", "xs:redefine targets its own schema document")
@@ -359,12 +352,23 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			if c.tnsByPath == nil {
 				c.tnsByPath = map[string]string{}
 			}
-			if cached, seen := c.tnsByPath[path]; seen {
+			// adopted returns the namespace the document's components get here: a
+			// document without one of its own is another schema document for
+			// each namespace that it is included into (§4.2.3 clause 2.3), and
+			// for an import, which leaves it as it is.
+			adopted := func(tns string) string {
+				if tns == "" && ch.Local() != "import" {
+					return sd.tns
+				}
+				return tns
+			}
+			cached, seen := c.tnsByPath[path]
+			if seen && (cached != "" || visited[path+"\x00"+adopted("")]) {
 				// Already collected via another route — the namespace-consistency
 				// rules still apply to THIS directive (schF6), and a REDEFINE of
 				// an already-collected document is circular or conflicting
 				// (s4_2_4si01, schN7).
-				if ch.Name.Local == "redefine" {
+				if ch.Local() == "redefine" {
 					return invalidf("src-redefine.2", "xs:redefine targets an already-collected schema document")
 				}
 				if err := directiveTnsOK(ch, sd.tns, cached, loc); err != nil {
@@ -372,8 +376,8 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				}
 				continue
 			}
-			if visited[path] {
-				continue
+			if visited[path] && !seen {
+				continue // it could not be read
 			}
 			visited[path] = true
 			data, err := c.readSchema(path)
@@ -385,7 +389,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				return invalidf("", "included schema %s not well-formed: %v", loc, err)
 			}
 			sub := xmltree.RootElement(doc)
-			if sub == nil || sub.Name.Space != xsNS || sub.Name.Local != "schema" {
+			if sub == nil || sub.Space() != xsNS || sub.Local() != "schema" {
 				return invalidf("", "included %s is not a schema", loc)
 			}
 			subTns, _ := sub.AttrLocal("targetNamespace")
@@ -393,6 +397,8 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			if err := directiveTnsOK(ch, sd.tns, subTns, loc); err != nil {
 				return err
 			}
+			visited[path+"\x00"+adopted(subTns)] = true
+			ckey := contentKey(adopted(subTns), data)
 			// Dedupe by content too: a cyclic import that resolves back to an
 			// already-collected document (including the primary) must not be
 			// re-collected, or its components would register twice. A REDEFINE
@@ -401,8 +407,8 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			// ways is a non-well-founded derivation (ibm s4_2_4si01/si01b) —
 			// while disjoint arcs stay tolerated (schU1, disputed-test 4135,
 			// redefines a different attributeGroup in each direction).
-			if visited["c:"+data] {
-				if ch.Name.Local == "redefine" {
+			if visited[ckey] {
+				if ch.Local() == "redefine" {
 					for comp := range redefChildNames(ch) {
 						if c.redefTargets[selfPath][comp] {
 							return invalidf("src-redefine.2",
@@ -412,12 +418,12 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				}
 				continue
 			}
-			visited["c:"+data] = true
+			visited["c:"+data], visited[ckey] = true, true
 			visited[followedKey(filepath.Dir(path), data)] = true
 			// (moved) An include/redefine/override of a no-namespace schema adopts this
 			// document's target namespace (chameleon); an import keeps its own.
 			subAdopt := ""
-			if ch.Name.Local != "import" {
+			if ch.Local() != "import" {
 				subAdopt = sd.tns
 			}
 			if err := c.collect(sub, filepath.Dir(path), path, out, visited, subAdopt); err != nil {
@@ -437,7 +443,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 // mutating cycle still surfaces its duplicates).
 func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc string, out *[]*schemaDoc, visited map[string]bool) error {
 	sig := ovSignature(ch)
-	key := "ov:" + path + "\x00" + sig
+	key := "ov:" + path + "\x00" + sd.tns + "\x00" + sig
 	if visited[key] {
 		return nil
 	}
@@ -451,7 +457,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 		return invalidf("", "overridden schema %s not well-formed: %v", loc, err)
 	}
 	sub := xmltree.RootElement(doc)
-	if sub == nil || sub.Name.Space != xsNS || sub.Name.Local != "schema" {
+	if sub == nil || sub.Space() != xsNS || sub.Local() != "schema" {
 		return invalidf("", "overridden %s is not a schema", loc)
 	}
 	subTns, _ := sub.AttrLocal("targetNamespace")
@@ -465,6 +471,9 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 		return err
 	}
 	ckey := "ovc:" + sig + "\x00" + data
+	if subTns == "" {
+		ckey = sd.tns + "\x00" + ckey
+	}
 	if visited[ckey] {
 		return nil
 	}
@@ -475,6 +484,9 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	// plain components alongside (s3_4_2_4ii08/ii10).
 	visited["overridden:"+data] = true
 	visited[followedKey(filepath.Dir(path), data)] = true
+	if sd.tns != "" {
+		adoptNamespace(sub, sd.tns) // before the override: its children are not of sub
+	}
 	transformed := applyOverride(sub, ch)
 	mark := len(*out)
 	if err := c.collect(transformed, filepath.Dir(path), path, out, visited, sd.tns); err != nil {
@@ -492,18 +504,72 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	return nil
 }
 
+// contentKey is the mark in compile's visited set that the components of the
+// schema document text were collected with the target namespace tns.
+func contentKey(tns, text string) string {
+	return "c:" + tns + "\x00" + text
+}
+
+// adoptNamespace makes the schema document el, if it has no target namespace,
+// one with the target namespace ns of the document that includes, redefines or
+// overrides it: chameleon pre-processing (Structures 1.1 §F.1, 1.0 §4.2.1
+// clause 3.2). References to components without a namespace name one of ns from
+// here on; values of type QName, such as an enumeration's, are left alone.
+func adoptNamespace(el *xmltree.Node, ns string) {
+	if _, ok := el.AttrLocal("targetNamespace"); ok {
+		return
+	}
+	scope := el.InScopeNamespaces()
+	prefix := "p"
+	for n := 0; ; n++ {
+		if _, taken := scope[prefix]; !taken {
+			break
+		}
+		prefix = "p" + strconv.Itoa(n)
+	}
+	el.SetAttr(xmltree.Name{Local: "targetNamespace"}, ns)
+	el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: ns})
+	var walk func(n *xmltree.Node)
+	walk = func(n *xmltree.Node) {
+		if n.Kind != xmltree.KindElement || n.Space() != xsNS || n.Local() == "annotation" {
+			return
+		}
+		for _, a := range n.Attrs {
+			if a.Space() != "" {
+				continue
+			}
+			switch a.Local() {
+			case "ref", "base", "type", "refer", "itemType", "memberTypes", "substitutionGroup", "notQName", "defaultAttributes":
+				if d, _ := n.LookupPrefix(""); d == "" {
+					toks := xmltree.Fields(a.Value)
+					for i, t := range toks {
+						if isNCName(t) {
+							toks[i] = prefix + ":" + t
+						}
+					}
+					a.Value = strings.Join(toks, " ")
+				}
+			}
+		}
+		for _, ch := range n.Children {
+			walk(ch)
+		}
+	}
+	walk(el)
+}
+
 // redefChildNames returns the {kind, name} identities of the components an
 // xs:redefine element redefines, as "kind name" strings.
 func redefChildNames(ch *xmltree.Node) map[string]bool {
 	out := map[string]bool{}
 	for _, sub := range ch.Children {
-		if sub.Kind != xmltree.KindElement || sub.Name.Space != xsNS {
+		if sub.Kind != xmltree.KindElement || sub.Space() != xsNS {
 			continue
 		}
-		switch sub.Name.Local {
+		switch sub.Local() {
 		case "simpleType", "complexType", "group", "attributeGroup":
 			if n, ok := sub.AttrLocal("name"); ok {
-				out[sub.Name.Local+" "+applyWhiteSpace("collapse", n)] = true
+				out[sub.Local()+" "+applyWhiteSpace("collapse", n)] = true
 			}
 		}
 	}
@@ -514,7 +580,7 @@ func redefChildNames(ch *xmltree.Node) map[string]bool {
 // include/redefine/override/import directive and the targetNamespace of the
 // document it resolves to — also when that document was already collected.
 func directiveTnsOK(ch *xmltree.Node, ownTns, subTns, loc string) error {
-	switch ch.Name.Local {
+	switch ch.Local() {
 	case "include", "redefine", "override":
 		// The referenced schema must share this document's target namespace
 		// or have none (a "chameleon" inclusion).

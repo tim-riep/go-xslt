@@ -30,16 +30,16 @@ func TestXSLTNamespaceIsTheConstant(t *testing.T) {
 	tmpl := root.Children[0]
 	out := tmpl.Children[0]
 	for _, n := range []*xmltree.Node{root, tmpl, out, out.Attrs[0]} {
-		if n.Name.Space != NS {
-			t.Fatalf("%s: namespace %q", n.Name.Local, n.Name.Space)
+		if n.Space() != NS {
+			t.Fatalf("%s: namespace %q", n.Local(), n.Space())
 		}
-		if unsafe.StringData(n.Name.Space) != unsafe.StringData(NS) {
-			t.Fatalf("%s: Name.Space is a copy of the source, not the constant", n.Name.Local)
+		if unsafe.StringData(n.Space()) != unsafe.StringData(NS) {
+			t.Fatalf("%s: Name.Space is a copy of the source, not the constant", n.Local())
 		}
 	}
 	for _, d := range root.NSDecls() {
 		if d.Value == NS && unsafe.StringData(d.Value) != unsafe.StringData(NS) {
-			t.Fatalf("namespace node %q: Value is a copy of the source", d.Name.Local)
+			t.Fatalf("namespace node %q: Value is a copy of the source", d.Local())
 		}
 	}
 	// The streaming reader hands out the same string.
@@ -55,9 +55,9 @@ func TestXSLTNamespaceIsTheConstant(t *testing.T) {
 		if ev.Node == nil {
 			break
 		}
-		if ev.Kind == xmltree.StreamEnter && ev.Node.Name.Space == NS {
-			if unsafe.StringData(ev.Node.Name.Space) != unsafe.StringData(NS) {
-				t.Fatalf("streamed %s: Name.Space is a copy of the window", ev.Node.Name.Local)
+		if ev.Kind == xmltree.StreamEnter && ev.Node.Space() == NS {
+			if unsafe.StringData(ev.Node.Space()) != unsafe.StringData(NS) {
+				t.Fatalf("streamed %s: Name.Space is a copy of the window", ev.Node.Local())
 			}
 			break
 		}

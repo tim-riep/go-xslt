@@ -79,15 +79,15 @@ func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]s
 	var exposes []*xmltree.Node
 	var comps []pkgComponent
 	for _, ch := range elementChildren(root) {
-		if ch.Name.Space != NS {
+		if ch.Space() != NS {
 			continue
 		}
-		if ch.Name.Local == "expose" {
+		if ch.Local() == "expose" {
 			exposes = append(exposes, ch)
 			continue
 		}
 		comp, ok := componentOf(ch)
-		if !ok || ch.Name.Local == "param" {
+		if !ok || ch.Local() == "param" {
 			continue // an xsl:param is always public; no xsl:expose matches it
 		}
 		if comp.kind == "mode" && comp.name == "" {
@@ -111,7 +111,7 @@ func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]s
 	var implicit []pkgComponent
 	seenImplicit := map[string]bool{}
 	for _, ch := range elementChildren(root) {
-		if ch.Name.Space != NS || ch.Name.Local != "template" {
+		if ch.Space() != NS || ch.Local() != "template" {
 			continue
 		}
 		m, ok := ch.AttrLocal("mode")
@@ -352,7 +352,7 @@ func (c *compiler) noteUsedVisibility(use, usedRoot *xmltree.Node, exports []pkg
 	}
 	// Everything the used package declares but does not export is hidden.
 	for _, ch := range elementChildren(usedRoot) {
-		if ch.Name.Space != NS || ch.Name.Local == "param" {
+		if ch.Space() != NS || ch.Local() == "param" {
 			continue
 		}
 		comp, ok := componentOf(ch)
@@ -370,11 +370,11 @@ func (c *compiler) noteUsedVisibility(use, usedRoot *xmltree.Node, exports []pkg
 	// declaration, left to its own visibility.
 	overridden := map[string]bool{}
 	for _, up := range elementChildren(usedRoot) {
-		if up.Name.Space != NS || up.Name.Local != "use-package" {
+		if up.Space() != NS || up.Local() != "use-package" {
 			continue
 		}
 		for _, ov := range elementChildren(up) {
-			if ov.Name.Space != NS || ov.Name.Local != "override" {
+			if ov.Space() != NS || ov.Local() != "override" {
 				continue
 			}
 			for _, d := range elementChildren(ov) {
@@ -448,10 +448,10 @@ func (c *compiler) finishHidden(root *xmltree.Node, own, incRoots []*xmltree.Nod
 		if c.overrideNodes[ch] {
 			continue
 		}
-		if comp, ok := componentOf(ch); ok && ch.Name.Local != "param" && visible[comp.symbolic()] {
+		if comp, ok := componentOf(ch); ok && ch.Local() != "param" && visible[comp.symbolic()] {
 			return errAt(ch, "err:XTSE3050: %s %q is accepted from a used package and cannot be redeclared outside xsl:override", comp.kind, comp.name)
 		}
-		if ch.Name.Space == NS && ch.Name.Local == "template" {
+		if ch.Space() == NS && ch.Local() == "template" {
 			if _, hasMatch := ch.AttrLocal("match"); hasMatch {
 				for _, tok := range xmltree.Fields(attrOr(ch, "mode", "")) {
 					if tok == "#all" || tok == "#default" || tok == "#unnamed" || tok == "#current" {
@@ -617,7 +617,7 @@ func (ss *Stylesheet) originalFunc(el *xmltree.Node, arity int) *FuncDef {
 		return nil
 	}
 	for n := el; n != nil; n = n.Parent {
-		if n.Kind == xmltree.KindElement && n.Name.Space == NS && n.Name.Local == "function" {
+		if n.Kind == xmltree.KindElement && n.Space() == NS && n.Local() == "function" {
 			if fd := ss.originalFuncs[n]; fd != nil && len(fd.params) == arity {
 				return fd
 			}
@@ -665,7 +665,7 @@ func (ss *Stylesheet) originalVar(el *xmltree.Node) *VarDef {
 		return nil
 	}
 	for n := el; n != nil; n = n.Parent {
-		if n.Kind == xmltree.KindElement && n.Name.Space == NS && (n.Name.Local == "variable" || n.Name.Local == "param") {
+		if n.Kind == xmltree.KindElement && n.Space() == NS && (n.Local() == "variable" || n.Local() == "param") {
 			if vd := ss.originalVars[n]; vd != nil {
 				return vd
 			}
@@ -679,7 +679,7 @@ func (ss *Stylesheet) originalVar(el *xmltree.Node) *VarDef {
 func checkOwnAbstract(roots []*xmltree.Node) error {
 	for _, r := range roots {
 		for _, ch := range elementChildren(r) {
-			if comp, ok := componentOf(ch); ok && ch.Name.Local != "param" {
+			if comp, ok := componentOf(ch); ok && ch.Local() != "param" {
 				if v, has := ch.AttrLocal("visibility"); has && xmltree.TrimSpace(v) == "abstract" {
 					return errAt(ch, "err:XTSE3080: a top-level package cannot declare the abstract %s %q", comp.kind, comp.name)
 				}
@@ -699,7 +699,7 @@ func checkOwnAbstract(roots []*xmltree.Node) error {
 func acceptFinal(use *xmltree.Node, comp pkgComponent) (final string, stated bool) {
 	explicit, partial, all := "", "", ""
 	for _, ac := range elementChildren(use) {
-		if ac.Name.Space != NS || ac.Name.Local != "accept" {
+		if ac.Space() != NS || ac.Local() != "accept" {
 			continue
 		}
 		vis := xmltree.TrimSpace(attrOr(ac, "visibility", ""))

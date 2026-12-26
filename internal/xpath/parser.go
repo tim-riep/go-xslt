@@ -59,24 +59,33 @@ func ParseStaticTyping(src string) (*Parsed, error) {
 	return parseCommon(src, true)
 }
 
+// syntaxError is err for the expression src. An error without a code of its own
+// is one of the grammar, XPST0003.
+func syntaxError(src string, err error) error {
+	if strings.Contains(err.Error(), "err:") {
+		return fmt.Errorf("xpath %q: %w", src, err)
+	}
+	return fmt.Errorf("xpath %q: err:XPST0003: %w", src, err)
+}
+
 func parseCommon(src string, staticTyping bool) (*Parsed, error) {
 	tp, err := lex(src)
 	if err != nil {
-		return nil, fmt.Errorf("xpath %q: %w", src, err)
+		return nil, syntaxError(src, err)
 	}
 	defer releaseTokens(tp)
 	toks := *tp
 	p := &parser{toks: toks}
 	e, err := p.parseExpr()
 	if err != nil {
-		return nil, fmt.Errorf("xpath %q: %w", src, err)
+		return nil, syntaxError(src, err)
 	}
 	if p.cur().kind != tEOF {
 		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
 	}
 	if staticTyping {
 		if err := checkStaticEmptyPaths(e); err != nil {
-			return nil, fmt.Errorf("xpath %q: %w", src, err)
+			return nil, syntaxError(src, err)
 		}
 	}
 	return &Parsed{root: e, text: src}, nil
@@ -86,16 +95,20 @@ func parseCommon(src string, staticTyping bool) (*Parsed, error) {
 // see schema_names.go for why resolution happens here, at parse time, rather
 // than when a node test is matched.
 func parseWithSchema(src string, sn SchemaNameLookup) (*Parsed, error) {
+	return parseWithNames(src, sn, nil)
+}
+
+func parseWithNames(src string, sn SchemaNameLookup, names *NameUses) (*Parsed, error) {
 	tp, err := lex(src)
 	if err != nil {
-		return nil, fmt.Errorf("xpath %q: %w", src, err)
+		return nil, syntaxError(src, err)
 	}
 	defer releaseTokens(tp)
 	toks := *tp
-	p := &parser{toks: toks, schema: sn}
+	p := &parser{toks: toks, schema: sn, names: names}
 	e, err := p.parseExpr()
 	if err != nil {
-		return nil, fmt.Errorf("xpath %q: %w", src, err)
+		return nil, syntaxError(src, err)
 	}
 	if p.cur().kind != tEOF {
 		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
@@ -121,6 +134,8 @@ type parser struct {
 	// the name may well denote a component the stylesheet has imported and
 	// this expression is simply not entitled to see (XTDE3160).
 	schemaWithheld bool
+	// names collects the names the host resolves, for one that asks (names.go).
+	names *NameUses
 }
 
 func (p *parser) cur() token        { return p.toks[p.pos] }
@@ -230,6 +245,7 @@ func (p *parser) parseBindings(useAssign bool) ([]VarBind, error) {
 			return nil, err
 		}
 		binds = append(binds, VarBind{Prefix: prefix, Local: local, Seq: seq})
+		p.bind(prefix, local)
 		if p.cur().kind != tComma {
 			break
 		}
@@ -240,6 +256,7 @@ func (p *parser) parseBindings(useAssign bool) ([]VarBind, error) {
 
 func (p *parser) parseFor() (Expr, error) {
 	p.next() // 'for'
+	outer := p.boundVars()
 	binds, err := p.parseBindings(false)
 	if err != nil {
 		return nil, err
@@ -252,11 +269,13 @@ func (p *parser) parseFor() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.unbind(outer)
 	return &ForExpr{Binds: binds, Body: body}, nil
 }
 
 func (p *parser) parseLet() (Expr, error) {
 	p.next() // 'let'
+	outer := p.boundVars()
 	binds, err := p.parseBindings(true)
 	if err != nil {
 		return nil, err
@@ -269,12 +288,14 @@ func (p *parser) parseLet() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.unbind(outer)
 	return &LetExpr{Binds: binds, Body: body}, nil
 }
 
 func (p *parser) parseQuantified() (Expr, error) {
 	every := p.cur().text == "every"
 	p.next() // some|every
+	outer := p.boundVars()
 	binds, err := p.parseBindings(false)
 	if err != nil {
 		return nil, err
@@ -287,6 +308,7 @@ func (p *parser) parseQuantified() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.unbind(outer)
 	return &QuantExpr{Every: every, Binds: binds, Satisfies: test}, nil
 }
 
@@ -608,13 +630,16 @@ func (p *parser) parseArrow() (Expr, error) {
 	for p.cur().kind == tArrow {
 		p.next()
 		var step ArrowStep
+		named := "$" // the prefix of a function named, as written
 		switch p.cur().kind {
 		case tName:
 			name := p.next().text
 			if uri, local, ok := parseBracedName(name); ok {
 				step.Pre, step.Name = bracedPrefixForURI(uri), local
+				named = bracedName(name)
 			} else {
 				step.Pre, step.Name = splitQName(name)
+				named = step.Pre
 			}
 		case tDollar:
 			p.next()
@@ -623,6 +648,7 @@ func (p *parser) parseArrow() (Expr, error) {
 				return nil, err
 			}
 			pre, loc := splitVarName(vn.text)
+			p.useVar(pre, loc)
 			step.Spec = &VarRef{Prefix: pre, Local: loc}
 		case tLParen:
 			p.next()
@@ -642,6 +668,9 @@ func (p *parser) parseArrow() (Expr, error) {
 			return nil, err
 		}
 		step.Args = args
+		if named != "$" {
+			p.useFunc(named, step.Name, len(args)+1)
+		}
 		ar.Steps = append(ar.Steps, step)
 	}
 	return ar, nil
@@ -688,6 +717,12 @@ func (p *parser) parseSimpleMap() (Expr, error) {
 
 // parsePath handles both location paths and filter-expression-rooted paths.
 func (p *parser) parsePath() (Expr, error) {
+	if t := p.cur(); t.kind == tOp && t.text != "*" && isKeywordOp(t.text) {
+		// An operand begins here, so it is a name: the lexer took the "in",
+		// "return", "satisfies", "then" or "else" before it for an operand
+		// ("some $x in div satisfies …").
+		p.toks[p.pos].kind = tName
+	}
 	if p.startsWithPrimary() {
 		filter, err := p.parseFilter()
 		if err != nil {
@@ -707,7 +742,13 @@ func (p *parser) parsePath() (Expr, error) {
 }
 
 func (p *parser) parseLocationPath() (Expr, error) {
-	path := &PathExpr{}
+	// Most paths have one step: the room for it comes with the path.
+	one := &struct {
+		PathExpr
+		first [1]*Step
+	}{}
+	path := &one.PathExpr
+	path.Steps = one.first[:0]
 	switch p.cur().kind {
 	case tSlash:
 		p.next()
@@ -961,9 +1002,11 @@ func (p *parser) parseNodeTest() (NodeTest, error) {
 		// "prefix:*"  (lexed as a name ending in ':' followed by '*')
 		if strings.HasSuffix(name, ":") && p.isStarTok() {
 			p.next()
-			return NodeTest{Kind: testName, Prefix: strings.TrimSuffix(name, ":"), AnyName: true}, nil
+			p.usePrefix(name[:len(name)-1])
+			return NodeTest{Kind: testName, Prefix: name[:len(name)-1], AnyName: true}, nil
 		}
 		prefix, local := splitQName(name)
+		p.usePrefix(prefix)
 		if local == "*" {
 			return NodeTest{Kind: testName, Prefix: prefix, AnyName: true}, nil
 		}
@@ -1074,6 +1117,7 @@ func (p *parser) parseElemAttrTestBody(nt *NodeTest) error {
 		} else {
 			prefix, local := splitQName(name)
 			nt.Prefix, nt.Local = prefix, local
+			p.usePrefix(prefix)
 		}
 	}
 	if p.cur().kind == tComma {
@@ -1107,11 +1151,11 @@ func (p *parser) parseElemAttrTestBody(nt *NodeTest) error {
 // The test carries the declaration's EXPANDED name (so prefix resolution is
 // settled here, not repeated per node) and its declared type.
 func (p *parser) parseSchemaCompTest(nt *NodeTest, name string) error {
-	if p.schema == nil {
-		return fmt.Errorf("err:XPST0008: %s is not schema-declared", name)
-	}
 	if p.cur().kind != tName {
 		return fmt.Errorf("err:XPST0003: %s requires an element/attribute declaration name", name)
+	}
+	if p.schema == nil {
+		return fmt.Errorf("err:XPST0008: %s is not schema-declared", name)
 	}
 	lexical := p.next().text
 	var (
@@ -1361,6 +1405,7 @@ func (p *parser) parseInlineFunction() (Expr, error) {
 		return nil, err
 	}
 	fn := &InlineFunc{}
+	outer := p.boundVars()
 	if p.cur().kind != tRParen {
 		for {
 			if _, err := p.expect(tDollar); err != nil {
@@ -1389,6 +1434,7 @@ func (p *parser) parseInlineFunction() (Expr, error) {
 				}
 			}
 			fn.Params = append(fn.Params, VarBind{Prefix: prefix, Local: local})
+			p.bind(prefix, local)
 			fn.ParamTypes = append(fn.ParamTypes, pt)
 			if p.cur().kind != tComma {
 				break
@@ -1416,6 +1462,7 @@ func (p *parser) parseInlineFunction() (Expr, error) {
 	// (FunctionCall-045/046/047, inline-fn-007).
 	if p.cur().kind == tRBrace {
 		p.next()
+		p.unbind(outer)
 		fn.Body = &SequenceExpr{}
 		return fn, nil
 	}
@@ -1426,6 +1473,7 @@ func (p *parser) parseInlineFunction() (Expr, error) {
 	if _, err := p.expect(tRBrace); err != nil {
 		return nil, err
 	}
+	p.unbind(outer)
 	fn.Body = body
 	return fn, nil
 }
@@ -1481,6 +1529,7 @@ func (p *parser) parsePrimary() (Expr, error) {
 			return nil, err
 		}
 		prefix, local := splitVarName(name.text)
+		p.useVar(prefix, local)
 		return &VarRef{Prefix: prefix, Local: local}, nil
 	case tName:
 		name := p.next().text
@@ -1498,12 +1547,14 @@ func (p *parser) parsePrimary() (Expr, error) {
 				return nil, fmt.Errorf("err:FOAR0002: function arity %s is out of range", arity.text)
 			}
 			if uri, local, ok := parseBracedName(name); ok {
+				p.useFunc(bracedName(name), local, n)
 				return &NamedFuncRef{URI: uri, Local: local, Arity: n}, nil
 			}
 			prefix, local := splitQName(name)
 			if prefix == "" && reservedFunctionNames[local] {
-				return nil, fmt.Errorf("err:XPST0017: %q is a reserved function name", local)
+				return nil, fmt.Errorf("err:XPST0003: %q is a reserved function name", local)
 			}
+			p.useFunc(prefix, local, n)
 			return &NamedFuncRef{Prefix: prefix, Local: local, Arity: n}, nil
 		}
 		args, err := p.parseArgList()
@@ -1511,9 +1562,14 @@ func (p *parser) parsePrimary() (Expr, error) {
 			return nil, err
 		}
 		if uri, local, ok := parseBracedName(name); ok {
+			p.useFunc(bracedName(name), local, len(args))
 			return newFuncCall(bracedPrefixForURI(uri), local, args), nil
 		}
 		prefix, local := splitQName(name)
+		if prefix == "" && reservedFunctionNames[local] {
+			return nil, fmt.Errorf("err:XPST0003: %q is a reserved function name", local)
+		}
+		p.useFunc(prefix, local, len(args))
 		return newFuncCall(prefix, local, args), nil
 	}
 	return nil, fmt.Errorf("expected primary expression, got %q", p.cur().text)
@@ -1521,6 +1577,9 @@ func (p *parser) parsePrimary() (Expr, error) {
 
 // numericLiteral classifies a numeric literal token into a typed atomic.
 func numericLiteral(txt string) *Atomic {
+	if n, ok := shortDigits(txt); ok {
+		return NewInteger(n)
+	}
 	if strings.ContainsAny(txt, "eE") {
 		f, _ := strconv.ParseFloat(txt, 64)
 		return NewDouble(f)
@@ -1538,6 +1597,21 @@ func numericLiteral(txt string) *Atomic {
 		return NewDouble(f)
 	}
 	return NewIntegerBig(z)
+}
+
+// shortDigits is the value of a text of one to eighteen digits.
+func shortDigits(txt string) (n int64, ok bool) {
+	if len(txt) == 0 || len(txt) > 18 {
+		return 0, false
+	}
+	for i := 0; i < len(txt); i++ {
+		d := txt[i] - '0'
+		if d > 9 {
+			return 0, false
+		}
+		n = n*10 + int64(d)
+	}
+	return n, true
 }
 
 // startsWithPrimary reports whether the upcoming tokens begin a primary
@@ -1609,7 +1683,8 @@ func splitVarName(s string) (prefix, local string) {
 	return splitQName(s)
 }
 
-// reservedFunctionNames cannot be used as an unprefixed function name (XPST0017).
+// reservedFunctionNames cannot be used as an unprefixed function
+// name (XPath 3.1 A.1, reserved-function-names: a rule of the grammar, XPST0003).
 var reservedFunctionNames = map[string]bool{
 	"array": true, "attribute": true, "comment": true, "document-node": true,
 	"element": true, "empty-sequence": true, "function": true, "if": true,

@@ -28,7 +28,8 @@ func stripWS(s string) string {
 	}, s)
 }
 
-func hexDecode(s string) ([]byte, error) { return hex.DecodeString(stripWS(s)) }
+func hexDecode(s string) ([]byte, error) { return hex.DecodeString(xmltree.TrimSpace(s)) }
+
 func base64Decode(s string) ([]byte, error) {
 	c := stripWS(s)
 	b, err := base64.StdEncoding.DecodeString(c)
@@ -264,73 +265,131 @@ func daysInMonth(y, m int) int {
 // --- date/time formatting ---------------------------------------------------
 
 func formatDateTime(t AtomType, tm time.Time, hasTZ bool) string {
-	var s string
+	var buf [48]byte
+	b := buf[:0]
 	switch t {
-	case XSdateTime, XSdateTimeStamp:
-		s = tm.Format("2006-01-02T15:04:05.999999999")
 	case XSdate:
-		s = tm.Format("2006-01-02")
+		b = tm.AppendFormat(b, "2006-01-02")
 	case XStime:
-		s = tm.Format("15:04:05.999999999")
+		b = tm.AppendFormat(b, "15:04:05.999999999")
 	case XSgYear:
-		s = formatYear(tm.Year())
+		b = appendYear(b, tm.Year())
 	case XSgYearMonth:
-		s = fmt.Sprintf("%s-%02d", formatYear(tm.Year()), int(tm.Month()))
+		b = append2(append(appendYear(b, tm.Year()), '-'), int(tm.Month()))
 	case XSgMonth:
-		s = fmt.Sprintf("--%02d", int(tm.Month()))
+		b = append2(append(b, "--"...), int(tm.Month()))
 	case XSgMonthDay:
-		s = fmt.Sprintf("--%02d-%02d", int(tm.Month()), tm.Day())
+		b = append2(append(append2(append(b, "--"...), int(tm.Month())), '-'), tm.Day())
 	case XSgDay:
-		s = fmt.Sprintf("---%02d", tm.Day())
+		b = append2(append(b, "---"...), tm.Day())
+	case XSdateTime, XSdateTimeStamp:
+		b = tm.AppendFormat(b, "2006-01-02T15:04:05.999999999")
 	default:
-		s = tm.Format("2006-01-02T15:04:05")
+		b = tm.AppendFormat(b, "2006-01-02T15:04:05")
 	}
 	if hasTZ {
-		s += formatTZ(tm)
+		b = appendTZ(b, tm)
 	}
-	return s
+	return string(b)
 }
 
-// formatYear renders a gregorian year with at least four digits and the sign
+// append2 appends n, 0 to 99, in two digits.
+func append2(b []byte, n int) []byte {
+	return append(b, byte('0'+n/10), byte('0'+n%10))
+}
+
+// appendYear appends a gregorian year with at least four digits and the sign
 // OUTSIDE the padding ("-0012", not "-012" — CastAs055/137/423/472).
-func formatYear(y int) string {
+func appendYear(b []byte, y int) []byte {
 	if y < 0 {
-		return fmt.Sprintf("-%04d", -y)
+		b, y = append(b, '-'), -y
 	}
-	return fmt.Sprintf("%04d", y)
+	for p := 1000; p > y && p > 1; p /= 10 {
+		b = append(b, '0')
+	}
+	return strconv.AppendInt(b, int64(y), 10)
 }
 
-func formatTZ(tm time.Time) string {
+func appendTZ(b []byte, tm time.Time) []byte {
 	_, off := tm.Zone()
 	if off == 0 {
-		return "Z"
+		return append(b, 'Z')
 	}
-	sign := "+"
+	sign := byte('+')
 	if off < 0 {
-		sign = "-"
-		off = -off
+		sign, off = '-', -off
 	}
-	return fmt.Sprintf("%s%02d:%02d", sign, off/3600, (off%3600)/60)
+	return append2(append(append2(append(b, sign), off/3600), ':'), (off%3600)/60)
+}
+
+// unit writes a component of a duration, a number and its letter.
+func unit(b *strings.Builder, n int64, letter byte) {
+	var buf [24]byte
+	b.Write(append(strconv.AppendInt(buf[:0], n, 10), letter))
 }
 
 // --- duration parsing/formatting -------------------------------------------
 
-var reDuration = regexp.MustCompile(`^(-)?P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$`)
+// scanDuration takes the lexical form -?PnYnMnDTnHnMnS apart, or reports that
+// it is none: at least one component, and one behind a T. m holds the sign and
+// the digits of years, months, days, hours, minutes and seconds.
+func scanDuration(s string) (m [7]string, ok bool) {
+	i := 0
+	if i < len(s) && s[i] == '-' {
+		m[0] = "-"
+		i++
+	}
+	if i >= len(s) || s[i] != 'P' {
+		return m, false
+	}
+	i++
+	const units = "YMDHMS"
+	next, some, time := 0, false, false // the first unit that may come now
+	for i < len(s) {
+		if s[i] == 'T' {
+			if time || i+1 == len(s) {
+				return m, false
+			}
+			time, next = true, 3
+			i++
+			continue
+		}
+		at, dot := i, false
+		for ; i < len(s) && (isDigit(s[i]) || s[i] == '.' && !dot && i > at); i++ {
+			dot = dot || s[i] == '.'
+		}
+		if i == at || i == len(s) || s[i-1] == '.' {
+			return m, false
+		}
+		end := 3 // behind the units that may stand here
+		if time {
+			end = 6
+		}
+		for next < end && units[next] != s[i] {
+			next++
+		}
+		if next == end || dot && s[i] != 'S' {
+			return m, false
+		}
+		m[1+next] = s[at:i]
+		next++
+		some = true
+		i++
+	}
+	return m, some
+}
 
 func parseDurationValue(t AtomType, s string) (Duration, error) {
 	s = xmltree.TrimSpace(s)
-	m := reDuration.FindStringSubmatch(s)
-	if m == nil || (m[2] == "" && m[3] == "" && m[4] == "" && m[5] == "" && m[6] == "" && m[7] == "") {
+	m, ok := scanDuration(s)
+	if !ok {
 		return Duration{}, fmt.Errorf("invalid duration %q", s)
 	}
-	// A "T" separator must be followed by at least one time component.
-	if strings.Contains(s, "T") && m[5] == "" && m[6] == "" && m[7] == "" {
-		return Duration{}, fmt.Errorf("invalid duration %q: T without time component", s)
-	}
-	neg := m[1] == "-"
+	neg := m[0] != ""
 	// The months component is an integer: a Y/M field that does not fit, or a
 	// total that overflows int64, is an invalid lexical rather than a silent
 	// wrap (cbcl-castable-duration-001: P768614336404564651Y).
+	// (The fields: sign, years, months, days, hours, minutes, seconds.)
 	field := func(x string) (int64, bool) {
 		if x == "" {
 			return 0, true
@@ -338,21 +397,24 @@ func parseDurationValue(t AtomType, s string) (Duration, error) {
 		n, err := strconv.ParseInt(x, 10, 64)
 		return n, err == nil
 	}
-	years, okY := field(m[2])
-	mons, okM := field(m[3])
+	years, okY := field(m[1])
+	mons, okM := field(m[2])
 	if !okY || !okM || years > (math.MaxInt64-mons)/12 {
-		return Duration{}, fmt.Errorf("invalid duration %q: months out of range", s)
+		return Duration{}, fmt.Errorf("err:FODT0002: the months of the duration %q are out of range", s)
 	}
 	months := int(years*12 + mons)
-	num := func(x string) float64 { f, _ := strconv.ParseFloat(x, 64); return f }
-	var secs float64
-	secs += num(m[4]) * 86400
-	secs += num(m[5]) * 3600
-	secs += num(m[6]) * 60
-	if m[7] != "" {
-		f, _ := strconv.ParseFloat(m[7], 64)
-		secs += f
+	num := func(x string) float64 {
+		if x == "" {
+			return 0
+		}
+		f, _ := strconv.ParseFloat(x, 64)
+		return f
 	}
+	var secs float64
+	secs += num(m[3]) * 86400
+	secs += num(m[4]) * 3600
+	secs += num(m[5]) * 60
+	secs += num(m[6])
 	if neg {
 		months, secs = -months, -secs
 	}
@@ -383,10 +445,10 @@ func formatDuration(t AtomType, d Duration) string {
 	b.WriteByte('P')
 	y, mo := months/12, months%12
 	if y > 0 {
-		fmt.Fprintf(&b, "%dY", y)
+		unit(&b, int64(y), 'Y')
 	}
 	if mo > 0 {
-		fmt.Fprintf(&b, "%dM", mo)
+		unit(&b, int64(mo), 'M')
 	}
 	writeDayTime(&b, secs, months == 0)
 	return b.String()
@@ -404,10 +466,10 @@ func formatYearMonth(months int) string {
 	}
 	b.WriteByte('P')
 	if y > 0 {
-		fmt.Fprintf(&b, "%dY", y)
+		unit(&b, int64(y), 'Y')
 	}
 	if mo > 0 || y == 0 {
-		fmt.Fprintf(&b, "%dM", mo)
+		unit(&b, int64(mo), 'M')
 	}
 	return b.String()
 }
@@ -426,61 +488,22 @@ func formatDayTime(secs float64) string {
 	return b.String()
 }
 
-// writeDayTimeFloat is the float-based fallback for huge durations whose
-// nanosecond count overflows int64.
-func writeDayTimeFloat(b *strings.Builder, secs float64, forceZero bool) {
-	days := int64(secs / 86400)
-	rem := secs - float64(days)*86400
-	hours := int64(rem / 3600)
-	rem -= float64(hours) * 3600
-	mins := int64(rem / 60)
-	rem -= float64(mins) * 60
-	if days > 0 {
-		fmt.Fprintf(b, "%dD", days)
-	}
-	if hours == 0 && mins == 0 && rem == 0 {
-		if days == 0 && forceZero {
-			b.WriteString("T0S")
-		}
-		return
-	}
-	b.WriteByte('T')
-	if hours > 0 {
-		fmt.Fprintf(b, "%dH", hours)
-	}
-	if mins > 0 {
-		fmt.Fprintf(b, "%dM", mins)
-	}
-	if rem != 0 {
-		if rem == math.Trunc(rem) {
-			fmt.Fprintf(b, "%dS", int64(rem))
-		} else {
-			b.WriteString(strconv.FormatFloat(rem, 'f', -1, 64) + "S")
-		}
-	}
-}
-
 func writeDayTime(b *strings.Builder, secs float64, forceZero bool) {
 	// Decompose in integer NANOSECONDS so no binary drift reaches the output
 	// (P31DT3H2M10.001S must round-trip; PT1M1231.432S -> PT21M31.432S —
-	// K-SeqExprCast-163/186+). Beyond int64-ns range (~9.2e9 s), a value can
-	// only have come from a huge lexical anyway — fall back to float
-	// rendering (date-073's P1234567890DT...S).
-	if math.Abs(secs) >= 9.2e9 {
-		writeDayTimeFloat(b, secs, forceZero)
+	// K-SeqExprCast-163/186+).
+	total, frac, ok := splitSecs(secs)
+	if !ok { // beyond int64: only the days say anything
+		b.WriteString(strconv.FormatFloat(math.Trunc(secs/86400), 'f', -1, 64) + "D")
 		return
 	}
-	totalNs := int64(math.Round(secs * 1e9))
-	days := totalNs / (86400 * 1e9)
-	rem := totalNs % (86400 * 1e9)
-	hours := rem / (3600 * 1e9)
-	rem %= 3600 * 1e9
-	mins := rem / (60 * 1e9)
-	rem %= 60 * 1e9
-	wholeSec := rem / 1e9
-	frac := rem % 1e9
+	days := total / 86400
+	rem := total % 86400
+	hours := rem / 3600
+	mins := rem / 60 % 60
+	wholeSec := rem % 60
 	if days > 0 {
-		fmt.Fprintf(b, "%dD", days)
+		unit(b, days, 'D')
 	}
 	if hours == 0 && mins == 0 && wholeSec == 0 && frac == 0 {
 		if days == 0 && forceZero {
@@ -490,14 +513,14 @@ func writeDayTime(b *strings.Builder, secs float64, forceZero bool) {
 	}
 	b.WriteByte('T')
 	if hours > 0 {
-		fmt.Fprintf(b, "%dH", hours)
+		unit(b, hours, 'H')
 	}
 	if mins > 0 {
-		fmt.Fprintf(b, "%dM", mins)
+		unit(b, mins, 'M')
 	}
 	if wholeSec != 0 || frac != 0 {
 		if frac == 0 {
-			fmt.Fprintf(b, "%dS", wholeSec)
+			unit(b, wholeSec, 'S')
 		} else {
 			f := fmt.Sprintf("%09d", frac)
 			f = strings.TrimRight(f, "0")

@@ -96,7 +96,16 @@ func TransformContext(ctx context.Context, req Request) Result {
 // is serialized and released while it is built — so a transformation that
 // streams a large xsl:source-document through to its output runs in bounded
 // memory on both sides. It never panics; errors are reported as Diagnostics.
+//
+// w receives UTF-8 text; set Request.EncodeOutput for the octets of the output
+// encoding the stylesheet asks for.
 func TransformTo(w io.Writer, req Request) Result { return engine.TransformTo(w, req) }
+
+// EncodeText returns text in the named encoding, for writing Result.Output or
+// SecondaryOutput.Content to a file: the XML declaration they begin with names
+// their Encoding, while the Go string itself is UTF-8. An encoding the engine
+// cannot write (never one a Result names) is taken as UTF-8.
+func EncodeText(text, encoding string) ([]byte, error) { return engine.EncodeText(text, encoding) }
 
 // TransformToContext is TransformTo that stops when ctx is done, like
 // TransformContext.

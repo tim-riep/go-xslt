@@ -8,7 +8,7 @@ func TestParseAndStringValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := RootElement(doc)
-	if root == nil || root.Name.Local != "catalog" {
+	if root == nil || root.Local() != "catalog" {
 		t.Fatalf("root = %#v", root)
 	}
 	if got := root.StringValue(); got != "Go" {
@@ -22,8 +22,8 @@ func TestParseNamespaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := RootElement(doc)
-	if root.Name.Space != "urn:x" || root.Name.Local != "a" {
-		t.Fatalf("name = %#v", root.Name)
+	if root.Space() != "urn:x" || root.Local() != "a" {
+		t.Fatalf("name = %#v", root.QName())
 	}
 }
 

@@ -16,8 +16,6 @@ const (
 	verBoth = iota
 	ver10
 	ver11
-	// skipBug added to a selector marks a case the engine gets wrong.
-	skipBug = 10
 )
 
 func versionsOf(sel int) []Version {
@@ -176,7 +174,8 @@ func TestParticleRestriction(t *testing.T) {
 		{"elt-restricts-seq-missing-required", verBoth, seq(seq(elA, elB), elC), seq(elA, elC), "", false},
 		{"elt-restricts-choice", verBoth, seq(choice(elA, elB), elC), seq(elA, elC), "", true},
 		{"elt-restricts-choice-not-a-branch", verBoth, seq(choice(elA, elB), elC), seq(elC, elC), "", false},
-		{"elt-restricts-repeating-choice", verBoth, seq(`<xs:choice maxOccurs="unbounded">` + elA + elB + `</xs:choice>`), seq(`<xs:element name="a" maxOccurs="3"/>`), "", true},
+		{"elt-restricts-repeating-choice", verBoth, seq(`<xs:choice maxOccurs="unbounded">` + elA + elB + `</xs:choice>`), seq(`<xs:element name="a" type="xs:string" maxOccurs="3"/>`), "", true},
+		{"no-type-is-anyType", verBoth, seq(elA), seq(`<xs:element name="a"/>`), "", false},
 		// A bare element is not allowed as the content of xs:restriction
 		// (schema for schemas: its content model is a group particle).
 		{"bare-element-in-restriction", verBoth, seq(elA), elA, "", false},
@@ -203,11 +202,8 @@ func TestParticleRestriction(t *testing.T) {
 			`<xs:element name="head" type="xs:string"/><xs:element name="other" type="xs:string"/>`, false},
 	}
 	for _, tc := range cases {
-		for _, v := range versionsOf(tc.ver % skipBug) {
+		for _, v := range versionsOf(tc.ver) {
 			t.Run(tc.name+"/"+v.String(), func(t *testing.T) {
-				if tc.ver >= skipBug {
-					t.Skip("BUG: engine verdict disagrees with the spec")
-				}
 				got := schemaVerdict(t, restrictionSchema(tc.base, tc.derived, tc.extra), v)
 				if got != tc.valid {
 					t.Fatalf("schema valid=%v, want %v", got, tc.valid)
@@ -320,7 +316,6 @@ func TestRestrictionContentKinds(t *testing.T) {
 // clause 4 builds the content type with those facets), and so does
 // maxInclusive-valid-restriction (a wider bound than the base's).
 func TestSimpleContentFacetConstraints(t *testing.T) {
-	t.Skip("BUG: facets of a simple-content restriction are not checked against the base simple type")
 	for _, schema := range []string{`<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
 	  <xs:complexType name="B"><xs:simpleContent><xs:extension base="xs:decimal"/></xs:simpleContent></xs:complexType>
 	  <xs:complexType name="D"><xs:simpleContent><xs:restriction base="B"><xs:minLength value="1"/></xs:restriction></xs:simpleContent></xs:complexType>

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="key-defaults">
+  <annotation><documentation>An absent attribute with a default value takes part in the key-sequence, for a keyref as for a key, and however the field is written (Part 1, 3.11.4 and its Note).</documentation></annotation>
+  <testGroup name="local-key-defaults-keyref">
+    <annotation><documentation>A keyref whose field is the attribute.</documentation></annotation>
+    <schemaTest name="local-key-defaults-keyref.s">
+      <schemaDocument xlink:href="key-defaults-keyref.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-defaults-keyref.v1">
+      <instanceDocument xlink:href="key-defaults-keyref.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-defaults-keyref.v2">
+      <instanceDocument xlink:href="key-defaults-keyref.v2.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-defaults-keyref.v3">
+      <instanceDocument xlink:href="key-defaults-keyref.v3.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-defaults-keyref.i1">
+      <instanceDocument xlink:href="key-defaults-keyref.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-key-defaults-union">
+    <annotation><documentation>The attribute is one alternative of the field, which selects at most one node.</documentation></annotation>
+    <schemaTest name="local-key-defaults-union.s">
+      <schemaDocument xlink:href="key-defaults-union.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-defaults-union.v1">
+      <instanceDocument xlink:href="key-defaults-union.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-defaults-union.i1">
+      <instanceDocument xlink:href="key-defaults-union.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-key-defaults-union.i2">
+      <instanceDocument xlink:href="key-defaults-union.i2.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-key-defaults-path">
+    <annotation><documentation>The attribute of a child, and any attribute.</documentation></annotation>
+    <schemaTest name="local-key-defaults-path.s">
+      <schemaDocument xlink:href="key-defaults-path.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-defaults-path.v1">
+      <instanceDocument xlink:href="key-defaults-path.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-defaults-path.i1">
+      <instanceDocument xlink:href="key-defaults-path.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-key-defaults-path.i2">
+      <instanceDocument xlink:href="key-defaults-path.i2.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+</testSet>

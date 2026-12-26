@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:t">
+  <xs:element name="r"><xs:complexType><xs:sequence><xs:element name="a" type="xs:string" targetNamespace="urn:t" form="qualified"/></xs:sequence></xs:complexType></xs:element>
+</xs:schema>

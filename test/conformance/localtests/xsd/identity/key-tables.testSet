@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="key-tables">
+  <annotation><documentation>The node table of an element holds what the tables of its children hold, so that a keyref can refer to a key declared further down; a key-sequence that several children have is left out, unless the element has an entry of its own (Part 1, 3.11.5).</documentation></annotation>
+  <testGroup name="local-key-tables">
+    <annotation><documentation>The key is declared on part, the keyref on book.</documentation></annotation>
+    <schemaTest name="local-key-tables.s">
+      <schemaDocument xlink:href="key-tables.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-tables.v1">
+      <instanceDocument xlink:href="key-tables.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-tables.v2">
+      <instanceDocument xlink:href="key-tables.v2.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-tables.v3">
+      <instanceDocument xlink:href="key-tables.v3.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-tables.v4">
+      <instanceDocument xlink:href="key-tables.v4.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-tables.v5">
+      <instanceDocument xlink:href="key-tables.v5.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-tables.i1">
+      <instanceDocument xlink:href="key-tables.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-key-tables.i2">
+      <instanceDocument xlink:href="key-tables.i2.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-key-tables.i3">
+      <instanceDocument xlink:href="key-tables.i3.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-key-tables.i4">
+      <instanceDocument xlink:href="key-tables.i4.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+</testSet>

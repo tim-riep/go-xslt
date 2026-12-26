@@ -71,21 +71,21 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 	n := &num2Number{el: el, level: "single"}
 
 	if v, ok := el.AttrLocal("value"); ok {
-		p, err := parseXPathFor(el, v)
+		p, err := c.parseXPathFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad value %q: %v", v, err)
 		}
 		n.value = p
 	}
 	if v, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, v)
+		p, err := c.parseXPathFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad select %q: %v", v, err)
 		}
 		n.sel = p
 	}
 	if v, ok := el.AttrLocal("count"); ok {
-		p, err := parsePatternFor(el, v)
+		p, err := c.parsePatternFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad count pattern %q: %v", v, err)
 		}
@@ -95,7 +95,7 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 		n.count = p
 	}
 	if v, ok := el.AttrLocal("from"); ok {
-		p, err := parsePatternFor(el, v)
+		p, err := c.parsePatternFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad from pattern %q: %v", v, err)
 		}
@@ -111,7 +111,7 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 		case "single", "multiple", "any":
 			n.level = v
 		default:
-			return nil, errAt(el, "bad level %q", v)
+			return nil, errAt(el, "err:XTSE0020: bad level %q", v)
 		}
 	}
 
@@ -119,7 +119,7 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 	if v, ok := el.AttrLocal("format"); ok {
 		fmtStr = v
 	}
-	a, err := parseAVTFor(el, fmtStr)
+	a, err := c.parseAVTFor(el, fmtStr)
 	if err != nil {
 		return nil, errAt(el, "bad format %q: %v", fmtStr, err)
 	}
@@ -133,17 +133,17 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 	}
 
 	if v, ok := el.AttrLocal("grouping-separator"); ok {
-		if n.groupSep, err = parseAVTFor(el, v); err != nil {
+		if n.groupSep, err = c.parseAVTFor(el, v); err != nil {
 			return nil, errAt(el, "bad grouping-separator: %v", err)
 		}
 	}
 	if v, ok := el.AttrLocal("grouping-size"); ok {
-		if n.groupSz, err = parseAVTFor(el, v); err != nil {
+		if n.groupSz, err = c.parseAVTFor(el, v); err != nil {
 			return nil, errAt(el, "bad grouping-size: %v", err)
 		}
 	}
 	if v, ok := el.AttrLocal("ordinal"); ok {
-		if n.ordinal, err = parseAVTFor(el, v); err != nil {
+		if n.ordinal, err = c.parseAVTFor(el, v); err != nil {
 			return nil, errAt(el, "bad ordinal: %v", err)
 		}
 	}
@@ -151,23 +151,24 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 	if v, ok := el.AttrLocal("start-at"); ok {
 		startAtStr = v
 	}
-	if n.startAt, err = parseAVTFor(el, startAtStr); err != nil {
+	if n.startAt, err = c.parseAVTFor(el, startAtStr); err != nil {
 		return nil, errAt(el, "bad start-at %q: %v", startAtStr, err)
 	}
 	if lit, ok := n.startAt.isConstant(); ok {
-		// An invalid constant stays a runtime error, reported as before.
-		if starts, err := num2ParseStartAt(lit); err == nil {
-			n.startStatic = starts
-			n.startDefault = true
-			for _, v := range starts {
-				if v != 1 {
-					n.startDefault = false
-				}
+		starts, err := num2ParseStartAt(lit)
+		if err != nil {
+			return nil, errAt(el, "err:XTSE0020: invalid start-at %q: %v", lit, err)
+		}
+		n.startStatic = starts
+		n.startDefault = true
+		for _, v := range starts {
+			if v != 1 {
+				n.startDefault = false
 			}
 		}
 	}
 	if v, ok := el.AttrLocal("lang"); ok {
-		if n.lang, err = parseAVTFor(el, v); err != nil {
+		if n.lang, err = c.parseAVTFor(el, v); err != nil {
 			return nil, errAt(el, "bad lang: %v", err)
 		}
 	}
@@ -199,7 +200,7 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 				return err
 			}
 			if starts, err = num2ParseStartAt(startAtStr); err != nil {
-				return errAt(n.el, "invalid start-at %q: %v", startAtStr, err)
+				return errAt(n.el, "err:XTDE0030: invalid start-at %q: %v", startAtStr, err)
 			}
 		}
 		// Each computed number's (1-based, per-level or per-value) position i
@@ -239,9 +240,11 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		if v, e := strconv.Atoi(xmltree.TrimSpace(s)); e == nil {
-			size = v
+		v, e := strconv.Atoi(xmltree.TrimSpace(s))
+		if e != nil && xmltree.TrimSpace(s) != "" {
+			return errAt(n.el, "err:XTDE0030: xsl:number/@grouping-size %q is not an integer", s)
 		}
+		size = v
 	}
 	lang := ""
 	if n.lang != nil {
@@ -249,7 +252,7 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 			return err
 		}
 		if lang != "" && !num2isLangTag(lang) {
-			return errAt(n.el, "err:XTTE0990: xsl:number/@lang %q is not a valid language code", lang)
+			return errAt(n.el, "err:XTDE0030: xsl:number/@lang %q is not a valid language code", lang)
 		}
 	}
 	ordinal := ""
@@ -313,7 +316,7 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 			} else {
 				f = xpath.ToNumber(xpath.FromItems(items[:1]))
 			}
-			if math.IsNaN(f) || f < 0 {
+			if math.IsNaN(f) || math.IsInf(f, 0) || f < -0.5 {
 				return nil, true, nil
 			}
 			return append(buf, num2Round(f)), false, nil
@@ -344,18 +347,21 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 		}
 		nums := buf
 		for i, f := range fs {
-			if i < len(bigs) && bigs[i] != nil && !bigs[i].IsInt64() {
-				// Only a value OUTSIDE int64 needs the arbitrary-precision
-				// path: inside it the int64 form is exact anyway and is what
-				// the full formatter (letter-value, ordinals, Unicode digit
-				// families) works on.
+			if i < len(bigs) && bigs[i] != nil {
 				if bigs[i].Sign() < 0 {
 					return nil, false, errAt(n.el, "err:XTDE0980: xsl:number/@value %v is not a non-negative integer", bigs[i])
+				}
+				// Only a value OUTSIDE int64 needs the arbitrary-precision
+				// path: the int64 form is what the full formatter
+				// (letter-value, ordinals, Unicode digit families) works on.
+				if bigs[i].IsInt64() {
+					nums = append(nums, num2Val{small: bigs[i].Int64()})
+					continue
 				}
 				nums = append(nums, num2Val{big: bigs[i]})
 				continue
 			}
-			if math.IsNaN(f) {
+			if math.IsNaN(f) || math.IsInf(f, 0) {
 				if emptySelection {
 					continue
 				}
@@ -363,8 +369,8 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 			}
 			// A genuinely negative @value is a dynamic error too (XTDE0980,
 			// number-0604) — the value is a number, just not a valid
-			// non-negative integer.
-			if f < 0 {
+			// non-negative integer. -0.5 is rounded to zero (fn:round).
+			if f < -0.5 {
 				return nil, false, errAt(n.el, "err:XTDE0980: xsl:number/@value %v is not a non-negative integer", f)
 			}
 			nums = append(nums, num2Round(f))
@@ -456,7 +462,10 @@ type num2matcher struct {
 	// every preceding sibling, level="multiple" the siblings of every
 	// ancestor.
 	countNames [4]xmltree.Name
-	countN     int
+	// isCount and notCount are the names tested last that are among them and
+	// that are not: a document's elements of one name share it.
+	isCount, notCount *xmltree.Name
+	countN            int
 }
 
 // init readies m, a value on the caller's stack, for one evaluation of n.
@@ -512,11 +521,20 @@ func (n *num2Number) matchesCount(m *num2matcher, node, target *xmltree.Node) (b
 		if node.Kind != xmltree.KindElement {
 			return false, nil
 		}
-		for _, nm := range m.countNames[:m.countN] {
-			if node.Name.Local == nm.Local && node.Name.Space == nm.Space {
+		name := node.NameRef
+		if name == m.isCount && name != nil {
+			return true, nil
+		}
+		if name == m.notCount || name == nil {
+			return false, nil
+		}
+		for i := range m.countNames[:m.countN] {
+			if nm := &m.countNames[i]; name.Local == nm.Local && name.Space == nm.Space {
+				m.isCount = name
 				return true, nil
 			}
 		}
+		m.notCount = name
 		return false, nil
 	}
 	return m.match(n.count, m.countStatic, node)
@@ -699,7 +717,7 @@ func (eng *engine) numSibEntry(n *num2Number, parent, target *xmltree.Node) *num
 	var kind xmltree.Kind
 	var name xmltree.Name
 	if n.count == nil {
-		kind, name = target.Kind, target.Name
+		kind, name = target.Kind, target.QName()
 	}
 	c.clock++
 	old := &c.ents[0]
@@ -893,7 +911,7 @@ func (eng *engine) num2AnyEntry(n *num2Number, root, node *xmltree.Node) *num2An
 	var kind xmltree.Kind
 	var name xmltree.Name
 	if n.count == nil {
-		kind, name = node.Kind, node.Name
+		kind, name = node.Kind, node.QName()
 	}
 	c.clock++
 	old := &c.ents[0]
@@ -996,7 +1014,7 @@ func num2SameName(a, b *xmltree.Node) bool {
 	}
 	switch a.Kind {
 	case xmltree.KindElement, xmltree.KindAttribute, xmltree.KindPI, xmltree.KindNamespace:
-		return a.Name.Local == b.Name.Local && a.Name.Space == b.Name.Space
+		return a.NameRef == b.NameRef || a.Local() == b.Local() && a.Space() == b.Space()
 	}
 	return true
 }
@@ -1043,12 +1061,12 @@ func (v num2Val) decimalDigits() string {
 // fractional part at all, so no rounding question arises; this is the
 // standard XPath/XSLT numeric-cast-to-xs:integer rule for xs:double).
 func num2Round(f float64) num2Val {
-	const maxSafe = 9223372036854774784.0 // just under math.MaxInt64, margin for the +0.5
-	if f > -maxSafe && f < maxSafe {
-		if f >= 0 {
-			return num2Val{small: int64(f + 0.5)}
-		}
-		return num2Val{small: -int64(-f + 0.5)}
+	r := math.Floor(f)
+	if f-r >= 0.5 { // exact, where f+0.5 need not be
+		r++
+	}
+	if r > -(1<<63) && r < 1<<63 {
+		return num2Val{small: int64(r)}
 	}
 	bi, _ := new(big.Float).SetPrec(200).SetFloat64(f).Int(nil)
 	return num2Val{big: bi}

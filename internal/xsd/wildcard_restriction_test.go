@@ -71,7 +71,7 @@ func TestWildcardAndAllRestriction(t *testing.T) {
 		{"all-wildcard-union-gap", ver11, wrap("all", anyW(`namespace="##local" minOccurs="0"`)+anyW(`namespace="urn:x" minOccurs="0"`)), wrap("all", anyW(`minOccurs="0"`)), "", false},
 		// Substitution members fan in onto their head inside an all.
 		{"all-members-fan-in", ver11, wrap("all", `<xs:element ref="h" minOccurs="0" maxOccurs="4"/>`), wrap("all", `<xs:element ref="m1" minOccurs="0" maxOccurs="2"/><xs:element ref="m2" minOccurs="0" maxOccurs="2"/>`), sub, true},
-		{"all-members-fan-in-too-many", ver11 + skipBug, wrap("all", `<xs:element ref="h" minOccurs="0" maxOccurs="3"/>`), wrap("all", `<xs:element ref="m1" minOccurs="0" maxOccurs="2"/><xs:element ref="m2" minOccurs="0" maxOccurs="2"/>`), sub, false},
+		{"all-members-fan-in-too-many", ver11, wrap("all", `<xs:element ref="h" minOccurs="0" maxOccurs="3"/>`), wrap("all", `<xs:element ref="m1" minOccurs="0" maxOccurs="2"/><xs:element ref="m2" minOccurs="0" maxOccurs="2"/>`), sub, false},
 		// A choice of members restricting the head (1.0 clause 2.2.1: the
 		// head is treated as a choice of its substitution group).
 		{"choice-of-members-restricts-head", verBoth, wrap("sequence", `<xs:element ref="h"/>`), wrap("sequence", wrap("choice", `<xs:element ref="m1"/><xs:element ref="m2"/>`)), sub, true},
@@ -92,11 +92,8 @@ func TestWildcardAndAllRestriction(t *testing.T) {
 		{"removed-choice-branch", verBoth, wrap("choice", elA+elB), wrap("choice", elA+`<xs:element name="b" minOccurs="0" maxOccurs="0"/>`), "", true},
 	}
 	for _, tc := range cases {
-		for _, v := range versionsOf(tc.ver % skipBug) {
+		for _, v := range versionsOf(tc.ver) {
 			t.Run(tc.name+"/"+v.String(), func(t *testing.T) {
-				if tc.ver >= skipBug {
-					t.Skip("BUG: engine verdict disagrees with the spec")
-				}
 				got := schemaVerdict(t, restrictionSchema(tc.base, tc.derived, tc.extra), v)
 				if got != tc.valid {
 					t.Fatalf("schema valid=%v, want %v", got, tc.valid)

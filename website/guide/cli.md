@@ -36,7 +36,8 @@ go-xslt transform input.xml               # the source names its own stylesheet
 | `--max-steps n`, `--max-depth n`, `--max-output bytes` | The [resource limits](/guide/security#resource-limits). |
 | `--timeout 30s` | Stop the run after this time. |
 
-`xsl:message` output goes to stderr.
+Results are written in the encoding `xsl:output` or `xsl:result-document` names,
+UTF-8 by default. `xsl:message` output goes to stderr.
 
 ## Validate
 

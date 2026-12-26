@@ -64,7 +64,7 @@ func (n *Node) OwnScope(src *Node) {
 	nodes := make([]Node, len(from))
 	out := make([]*Node, len(from))
 	for i, ns := range from {
-		nodes[i] = Node{Kind: KindNamespace, Name: ns.Name, Value: ns.Value, Parent: n}
+		nodes[i] = Node{Kind: KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: n}
 		out[i] = &nodes[i]
 	}
 	n.SetNSDecls(out)
@@ -75,5 +75,5 @@ func (n *Node) OwnScope(src *Node) {
 // element built under a parent with a default namespace may seem to inherit
 // it.)
 func (n *Node) foreignDefault(uri string) bool {
-	return n.Name.Prefix == "" && n.Name.Space != uri
+	return n.Prefix() == "" && n.Space() != uri
 }

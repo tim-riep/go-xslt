@@ -87,7 +87,7 @@ func TestValidateNodePSVIProperties(t *testing.T) {
 		t.Errorf("fixed attribute fix = %q, %v; want \"f\"", v, ok)
 	}
 	for _, a := range el.Attrs {
-		if a.Name.Local == "req" && xpath.AtomType(a.TypeAnno()) != xpath.XSint {
+		if a.Local() == "req" && xpath.AtomType(a.TypeAnno()) != xpath.XSint {
 			t.Errorf("@req TypeAnno = %d, want xs:int", a.TypeAnno())
 		}
 	}
@@ -106,7 +106,7 @@ func TestValidateNodePSVIProperties(t *testing.T) {
 	}
 	item := ids.Children[0]
 	for _, a := range item.Attrs {
-		switch a.Name.Local {
+		switch a.Local() {
 		case "id":
 			if a.IDKind() != xmltree.IDKindID {
 				t.Errorf("@id IDKind = %d, want ID", a.IDKind())

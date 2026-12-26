@@ -26,9 +26,9 @@ func dumpTree(doc *Node, err error) string {
 	var b strings.Builder
 	var walk func(n *Node, depth int)
 	walk = func(n *Node, depth int) {
-		fmt.Fprintf(&b, "%*s%d %q %q %q %q %d:%d #%d id%d\n", depth, "", n.Kind, n.Name.Space, n.Name.Prefix, n.Name.Local, n.Value, n.Line, n.Col, n.order, n.IDKind())
+		fmt.Fprintf(&b, "%*s%d %q %q %q %q %d:%d #%d id%d\n", depth, "", n.Kind, n.Space(), n.Prefix(), n.Local(), n.Value, n.Line, n.Col, n.order, n.IDKind())
 		for _, ns := range n.NSDecls() {
-			fmt.Fprintf(&b, "%*s ns %q %q #%d\n", depth, "", ns.Name.Local, ns.Value, ns.order)
+			fmt.Fprintf(&b, "%*s ns %q %q #%d\n", depth, "", ns.Local(), ns.Value, ns.order)
 		}
 		for _, a := range n.Attrs {
 			walk(a, depth+1)
@@ -118,7 +118,7 @@ func checkParseOrder(s string) error {
 	assignOrder(doc)
 	for i, n := range nodes {
 		if got[i].order != n.order || got[i].tree == 0 || got[i].tree != got[0].tree {
-			return fmt.Errorf("node %d (%v %q): stamped order %d tree %d, walk gives %d", i, n.Kind, n.Name.Local, got[i].order, got[i].tree, n.order)
+			return fmt.Errorf("node %d (%v %q): stamped order %d tree %d, walk gives %d", i, n.Kind, n.Local(), got[i].order, got[i].tree, n.order)
 		}
 	}
 	return nil

@@ -21,13 +21,13 @@ func TestKindOnlyPatternsMatchLikeTheSteps(t *testing.T) {
 		"element(*, xs:string)", "document-node(element(*))", "text()|order", "@*|order",
 		"descendant::*", "id('x')", "$v"}
 	doc := &xmltree.Node{Kind: xmltree.KindDocument}
-	el := &xmltree.Node{Kind: xmltree.KindElement, Name: xmltree.Name{Local: "order"}}
-	elNS := &xmltree.Node{Kind: xmltree.KindElement, Name: xmltree.Name{Local: "order", Space: "urn:x"}}
-	at := &xmltree.Node{Kind: xmltree.KindAttribute, Name: xmltree.Name{Local: "id"}, Value: "x"}
+	el := &xmltree.Node{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Local: "order"}}
+	elNS := &xmltree.Node{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Local: "order", Space: "urn:x"}}
+	at := &xmltree.Node{Kind: xmltree.KindAttribute, NameRef: &xmltree.Name{Local: "id"}, Value: "x"}
 	tx := &xmltree.Node{Kind: xmltree.KindText, Value: "t"}
 	cm := &xmltree.Node{Kind: xmltree.KindComment, Value: "c"}
-	pi := &xmltree.Node{Kind: xmltree.KindPI, Name: xmltree.Name{Local: "pi"}, Value: "d"}
-	nsn := &xmltree.Node{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: "x"}, Value: "urn:x"}
+	pi := &xmltree.Node{Kind: xmltree.KindPI, NameRef: &xmltree.Name{Local: "pi"}, Value: "d"}
+	nsn := &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: "x"}, Value: "urn:x"}
 	parented := []*xmltree.Node{el, elNS, at, tx, cm, pi, nsn}
 	doc.Children = []*xmltree.Node{el}
 	el.Parent, elNS.Parent, at.Parent, tx.Parent, cm.Parent, pi.Parent, nsn.Parent = doc, el, el, el, el, el, el
@@ -35,12 +35,12 @@ func TestKindOnlyPatternsMatchLikeTheSteps(t *testing.T) {
 	el.Attrs = []*xmltree.Node{at}
 	loose := []*xmltree.Node{
 		{Kind: xmltree.KindDocument},
-		{Kind: xmltree.KindElement, Name: xmltree.Name{Local: "order"}},
-		{Kind: xmltree.KindAttribute, Name: xmltree.Name{Local: "id"}},
+		{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Local: "order"}},
+		{Kind: xmltree.KindAttribute, NameRef: &xmltree.Name{Local: "id"}},
 		{Kind: xmltree.KindText, Value: "t"},
 		{Kind: xmltree.KindComment},
-		{Kind: xmltree.KindPI, Name: xmltree.Name{Local: "pi"}},
-		{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: "x"}, Value: "urn:x"},
+		{Kind: xmltree.KindPI, NameRef: &xmltree.Name{Local: "pi"}},
+		{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: "x"}, Value: "urn:x"},
 	}
 	nodes := append(append([]*xmltree.Node{doc}, parented...), loose...)
 	ctxs := []*Context{{}, {DefaultElemNS: "urn:x"}, {DefaultElemNS: "urn:x", PatternTop: doc}}

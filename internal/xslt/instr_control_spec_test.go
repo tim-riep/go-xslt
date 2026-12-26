@@ -235,43 +235,28 @@ func TestInstrControlSpecFixed(t *testing.T) {
 	})
 }
 
-// Behaviour that disagrees with the REC, skipped with the bug it shows.
-func TestInstrControlKnownBugs(t *testing.T) {
-	bugs := []struct {
-		bug string
-		c   specCase
-	}{
-		{"BUG: xsl:for-each-group with two grouping attributes raises XTSE1300 (a decimal-format code); §14.1 defines XTSE1080",
-			specCase{name: "two grouping attributes", code: "XTSE1080", sheet: `
-<xsl:template match="/"><xsl:for-each-group select="*" group-by="." group-adjacent="."><x/></xsl:for-each-group></xsl:template>`}},
-		{"BUG: xsl:for-each-group with no grouping attribute raises XTSE1300; §14.1 defines XTSE1080",
-			specCase{name: "no grouping attribute", code: "XTSE1080", sheet: `
-<xsl:template match="/"><xsl:for-each-group select="*"><x/></xsl:for-each-group></xsl:template>`}},
-		{"BUG: xsl:try without xsl:catch fails without an error code; the content model violation is XTSE0010",
-			specCase{name: "try without catch", code: "XTSE0010", sheet: `
-<xsl:template match="/"><xsl:try><x/></xsl:try></xsl:template>`}},
-		{"BUG: an xsl:map-entry key of two items fails without an error code; §21.? requires XPTY0004",
-			specCase{name: "map-entry key sequence", code: "XPTY0004", sheet: `
-<xsl:template match="/"><xsl:variable name="m" as="map(*)"><xsl:map><xsl:map-entry key="1, 2" select="3"/></xsl:map></xsl:variable><xsl:value-of select="map:size($m)"/></xsl:template>`}},
-		{"BUG: xsl:map content that is not a map is reported only by the variable's @as (XTTE0570); §21.? defines XTTE3375 for xsl:map itself",
-			specCase{name: "non-map content", code: "XTTE3375", sheet: `
-<xsl:template match="/"><xsl:variable name="m" as="map(*)"><xsl:map><xsl:sequence select="1"/></xsl:map></xsl:variable><xsl:value-of select="map:size($m)"/></xsl:template>`}},
-		{"BUG: an unmatched { in an AVT fails without an error code; §5.6.1 defines XTSE0350",
-			specCase{name: "unclosed brace", code: "XTSE0350", sheet: specXML(`<xsl:template match="/"><e a="x{1"/></xsl:template>`)}},
-		{"BUG: an unterminated comment in an AVT expression fails without an error code (XTSE0350, the expression is not closed)",
-			specCase{name: "unclosed comment", code: "XTSE0350", sheet: specXML(`<xsl:template match="/"><e a="{1 (: c }"/></xsl:template>`)}},
-		{"BUG: xsl:call-template omitting a required non-tunnel parameter raises the dynamic XTDE0700; §10.1.? makes it the static XTSE0690",
-			specCase{name: "call-template missing a required parameter", code: "XTSE0690", sheet: `
+// The error codes the REC gives.
+func TestInstrControlCodes(t *testing.T) {
+	coded := []specCase{
+		{name: "two grouping attributes", code: "XTSE1080", sheet: `
+<xsl:template match="/"><xsl:for-each-group select="*" group-by="." group-adjacent="."><x/></xsl:for-each-group></xsl:template>`},
+		{name: "no grouping attribute", code: "XTSE1080", sheet: `
+<xsl:template match="/"><xsl:for-each-group select="*"><x/></xsl:for-each-group></xsl:template>`},
+		{name: "try without catch", code: "XTSE0010", sheet: `
+<xsl:template match="/"><xsl:try><x/></xsl:try></xsl:template>`},
+		{name: "map-entry key sequence", code: "XPTY0004", sheet: `
+<xsl:template match="/"><xsl:variable name="m" as="map(*)"><xsl:map><xsl:map-entry key="1, 2" select="3"/></xsl:map></xsl:variable><xsl:value-of select="map:size($m)"/></xsl:template>`},
+		{name: "non-map content", code: "XTTE3375", sheet: `
+<xsl:template match="/"><xsl:variable name="m" as="map(*)"><xsl:map><xsl:sequence select="1"/></xsl:map></xsl:variable><xsl:value-of select="map:size($m)"/></xsl:template>`},
+		{name: "unclosed brace", code: "XTSE0350", sheet: specXML(`<xsl:template match="/"><e a="x{1"/></xsl:template>`)},
+		{name: "unclosed comment", code: "XTSE0350", sheet: specXML(`<xsl:template match="/"><e a="{1 (: c }"/></xsl:template>`)},
+		{name: "call-template missing a required parameter", code: "XTSE0690", sheet: `
 <xsl:template name="t"><xsl:param name="a" required="yes"/></xsl:template>
-<xsl:template match="/"><xsl:call-template name="t"/></xsl:template>`}},
-		{"BUG: xsl:call-template naming no template fails without an error code; §10.1 defines XTSE0650",
-			specCase{name: "call-template to an unknown template", code: "XTSE0650", sheet: `
-<xsl:template match="/"><xsl:call-template name="nope"/></xsl:template>`}},
+<xsl:template match="/"><xsl:call-template name="t"/></xsl:template>`},
+		{name: "call-template to an unknown template", code: "XTSE0650", sheet: `
+<xsl:template match="/"><xsl:call-template name="nope"/></xsl:template>`},
 	}
-	for _, b := range bugs {
-		t.Run(b.c.name, func(t *testing.T) {
-			t.Skip(b.bug)
-			specCheck(t, "", b.c)
-		})
+	for _, c := range coded {
+		t.Run(c.name, func(t *testing.T) { specCheck(t, "", c) })
 	}
 }

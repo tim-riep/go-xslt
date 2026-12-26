@@ -18,7 +18,7 @@ func rxRunRunes(t *testing.T, cases []rxRuneCase) {
 			t.Errorf("%s: unexpected error %v", c.pattern, err)
 			continue
 		}
-		if got := re.MatchString(string(c.in)); got != c.want {
+		if got := re.matches(string(c.in)); got != c.want {
 			t.Errorf("%q matches U+%04X = %v, want %v", c.pattern, c.in, got, c.want)
 		}
 	}

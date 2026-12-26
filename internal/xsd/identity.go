@@ -15,13 +15,13 @@ import (
 func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityConstraint, error) {
 	var out []*identityConstraint
 	for _, ch := range node.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
 		var kind string
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "key", "keyref", "unique":
-			kind = ch.Name.Local
+			kind = ch.Local()
 		default:
 			continue
 		}
@@ -92,8 +92,7 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 				return nil, ErrUnsupported
 			}
 			ic.fields = append(ic.fields, fp)
-			ic.fieldRaw = append(ic.fieldRaw, xmltree.TrimSpace(fx))
-			ic.fieldSrc = append(ic.fieldSrc, fx)
+			ic.attrs = append(ic.attrs, fieldAttrsOf(fx, fch))
 			ic.fieldNS = append(ic.fieldNS, c.resolveXPathDefaultNS(fch))
 		}
 		if len(ic.fields) == 0 {
@@ -143,6 +142,13 @@ func (c *compiler) checkKeyrefs() error {
 		if len(ref.fields) != len(ic.fields) {
 			return invalidf("c-props-correct.2", "keyref %s has %d fields but %s has %d", ic.name, len(ic.fields), ic.refer, len(ref.fields))
 		}
+		ref.referred = true
+	}
+	// An @ref use is a copy, made above before the marks were set.
+	for _, ic := range c.icRefs {
+		if d := byName[ic.name]; d != nil {
+			ic.referred = d.referred
+		}
 	}
 	return nil
 }
@@ -159,10 +165,12 @@ type keyTable struct {
 	// tuple. A chunk is only ever appended to beyond the pieces handed
 	// out, and a full one is left to the strings that point into it.
 	arena []byte
+	room  int
 }
 
 // keyArenaChunk is the size of an arena chunk; a tuple longer than that
-// gets a chunk of its own size.
+// gets a chunk of its own size, and a table of few targets (room) a chunk
+// for as many tuples as the first.
 const keyArenaChunk = 4096
 
 // intern returns tuple as a string kept in the table's arena.
@@ -172,7 +180,12 @@ func (t *keyTable) intern(tuple []byte) string {
 		return ""
 	}
 	if cap(t.arena)-len(t.arena) < n {
-		t.arena = make([]byte, 0, max(keyArenaChunk, n))
+		size := keyArenaChunk
+		if t.room > 0 {
+			size = min(size, t.room*(n+2))
+			t.room = 0
+		}
+		t.arena = make([]byte, 0, max(size, n))
 	}
 	off := len(t.arena)
 	t.arena = append(t.arena, tuple...)
@@ -289,7 +302,10 @@ func validIdentityNameTest(s string, node *xmltree.Node) bool {
 // the nodes it selects. The result is READ-ONLY for every caller: it may be
 // the evaluator's own node set, which can alias a node's children or
 // attributes (see xpath's axisNodes).
-func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltree.Node, defNS string) ([]*xmltree.Node, error) {
+//
+// The nodes of a field are read before the next evaluation: field says so, and
+// they are then found in the scratch space's own array.
+func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltree.Node, defNS string, field bool) ([]*xmltree.Node, error) {
 	// One context serves every evaluation of a call, until a function item
 	// captures it (xpath.Context.Captured); a Schema not copied for a call
 	// has no scratch space and allocates one.
@@ -311,7 +327,21 @@ func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltre
 	}
 	// A path's node set is taken unboxed (EvalNodes): Eval would box it
 	// into an interface value, one allocation per field of every target.
-	ns, obj, isNodes, err := p.EvalNodes(ctx)
+	var ns xpath.NodeSet
+	var obj xpath.Object
+	var isNodes bool
+	var err error
+	if sc := s.scratchSpace(); field && sc != nil {
+		if sc.field == nil {
+			sc.field = make(xpath.NodeSet, 0, 4)
+		}
+		var inBuf bool
+		if ns, obj, isNodes, inBuf, err = p.EvalNodesInto(ctx, sc.field[:0]); inBuf {
+			sc.field = ns
+		}
+	} else {
+		ns, obj, isNodes, err = p.EvalNodes(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -398,34 +428,26 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 		if fi > 0 {
 			buf = append(buf, tupleSep...)
 		}
-		nodes, err := s.evalNodes(ic, f, target, ic.fieldNS[fi])
+		nodes, err := s.evalNodes(ic, f, target, ic.fieldNS[fi], true)
 		if err != nil {
 			return nil, tupleMissing, ErrUnsupported
 		}
-		if len(nodes) == 0 {
-			// An absent attribute with a default/fixed value still contributes
-			// to a KEY/UNIQUE key-sequence (idF016/017, idG011/012, idZ011_a) —
-			// but a keyref must not resolve through a supplied default
-			// (idH015/016, idK004: the M24 revert's counter-tests).
-			if ic.kind != "keyref" && fi < len(ic.fieldRaw) {
-				if v, st, ok := s.absentAttrDefault(ic.fieldRaw[fi], target); ok {
-					// The supplied value must take the SAME canonical key form
-					// as an explicit one (appendFieldKey), or "test" and the
-					// defaulted "test" would never collide.
-					if st != nil && st.variety == vAtomic {
-						if out, cok := appendCanonAtomic(buf, st, target, applyWhiteSpace(st.effectiveWhiteSpace(), v)); cok {
-							buf = out
-							continue
-						}
-					}
-					buf = append(buf, v...)
-					continue
-				}
+		var use *attrUse // an absent attribute that has a default or fixed value
+		more := 0
+		if a := &ic.attrs[fi]; len(a.alts) > 0 && !(a.one && len(nodes) == 1) {
+			if use, more, err = s.defaultedAttrs(ic, a, target, ic.fieldNS[fi]); err != nil {
+				return nil, tupleMissing, err
 			}
-			return nil, tupleMissing, nil
 		}
-		if len(nodes) > 1 {
+		if len(nodes)+more > 1 {
 			return nil, tupleMissing, invalidf("cvc-identity-constraint.3", "field selects more than one node")
+		}
+		if more == 1 {
+			buf = s.appendFieldKey(buf, use.vcScope, use.decl.typ, use.value())
+			continue
+		}
+		if len(nodes) == 0 {
+			return nil, tupleMissing, s.checkFieldNodes(ic, target, fi+1)
 		}
 		st, err := s.fieldKeyType(nodes[0])
 		if err != nil {
@@ -461,6 +483,37 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 	return buf, state, nil
 }
 
+// checkFieldNodes applies clause 3 to the fields from number from on, which are
+// not needed for a key any more: each still selects at most one node, of simple
+// type. What breaks the clause is an element (fieldKeyType), so a field that can
+// only select an attribute of the target is left out.
+func (s *Schema) checkFieldNodes(ic *identityConstraint, target *xmltree.Node, from int) error {
+	for fi := from; fi < len(ic.fields); fi++ {
+		if ic.attrs[fi].one {
+			continue
+		}
+		nodes, err := s.evalNodes(ic, ic.fields[fi], target, ic.fieldNS[fi], true)
+		if err != nil {
+			return ErrUnsupported
+		}
+		more := 0
+		if a := &ic.attrs[fi]; len(a.alts) > 0 {
+			if _, more, err = s.defaultedAttrs(ic, a, target, ic.fieldNS[fi]); err != nil {
+				return err
+			}
+		}
+		if len(nodes)+more > 1 {
+			return invalidf("cvc-identity-constraint.3", "field selects more than one node")
+		}
+		if len(nodes) == 1 {
+			if _, err := s.fieldKeyType(nodes[0]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // fieldNilled reports whether a field's node is a nilled element: xsi:nil is
 // true and the governing declaration is nillable (cvc-elt.3.2).
 func (s *Schema) fieldNilled(n *xmltree.Node) bool {
@@ -469,37 +522,6 @@ func (s *Schema) fieldNilled(n *xmltree.Node) bool {
 	}
 	decl := s.elementDeclOf(n)
 	return decl != nil && decl.nillable
-}
-
-// absentAttrDefault resolves a field of the simple form "@name" against the
-// target element's declared type: an absent attribute whose use carries a
-// default or fixed value contributes that value to the key sequence.
-func (s *Schema) absentAttrDefault(raw string, target *xmltree.Node) (string, *SimpleType, bool) {
-	if !strings.HasPrefix(raw, "@") {
-		return "", nil, false
-	}
-	name := xmltree.TrimSpace(raw[1:])
-	if name == "" || strings.ContainsAny(name, "/|[]:*") {
-		return "", nil, false // only the plain unprefixed @NCName form
-	}
-	typ := s.elementTypeOf(target)
-	ct, ok := typ.(*ComplexType)
-	if !ok {
-		return "", nil, false
-	}
-	uses, _ := s.effectiveAttrs(ct)
-	for _, u := range uses {
-		if u.decl.name.Local != name || u.decl.name.Space != "" {
-			continue
-		}
-		switch {
-		case u.hasDefault:
-			return u.def, u.decl.typ, true
-		case u.hasFixed:
-			return u.fixed, u.decl.typ, true
-		}
-	}
-	return "", nil, false
 }
 
 // fieldKeyType enforces cvc-identity-constraint.3 — a field must select a
@@ -567,10 +589,7 @@ func (s *Schema) fieldKeyType(n *xmltree.Node) (*SimpleType, error) {
 // play a part in key sequences", and that is the declaration's value for an
 // element with "neither element nor character [children]" that is not nilled
 // (cvc-elt.5.1). White space is character content: the element keeps it as
-// its value. Unlike an absent attribute's default (tupleFor), this one counts
-// for a keyref too: the field did select a node, so the target is in the
-// qualified node set, and the definition of its value makes no difference
-// between the three categories.
+// its value.
 func (s *Schema) defaultedContent(n *xmltree.Node, st *SimpleType) (string, *xmltree.Node, bool) {
 	if n.Kind != xmltree.KindElement || st == nil || elementHasContent(n) || isNilled(n) {
 		return "", nil, false
@@ -608,24 +627,28 @@ func (s *Schema) appendFieldKey(dst []byte, node *xmltree.Node, st *SimpleType, 
 			return out
 		}
 	case vList:
-		// A list's key is its items' canonical forms joined — which makes a
-		// singleton list equal to the same value held atomically, as XSD requires.
-		if st.item == nil || st.item.variety != vAtomic {
+		// A list's key is its items' keys — which makes a singleton list equal to
+		// the same value held atomically, as XSD requires (§3.11.4, last note). No
+		// XML character separates them, so that a list never equals one string.
+		if st.item == nil {
 			break
 		}
-		prim := xsdPrimitiveOf(st.item.resolvePrim())
-		mark := len(dst)
-		dst = append(append(dst, atomName(prim)...), ':')
-		for i, it := range xmlFields(raw) {
+		items := xmlFields(raw)
+		if len(items) == 0 {
+			return append(dst, '\x01')
+		}
+		for i, it := range items {
 			if i > 0 {
-				dst = append(dst, ' ')
+				dst = append(dst, '\x01')
 			}
-			var ok bool
-			if dst, ok = appendCanonLexical(dst, prim, node, it); !ok {
-				return append(dst[:mark], raw...)
-			}
+			dst = s.appendFieldKey(dst, node, st.item, it)
 		}
 		return dst
+	case vUnion:
+		// The value is one of the first member type that takes it.
+		if m := st.firstMemberRaw(v, node); m != nil {
+			return s.appendFieldKey(dst, node, m, v)
+		}
 	}
 	return append(dst, raw...)
 }
@@ -684,6 +707,18 @@ func appendCanonLexical(dst []byte, prim xpath.AtomType, node *xmltree.Node, raw
 			raw = "00:" + t[3:]
 		}
 	}
+	// The common forms of a decimal and of a date, without a value being made:
+	// what is written is what comes below (TestCanonLexicalShortForms).
+	if prim == xpath.XSdecimal {
+		if m, scale, ok := shortDecimal(raw); ok {
+			return appendDecimal(dst, m, scale), true
+		}
+	} else if plainDate(raw, prim) {
+		if n := len(raw) - 1; raw[n] == 'Z' {
+			return append(append(dst, "Z:"...), raw[:n]...), true
+		}
+		return append(append(dst, "-:"...), raw...), true
+	}
 	a, err := xpath.CastTo(xpath.NewString(raw), prim)
 	if err != nil {
 		return dst, false
@@ -697,6 +732,9 @@ func appendCanonLexical(dst []byte, prim xpath.AtomType, node *xmltree.Node, raw
 		}
 		return append(append(dst, "-:"...), a.Lexical()...), true
 	}
+	if (prim == xpath.XSdouble || prim == xpath.XSfloat) && a.Float() == 0 {
+		return append(dst, '0'), true // -0 equals 0 (Part 2: 1.0 §3.2.4 and §3.2.5, 1.1 §2.2.2)
+	}
 	return append(dst, a.Lexical()...), true
 }
 
@@ -704,7 +742,7 @@ func appendCanonLexical(dst []byte, prim xpath.AtomType, node *xmltree.Node, raw
 // uniqueness (and, for key, that every selected target has all fields, none of
 // them an element declared nillable: tupleFor).
 func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTable, error) {
-	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS)
+	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS, false)
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -712,7 +750,7 @@ func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTa
 	// Sized for one tuple per target, what a key has and a unique usually
 	// has: the map then grows no further, instead of through every size
 	// on the way.
-	tbl := &keyTable{tuples: make(map[string]bool, len(targets))}
+	tbl := &keyTable{tuples: make(map[string]bool, len(targets)), room: len(targets)}
 	for _, t := range targets {
 		tuple, state, err := s.tupleFor(ic, t)
 		if err != nil {
@@ -735,15 +773,17 @@ func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTa
 	return tbl, nil
 }
 
-// checkKeyref verifies that each complete keyref tuple exists in the referenced
-// key/unique table.
-func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, scopes map[xname]*keyTable) error {
-	ref := scopes[ic.refer]
-	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS)
+// checkKeyref verifies that each complete keyref tuple exists in a node table
+// of the referenced key/unique: the one of el itself (own), or those that the
+// elements below it hand up (below, see handedUp).
+func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own map[xname]*keyTable, below []icTable) error {
+	ref := own[ic.refer]
+	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS, false)
 	if err != nil {
 		return ErrUnsupported
 	}
 	targets = s.icFilter(targets)
+	var up *handedUp
 	for _, t := range targets {
 		tuple, state, err := s.tupleFor(ic, t)
 		if err != nil {
@@ -752,11 +792,20 @@ func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, scopes ma
 		if state == tupleMissing {
 			continue
 		}
+		if state == tupleComplete {
+			if ref != nil && ref.tuples[string(tuple)] {
+				continue
+			}
+			if up == nil {
+				up = newHandedUp(ic.refer, el, below)
+			}
+			if up.has(tuple) {
+				continue
+			}
+		}
 		// A nilled field (1.0) leaves the target in the qualified node set
 		// with a key-sequence that no entry of the table equals.
-		if state == tupleNilled || ref == nil || !ref.tuples[string(tuple)] {
-			return invalidf("cvc-identity-constraint.4.3", "keyref %s has no matching key", ic.name)
-		}
+		return invalidf("cvc-identity-constraint.4.3", "keyref %s has no matching key", ic.name)
 	}
 	return nil
 }
@@ -802,7 +851,7 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 	// Only an element with element children is ever recorded (below), so a
 	// leaf — a simple-typed field, mostly — is not looked for.
 	cached := hasElementChild(el)
-	if cached {
+	if cached || s.version == Version11 {
 		if t, ok := s.typeCache[el]; ok {
 			s.typeMemo[1] = s.typeMemo[0]
 			s.typeMemo[0] = typeMemoEntry{el, t}
@@ -810,14 +859,23 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 		}
 	}
 	var typ Type
-	if decl, _ := s.declByName(el); decl != nil {
+	decl, _ := s.declByName(el)
+	if decl != nil {
 		typ = decl.typ
 	}
-	// An xsi:type on the instance overrides the declared type.
 	if q, ok := el.Attr(xsiNS, "type"); ok {
+		// An xsi:type on the instance overrides the declared type and the
+		// type alternatives …
 		if t, err := s.resolveInstanceType(el, q); err == nil {
 			typ = t
 		}
+	} else if decl != nil && len(decl.alternatives) > 0 {
+		// … of which one may select another than the declared type: the
+		// "selected type definition" governs (Structures 1.1 §3.3.4.4).
+		if alt, err := s.selectAlternativeType(decl, el); err == nil && alt != nil {
+			typ = alt
+		}
+		cached = true // the tests are not evaluated again
 	}
 	// Memoised for the elements a later lookup may walk through — those
 	// with element children. A leaf (a simple-typed field of a key, mostly)
@@ -934,23 +992,6 @@ func (s *Schema) fieldOnNillable(n *xmltree.Node) bool {
 				if g := s.elements[nn]; g == nil || !g.nillable {
 					return false
 				}
-			}
-		}
-	}
-	if s.version == Version11 {
-		// elementTypeOf does not apply type alternatives: below an element
-		// whose alternative selects another type, the declaration found may
-		// not be the governing one.
-		for p := parent; p != nil && p.Kind == xmltree.KindElement; p = p.Parent {
-			d := s.elementDeclOf(p)
-			if d == nil || len(d.alternatives) == 0 {
-				continue
-			}
-			if _, ok := p.Attr(xsiNS, "type"); ok {
-				continue // xsi:type wins over the alternatives
-			}
-			if alt, err := s.selectAlternativeType(d, p); err != nil || alt != nil && alt != d.typ {
-				return false
 			}
 		}
 	}

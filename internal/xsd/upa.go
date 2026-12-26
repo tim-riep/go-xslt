@@ -26,13 +26,13 @@ func checkUPA(sch *Schema, root *particle) error {
 	if root == nil {
 		return nil
 	}
-	root = upaUnfold(root)
+	root, twins := upaUnfold(root)
 	f := &upaFollows{sets: map[*particle][][]*particle{}}
 	f.add(root, map[*modelGroup]bool{})
 
 	var first []*particle
 	upaFirst(root, &first, map[*modelGroup]bool{})
-	c := &upaCheck{sch: sch, names: map[*ElementDecl]map[xname]bool{}, ids: map[xname]int{}, decls: map[*ElementDecl][]int{}}
+	c := &upaCheck{sch: sch, twins: twins, names: map[*ElementDecl]map[xname]bool{}, ids: map[xname]int{}, decls: map[*ElementDecl][]int{}}
 	if err := c.noCollision([][]*particle{first}); err != nil {
 		return err
 	}
@@ -92,37 +92,77 @@ func sameLists(a, b [][]*particle) bool {
 // references nest deeply enough to unfold exponentially falls back to the
 // shared tree once the node budget is spent — the same conservative answer the
 // check gave before this function existed.
-func upaUnfold(root *particle) *particle {
-	budget := 1 << 17
-	out := upaUnfoldIn(root, map[*modelGroup]*particle{}, &budget)
-	if budget <= 0 {
-		return root // budget exhausted: check the shared tree, as before
+//
+// A group that occurs a fixed number of times, more than once, is written out
+// twice: what follows its last child is another round of it, or what comes after
+// the group, and the number of rounds read says which, so the two are not
+// competitors. In the second copy each particle is the TWIN of its original,
+// which is one particle of the schema, no competitor either.
+func upaUnfold(root *particle) (*particle, map[*particle]*particle) {
+	u := upaUnfolder{budget: 1 << 17, active: map[*modelGroup]*particle{}}
+	out := u.unfold(root)
+	if u.budget <= 0 {
+		return root, nil // budget exhausted: check the shared tree, as before
 	}
-	return out
+	return out, u.twins
 }
 
-func upaUnfoldIn(p *particle, active map[*modelGroup]*particle, budget *int) *particle {
+type upaUnfolder struct {
+	budget int
+	active map[*modelGroup]*particle
+	twins  map[*particle]*particle // nil when no group was written out twice
+}
+
+// pair records the particles of b, a copy of a, as the twins of a's.
+func (u *upaUnfolder) pair(a, b *particle, open map[*modelGroup]bool) {
+	if first := u.twins[a]; first != nil {
+		a = first
+	}
+	u.twins[b] = a
+	ga, _ := a.term.(*modelGroup)
+	gb, _ := b.term.(*modelGroup)
+	if ga == nil || gb == nil || open[gb] {
+		return
+	}
+	open[gb] = true
+	for i := range min(len(ga.particles), len(gb.particles)) {
+		u.pair(ga.particles[i], gb.particles[i], open)
+	}
+}
+
+func (u *upaUnfolder) unfold(p *particle) *particle {
 	if p == nil {
 		return nil
 	}
-	if *budget <= 0 {
+	if mg, ok := p.term.(*modelGroup); ok && p.max > 1 && p.min == p.max && u.active[mg] == nil {
+		once := &particle{min: 1, max: 1, term: mg}
+		a, b := u.unfold(once), u.unfold(once)
+		if u.budget > 0 {
+			if u.twins == nil {
+				u.twins = map[*particle]*particle{}
+			}
+			u.pair(a, b, map[*modelGroup]bool{})
+		}
+		return &particle{min: 1, max: 1, term: &modelGroup{compositor: cSeq, particles: []*particle{a, b}}}
+	}
+	if u.budget <= 0 {
 		return p
 	}
-	*budget--
+	u.budget--
 	np := &particle{min: p.min, max: p.max, term: p.term}
 	mg, ok := p.term.(*modelGroup)
 	if !ok {
 		return np
 	}
-	if prev, on := active[mg]; on {
+	if prev, on := u.active[mg]; on {
 		return prev // cyclic group reference: keep the cycle
 	}
-	active[mg] = np
-	defer delete(active, mg)
+	u.active[mg] = np
+	defer delete(u.active, mg)
 	nmg := &modelGroup{compositor: mg.compositor, particles: make([]*particle, 0, len(mg.particles))}
 	np.term = nmg
 	for _, sub := range mg.particles {
-		nmg.particles = append(nmg.particles, upaUnfoldIn(sub, active, budget))
+		nmg.particles = append(nmg.particles, u.unfold(sub))
 	}
 	return np
 }
@@ -167,6 +207,7 @@ func upaMatchNames(sch *Schema, decl *ElementDecl, cache map[*ElementDecl]map[xn
 // names are numbered, so that a set costs a few steps per name and no map.
 type upaCheck struct {
 	sch   *Schema
+	twins map[*particle]*particle // see upaUnfold
 	names map[*ElementDecl]map[xname]bool
 	ids   map[xname]int
 	decls map[*ElementDecl][]int // the numbers of the names a declaration matches
@@ -206,6 +247,9 @@ func (c *upaCheck) noCollision(lists [][]*particle) error {
 	var wilds []*particle
 	for _, list := range lists {
 		for _, pos := range list {
+			if first := c.twins[pos]; first != nil {
+				pos = first
+			}
 			switch t := pos.term.(type) {
 			case *ElementDecl:
 				for _, id := range c.matches(t) {

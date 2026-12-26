@@ -13,7 +13,7 @@ func TestExplicitAxes(t *testing.T) {
 	var c *xmltree.Node
 	var walk func(n *xmltree.Node)
 	walk = func(n *xmltree.Node) {
-		if n.Name.Local == "c" {
+		if n.Local() == "c" {
 			c = n
 		}
 		for _, ch := range n.Children {

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="r"><xs:complexType><xs:sequence>
+    <xs:element name="long"><xs:simpleType><xs:restriction base="xs:string">
+      <xs:pattern value="[a-z]{1500}"/></xs:restriction></xs:simpleType></xs:element>
+    <xs:element name="most"><xs:simpleType><xs:restriction base="xs:string">
+      <xs:pattern value="(a|b{2}){0,2147483647}"/></xs:restriction></xs:simpleType></xs:element>
+    <xs:element name="class" maxOccurs="unbounded"><xs:simpleType><xs:restriction base="xs:string">
+      <xs:pattern value="[a-z-[c-x-[m]]]"/></xs:restriction></xs:simpleType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>

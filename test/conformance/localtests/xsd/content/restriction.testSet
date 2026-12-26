@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="restriction">
+  <annotation><documentation>In XSD 1.1 a content type restricts another by what the two match (Part 1, 3.4.6.4), in 1.0 by
+    a comparison of the particles (3.9.6). The simple type in a restriction of simple content is derived
+    from the content type of the base in both (derivation-ok-restriction).</documentation></annotation>
+  <testGroup name="local-restriction-choice-of-sequence" version="1.1">
+    <annotation><documentation>b+ is within (a?, b+), a choice beside a sequence.</documentation></annotation>
+    <schemaTest name="local-restriction-choice-of-sequence.s">
+      <schemaDocument xlink:href="restriction-choice-of-sequence.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-restriction-choice-of-sequence-order" version="1.1">
+    <annotation><documentation>(b, a) is not.</documentation></annotation>
+    <schemaTest name="local-restriction-choice-of-sequence-order.s">
+      <schemaDocument xlink:href="restriction-choice-of-sequence-order.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-restriction-choice-of-sequence-10" version="1.0">
+    <annotation><documentation>1.0 has no rule for a choice that restricts a sequence.</documentation></annotation>
+    <schemaTest name="local-restriction-choice-of-sequence-10.s">
+      <schemaDocument xlink:href="restriction-choice-of-sequence-10.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-restriction-simple-content">
+    <annotation><documentation>xs:time is not derived from xs:language.</documentation></annotation>
+    <schemaTest name="local-restriction-simple-content.s">
+      <schemaDocument xlink:href="restriction-simple-content.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-restriction-simple-content-same">
+    <annotation><documentation>Control.</documentation></annotation>
+    <schemaTest name="local-restriction-simple-content-same.s">
+      <schemaDocument xlink:href="restriction-simple-content-same.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+</testSet>

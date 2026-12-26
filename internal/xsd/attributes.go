@@ -15,7 +15,7 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 	ix := newAttrUseIndex(uses)
 	nID := 0
 	for _, a := range el.Attrs {
-		an := xname{a.Name.Space, a.Name.Local}
+		an := xname{a.Space(), a.Local()}
 		u, ui, ok := ix.lookup(an)
 		// xsi:* and xml:* attributes are always permitted, but when one is
 		// *explicitly* declared (e.g. ref="xml:base" use="required", or
@@ -108,7 +108,7 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 			// spacing significant (attO008 vs attO007).
 			var eq bool
 			if u.decl.typ != nil {
-				eq = u.decl.typ.fixedEqual(a.Value, u.fixed)
+				eq = u.decl.typ.fixedEqual(a.Value, u.fixed, el, u.vcScope)
 			} else {
 				eq = lexEqualCollapsed(a.Value, u.fixed)
 			}

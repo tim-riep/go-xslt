@@ -200,6 +200,15 @@ func TestMergeSpecErrors(t *testing.T) {
   <xsl:merge-source select="r/b/i"><xsl:merge-key select="@k" order="{'descending'}"/></xsl:merge-source>
   <xsl:merge-action/>
 </xsl:merge>`, []string{"XTDE2210"}},
+		{"XTDE2210-lang-avt", `<xsl:merge>
+<xsl:merge-source select="1"><xsl:merge-key select="string(.)" lang="{'de'}"/></xsl:merge-source>
+<xsl:merge-source select="2"><xsl:merge-key select="string(.)" lang="{'sv'}"/></xsl:merge-source>
+<xsl:merge-action/>
+</xsl:merge>`, []string{"XTDE2210"}},
+		{"XTDE1035", `<xsl:merge>
+<xsl:merge-source select="1"><xsl:merge-key select="string(.)" collation="http://example.com/no-such-collation"/></xsl:merge-source>
+<xsl:merge-action/>
+</xsl:merge>`, []string{"XTDE1035"}},
 		{"XTDE2210-data-type-avt", `<xsl:merge>
   <xsl:merge-source select="r/a/i"><xsl:merge-key select="@k" data-type="{'number'}"/></xsl:merge-source>
   <xsl:merge-source select="r/b/i"><xsl:merge-key select="@k" data-type="{'text'}"/></xsl:merge-source>

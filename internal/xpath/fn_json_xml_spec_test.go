@@ -258,7 +258,6 @@ func TestXMLToJSONWrongRootCodes(t *testing.T) {
 	// §17.5.4: "A dynamic error is raised [err:FOJS0006] if the value of
 	// $input is not a document or element node or is not valid according to
 	// the schema"; an atomic argument fails the node()? signature (XPTY0004).
-	t.Skip("BUG: xml-to-json raises XPTY0004 for an element outside the fn namespace and FOJS0006 for an atomic argument (codes swapped)")
 	for _, c := range []struct{ xml, expr, code string }{
 		{`<r/>`, `xml-to-json(/)`, "FOJS0006"},
 		{`<map/>`, `xml-to-json(/)`, "FOJS0006"},

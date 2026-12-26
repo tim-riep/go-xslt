@@ -76,6 +76,7 @@ func TestNoStackOverflow(t *testing.T) {
 		{"inline recursion", `let $f := function($f, $n) { $f($f, $n + 1) } return $f($f, 0)`, "", "XPDY0130"},
 		{"nested parentheses", strings.Repeat("(", 2_000_000) + "1" + strings.Repeat(")", 2_000_000), "", "XPDY0130"},
 		{"nested elements", "count(//a)", strings.Repeat("<a>", 1_000_000) + strings.Repeat("</a>", 1_000_000), "nested more than"},
+		{"back-reference on a long text", `matches(string-join((1 to 300000) ! 'aabc'), '^(a)\1(.|b)*x$')`, "", "XPDY0130"},
 	} {
 		r := engine.EvalXPath(engine.XPathRequest{Expression: c.expr, Source: c.src})
 		if len(r.Diagnostics) == 0 || !strings.Contains(r.Diagnostics[0].Code+" "+r.Diagnostics[0].Message, c.want) {

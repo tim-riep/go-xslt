@@ -34,7 +34,7 @@ func TestConstructSpecCopy(t *testing.T) {
 		{name: "select two items", src: src, code: "XTTE3180", sheet: specXML(`
 <xsl:template match="/"><xsl:copy select="//b, //b"/></xsl:template>`)},
 		// XPDY0002: no context item.
-		{name: "absent focus", src: src, code: "XPDY0002", sheet: specXML(`
+		{name: "absent focus", src: src, code: "XTTE0945", sheet: specXML(`
 <xsl:function name="f:c"><xsl:copy/></xsl:function>
 <xsl:template match="/"><xsl:sequence select="f:c()"/></xsl:template>`)},
 		// XTDE0410: an attribute after a child.

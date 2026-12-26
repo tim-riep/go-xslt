@@ -30,19 +30,19 @@ func shadowElement(t *testing.T, s *serializer, n *Node, depth int, accepted *in
 			*accepted++
 			g.startTag(n, depth, &og)
 			if !bytes.Equal(p.out, g.out) {
-				t.Errorf("<%s> at depth %d: plain %q, general %q", n.Name.Local, depth, p.out, g.out)
+				t.Errorf("<%s> at depth %d: plain %q, general %q", n.Local(), depth, p.out, g.out)
 			}
 			// The plain path's two values are the general record's, whose
 			// other fields the general path leaves zero for such an element.
 			if op := (elemOpen{qname: qname, indent: indent}); !reflect.DeepEqual(op, og) {
-				t.Errorf("<%s> at depth %d: plain open %+v, general %+v", n.Name.Local, depth, op, og)
+				t.Errorf("<%s> at depth %d: plain open %+v, general %+v", n.Local(), depth, op, og)
 			}
 			if !maps.Equal(p.declared, g.declared) || !maps.Equal(p.prefixes, g.prefixes) ||
 				p.defOK != g.defOK || p.defURI != g.defURI {
-				t.Errorf("<%s> at depth %d: the plain path changed the namespace state", n.Name.Local, depth)
+				t.Errorf("<%s> at depth %d: the plain path changed the namespace state", n.Local(), depth)
 			}
 		} else if qname != "" || indent || !bytes.Equal(p.out, s.out) {
-			t.Errorf("<%s> at depth %d: declined but left a trace", n.Name.Local, depth)
+			t.Errorf("<%s> at depth %d: declined but left a trace", n.Local(), depth)
 		}
 	}
 	var o elemOpen

@@ -125,22 +125,14 @@ func TestEntrySpecPackageVisibility(t *testing.T) {
 	}
 }
 
-func TestSpecDynamicErrorsKnownBugs(t *testing.T) {
-	bugs := []struct {
-		bug string
-		c   specCase
-	}{
-		{"BUG: invalid flags in an AVT-valued xsl:analyze-string/@flags raise FORX0001; §17.1 defines XTDE1145",
-			specCase{name: "invalid regex flags", code: "XTDE1145", sheet: `
-<xsl:template match="/"><xsl:analyze-string select="'a'" regex="a" flags="{'z'}"><xsl:matching-substring>m</xsl:matching-substring></xsl:analyze-string></xsl:template>`}},
-		{"BUG: an invalid AVT-valued xsl:analyze-string/@regex raises FORX0002; §17.1 defines XTDE1140",
-			specCase{name: "invalid regex", code: "XTDE1140", sheet: `
-<xsl:template match="/"><xsl:analyze-string select="'a'" regex="{'('}"><xsl:matching-substring>m</xsl:matching-substring></xsl:analyze-string></xsl:template>`}},
+func TestSpecDynamicErrorsCodes(t *testing.T) {
+	coded := []specCase{
+		{name: "invalid regex flags", code: "XTDE1145", sheet: `
+<xsl:template match="/"><xsl:analyze-string select="'a'" regex="a" flags="{'z'}"><xsl:matching-substring>m</xsl:matching-substring></xsl:analyze-string></xsl:template>`},
+		{name: "invalid regex", code: "XTDE1140", sheet: `
+<xsl:template match="/"><xsl:analyze-string select="'a'" regex="{'('}"><xsl:matching-substring>m</xsl:matching-substring></xsl:analyze-string></xsl:template>`},
 	}
-	for _, b := range bugs {
-		t.Run(b.c.name, func(t *testing.T) {
-			t.Skip(b.bug)
-			specCheck(t, "", b.c)
-		})
+	for _, c := range coded {
+		t.Run(c.name, func(t *testing.T) { specCheck(t, "", c) })
 	}
 }

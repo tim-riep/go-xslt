@@ -31,8 +31,8 @@ func TestParseFifthEditionNames(t *testing.T) {
 			// The serialization carries the names back unchanged.
 			root := firstElement(doc)
 			out := Serialize(doc, SerializeOptions{Method: "xml", OmitXMLDeclaration: true})
-			if !IsName(root.Name.Local) || strings.Contains(out, "Zq5e") {
-				t.Errorf("%s %s: name %q, serialized %q", parse.n, c.name, root.Name.Local, out)
+			if !IsName(root.Local()) || strings.Contains(out, "Zq5e") {
+				t.Errorf("%s %s: name %q, serialized %q", parse.n, c.name, root.Local(), out)
 			}
 			if again, err := Parse(out); err != nil {
 				t.Errorf("%s %s: serialization %q does not parse back: %v", parse.n, c.name, out, err)
@@ -45,7 +45,7 @@ func TestParseFifthEditionNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := firstElement(doc).Children[0].Name.Local; got != "\u09EA" {
+	if got := firstElement(doc).Children[0].Local(); got != "\u09EA" {
 		t.Errorf("child name = %q", got)
 	}
 	// Content that merely contains the character is untouched.
@@ -102,17 +102,17 @@ func TestParseRepairRestoresPrefixes(t *testing.T) {
 			t.Fatal(err)
 		}
 		root := firstElement(doc)
-		if root.Name.Prefix != "\U0001F600" || root.Name.Local != "a" || root.Name.Space != "u" {
-			t.Errorf("root name = %+v", root.Name)
+		if root.Prefix() != "\U0001F600" || root.Local() != "a" || root.Space() != "u" {
+			t.Errorf("root name = %+v", root.QName())
 		}
 		var decls []string
 		for _, ns := range root.NSDecls() {
-			decls = append(decls, ns.Name.Local+"="+ns.Value)
+			decls = append(decls, ns.Local()+"="+ns.Value)
 		}
 		if got := strings.Join(decls, " "); got != "\U0001F600=u \u0133=v" {
 			t.Errorf("namespace declarations = %q", got)
 		}
-		if len(root.Attrs) < 1 || root.Attrs[0].Name.Prefix != "\u0133" || root.Attrs[0].Name.Space != "v" {
+		if len(root.Attrs) < 1 || root.Attrs[0].Prefix() != "\u0133" || root.Attrs[0].Space() != "v" {
 			t.Errorf("attributes = %+v", root.Attrs)
 		}
 		if uri, ok := root.LookupPrefix("\U0001F600"); !ok || uri != "u" {

@@ -39,7 +39,7 @@ func TestModeKindsMatchWalk(t *testing.T) {
 		}
 	}
 	walk(doc)
-	nodes = append(nodes, &xmltree.Node{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: "p"}, Value: "urn:p"})
+	nodes = append(nodes, &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: "p"}, Value: "urn:p"})
 	for i, c := range cases {
 		ss, err := Compile(c.src)
 		if err != nil {

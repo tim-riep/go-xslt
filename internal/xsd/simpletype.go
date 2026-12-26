@@ -2,6 +2,7 @@ package xsd
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -43,13 +44,16 @@ func (st *SimpleType) validateIn(raw string, at *xmltree.Node) error {
 // A preserve-whiteSpace string therefore distinguishes "   1  2" from " 1 2"
 // (attO008/addB105/test93160), while a collapse member equates them
 // (attO006/stE065/stE066 — the stE063-vs-stE065 pair pins the union rule).
-func (st *SimpleType) fixedEqual(content, fixed string) bool {
+//
+// at and scope are the elements whose namespaces the two are read with, where
+// they are xs:QName or xs:NOTATION values; nil compares those as written.
+func (st *SimpleType) fixedEqual(content, fixed string, at, scope *xmltree.Node) bool {
 	switch st.variety {
 	case vUnion:
 		// Each side takes the first member that accepts it; equal only when
 		// both land in the same member and are equal THERE.
-		ma, mb := st.firstMemberRaw(content), st.firstMemberRaw(fixed)
-		return ma != nil && ma == mb && ma.fixedEqual(content, fixed)
+		ma, mb := st.firstMemberRaw(content, at), st.firstMemberRaw(fixed, scope)
+		return ma != nil && ma == mb && ma.fixedEqual(content, fixed, at, scope)
 	case vList:
 		fa, fb := xmlFields(content), xmlFields(fixed)
 		if len(fa) != len(fb) {
@@ -62,7 +66,7 @@ func (st *SimpleType) fixedEqual(content, fixed string) bool {
 				}
 				continue
 			}
-			if !st.item.fixedEqual(fa[i], fb[i]) {
+			if !st.item.fixedEqual(fa[i], fb[i], at, scope) {
 				return false
 			}
 		}
@@ -70,6 +74,11 @@ func (st *SimpleType) fixedEqual(content, fixed string) bool {
 	default:
 		ws := st.effectiveWhiteSpace()
 		a, b := applyWhiteSpace(ws, content), applyWhiteSpace(ws, fixed)
+		if at != nil && scope != nil {
+			if prim := st.resolvePrim(); prim == xpath.XSqname || prim == xpath.XSnotation {
+				return resolveQName(at, a) == resolveQName(scope, b)
+			}
+		}
 		if a == b {
 			return true
 		}
@@ -77,11 +86,21 @@ func (st *SimpleType) fixedEqual(content, fixed string) bool {
 	}
 }
 
+// accepts reports whether v is a value of m, a member of a union: validateIn's
+// verdict, mostly without making an error of a "no". Each member applies its
+// OWN whiteSpace processing (a union has none of its own).
+func (m *SimpleType) accepts(v string, at *xmltree.Node) bool {
+	if m.cacheOK && m.variety == vAtomic && m.wsKind == wsCollapse && lexicallyOut(m.primCache, collapseWhiteSpace(v)) {
+		return false
+	}
+	return m.validateIn(v, at) == nil
+}
+
 // firstMemberRaw returns the first union member whose whiteSpace-normalized
 // reading of the raw lexical validates.
-func (st *SimpleType) firstMemberRaw(v string) *SimpleType {
+func (st *SimpleType) firstMemberRaw(v string, at *xmltree.Node) *SimpleType {
 	for _, m := range st.members {
-		if m.validate(v) == nil {
+		if m.accepts(v, at) {
 			return m
 		}
 	}
@@ -90,6 +109,12 @@ func (st *SimpleType) firstMemberRaw(v string) *SimpleType {
 
 func (st *SimpleType) atomicEqual(a, b string) bool {
 	prim := st.resolvePrim()
+	if zoneDiffers(a, b, prim) {
+		return false
+	}
+	if c, ok := lexicalCompare(a, b, prim); ok {
+		return c == 0
+	}
 	ca, e1 := xpath.CastTo(xpath.NewString(a), prim)
 	cb, e2 := xpath.CastTo(xpath.NewString(b), prim)
 	if e1 != nil || e2 != nil {
@@ -100,20 +125,20 @@ func (st *SimpleType) atomicEqual(a, b string) bool {
 }
 
 // listEnumMatch reports whether the list value items equals one of the
-// enumerated lists item by item in the value space of the ATOMIC item type
-// (any other item type keeps the lexical comparison of the caller).
-func (f *facetSet) listEnumMatch(items []string, item *SimpleType) bool {
-	if item == nil || item.variety != vAtomic {
+// enumerated lists item by item in the value space of the item type.
+func (f *facetSet) listEnumMatch(items []string, item *SimpleType, at *xmltree.Node) bool {
+	if item == nil {
 		return false
 	}
-	for _, e := range f.enumeration {
+	for n, e := range f.enumeration {
+		scope := f.scopeOf(n)
 		ev := xmlFields(e)
 		if len(ev) != len(items) {
 			continue
 		}
 		eq := true
 		for i := range ev {
-			if ev[i] != items[i] && !item.atomicEqual(ev[i], items[i]) {
+			if (ev[i] != items[i] || scope != nil) && !item.fixedEqual(items[i], ev[i], at, scope) {
 				eq = false
 				break
 			}
@@ -123,6 +148,60 @@ func (f *facetSet) listEnumMatch(items []string, item *SimpleType) bool {
 		}
 	}
 	return false
+}
+
+// unionEnumMatch reports whether v, a value of the member acc of the union st,
+// is one of the enumerated values: they are of the first member that takes them,
+// and equal by value, "+1" and "01" of a decimal member.
+func (st *SimpleType) unionEnumMatch(v string, acc *SimpleType, at *xmltree.Node) bool {
+	for n, e := range st.facets.enumeration {
+		scope := st.facets.scopeOf(n)
+		if m := st.firstMemberRaw(e, scope); m != nil && sameValue(v, acc, e, m, at, scope) {
+			return true
+		}
+	}
+	return false
+}
+
+// scopeOf returns the namespaces for the n-th value of the enumeration, nil
+// where it needs none.
+func (f *facetSet) scopeOf(n int) *xmltree.Node {
+	if n < len(f.enumScope) {
+		return f.enumScope[n]
+	}
+	return nil
+}
+
+// sameValue compares a, of type ta, with b, of type tb, read with the
+// namespaces of at and scope. Values of two types are
+// equal if they are one value of the primitive type both are derived from.
+func sameValue(a string, ta *SimpleType, b string, tb *SimpleType, at, scope *xmltree.Node) bool {
+	if ta == tb {
+		return ta.fixedEqual(a, b, at, scope)
+	}
+	if ta.variety != vAtomic || tb.variety != vAtomic {
+		return false
+	}
+	pa, pb := ta.resolvePrim(), tb.resolvePrim()
+	switch {
+	case pa == pb:
+	case (isIntegerLike(pa) || pa == xpath.XSdecimal) && (isIntegerLike(pb) || pb == xpath.XSdecimal):
+		pa = xpath.XSdecimal
+	default:
+		return false
+	}
+	if (pa == xpath.XSqname || pa == xpath.XSnotation) && at != nil && scope != nil {
+		return resolveQName(at, a) == resolveQName(scope, b)
+	}
+	return valueEqual(applyWhiteSpace(ta.effectiveWhiteSpace(), a), applyWhiteSpace(tb.effectiveWhiteSpace(), b), pa)
+}
+
+// errCode is err's validation rule, "" for any other error or none.
+func errCode(err error) string {
+	if e, ok := err.(*Error); ok {
+		return e.Code
+	}
+	return ""
 }
 
 // check validates an already-whiteSpace-processed value.
@@ -158,14 +237,18 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 			if err := s.facets.checkListLength(len(items)); err != nil {
 				return err
 			}
-			if err := s.facets.checkPatternEnumIn(v, xpath.XSstring, at); err != nil {
+			err := s.facets.checkPatternEnumIn(v, xpath.XSstring, at)
+			if err == nil && s.facets.enumScope != nil && at != nil && !s.facets.listEnumMatch(items, st.item, at) {
+				err = invalidf("cvc-enumeration-valid", "value %q is not in the enumeration", v)
+			}
+			if err != nil {
 				// The patterns passed (they are checked first); the
 				// enumeration compares VALUES — "Two lists A and B are equal
 				// if and only if they have the same length and their items
 				// are pairwise equal" (Datatypes §2.2.3) — so "01 2" is the
 				// enumerated "1 2" of an xs:int list.
-				if e, ok := err.(*Error); !ok || e.Code != "cvc-enumeration-valid" ||
-					!s.facets.listEnumMatch(items, st.item) {
+				if errCode(err) != "cvc-enumeration-valid" ||
+					!s.facets.listEnumMatch(items, st.item, at) {
 					return err
 				}
 			}
@@ -202,9 +285,7 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 	case vUnion:
 		var acc *SimpleType
 		for _, m := range st.members {
-			// Each member applies its OWN whiteSpace processing (a union has none of
-			// its own), so validate — not check — the value against the member.
-			if m.validateIn(v, at) == nil {
+			if m.accepts(v, at) {
 				acc = m
 				break
 			}
@@ -216,22 +297,34 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 		// whole lexical in addition to member validity. They also hold if they
 		// match the value as normalized by the ACCEPTING member's whiteSpace
 		// (simple085: the pattern applies to the member-normalized value).
-		err := st.facets.checkPatternEnumIn(v, xpath.XSstring, at)
-		if err != nil {
-			if mv := applyWhiteSpace(acc.effectiveWhiteSpace(), v); mv != v &&
-				st.facets.checkPatternEnumIn(mv, xpath.XSstring, at) == nil {
-				err = nil
+		// EVERY restriction step's facets apply, as for a list.
+		for s := st; s != nil && s.variety == vUnion; s = s.base {
+			err := s.facets.checkPatternEnumIn(v, xpath.XSstring, at)
+			if err != nil {
+				mv := applyWhiteSpace(acc.effectiveWhiteSpace(), v)
+				if mv != v {
+					if e := s.facets.checkPatternEnumIn(mv, xpath.XSstring, at); e == nil || errCode(e) == "cvc-enumeration-valid" {
+						err = e
+					}
+				}
+				// The patterns passed (they are checked first); an
+				// enumeration compares values.
+				if errCode(err) == "cvc-enumeration-valid" && s.unionEnumMatch(v, acc, at) {
+					err = nil
+				}
+			} else if s.facets.enumScope != nil && at != nil && !s.unionEnumMatch(v, acc, at) {
+				err = invalidf("cvc-enumeration-valid", "value %q is not in the enumeration", v)
 			}
-		}
-		if err != nil {
-			return err
-		}
-		if len(st.assertions) > 0 {
-			// $value carries the ACCEPTING member's type (assert-simple006:
-			// string($value) of a date/dateTime member).
-			mv := applyWhiteSpace(acc.effectiveWhiteSpace(), v)
-			if err := evalSimpleAssertions(st.assertions, typedSimpleValue(mv, acc.resolvePrim())); err != nil {
+			if err != nil {
 				return err
+			}
+			if len(s.assertions) > 0 {
+				// $value carries the ACCEPTING member's type (assert-simple006:
+				// string($value) of a date/dateTime member).
+				mv := applyWhiteSpace(acc.effectiveWhiteSpace(), v)
+				if err := evalSimpleAssertions(s.assertions, typedSimpleValue(mv, acc.resolvePrim())); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -635,6 +728,9 @@ func checkPrimitiveLexical(prim xpath.AtomType, v string) error {
 			// decimal the cast cannot fail: the lexical check is complete here.
 			return nil
 		}
+		if prim == xpath.XSboolean && isBooleanLex(v) || prim == xpath.XSanyURI {
+			return nil
+		}
 		if handled, valid := dateLexicalFast(prim, v); handled {
 			// The common date and dateTime shapes, decided in place (see
 			// dateLexicalFast); the verdict is the general check's.
@@ -852,18 +948,13 @@ func validateXSDRegex(pat string, ver Version) error {
 	return nil
 }
 
-// compileXSDPattern translates an XSD pattern to a whole-value Go matcher. XSD
-// patterns match the entire value, so the translated Go regex is anchored with
-// \A…\z (XSD's own ^/$ are literal characters, handled by the translator).
-func compileXSDPattern(pat string, ver Version) (*regexp.Regexp, error) {
+// compileXSDPattern compiles an XSD pattern, which matches the whole of a value.
+// XSD's own ^ and $ are literal characters.
+func compileXSDPattern(pat string, ver Version) (*xpath.FacetPattern, error) {
 	if ver == Version11 {
 		pat = rewriteUnknownBlocks(pat)
 	}
-	re, err := xpath.CompileRegex(escapeXSDAnchors(pat), "")
-	if err != nil {
-		return nil, err
-	}
-	return regexp.Compile(`\A(?:` + re.String() + `)\z`)
+	return xpath.CompileFacetPattern(escapeXSDAnchors(pat))
 }
 
 // rewriteUnknownBlocks replaces top-level \\p{IsX}/\\P{IsX} atoms naming a
@@ -981,7 +1072,13 @@ func (sch *Schema) cacheSimpleTypes() {
 			}
 			prim, ws := tt.resolvePrim(), tt.effectiveWhiteSpace()
 			tt.noFacets, tt.yearZero = tt.facets.none(), yearZeroPrim(prim)
-			tt.idLike = tt.variety != vAtomic || prim == xpath.XSid || prim == xpath.XSidref || prim == xpath.XSentity
+			tt.idLike = prim == xpath.XSid || prim == xpath.XSidref || prim == xpath.XSentity
+			if tt.variety != vAtomic { // its item and members were visited before it
+				tt.idLike = tt.item != nil && (!tt.item.cacheOK || tt.item.idLike) ||
+					slices.ContainsFunc(tt.members, func(m *SimpleType) bool { return !m.cacheOK || m.idLike })
+				tt.yearZero = tt.item != nil && (!tt.item.cacheOK || tt.item.yearZero) ||
+					slices.ContainsFunc(tt.members, func(m *SimpleType) bool { return !m.cacheOK || m.yearZero })
+			}
 			tt.primCache, tt.wsCache, tt.wsKind, tt.cacheOK = prim, ws, wsKindOf(ws), true
 			if tt.variety == vAtomic {
 				tt.facets.indexEnum(prim)

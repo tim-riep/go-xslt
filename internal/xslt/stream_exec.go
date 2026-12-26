@@ -1130,7 +1130,7 @@ func strbStepMatches(st strbStep, n *xmltree.Node) bool {
 	if st.any {
 		return true
 	}
-	return n.Name.Local == st.local && n.Name.Space == st.space
+	return n.Local() == st.local && n.Space() == st.space
 }
 
 // ---------------------------------------------------------------------------

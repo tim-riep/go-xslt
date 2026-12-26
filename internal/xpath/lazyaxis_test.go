@@ -52,9 +52,9 @@ func lazyRandomXML(r *rand.Rand, size int) string {
 // lazyUnnumbered copies a tree node for node without numbering it, as one
 // built at run time is before anything numbers it.
 func lazyUnnumbered(n *xmltree.Node) *xmltree.Node {
-	c := &xmltree.Node{Kind: n.Kind, Name: n.Name, Value: n.Value}
+	c := &xmltree.Node{Kind: n.Kind, NameRef: n.NameRef, Value: n.Value}
 	for _, a := range n.Attrs {
-		c.Attrs = append(c.Attrs, &xmltree.Node{Kind: a.Kind, Name: a.Name, Value: a.Value, Parent: c})
+		c.Attrs = append(c.Attrs, &xmltree.Node{Kind: a.Kind, NameRef: a.NameRef, Value: a.Value, Parent: c})
 	}
 	for _, k := range n.Children {
 		kc := lazyUnnumbered(k)
@@ -73,7 +73,7 @@ func lazyTrees(t testing.TB, r *rand.Rand, size int) []*xmltree.Node {
 		t.Fatal(err)
 	}
 	forest := lazyUnnumbered(doc.Children[0])
-	forest.Kind, forest.Name, forest.Attrs = xmltree.KindDocument, xmltree.Name{}, nil
+	forest.Kind, forest.NameRef, forest.Attrs = xmltree.KindDocument, nil, nil
 	forest.SetNoAtomicMerge(true)
 	return []*xmltree.Node{doc, lazyUnnumbered(doc), forest}
 }
@@ -144,10 +144,10 @@ func TestFollowingPrecedingWalks(t *testing.T) {
 					}
 				}
 				if got, want := lazyShow(followingNodes(n), nil), lazyShow(fol, nil); got != want {
-					t.Fatalf("tree %d: following of %v:\n got %s\nwant %s", ti, n.Name, got, want)
+					t.Fatalf("tree %d: following of %v:\n got %s\nwant %s", ti, n.QName(), got, want)
 				}
 				if got, want := lazyShow(precedingNodes(n), nil), lazyShow(prec, nil); got != want {
-					t.Fatalf("tree %d: preceding of %v:\n got %s\nwant %s", ti, n.Name, got, want)
+					t.Fatalf("tree %d: preceding of %v:\n got %s\nwant %s", ti, n.QName(), got, want)
 				}
 			}
 		}
@@ -204,7 +204,7 @@ func TestLazyStepsMatchGeneral(t *testing.T) {
 						return lazyShow(v, err)
 					})
 					if with != without {
-						t.Fatalf("tree %d, node %d %v: %s\n got %s\nwant %s", ti, ni, n.Name, exprs[i], with, without)
+						t.Fatalf("tree %d, node %d %v: %s\n got %s\nwant %s", ti, ni, n.QName(), exprs[i], with, without)
 					}
 				}
 			}
@@ -280,7 +280,7 @@ func TestIDIndexMatchesWalk(t *testing.T) {
 	for ti, root := range lazyTrees(t, r, 80) {
 		for i, n := range lazyAllNodes(root) {
 			switch {
-			case n.Kind == xmltree.KindAttribute && n.Name.Local == "t":
+			case n.Kind == xmltree.KindAttribute && n.Local() == "t":
 				n.SetIDKind(xmltree.IDKindIDREFS)
 				n.Value = fmt.Sprintf("n%d n%d", r.Intn(80), r.Intn(9))
 			case n.Kind == xmltree.KindElement && i%7 == 0:

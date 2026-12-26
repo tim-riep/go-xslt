@@ -18,17 +18,13 @@ type nodeExt struct {
 	// an alias for any) that a synthetic non-node context wrapper (SynthCtx,
 	// or the analogous unmarked text-node wrappers xsl:for-each-group /
 	// xsl:iterate / xsl:perform-sort / xsl:evaluate / xsl:apply-templates
-	// build for a non-node sequence item) stands in for. It is set ONLY when
-	// the item cannot round-trip through Value+TypeAnno at all — a map,
-	// array, or function item has no meaningful string value (ToString
-	// yields "" for these), so without RealItem a wrapper node would
-	// silently lose the item's entire identity: "." would see an empty
-	// string instead of the real map/array/function, breaking dynamic calls
-	// (".('key')"), "instance of", and higher-order use generally. Ordinary
-	// atomic items (numbers, strings, dates, ...) deliberately leave this nil
-	// and keep using the pre-existing Value+TypeAnno round-trip, which
-	// already works correctly — this field's whole purpose is narrowly
-	// filling the gap that round-trip cannot cover.
+	// build for a non-node sequence item) stands in for. A map, array or
+	// function item has no string value at all, and of an atomic item Value
+	// plus TypeAnno lose what is not in its string: the namespace of a QName,
+	// the digits of a double. The collectors of internal/xslt (NoAtomicMerge)
+	// therefore set it for every item that is not a node (appendAtomicItem,
+	// itemText); elsewhere an atomic item may leave it nil and is read
+	// from Value+TypeAnno.
 	//
 	// Consumers that build an xpath.Context for such a wrapper node (or for
 	// pattern-matching against it) MUST set Context.CtxItem from this field
@@ -139,8 +135,7 @@ type nodeExt struct {
 	// the hot struct. Read through NSDecls, written through AddNS/SetNSDecls.
 	NS []*Node
 
-	Raw    bool // text node whose value bypasses output escaping (disable-output-escaping)
-	Atomic bool // text node created from an atomic value; adjacent atomics get a space separator
+	Raw bool // text node whose value bypasses output escaping (disable-output-escaping)
 
 	// SynthCtx marks a parentless text node that stands in for an ATOMIC
 	// context item (xsl:for-each / xsl:analyze-string / filter over a
@@ -265,6 +260,41 @@ func (n *Node) ext() *nodeExt {
 	return n.extPtr
 }
 
+// itemText is a text node with its side struct in one allocation: the two live
+// and die together.
+type itemText struct {
+	n Node
+	e nodeExt
+}
+
+// NewItemText returns the text node that stands for an atomic value of the given
+// string and type (Node.Atomic, Node.TypeAnno), or for any item (Node.RealItem);
+// synth marks a synthetic context item (Node.SynthCtx).
+func NewItemText(value string, typeAnno int32, item interface{}, synth bool) *Node {
+	t := &itemText{}
+	t.n.Kind, t.n.Value, t.n.extPtr, t.n.flags = KindText, value, &t.e, nodeFlagAtomic
+	t.e.TypeAnno, t.e.RealItem, t.e.SynthCtx = typeAnno, item, synth
+	return &t.n
+}
+
+// NewItemCollector returns the document node a sequence is built below, item by
+// item: nothing is merged and document nodes stay (NoAtomicMerge, KeepDocItems).
+func NewItemCollector() *Node {
+	t := &itemText{}
+	t.n.Kind, t.n.extPtr = KindDocument, &t.e
+	t.e.NoAtomicMerge, t.e.KeepDocItems, t.e.Ephemeral = true, true, true
+	return &t.n
+}
+
+// NewCarrier returns the text node that holds item, a node by reference or a
+// map, array or function, in a sequence being built.
+func NewCarrier(item interface{}) *Node {
+	t := &itemText{}
+	t.n.Kind, t.n.extPtr = KindText, &t.e
+	t.e.RealItem, t.e.SynthCtx = item, true
+	return &t.n
+}
+
 // Untyped reports whether n is an ordinary node with no type information at
 // all — no schema annotation, no nilled or list marking, no item it stands
 // for. Its typed value is then its string value as xs:untypedAtomic (as an
@@ -348,13 +378,87 @@ func (n *Node) Raw() bool {
 }
 func (n *Node) SetRaw(v bool) { n.ext().Raw = v }
 
-func (n *Node) Atomic() bool {
-	if n.extPtr == nil {
-		return false
+// Atomic reports whether n is the text node made of an atomic value, in a
+// sequence being built or as content: atomic values next to each other are
+// separated by a space, text nodes are not. Finished content holds none
+// (FinishContent).
+func (n *Node) Atomic() bool { return n.flags&nodeFlagAtomic != 0 }
+func (n *Node) SetAtomic(v bool) {
+	n.flags &^= nodeFlagAtomic
+	if v {
+		n.flags |= nodeFlagAtomic
 	}
-	return n.extPtr.Atomic
 }
-func (n *Node) SetAtomic(v bool) { n.ext().Atomic = v }
+
+// NewAtomicText returns the text node of an atomic value in the content of an
+// element, where only its string counts.
+func NewAtomicText(value string) *Node {
+	return &Node{Kind: KindText, Value: value, flags: nodeFlagAtomic}
+}
+
+// FinishContent brings the constructed content of n, an element or a document
+// node, into the form XSLT 3.0 §5.7.1 ends with: no zero-length text node, no
+// two text nodes next to each other, and nothing left on a text node of the
+// atomic value it was made of. It waits for the end of the content because an
+// empty value still separates its neighbours while the content is built. Text
+// written with and without output escaping stays apart.
+func FinishContent(n *Node) {
+	text := false
+	for i, c := range n.Children {
+		if c.Kind != KindText {
+			text = false
+			continue
+		}
+		if text || !c.Finished() {
+			finishContent(n, i)
+			return
+		}
+		text = true
+	}
+}
+
+// Finished reports whether n may stay as it is as the only child
+// (FinishContent).
+func (n *Node) Finished() bool {
+	return n.Kind != KindText || n.Value != "" && n.flags == 0 && n.extPtr == nil
+}
+
+// finishContent is FinishContent from the child at, the first that needs it.
+func finishContent(n *Node, at int) {
+	kept := n.Children[:at:at] // an append copies: the list may have been handed out
+	var last *Node             // the text node before, if the child before is one
+	if at > 0 && kept[at-1].Kind == KindText {
+		last = kept[at-1]
+	}
+	for i, c := range n.Children[at:] {
+		i += at
+		if c.Kind != KindText {
+			last = nil
+		} else {
+			if c.Value == "" {
+				continue
+			}
+			if c.flags &^= nodeFlagAtomic; c.extPtr != nil {
+				raw := c.Raw()
+				c.extPtr = nil
+				if raw {
+					c.SetRaw(true)
+				}
+			}
+			if last != nil && last.Raw() == c.Raw() {
+				last.AppendText(c.Value)
+				continue
+			}
+			last = c
+		}
+		if len(kept) == i { // nothing left out so far
+			kept = n.Children[: i+1 : i+1]
+			continue
+		}
+		kept = append(kept, c)
+	}
+	n.Children = kept
+}
 
 func (n *Node) SynthCtx() bool {
 	if n.extPtr == nil {

@@ -90,6 +90,29 @@ func TestCLI(t *testing.T) {
 	}
 }
 
+// The results are written in the encoding their xsl:output names, which is what
+// the XML declaration says.
+func TestCLIOutputEncoding(t *testing.T) {
+	dir := t.TempDir()
+	style := filepath.Join(dir, "s.xsl")
+	if err := os.WriteFile(style, []byte(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output encoding="ISO-8859-1"/>
+  <xsl:template match="/"><a>é€</a><xsl:result-document href="b.xml" encoding="UTF-16LE" omit-xml-declaration="yes"><b/></xsl:result-document></xsl:template>
+</xsl:stylesheet>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var so, se bytes.Buffer
+	if code := run([]string{"transform", "-s", style, "-d", dir, "-"}, strings.NewReader("<r/>"), &so, &se); code != 0 {
+		t.Fatalf("exit %d: %s", code, se.String())
+	}
+	if want := "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>\xe9&#8364;</a>"; so.String() != want {
+		t.Errorf("principal result %q, want %q", so.String(), want)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "b.xml")); err != nil || string(b) != "<\x00b\x00/\x00>\x00" {
+		t.Errorf("secondary result %q %v", b, err)
+	}
+}
+
 // With the stylesheet and the source in different directories, the source
 // document's URI is the source file, and relative references taken from it
 // resolve beside it.

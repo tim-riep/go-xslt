@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="A">
+    <xs:simpleContent><xs:extension base="xs:language"/></xs:simpleContent>
+  </xs:complexType>
+  <xs:complexType name="B">
+    <xs:simpleContent><xs:restriction base="A">
+      <xs:simpleType><xs:restriction base="xs:language"/></xs:simpleType>
+    </xs:restriction></xs:simpleContent>
+  </xs:complexType>
+</xs:schema>

@@ -103,8 +103,8 @@ func suppliedSubsetOfTyped(cp, p *VarDef) bool {
 // xsl:on-completion.
 func lexicalLocalDecl(el *xmltree.Node, local string) *xmltree.Node {
 	for e := el; e != nil && e.Parent != nil; e = e.Parent {
-		if e.Name.Space == NS {
-			switch e.Name.Local {
+		if e.Space() == NS {
+			switch e.Local() {
 			case "template", "function", "stylesheet", "transform", "package", "override":
 				return nil
 			case "catch", "fallback", "on-completion":
@@ -117,7 +117,7 @@ func lexicalLocalDecl(el *xmltree.Node, local string) *xmltree.Node {
 		}
 		for i--; i >= 0; i-- {
 			s := sibs[i]
-			if s.Kind != xmltree.KindElement || s.Name.Space != NS || (s.Name.Local != "variable" && s.Name.Local != "param") {
+			if s.Kind != xmltree.KindElement || s.Space() != NS || (s.Local() != "variable" && s.Local() != "param") {
 				continue
 			}
 			name, _ := s.AttrLocal("name")
@@ -136,14 +136,14 @@ func lexicalLocalDecl(el *xmltree.Node, local string) *xmltree.Node {
 				return nil
 			}
 			_, hasSelect := s.AttrLocal("select")
-			if s.Name.Local == "variable" {
+			if s.Local() == "variable" {
 				if hasSelect {
 					return s
 				}
 				return nil
 			}
-			if s.Parent != nil && s.Parent.Name.Space == NS &&
-				(s.Parent.Name.Local == "template" || s.Parent.Name.Local == "function") && (hasSelect || noContent(s)) {
+			if s.Parent != nil && s.Parent.Space() == NS &&
+				(s.Parent.Local() == "template" || s.Parent.Local() == "function") && (hasSelect || noContent(s)) {
 				return s
 			}
 			return nil

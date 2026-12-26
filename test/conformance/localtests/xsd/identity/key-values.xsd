@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="u"><xs:union memberTypes="xs:integer xs:boolean xs:string"/></xs:simpleType>
+  <xs:simpleType name="l"><xs:list itemType="u"/></xs:simpleType>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice maxOccurs="unbounded">
+        <xs:element name="u" type="u"/><xs:element name="l" type="l"/><xs:element name="s" type="xs:string"/>
+        <xs:element name="i" type="xs:decimal"/><xs:element name="d" type="xs:double"/>
+      </xs:choice>
+    </xs:complexType>
+    <xs:unique name="k"><xs:selector xpath="*"/><xs:field xpath="."/></xs:unique>
+  </xs:element>
+</xs:schema>

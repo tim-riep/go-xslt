@@ -15,7 +15,7 @@ func analyzeRender(n *xmltree.Node) string {
 		return n.Value
 	}
 	var b strings.Builder
-	b.WriteString(n.Name.Local)
+	b.WriteString(n.Local())
 	if v, ok := n.Attr("", "nr"); ok {
 		b.WriteString(v)
 	}

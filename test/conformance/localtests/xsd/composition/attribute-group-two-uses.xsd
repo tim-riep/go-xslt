@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns="t" targetNamespace="t">
+  <xs:attributeGroup name="g"><xs:attribute name="p"/></xs:attributeGroup>
+  <xs:attributeGroup name="h"><xs:attribute name="p"/></xs:attributeGroup>
+  <xs:element name="r">
+    <xs:complexType>
+      <xs:attributeGroup ref="g"/>
+      <xs:attributeGroup ref="h"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

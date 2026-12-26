@@ -38,6 +38,9 @@ type TransformRequest struct {
 	ParamExprs map[string]string `json:"paramExprs,omitempty"`
 	// InitialTemplate optionally names an xsl:template to invoke first.
 	InitialTemplate string `json:"initialTemplate"`
+	// EncodeOutput makes TransformTo write the octets of the output encoding;
+	// see Request.EncodeOutput.
+	EncodeOutput bool `json:"encodeOutput,omitempty"`
 	// Security limits which files (under the Stylesheet's BaseDir) and
 	// network resources this run may read; the zero value allows files under
 	// BaseDir only, and no network. The compile itself was limited by the
@@ -91,9 +94,9 @@ func (s *Stylesheet) TransformContext(ctx context.Context, tr TransformRequest) 
 	if err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
-	res = Result{Output: rr.Output, Method: rr.Method, Messages: rr.Messages}
+	res = Result{Output: rr.Output, Encoding: rr.Encoding, Method: rr.Method, Messages: rr.Messages}
 	for _, sec := range rr.Secondary {
-		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: sec.Href, Content: sec.Content, Method: sec.Method})
+		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: sec.Href, Content: sec.Content, Method: sec.Method, Encoding: sec.Encoding})
 	}
 	if err := tr.Limits.checkOutputSize(0, res); err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
@@ -114,7 +117,7 @@ func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr Tra
 	if d := checkParamExprs(tr.ParamExprs); len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: tr.Security.fetcher(), Files: FileGuard(tr.Security, s.baseDir), Limits: tr.Limits.internal(), Context: ctx}
+	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: tr.Security.fetcher(), Files: FileGuard(tr.Security, s.baseDir), Limits: tr.Limits.internal(), Context: ctx, EncodeOutput: tr.EncodeOutput}
 	lw := &limitWriter{w: w, max: math.MaxInt64}
 	if tr.Limits.MaxOutputBytes > 0 {
 		lw.max = tr.Limits.MaxOutputBytes
@@ -123,9 +126,9 @@ func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr Tra
 	if err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
-	res = Result{Method: rr.Method, Messages: rr.Messages}
+	res = Result{Encoding: rr.Encoding, Method: rr.Method, Messages: rr.Messages}
 	for _, sec := range rr.Secondary {
-		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: sec.Href, Content: sec.Content, Method: sec.Method})
+		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: sec.Href, Content: sec.Content, Method: sec.Method, Encoding: sec.Encoding})
 	}
 	if err := tr.Limits.checkOutputSize(lw.n, res); err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}

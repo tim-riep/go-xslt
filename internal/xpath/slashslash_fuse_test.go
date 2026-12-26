@@ -59,7 +59,7 @@ func render(o Object) string {
 	var parts []string
 	for _, it := range Items(o) {
 		if n, ok := it.(*xmltree.Node); ok {
-			parts = append(parts, n.Name.Local+"#"+strconv.Itoa(n.Order())+":"+n.StringValue())
+			parts = append(parts, n.Local()+"#"+strconv.Itoa(n.Order())+":"+n.StringValue())
 		} else {
 			parts = append(parts, ToString(FromItems([]Item{it})))
 		}

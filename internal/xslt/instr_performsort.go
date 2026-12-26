@@ -28,7 +28,7 @@ func init() {
 func psCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 	n := &performSort{el: el}
 	if s, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, s)
+		p, err := c.parseXPathFor(el, s)
 		if err != nil {
 			return nil, errAt(el, "bad select %q: %v", s, err)
 		}
@@ -60,19 +60,9 @@ func (n *performSort) exec(eng *engine, r rt, out *xmltree.Node) error {
 			return err
 		}
 	}
-	for _, node := range nodes {
-		// A synthetic atomic-value wrapper (psInput) merges with its
-		// neighbors like any other sequence-constructor atomic value, so
-		// adjacent sorted strings get the usual single-space separator
-		// (collations-0601: perform-sort over tokenize() results) instead of
-		// running together as one word.
-		if node.Kind == xmltree.KindText && node.Atomic() {
-			appendAtomicText(out, node.Value)
-			continue
-		}
-		deepCopyInto(node, out)
-	}
-	return nil
+	// The result is the sorted sequence itself (§13.2): its nodes are handed on
+	// as xsl:sequence does, its atomic values keep their type.
+	return emitSequenceValueRef(xpath.NodeSet(nodes), out)
 }
 
 // psInput resolves the input node sequence: either by evaluating @select (with
@@ -80,38 +70,36 @@ func (n *performSort) exec(eng *engine, r rt, out *xmltree.Node) error {
 // or by executing the body into a temporary fragment and taking its children.
 func psInput(n *performSort, eng *engine, r rt) ([]*xmltree.Node, error) {
 	if n.sel != nil {
-		v, err := eng.eval(n.sel, n.el, r)
+		ns, v, isNodes, err := eng.evalNodes(n.sel, n.el, r)
 		if err != nil {
 			return nil, err
 		}
-		items := xpath.Items(v)
-		nodes := make([]*xmltree.Node, len(items))
-		for i, it := range items {
-			if nd, ok := it.(*xmltree.Node); ok {
-				nodes[i] = nd
-				continue
+		if isNodes {
+			if !hasCarrier(ns) {
+				return ns, nil
 			}
-			nd := &xmltree.Node{Kind: xmltree.KindText, Value: xpath.ToString(xpath.FromItems([]xpath.Item{it}))}
-			nd.SetAtomic(true)
-			// Preserve the item's real atomic type (mirrors execForEach's
-			// identical synthetic-node construction) so a sort key of "."
-			// evaluated against this node — as xsl:sort's own @data-type
-			// omitted-default inference does — still sees a genuinely
-			// numeric/date/etc. value rather than a plain untyped string
-			// (sort-062: xsl:perform-sort over a numeric xs:anyAtomicType*
-			// sequence, no @data-type, must still sort numerically, not
-			// lexicographically).
-			if tag, ok := xpath.ItemAtomTypeTag(it); ok {
-				nd.SetTypeAnno(tag)
-			}
-			attachRealItem(nd, it)
-			nodes[i] = nd
+			v = ns
 		}
-		return nodes, nil
+		return psNodes(xpath.Items(v)), nil
 	}
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
+	frag := newValueFrag()
 	if err := eng.execSequence(n.body, r, frag); err != nil {
 		return nil, err
 	}
-	return frag.Children, nil
+	xmltree.AssignOrder(frag)
+	return psNodes(xpath.Items(fragAsSequence(frag))), nil
+}
+
+// psNodes is items as nodes, an atomic value as the text node that stands for it.
+func psNodes(items []xpath.Item) []*xmltree.Node {
+	nodes := make([]*xmltree.Node, len(items))
+	for i, it := range items {
+		if nd, ok := it.(*xmltree.Node); ok {
+			nodes[i] = nd
+			continue
+		}
+		nd := itemText(it, false)
+		nodes[i] = nd
+	}
+	return nodes
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="r" type="U"/>
+  <xs:simpleType name="U">
+    <xs:union memberTypes="xs:negativeInteger">
+      <xs:simpleType><xs:restriction base="xs:decimal"><xs:minExclusive value="3"/></xs:restriction></xs:simpleType>
+    </xs:union>
+  </xs:simpleType>
+</xs:schema>

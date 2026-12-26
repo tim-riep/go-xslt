@@ -20,17 +20,17 @@ func TestWalkElementsNamedMatchesWalkElements(t *testing.T) {
 		for _, name := range []struct{ local, uri string }{{"a", ""}, {"a", "urn:p"}, {"a", "urn:d"}, {"b", ""}, {"r", ""}, {"zz", ""}} {
 			var want, got []*xmltree.Node
 			walkElements(root, func(n *xmltree.Node) {
-				if n.Name.Local == name.local && n.Name.Space == name.uri {
+				if n.Local() == name.local && n.Space() == name.uri {
 					want = append(want, n)
 				}
 			})
 			walkElementsNamed(root, name.local, name.uri, func(n *xmltree.Node) { got = append(got, n) })
 			if len(got) != len(want) {
-				t.Fatalf("root %s name {%s}%s: %d elements, want %d", root.Name.Local, name.uri, name.local, len(got), len(want))
+				t.Fatalf("root %s name {%s}%s: %d elements, want %d", root.Local(), name.uri, name.local, len(got), len(want))
 			}
 			for i := range got {
 				if got[i] != want[i] {
-					t.Errorf("root %s name {%s}%s: element %d differs", root.Name.Local, name.uri, name.local, i)
+					t.Errorf("root %s name {%s}%s: element %d differs", root.Local(), name.uri, name.local, i)
 				}
 			}
 			if name.local == "a" && name.uri == "" && root == doc && len(want) != 6 {

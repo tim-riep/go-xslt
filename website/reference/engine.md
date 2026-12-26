@@ -59,6 +59,7 @@ type Request struct {
 	Security        Security
 	Features        Features          // optional XSLT 3.0 features; zero = all off
 	Limits          Limits            // instruction steps and nesting depth; zero = defaults
+	EncodeOutput    bool              // TransformTo writes the encoding xsl:output names, not UTF-8
 }
 ```
 
@@ -102,6 +103,7 @@ type TransformRequest struct {
 	InitialTemplate string
 	Security        Security
 	Limits          Limits
+	EncodeOutput    bool // TransformTo writes the encoding xsl:output names, not UTF-8
 }
 ```
 
@@ -113,6 +115,7 @@ type Result struct {
 	Diagnostics      []Diagnostic
 	DurationMs       int64
 	Method           string            // "xml", "html", "text" or "json"
+	Encoding         string            // the output encoding; see EncodeText
 	Messages         []string          // xsl:message output
 	SecondaryOutputs []SecondaryOutput // xsl:result-document output
 }
@@ -120,10 +123,14 @@ type Result struct {
 func (r Result) HasErrors() bool
 
 type SecondaryOutput struct {
-	Href    string
-	Content string
-	Method  string
+	Href     string
+	Content  string
+	Method   string
+	Encoding string
 }
+
+// EncodeText returns the octets of text in the named encoding.
+func EncodeText(text, encoding string) ([]byte, error)
 ```
 
 ## XPathRequest and XPathResult
