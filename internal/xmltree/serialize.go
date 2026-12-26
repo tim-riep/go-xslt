@@ -1507,10 +1507,10 @@ func (s *serializer) element(n *Node, depth int) {
 			s.flushTagEmpty() // the xml method: no meta (htmlish only), no void elements
 		} else {
 			switch {
+			case o.meta != "": // also in an XML island (§7.1), as with children
+				s.flushTag(">" + o.meta + "</" + o.qname + ">")
 			case s.html && s.alien(n):
 				s.flushTagEmpty() // an XML island (§7.1)
-			case o.meta != "":
-				s.flushTag(">" + o.meta + "</" + o.qname + ">")
 			case isHTMLVoidElement(lowerName(n.Local())):
 				// HTML void element: <br>; XHTML keeps the XML self-close, with the
 				// HTML4-compatibility space before the slash: <br />
