@@ -611,12 +611,17 @@ func vacuous(n *xmltree.Node) bool {
 		return vacuous(v)
 	case *xpath.Array:
 		for _, it := range xpath.Flatten([]xpath.Item{v}) {
-			if nd, ok := it.(*xmltree.Node); ok {
-				if !vacuous(nd) {
+			switch m := it.(type) {
+			case *xmltree.Node:
+				if !vacuous(m) {
 					return false
 				}
-			} else if a, ok := it.(*xpath.Atomic); !ok || a.Lexical() != "" {
+			case *xpath.Map, *xpath.Function:
 				return false
+			default: // an atomic value; a literal is a plain Go string
+				if xpath.ToString(xpath.FromItems([]xpath.Item{it})) != "" {
+					return false
+				}
 			}
 		}
 		return true

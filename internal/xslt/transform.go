@@ -56,6 +56,9 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 		// (rdEffectiveOutput). Nothing of the principal definition is added.
 		cfg = *eng.rdOutput
 	}
+	if err := checkResultContent(cfg, root); err != nil {
+		return nil, err
+	}
 	if eng.outSink != nil && eng.rdOutput != nil {
 		// An empty-href xsl:result-document rewrites the principal output
 		// definition after the fact, and nothing can be re-decided once the
@@ -244,6 +247,20 @@ func prepareRawRoot(root *xmltree.Node, cfg Output) {
 	}
 	root.SetNoAtomicMerge(true)
 	root.SetKeepDocItems(true)
+}
+
+// checkResultContent refuses an attribute or namespace node at the top of a
+// result: a document cannot contain one (XTDE0420, XSLT 3.0 §5.7.1), and what
+// is not made a document first cannot be serialized (SENR0001, Serialization
+// 3.1 §2), except as an item by the json and adaptive methods.
+func checkResultContent(cfg Output, root *xmltree.Node) error {
+	if len(root.Attrs) == 0 && len(root.NSDecls()) == 0 || outputIsRaw(cfg) {
+		return nil
+	}
+	if xfBuildsNoTree(cfg) {
+		return fmt.Errorf("err:SENR0001: an attribute or namespace node cannot be serialized at the top level")
+	}
+	return fmt.Errorf("err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
 }
 
 // checkSerializationErrors validates the handful of xsl:output serialization
@@ -513,6 +530,9 @@ type EntryParam struct {
 	Name   string
 	Select string
 	Tunnel bool
+	// value, when set, is the value itself (fn:transform's template-params):
+	// a node keeps its identity, an atomic value its type.
+	value xpath.Object
 }
 
 // Entry specifies a transformation entry point (for conformance testing). A zero
@@ -663,6 +683,27 @@ type Entry struct {
 	// startDepth the caller's nesting depth it continues from.
 	budget     *budget
 	startDepth int
+	// funcValues and paramValues are the arguments of the initial function and
+	// the stylesheet parameters (by expanded name) as values, for fn:transform:
+	// they win over FuncArgs, Params and ParamSelects.
+	funcValues  []xpath.Object
+	paramValues map[string]xpath.Object
+	// rawResult keeps the items of the principal result as they are, for
+	// fn:transform with delivery-format "raw".
+	rawResult bool
+	// unserialized: the host wants the result tree or value only, so nothing
+	// is written and no serialization error can come of it.
+	unserialized bool
+	// output, when set, is the output definition of the principal result in
+	// place of the stylesheet's (fn:transform's serialization-params).
+	output *Output
+}
+
+func (e Entry) suppliedParams() *suppliedParams {
+	if len(e.ParamSelects) == 0 && len(e.ParamDocuments) == 0 && len(e.paramValues) == 0 {
+		return nil
+	}
+	return &suppliedParams{selects: e.ParamSelects, docs: e.ParamDocuments, values: e.paramValues}
 }
 
 // filesOr is the file guard a run with entry e uses.
@@ -682,7 +723,35 @@ func (ss *Stylesheet) TransformEntry(srcXML string, e Entry, baseDir string) (*R
 	if e.ResultDocument {
 		return ss.finishDocument(eng, root)
 	}
+	if e.unserialized {
+		if !e.rawResult {
+			if err := checkResultContent(Output{}, root); err != nil {
+				return nil, err
+			}
+		}
+		return &RunResult{Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue}, nil
+	}
+	if eng.rdOutput == nil {
+		eng.rdOutput = e.output
+	}
 	return ss.finishRun(eng, root)
+}
+
+// invokeInitialTemplate runs the initial named template, given by name or
+// xsl:initial-template by default, with the parameters of the host.
+func (eng *engine) invokeInitialTemplate(tmpl *Template, r rt, out *xmltree.Node, params []EntryParam) error {
+	callerParams, err := entryTemplateParams(params)
+	if err != nil {
+		return err
+	}
+	tunnelIn, err := eng.tunnelFrom(callerParams, r)
+	if err != nil {
+		return err
+	}
+	eng.captureEntryValue = true
+	_, err = eng.invokeTemplate(tmpl, r, out, callerParams, tunnelIn, r)
+	eng.captureEntryValue = false
+	return err
 }
 
 // entryTemplateParams compiles the host-supplied initial-template parameters
@@ -698,6 +767,10 @@ func entryTemplateParams(ps []EntryParam) ([]*VarDef, error) {
 		name := xmltree.Name{Local: p.Name}
 		if uri, local, ok := bracedName(p.Name); ok {
 			name = xmltree.Name{Space: uri, Local: local}
+		}
+		if p.value != nil {
+			out = append(out, &VarDef{name: name, isParam: true, tunnel: p.Tunnel, staticVal: p.value, hasStatic: true})
+			continue
 		}
 		sel, err := xpath.Parse(p.Select)
 		if err != nil {
@@ -771,7 +844,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	}
 	res.setCollections(e.Collections)
 	res.setDocValidation(e.DocValidation, e.SourceSchemas)
-	eng := &engine{sheet: ss, doc: doc, globals: map[string]xpath.Object{}, baseDir: baseDir, resolver: res, now: time.Now().UTC(), principalSealedAt: -1, outURI: e.BaseOutputURI, srcSchemas: e.SourceSchemas}
+	eng := &engine{sheet: ss, doc: doc, globals: map[string]xpath.Object{}, baseDir: baseDir, resolver: res, now: time.Now().UTC(), principalSealedAt: -1, supplied: e.suppliedParams(), outURI: e.BaseOutputURI, srcSchemas: e.SourceSchemas}
 	eng.budget, eng.depth = e.budget, e.startDepth
 	if eng.budget == nil {
 		eng.budget = newBudget(e.Limits, e.Context)
@@ -800,9 +873,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	// place BEFORE the globals are resolved — evalGlobal consults it first,
 	// falling back to the untypedAtomic Params text. Without this assignment
 	// the typed form was silently never used (assert-010, key-085a/b).
-	if len(e.ParamSelects) > 0 || len(e.ParamDocuments) > 0 {
-		eng.params = &suppliedParams{selects: e.ParamSelects, docs: e.ParamDocuments}
-	}
+	eng.supplied = e.suppliedParams()
 
 	ctxNode := doc
 	// InitialItems: the host handed over the initial context item / match
@@ -906,6 +977,10 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 		resultRoot.SetNoAtomicMerge(true)
 	}
 	prepareRawRoot(resultRoot, ss.output)
+	if e.rawResult {
+		resultRoot.SetNoAtomicMerge(true)
+		resultRoot.SetKeepDocItems(true)
+	}
 	eng.principalRoot = resultRoot
 	// An output target (TransformEntryTo) writes the principal result instead
 	// of returning it; see transformInto's identical wiring.
@@ -973,26 +1048,15 @@ entryKind:
 		if !ok {
 			return nil, nil, fmt.Errorf("err:XTDE0040: no template named %q", e.Template)
 		}
-		callerParams, perr := entryTemplateParams(e.TemplateParams)
-		if perr != nil {
-			return nil, nil, perr
-		}
-		tunnelIn, terr := eng.tunnelFrom(callerParams, r)
-		if terr != nil {
-			return nil, nil, terr
-		}
-		eng.captureEntryValue = true
-		_, err := eng.invokeTemplate(tmpl, r, resultRoot, callerParams, tunnelIn, r)
-		eng.captureEntryValue = false
-		if err != nil {
+		if err := eng.invokeInitialTemplate(tmpl, r, resultRoot, e.TemplateParams); err != nil {
 			return nil, nil, err
 		}
 	case e.Function != "":
-		fd := eng.lookupInitialFunction(e.Function, len(e.FuncArgs))
+		args := e.funcValues
+		fd := eng.lookupInitialFunction(e.Function, len(args)+len(e.FuncArgs))
 		if fd == nil {
-			return nil, nil, fmt.Errorf("err:XTDE0041: no function %q/%d", e.Function, len(e.FuncArgs))
+			return nil, nil, fmt.Errorf("err:XTDE0041: no function %q/%d", e.Function, len(args)+len(e.FuncArgs))
 		}
-		var args []xpath.Object
 		for _, sel := range e.FuncArgs {
 			p, err := xpath.Parse(sel)
 			if err != nil {
@@ -1009,12 +1073,11 @@ entryKind:
 			return nil, nil, err
 		}
 		eng.entryValue = res
-		if ns, ok := xpath.ToNodeSet(res); ok {
-			for _, node := range ns {
-				deepCopyInto(node, resultRoot)
-			}
-		} else if res != nil {
-			resultRoot.Append(xmltree.NewText(xpath.ToString(res)))
+		if err := eng.checkSerializableItems(res, resultRoot); err != nil {
+			return nil, nil, err
+		}
+		if err := emitSequenceValueRef(res, resultRoot); err != nil {
+			return nil, nil, err
 		}
 	default: // initial mode (named or unnamed)
 		callerNamedMode := e.Mode != "" && e.Mode != "#default"
@@ -1146,7 +1209,7 @@ entryKind:
 					if ss.isPackage && tmpl.visibility != "public" && tmpl.visibility != "final" {
 						return nil, nil, fmt.Errorf("err:XTDE0040: no template named %q", "xsl:initial-template")
 					}
-					if _, err := eng.invokeTemplate(tmpl, r, resultRoot, nil, nil, r); err != nil {
+					if err := eng.invokeInitialTemplate(tmpl, r, resultRoot, e.TemplateParams); err != nil {
 						return nil, nil, err
 					}
 					break entryKind
@@ -1238,19 +1301,19 @@ func (eng *engine) lookupInitialFunction(name string, arity int) *FuncDef {
 	return nil
 }
 
+// autoMethod is the default output method of a result (XSLT 3.0 §26.1): that of
+// its first element child, if no more than white space precedes it.
 func autoMethod(root *xmltree.Node) string {
 	for _, c := range root.Children {
-		if c.Kind == xmltree.KindElement {
-			if strings.EqualFold(c.Local(), "html") {
-				switch c.Space() {
-				case "":
-					return "html"
-				case "http://www.w3.org/1999/xhtml":
-					// output-0130: a root html element in the XHTML namespace
-					// defaults to the xhtml output method, not xml.
-					return "xhtml"
-				}
-			}
+		switch {
+		case c.Kind == xmltree.KindText && xmltree.TrimSpace(c.Value) != "":
+			return "xml"
+		case c.Kind != xmltree.KindElement:
+		case c.Space() == "" && strings.EqualFold(c.Local(), "html"):
+			return "html"
+		case c.Space() == "http://www.w3.org/1999/xhtml" && c.Local() == "html":
+			return "xhtml"
+		default:
 			return "xml"
 		}
 	}
@@ -1392,7 +1455,7 @@ type engine struct {
 	// have no context item (streamable-116).
 	streamedVarsNoFocus bool
 	origGlobals         map[*VarDef]xpath.Object // cached values of overridden globals read as $xsl:original
-	params              *suppliedParams          // top-level params supplied as expressions or documents (nil: none)
+	supplied            *suppliedParams          // top-level params supplied other than as text (nil: none)
 	evaluateDepth       int                      // >0 while evaluating an xsl:evaluate @xpath expression
 	pendingErr          error                    // error raised in a context without an error channel
 	regexGroups         [][]string               // xsl:analyze-string group stack
@@ -1790,7 +1853,21 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 		if v, ok, err := eng.documentParam(vd); ok {
 			return v, err
 		}
-		if sel, ok := eng.paramSelect(vd.name.Local); ok {
+		supplied := eng.supplied
+		if supplied == nil {
+			supplied = &suppliedParams{}
+		}
+		if v, ok := supplied.values[clark(vd.name.Space, vd.name.Local)]; ok {
+			if vd.as != "" {
+				cv, ok := eng.coerceAs(vd.as, v, vd.el)
+				if !ok {
+					return nil, errAt(vd.el, "err:XTTE0590: the value supplied for parameter $%s does not match its declared type %q", vd.name.Local, vd.as)
+				}
+				v = cv
+			}
+			return v, nil
+		}
+		if sel, ok := supplied.selects[vd.name.Local]; ok {
 			if p, perr := xpath.Parse(sel); perr == nil {
 				if v, verr := p.Eval(&xpath.Context{NoFocus: true}); verr == nil {
 					if vd.as != "" {
@@ -2982,6 +3059,9 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 		return v, nil
 	}
 	if len(vd.body) == 0 {
+		if vd.hasStatic {
+			return vd.staticVal, nil // a value the host handed over (EntryParam.value)
+		}
 		if vd.as != "" {
 			// An @as-typed body that compiled to nothing (its only content was
 			// insignificant whitespace, stripped like any other stylesheet
@@ -3066,7 +3146,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 	// relative order to both sort AND dedupe the shared num1/num4/num5
 	// nodes correctly; every freshly-constructed node otherwise ties at the
 	// same zero order).
-	xmltree.AssignOrder(frag)
+	numberValue(frag)
 	// With @as, the variable's value is the constructed SEQUENCE itself
 	// (attribute nodes + children), not a document node wrapping it (XSLT 2.0+),
 	// and — exactly like a @select value — that sequence is converted to the
@@ -3630,16 +3710,23 @@ func litAttrsNoNS(el *xmltree.Node) bool {
 }
 
 // evalTest is the boolean of an xsl:if or xsl:when test expression
-// (xpath.ToBool of its value: a node set is true when it has a node).
+// (its effective boolean value, XPath 3.1 §2.4.3: a node set is true when it has
+// a node, and a value that has none is FORG0006).
 func (eng *engine) evalTest(p *xpath.Parsed, el *xmltree.Node, r rt) (bool, error) {
 	ns, v, isNodes, err := eng.evalNodesScratch(p, el, r)
 	if err != nil {
 		return false, err
 	}
 	if isNodes {
+		if len(ns) > 0 && ns[0].RealItem() != nil {
+			return xpath.EffectiveBoolErr(ns) // an item that is no node
+		}
 		return len(ns) > 0, nil
 	}
-	return xpath.ToBool(v), nil
+	if b, isBool := v.(bool); isBool {
+		return b, nil
+	}
+	return xpath.EffectiveBoolErr(v)
 }
 
 func (eng *engine) execChoose(n *chooseInstr, r rt, out *xmltree.Node) error {
@@ -3755,6 +3842,13 @@ func flushItems(frag, out *xmltree.Node) error {
 		case ch.Kind == xmltree.KindText && ch.Atomic():
 			appendAtomicNode(out, ch)
 		case ch.Kind == xmltree.KindText && ch.RealItem() != nil:
+			if arr, ok := ch.RealItem().(*xpath.Array); ok {
+				// In content an array is replaced by its members (§5.7.1).
+				if err := emitSequenceValueRef(xpath.Sequence{arr}, out); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := appendAtomicItem(out, ch.RealItem()); err != nil {
 				return err
 			}
@@ -4086,6 +4180,10 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 		}
 		r := rt{node: node, pos: i + 1, size: size}
 		cands := eng.matchingTemplates(node, mode)
+		if err := eng.pendingErr; err != nil && cands == nil && strings.Contains(err.Error(), "XTDE0640") {
+			eng.pendingErr = nil
+			return err // a circularity found by a pattern (§5.5.4)
+		}
 		// on-multiple-match="fail": conflict resolution leaving two rules of
 		// the SAME import precedence and priority is XTDE0540 rather than a
 		// silent "last one wins" (error-0540a). Two branches of ONE union
@@ -4606,6 +4704,18 @@ func (eng *engine) instrValue(in instruction, r rt) (xpath.Object, error) {
 // back by fragAsSequence.
 func newValueFrag() *xmltree.Node {
 	return xmltree.NewItemCollector()
+}
+
+// numberValue gives the nodes of the sequence a finished collector holds the
+// numbers that tell them apart (xmltree.AssignOrder): its own, and those it
+// holds by reference which nothing has numbered yet, a typed template's result.
+func numberValue(frag *xmltree.Node) {
+	xmltree.AssignOrder(frag)
+	for _, c := range frag.Children {
+		if n, ok := c.RealItem().(*xmltree.Node); ok && n.Tree() == 0 {
+			xmltree.AssignOrder(rootOfNode(n))
+		}
+	}
 }
 
 // bodyValueTree is bodyValue's general case: the body executed into a
@@ -5245,6 +5355,9 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 			srcNodes = append(srcNodes, nd)
 		}
 	}
+	if err := eng.checkSerializableItems(v, out); err != nil {
+		return err
+	}
 	// Arrays flatten into their members; nodes deep-copy, atomics become text.
 	if err := emitSequenceValue(v, out); err != nil {
 		return err
@@ -5560,12 +5673,14 @@ func appendLiteralText(out *xmltree.Node, s string, doe bool) {
 	out.Append(textNode(s, doe))
 }
 
-// checkSerializableItems reports SENR0001 when a map or array item would be
-// written straight into a RESULT TREE. out is one exactly when it is a plain
-// document node: a result that is not built as a tree (method json or adaptive
-// without build-tree="yes", prepareRawRoot) and an @as-typed value collector
-// carry NoAtomicMerge/KeepDocItems and legitimately hold maps and arrays, and
-// other content is covered by XTDE0450 in appendAtomicItem.
+// checkSerializableItems reports SENR0001 when a map or another function item
+// would be written straight into a RESULT TREE. An array is replaced by its
+// members (Serialization 3.1 §2, step 1; XSLT 3.0 §5.7.1, rule 2). out is a
+// result tree exactly when it is a plain document node: a result that is not
+// built as a tree (method json or adaptive without build-tree="yes",
+// prepareRawRoot) and an @as-typed value collector carry
+// NoAtomicMerge/KeepDocItems and legitimately hold maps and arrays, and other
+// content is covered by XTDE0450 in appendAtomicItem.
 func (eng *engine) checkSerializableItems(v xpath.Object, out *xmltree.Node) error {
 	if out == nil || out.Kind != xmltree.KindDocument || out.NoAtomicMerge() || out.KeepDocItems() {
 		return nil
@@ -5576,10 +5691,10 @@ func (eng *engine) checkSerializableItems(v xpath.Object, out *xmltree.Node) err
 	if ns, ok := v.(xpath.NodeSet); ok && !hasCarrier(ns) {
 		return nil // nodes only, and no carrier standing in for a map or array
 	}
-	for _, it := range xpath.Items(v) {
+	for _, it := range xpath.Flatten(xpath.Items(v)) {
 		switch it.(type) {
-		case *xpath.Map, *xpath.Array:
-			return errAt(nil, "err:SENR0001: a map or array cannot be part of a result tree")
+		case *xpath.Map, *xpath.Function:
+			return errAt(nil, "err:SENR0001: a map or function cannot be part of a result tree")
 		}
 	}
 	return nil

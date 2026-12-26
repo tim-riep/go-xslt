@@ -235,12 +235,24 @@ func isNCNameChar(c byte) bool {
 		(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80
 }
 
+// acc2focus is the test of the context item of a call of accumulator-before or
+// accumulator-after: there must be one (XTDE3350), and it must be a node
+// (XTTE3360; the kinds of node are acc2lookup's).
+func acc2focus(ctx *xpath.Context) error {
+	if ctx.NoFocus || ctx.Node == nil && ctx.CtxItem == nil {
+		return errAt(nil, "err:XTDE3350: accumulator-before/after has no context item")
+	}
+	if ctx.CtxItem != nil {
+		if _, isNode := ctx.CtxItem.(*xmltree.Node); !isNode {
+			return errAt(nil, "err:XTTE3360: the context item of accumulator-before/after is not a node")
+		}
+	}
+	return nil
+}
+
 // acc2lookup resolves $name, ensures the accumulator has been evaluated over
 // the document, and returns the memoized value for the relevant node.
 func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xpath.Object, bool, error) {
-	if len(args) == 0 {
-		return xpath.EmptySequence, true, nil
-	}
 	nameStr := xpath.ToString(args[0])
 	name := resolveQName(env.el, nameStr)
 	clarkN := scopedName(eng.sheet.pkgKey(env.el), clark(name.Space, name.Local))
@@ -264,7 +276,7 @@ func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xp
 	}
 	node = eng.accOriginOf(node)
 	if node == nil {
-		return nil, true, errAt(nil, "err:XPDY0002: accumulator-before/after has no context item")
+		return nil, true, errAt(nil, "err:XTDE3350: accumulator-before/after has no context item")
 	}
 	if node.Kind == xmltree.KindAttribute || node.Kind == xmltree.KindNamespace || node.SynthCtx() {
 		// SynthCtx marks the parentless text node that stands in for a
@@ -279,19 +291,7 @@ func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xp
 	// result-document-1144's "n" queries accumulator-before() against a
 	// $var-constructed <a><b/></a>, not eng.doc, which may not even exist —
 	// an initial-template entry point with no <source> at all).
-	root := node
-	if root == nil {
-		root = eng.doc
-	} else {
-		root = rootOfNode(root)
-	}
-	if node == nil {
-		// Neither a context item nor a principal source document: there is no
-		// node to report an accumulator value for (accumulator-038 reaches
-		// this through an initial-template entry point with no source).
-		// acc2valueFor would dereference the nil node for its cache key.
-		return nil, true, errAt(nil, "err:XPDY0002: accumulator-before/after requires a context item")
-	}
+	root := rootOfNode(node)
 	// XTDE3362: reading a non-streamable accumulator for a node in a document
 	// the stylesheet asked to have STREAMED. This processor always builds the
 	// whole tree, but it must still honour the stylesheet's own declaration
@@ -678,11 +678,11 @@ func (eng *engine) acc2pureValue(body []instruction, r rt) (xpath.Object, bool, 
 		v, err := eng.eval(b.sel, b.el, r)
 		return v, true, err
 	case *ifInstr:
-		tv, err := eng.eval(b.test, b.el, r)
+		yes, err := eng.evalTest(b.test, b.el, r)
 		if err != nil {
 			return nil, true, err
 		}
-		if !xpath.ToBool(tv) {
+		if !yes {
 			return xpath.EmptySequence, true, nil
 		}
 		v, pure, err := eng.acc2pureValue(b.body, r)
@@ -692,11 +692,11 @@ func (eng *engine) acc2pureValue(body []instruction, r rt) (xpath.Object, bool, 
 		return v, true, err
 	case *chooseInstr:
 		for _, w := range b.whens {
-			tv, err := eng.eval(w.test, w.el, r)
+			yes, err := eng.evalTest(w.test, w.el, r)
 			if err != nil {
 				return nil, true, err
 			}
-			if xpath.ToBool(tv) {
+			if yes {
 				v, pure, err := eng.acc2pureValue(w.body, r)
 				if !pure && err == nil {
 					return nil, false, nil
@@ -762,6 +762,6 @@ func (eng *engine) acc2eval(def *acc2Def, rule *acc2Rule, node *xmltree.Node, va
 // value, map, array and function as itself, and every node numbered, so that
 // it can be told from the others and compared in document order.
 func constructedValue(frag *xmltree.Node) xpath.Object {
-	xmltree.AssignOrder(frag)
+	numberValue(frag)
 	return xpath.FromItems(xpath.RawResultItems(xpath.Items(fragAsSequence(frag))))
 }

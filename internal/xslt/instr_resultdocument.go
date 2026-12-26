@@ -394,9 +394,12 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 		return err
 	}
 
+	if err := checkResultContent(cfg, frag); err != nil {
+		return errAt(n.el, "%v", err)
+	}
 	method := cfg.Method
 	if method == "" {
-		method = "xml"
+		method = autoMethod(frag)
 	}
 	if method == "json" || method == "adaptive" {
 		content, err := eng.sheet.serializeRawResult(cfg, method, frag)

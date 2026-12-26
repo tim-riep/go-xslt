@@ -45,24 +45,19 @@ func (eng *engine) documentParam(vd *VarDef) (v xpath.Object, ok bool, err error
 }
 
 // suppliedParams are the parameters the host gave as XPath expressions
-// (Entry.ParamSelects) and as documents.
+// (Entry.ParamSelects) and as documents, by local name, and those fn:transform
+// passes on as values, by expanded name.
 type suppliedParams struct {
 	selects map[string]string
 	docs    map[string]*xmltree.Document
-}
-
-func (eng *engine) paramSelect(name string) (sel string, ok bool) {
-	if eng.params != nil {
-		sel, ok = eng.params.selects[name]
-	}
-	return sel, ok
+	values  map[string]xpath.Object
 }
 
 func (eng *engine) paramDocs() map[string]*xmltree.Document {
-	if eng.params == nil {
+	if eng.supplied == nil {
 		return nil
 	}
-	return eng.params.docs
+	return eng.supplied.docs
 }
 
 // finishDocument is finishRun for a run whose result is wanted as a document

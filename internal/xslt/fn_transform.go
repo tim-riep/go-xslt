@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -251,7 +253,11 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 			return nil, fmt.Errorf("err:XPTY0004: transform(): static-params must be a map")
 		}
 		for _, k := range m.Keys() {
-			statics[xfQNameKey(k)] = xfLiteralOf(m.Get(k))
+			lit, err := xfLiteralOf(m.Get(k))
+			if err != nil {
+				return nil, err
+			}
+			statics[xfQNameKey(k)] = lit
 		}
 	}
 	ss, err := compileModule(src, filepath.Dir(selfPath), selfPath, statics, host.packages, nil, CompileOptions{Files: host.files, Features: host.feat})
@@ -281,9 +287,7 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	if xfHas(opts, "initial-function") {
 		e.Function = xfFirstKey(opts, "initial-function")
 		if arr, ok := xfArray(opts, "function-params"); ok {
-			for _, m := range arr.Members() {
-				e.FuncArgs = append(e.FuncArgs, xfLiteralOf(m))
-			}
+			e.funcValues = append(e.funcValues, arr.Members()...)
 		}
 	}
 	if xfHas(opts, "stylesheet-params") {
@@ -291,15 +295,12 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 		if !ok {
 			return nil, fmt.Errorf("err:XPTY0004: transform(): stylesheet-params must be a map")
 		}
-		e.Params = map[string]string{}
-		e.ParamSelects = map[string]string{}
+		e.paramValues = map[string]xpath.Object{}
 		for _, k := range m.Keys() {
 			if !xfIsQName(k) {
 				return nil, fmt.Errorf("err:FOXT0002: transform(): stylesheet-params keys must be xs:QName")
 			}
-			name := xfQNameKey(k)
-			e.Params[name] = xpath.ToString(m.Get(k))
-			e.ParamSelects[name] = xfLiteralOf(m.Get(k))
+			e.paramValues[xfQNameKey(k)] = m.Get(k)
 		}
 	}
 	for _, spec := range [...]struct {
@@ -309,7 +310,7 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 		if m, ok := xfMap(opts, spec.key); ok {
 			for _, k := range m.Keys() {
 				e.TemplateParams = append(e.TemplateParams, EntryParam{
-					Name: xfQNameKey(k), Select: xfLiteralOf(m.Get(k)), Tunnel: spec.tunnel,
+					Name: xfQNameKey(k), value: m.Get(k), Tunnel: spec.tunnel,
 				})
 			}
 		}
@@ -348,6 +349,26 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 		e.BaseOutputURI = xpath.ResolveAgainstBase(host.baseURI, xfString(opts, "base-output-uri"))
 	}
 
+	format := ""
+	if xfHas(opts, "delivery-format") {
+		format = xfString(opts, "delivery-format")
+	}
+	explicitFormat := format != ""
+	if !explicitFormat && xfBuildsNoTree(ss.output) {
+		format = "raw" // the default of delivery-format under build-tree="no"
+	}
+	e.rawResult = format == "raw"
+	e.unserialized = format != "serialized"
+	// The serialization parameters are for the principal result alone.
+	if m, ok := xfMap(opts, "serialization-params"); ok && format == "serialized" {
+		cfg, err := xfOutput(ss.output, m)
+		if err != nil {
+			return nil, err
+		}
+		e.output = &cfg
+		e.rawResult = outputIsRaw(cfg)
+	}
+
 	res, err := ss.TransformEntry("", e, runDir)
 	if err != nil {
 		return nil, err
@@ -361,14 +382,6 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	}
 
 	// --- assemble the result map ---------------------------------------------
-	format := "document"
-	if xfHas(opts, "delivery-format") {
-		format = xfString(opts, "delivery-format")
-	}
-	var serParams *xpath.Map
-	if m, ok := xfMap(opts, "serialization-params"); ok {
-		serParams = m
-	}
 	primaryKey := "output"
 	if e.BaseOutputURI != "" {
 		primaryKey = e.BaseOutputURI
@@ -392,12 +405,9 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	// not(map:contains($result, "output"))). A real raw/typed result
 	// (fn-transform-62/84) always leaves something in resultRoot, so this
 	// only ever suppresses the genuinely-empty case.
-	principalAbsent := res.Root == nil || len(res.Root.Children) == 0
+	principalAbsent := len(res.Root.Children) == 0
 	if !principalAbsent {
-		primary, perr := xfDeliver(ss, res.Root, res.Output, res.Method, res.Value, format, serParams)
-		if perr != nil {
-			return nil, perr
-		}
+		primary := xfDeliver(res.Root, res.Output, format)
 		if postProcess != nil {
 			if primary, err = postProcess.Call([]xpath.Object{xpath.NewString(primaryKey), primary}); err != nil {
 				return nil, err
@@ -406,10 +416,14 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 		out.Put(xpath.NewString(primaryKey), primary)
 	}
 	for _, sd := range res.Secondary {
-		v, derr := xfDeliver(ss, sd.Root, sd.Content, sd.Method, nil, format, serParams)
-		if derr != nil {
-			return nil, derr
+		sdFormat := format
+		if !explicitFormat {
+			sdFormat = "document"
+			if sd.Root.KeepDocItems() {
+				sdFormat = "raw"
+			}
 		}
+		v := xfDeliver(sd.Root, sd.Content, sdFormat)
 		// The map key is "the URI of the document, as an absolute URI" (F&O
 		// 3.1 §16.3.2) — SecondaryDoc.Href is deliberately the RAW,
 		// UNRESOLVED xsl:result-document/@href (its own doc comment: "the
@@ -609,27 +623,64 @@ func xfQNameKey(it xpath.Item) string {
 	return xpath.ToString(xpath.FromItems([]xpath.Item{it}))
 }
 
-// xfLiteralOf renders a parameter VALUE as an XPath expression the callee can
-// re-evaluate. Strings are quoted; everything else uses its lexical form,
-// which is exact for the numeric/boolean values these options carry.
-//
-// A map/array entry's value may be a bare Go scalar (string/float64/bool)
-// rather than an *Atomic — xpath.Map's own fast-path representation — so
-// the type check goes through xpath.AtomicFromItem rather than a direct type
-// assertion (fn-transform-50/51/52 silently produced an UNQUOTED "Hello
-// World" as an XPath expression otherwise, "unexpected trailing token").
-func xfLiteralOf(v xpath.Object) string {
-	its := xpath.Items(v)
-	if len(its) == 1 {
-		if a, err := xpath.AtomicFromItem(its[0]); err == nil && a.IsStringFamily() {
-			return "'" + strings.ReplaceAll(xpath.ToString(v), "'", "''") + "'"
+// xfBuildsNoTree says whether an output definition has build-tree="no", which is
+// also the default of the json and adaptive methods (XSLT 3.0 §25.1).
+func xfBuildsNoTree(o Output) bool {
+	switch xmltree.TrimSpace(o.BuildTree) {
+	case "no", "false", "0":
+		return true
+	}
+	return outputIsRaw(o)
+}
+
+// xfLiteralOf renders a value as a static expression that gives it again, type
+// included: a static parameter is handed to the compiler as an expression. A
+// node or a function has none.
+func xfLiteralOf(v xpath.Object) (string, error) {
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	var parts []string
+	for _, it := range xpath.Items(v) {
+		switch x := it.(type) {
+		case *xpath.Map:
+			var entries []string
+			for _, k := range x.Keys() {
+				key, err := xfLiteralOf(xpath.FromItems([]xpath.Item{k}))
+				if err != nil {
+					return "", err
+				}
+				val, err := xfLiteralOf(x.Get(k))
+				if err != nil {
+					return "", err
+				}
+				entries = append(entries, key+" : "+val)
+			}
+			parts = append(parts, "map{"+strings.Join(entries, ", ")+"}")
+			continue
+		case *xpath.Array:
+			var members []string
+			for _, m := range x.Members() {
+				val, err := xfLiteralOf(m)
+				if err != nil {
+					return "", err
+				}
+				members = append(members, val)
+			}
+			parts = append(parts, "["+strings.Join(members, ", ")+"]")
+			continue
+		case *xmltree.Node, *xpath.Function:
+			return "", fmt.Errorf("err:FOXT0002: transform(): a node or function as the value of a static parameter is not supported by this processor")
 		}
+		a, err := xpath.AtomicFromItem(it)
+		if err != nil {
+			return "", err
+		}
+		if qn, ok := a.QNameValue(); ok {
+			parts = append(parts, "Q{http://www.w3.org/2005/xpath-functions}QName("+quote(qn.Space)+", "+quote(a.Lexical())+")")
+			continue
+		}
+		parts = append(parts, "Q{"+xsdNS+"}"+strings.TrimPrefix(a.T.String(), "xs:")+"("+quote(a.Lexical())+")")
 	}
-	s := xpath.ToString(v)
-	if s == "" {
-		return "()"
-	}
-	return s
+	return "(" + strings.Join(parts, ", ") + ")", nil
 }
 
 // xfPathOf maps a file: URI (or a plain path) to a filesystem path.
@@ -648,9 +699,6 @@ func xfPathOf(uri string) string {
 // An atomic value and the carrier of a map, array or function, which a raw
 // result may hold, are left alone.
 func xfMergeAdjacentText(n *xmltree.Node) {
-	if n == nil {
-		return
-	}
 	plainText := func(c *xmltree.Node) bool {
 		return c.Kind == xmltree.KindText && !c.Atomic() && !c.SynthCtx() && c.RealItem() == nil
 	}
@@ -667,108 +715,99 @@ func xfMergeAdjacentText(n *xmltree.Node) {
 }
 
 // xfDeliver shapes one output document per the delivery-format option:
-// "serialized" hands back the serialized string (re-serialized with
-// serialization-params overrides when given), "raw" the result sequence
-// without its document wrapper (rawValue, when non-nil, is the ACTUAL
-// sequence an initial-function/template's typed result produced, preferred
-// over reconstructing it from the collector tree — see RunResult.Value), and
-// "document" (the default) the document node.
-func xfDeliver(ss *Stylesheet, root *xmltree.Node, serialized, method string, rawValue xpath.Object, format string, serParams *xpath.Map) (xpath.Object, error) {
+// "serialized" hands back the serialized string, "raw" the result sequence
+// without its document wrapper, and "document" (the default) the document node.
+func xfDeliver(root *xmltree.Node, serialized, format string) xpath.Object {
 	switch format {
 	case "serialized":
-		if serParams != nil {
-			if root == nil {
-				return xpath.NewString(""), nil
-			}
-			return xfSerialize(ss, root, method, serParams)
-		}
-		return xpath.NewString(serialized), nil
+		return xpath.NewString(serialized)
 	case "raw":
-		if rawValue != nil {
-			return rawValue, nil
-		}
-		if root == nil {
-			return xpath.EmptySequence, nil
-		}
-		return fragAsSequence(root), nil
+		return constructedValue(root)
 	default:
-		if root == nil {
-			return xpath.EmptySequence, nil
-		}
-		return xpath.NodeSet{root}, nil
+		return xpath.NodeSet{root}
 	}
 }
 
-// xfSerialize re-serializes root using the stylesheet's own xsl:output
-// declaration as a base, with serialization-params overriding/augmenting it
-// exactly as F&O 3.1 §16.3.2 specifies ("the same rules that apply to a map
-// supplied as the second argument of fn:serialize... overrides or augments
-// the value specified in the unnamed xsl:output declaration").
-func xfSerialize(ss *Stylesheet, root *xmltree.Node, method string, params *xpath.Map) (xpath.Object, error) {
-	cfg := ss.output
+// xfOutput is the output definition of the principal result under the option
+// serialization-params (F&O 3.1 §16.3.2): the parameters override or augment
+// those of the stylesheet's unnamed xsl:output, an empty value stands for the
+// default. The map follows the rules of the one fn:serialize takes: a parameter
+// is named by a string, any other key is ignored.
+func xfOutput(cfg Output, params *xpath.Map) (Output, error) {
 	for _, k := range params.Keys() {
 		a, err := xpath.AtomicFromItem(k)
-		if err != nil || a.T != xpath.XSstring {
-			continue // an xs:QName (or other) key is implementation-defined; ignored, matching fn:serialize
+		if err != nil || !a.IsStringFamily() {
+			continue
 		}
-		name := xpath.ToString(k)
+		name := a.Lexical()
 		v := params.Get(k)
-		switch name {
-		case "method":
-			if s := xpath.ToString(v); s != "" {
-				method, cfg.Method = s, s
+		its := xpath.Items(v)
+		switch {
+		case name == "build-tree" || !slices.Contains(outputAttrNames, name):
+			// Not a serialization parameter.
+		case name == "cdata-section-elements":
+			cfg.CDATASectionElements = xfQNameList(cfg.CDATASectionElements, v)
+		case name == "suppress-indentation":
+			cfg.SuppressIndentation = xfQNameList(cfg.SuppressIndentation, v)
+		case name == "use-character-maps":
+			if len(its) == 0 {
+				cfg.UseCharacterMaps, cfg.InlineCharMap = nil, nil
+				continue
 			}
-		case "indent":
-			cfg.Indent = xpath.ToBool(v)
-		case "omit-xml-declaration":
-			cfg.OmitXMLDeclaration = xpath.ToBool(v)
-		case "encoding":
-			cfg.Encoding = xpath.ToString(v)
-		case "standalone":
-			cfg.Standalone = xpath.ToString(v)
-		case "cdata-section-elements":
-			cfg.CDATASectionElements = append(cfg.CDATASectionElements, xfQNameList(v)...)
-		case "suppress-indentation":
-			cfg.SuppressIndentation = append(cfg.SuppressIndentation, xfQNameList(v)...)
-		case "use-character-maps":
-			if cm, ok := firstItemMap(v); ok {
-				if cfg.InlineCharMap == nil {
-					cfg.InlineCharMap = map[rune]string{}
-				}
-				for _, ck := range cm.Keys() {
-					r := []rune(xpath.ToString(xpath.FromItems([]xpath.Item{ck})))
-					if len(r) == 1 {
-						cfg.InlineCharMap[r[0]] = xpath.ToString(cm.Get(ck))
-					}
-				}
+			cm, ok := its[0].(*xpath.Map)
+			if !ok || len(its) > 1 {
+				return cfg, fmt.Errorf("err:XPTY0004: transform(): the parameter use-character-maps must be a map")
 			}
-		case "html-version":
-			cfg.HTMLVersion = xpath.ToString(v)
+			inline := maps.Clone(cfg.InlineCharMap)
+			if inline == nil {
+				inline = map[rune]string{}
+			}
+			for _, ck := range cm.Keys() {
+				r := []rune(xpath.ToString(xpath.FromItems([]xpath.Item{ck})))
+				if len(r) != 1 {
+					return cfg, fmt.Errorf("err:SEPM0016: transform(): %q is not a character of a character map", string(r))
+				}
+				inline[r[0]] = xpath.ToString(cm.Get(ck))
+			}
+			cfg.InlineCharMap = inline
+		case len(its) == 0:
+			applyOutputAttr(&cfg, nil, name, xfOutputDefaults[name])
+		case len(its) > 1:
+			return cfg, fmt.Errorf("err:XPTY0004: transform(): the parameter %s must be a single item", name)
+		default:
+			val := xpath.ToString(v)
+			b, isAtom := its[0].(*xpath.Atomic)
+			_, plain := its[0].(bool)
+			switch isBool := plain || isAtom && b.T == xpath.XSboolean; {
+			case isBool && xpath.ToBool(v):
+				val = "yes"
+			case isBool:
+				val = "no"
+			case rdBoolAttrs[name]:
+				return cfg, fmt.Errorf("err:XPTY0004: transform(): the parameter %s must be an xs:boolean", name)
+			}
+			applyOutputAttr(&cfg, nil, name, val)
 		}
 	}
-	includeContentType := !cfg.NoContentType && (method == "html" || method == "xhtml")
-	so := ss.serializeOptions(cfg, method, includeContentType)
-	return xpath.NewString(xmltree.Serialize(root, so)), nil
+	return cfg, nil
 }
 
-// firstItemMap returns the single map item of a sequence, if that is what it is.
-func firstItemMap(o xpath.Object) (*xpath.Map, bool) {
-	its := xpath.Items(o)
-	if len(its) != 1 {
-		return nil, false
+// xfOutputDefaults are the defaults of the serialization parameters that the
+// empty string does not stand for.
+var xfOutputDefaults = map[string]string{"encoding": "UTF-8", "item-separator": "#absent"}
+
+// xfQNameList is a parameter that adds a list of xs:QName values, or an array
+// of them, to the names given before; an empty value takes those away.
+func xfQNameList(names []xmltree.Name, o xpath.Object) []xmltree.Name {
+	its := xpath.Flatten(xpath.Items(o))
+	if len(its) == 0 {
+		return nil
 	}
-	m, ok := its[0].(*xpath.Map)
-	return m, ok
-}
-
-// xfQNameList collects a sequence of xs:QName items into xmltree.Names
-// (cdata-section-elements/suppress-indentation serialization-params).
-func xfQNameList(o xpath.Object) []xmltree.Name {
-	var out []xmltree.Name
-	for _, it := range xpath.Items(o) {
+	out := slices.Clone(names)
+	for _, it := range its {
 		if a, err := xpath.AtomicFromItem(it); err == nil {
 			if qn, ok := a.QNameValue(); ok {
-				out = append(out, xmltree.Name{Space: qn.Space, Local: qn.Local})
+				out = append(out, qn)
 			}
 		}
 	}

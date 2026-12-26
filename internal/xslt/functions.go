@@ -129,6 +129,11 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 	// Registry-based XSLT context functions (current-group, current-merge-*,
 	// accumulator-before/after, …) registered by instr_*.go via init().
 	if fn, ok := xsltFuncs[local]; ok {
+		if ctx != nil && strings.HasPrefix(local, "accumulator-") {
+			if err := acc2focus(ctx); err != nil {
+				return nil, true, err
+			}
+		}
 		if err := eng.checkCapturedFocus(local, ctx); err != nil {
 			return nil, true, err
 		}
@@ -930,7 +935,12 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	// XTDE0560 rather than a continuation of the caller's rule.
 	savedApply := eng.applyStack
 	eng.applyStack = nil
+	// So are the current group and the current grouping key (§14.2.1, §14.2.2:
+	// a function call "sets the current group to absent").
+	savedGroupOK := eng.curGroupOK
+	eng.curGroupOK = false
 	result, err := eng.evalFuncBody(fd, r)
+	eng.curGroupOK = savedGroupOK
 	eng.applyStack = savedApply
 	eng.curMode = savedMode
 	eng.regexGroups = savedGroups
@@ -1103,7 +1113,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 			// treatment an xsl:variable's RTF gets at transform.go:2139 —
 			// a function's returned value is just as reachable as a
 			// standalone sequence a caller may later sort/union/compare.
-			xmltree.AssignOrder(frag)
+			numberValue(frag)
 			return fragAsSequence(frag), nil
 		}
 	}
@@ -1174,7 +1184,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 	// tree is finished it is an independently-reachable value, so it needs
 	// real document-order numbering before any later union/sort/compare of
 	// the returned nodes — see xmltree.AssignOrder's doc comment.
-	xmltree.AssignOrder(frag)
+	numberValue(frag)
 	if fragHasMarkup(frag) {
 		return fnUntypeAtomics(fragAsSequence(frag)), nil
 	}

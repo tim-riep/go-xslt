@@ -1386,7 +1386,7 @@ func (run *strbRun) keepRecord(eng *engine, rec *xmltree.Node) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return xpath.ToBool(v), nil
+	return xpath.EffectiveBoolErr(v)
 }
 
 // flushPending applies the deferred accumulator rules of a leaf whose value is
