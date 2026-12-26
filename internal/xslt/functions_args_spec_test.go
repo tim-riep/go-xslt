@@ -73,3 +73,29 @@ func TestFunctionArgumentConversionBackwardsCompatible(t *testing.T) {
 		t.Errorf("got %q, want %q", out, "bc|true")
 	}
 }
+
+// TestCompatArgumentsOfXSLTFunctions: 1.0 compatibility mode converts the
+// arguments of a static call of an XSLT function as well, and has no effect on
+// a dynamic call or a partial application (XPath 3.1 §3.1.5.2).
+func TestCompatArgumentsOfXSLTFunctions(t *testing.T) {
+	val := func(sel string) string {
+		return `<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+<xsl:output method="text"/><xsl:key name="k" match="i" use="."/>
+<xsl:template match="/">[<xsl:value-of select="` + sel + `"/>]</xsl:template></xsl:stylesheet>`
+	}
+	const src = `<doc><n>k</n><n>x</n><i>1</i><i>b</i></doc>`
+	insEnv{feat: Features{BackwardsCompatible: true}}.check(t, []insCase{
+		{name: "static number", src: src, want: "[]", sheet: val(`unparsed-entity-uri(12)`)},
+		{name: "reference", src: src, code: "XPTY0004", sheet: val(`unparsed-entity-uri#1(12)`)},
+		{name: "partial", src: src, code: "XPTY0004", sheet: val(`unparsed-entity-uri(?)(12)`)},
+		{name: "lookup", src: src, code: "XPTY0004",
+			sheet: val(`function-lookup(QName('http://www.w3.org/2005/xpath-functions', 'unparsed-entity-uri'), 1)(12)`)},
+		{name: "for-each", src: src, code: "XPTY0004", sheet: val(`for-each(12, unparsed-entity-uri#1)`)},
+		{name: "key, static, first of two names", src: src, want: "[b]", sheet: val(`key(doc/n, 'b')`)},
+		{name: "key, reference, two names", src: src, code: "XPTY0004", sheet: val(`key#2(doc/n, 'b')`)},
+		{name: "key, reference", src: src, want: "[b]", sheet: val(`key#2('k', 'b')`)},
+		{name: "key, partial", src: src, want: "[b]", sheet: val(`key('k', ?)('b')`)},
+		{name: "built-in, static", src: src, want: "[12]", sheet: val(`upper-case(12)`)},
+		{name: "built-in, reference", src: src, code: "XPTY0004", sheet: val(`upper-case#1(12)`)},
+	})
+}

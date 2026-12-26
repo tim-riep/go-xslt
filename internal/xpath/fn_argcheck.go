@@ -82,6 +82,11 @@ type argSpec struct {
 	// map(*), array(*) or function(*), which a *Map, an *Array (function(*)
 	// also takes both and a *Function) satisfies as it is.
 	okMap, okArray, okFunc bool
+	// XPath 1.0 compatibility mode (compat10): free10 says it changes no
+	// argument of this parameter and refuses none (any number of atomic
+	// values), conv10 that it puts a value in the place of the empty sequence
+	// (xs:string? takes "", xs:double? NaN).
+	free10, conv10 bool
 }
 
 // sigForm is the signature of one arity of a built-in function.
@@ -92,6 +97,9 @@ type sigForm struct {
 	retST  *SeqType // ret parsed; nil when it is not a SequenceType (fn:error's "none")
 	// allSkip: every parameter is item()*, so there is nothing to check.
 	allSkip bool
+	// self10: in 1.0 compatibility mode the implementation answers every
+	// argument itself, exactly as compat10 would have it (fnConcat).
+	self10 bool
 }
 
 // builtinSig is every arity of one built-in function.
@@ -259,6 +267,7 @@ func parseSigCatalog(src string, prefixes map[string]string) (map[string]sigSet,
 					}
 				}
 				sig.forms[i].allSkip = all && sig.forms[i].rest == nil
+				sig.forms[i].self10 = sig.ns == nsFn && sig.local == "concat"
 			}
 		}
 	}
@@ -359,6 +368,8 @@ func parseArgSpec(txt string) (argSpec, error) {
 			p.ok[t] = atomAcceptedAsIs(p.atom, t)
 		}
 		p.okStr, p.okDbl, p.okBool = p.ok[XSstring], p.ok[XSdouble], p.ok[XSboolean]
+		p.free10 = p.occ == '*' || p.occ == '+'
+		p.conv10 = p.occ == '?' && (p.atom == XSstring || p.atom == XSdouble)
 		p.stringy = p.atom == XSstring || p.atom == XSanyAtomicType || p.atom == XSuntypedAtomic
 	case st.Item.Kind == itNode && st.Item.Node != nil && st.Item.Node.Kind == testNode:
 		p.kind = akNode
@@ -440,7 +451,7 @@ func (f *sigForm) compat10(fname string, args []Object, ctx *Context) ([]Object,
 	var out []Object
 	for i, a := range args {
 		p := f.spec(i)
-		if p == nil || p.st.Empty || p.fast(a) {
+		if p == nil || p.st.Empty || p.pass10(a) {
 			continue // of the type expected (or nothing to check)
 		}
 		if p.occ == '*' || p.occ == '+' {
@@ -461,7 +472,7 @@ func (f *sigForm) compat10(fname string, args []Object, ctx *Context) ([]Object,
 				return nil, err
 			}
 		}
-		if p.kind == akAtomic && (n == 1 || p.occ == 0) {
+		if p.kind == akAtomic {
 			switch p.atom {
 			case XSstring:
 				if n == 0 {
@@ -500,6 +511,54 @@ func (f *sigForm) compat10(fname string, args []Object, ctx *Context) ([]Object,
 		return out, nil
 	}
 	return args, nil
+}
+
+// pass10 is fast for 1.0 compatibility mode: it reports whether compat10 has
+// nothing to do for a. Where a string or a double is expected the empty
+// sequence is replaced as well ("effectively replaced by fn:string(V)", also
+// for xs:string?).
+func (p *argSpec) pass10(a Object) bool {
+	if p.free10 {
+		return true
+	}
+	if !p.fast(a) {
+		return false
+	}
+	if p.conv10 {
+		switch v := a.(type) {
+		case nil:
+			return false
+		case NodeSet:
+			return len(v) != 0
+		case Sequence:
+			return len(v) != 0
+		}
+	}
+	return true
+}
+
+// argsPass10 is argsPass for 1.0 compatibility mode.
+func (f *sigForm) argsPass10(args []Object, known uint32) bool {
+	params := f.params
+	for i, a := range args {
+		if known&(1<<i) != 0 {
+			continue
+		}
+		p := f.rest
+		if i < len(params) {
+			p = &params[i]
+		}
+		if p == nil || p.skip || p.free10 {
+			continue
+		}
+		if _, ok := a.(string); ok && p.okStr {
+			continue
+		}
+		if !p.pass10(a) {
+			return false
+		}
+	}
+	return true
 }
 
 // argsPass reports whether every argument already satisfies its parameter
@@ -1039,7 +1098,7 @@ func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out [
 		return args, true, true, nil
 	}
 	if ctx != nil && ctx.BC10 {
-		if f.argsPass(args, 0) {
+		if f.argsPass10(args, 0) {
 			return args, true, true, nil // (as compat10 finds one by one)
 		}
 		out, err = f.compat10(local, args, ctx)

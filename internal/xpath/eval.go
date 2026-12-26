@@ -1019,9 +1019,10 @@ func evalNodeNamedFuncRef(n *NamedFuncRef, ctx *Context) (Object, error) {
 		// The function item keeps ctx (or a copy of it, which still
 		// points at the host's resolvers): see Context.capture.
 		ctx.capture()
-		if !captured.ViaFunctionItem {
+		if !captured.ViaFunctionItem || captured.BC10 {
 			c := *captured
 			c.ViaFunctionItem = true
+			c.BC10 = false // (forItem)
 			captured = &c
 		}
 	}
@@ -1547,6 +1548,20 @@ func (c *Context) capture() {
 	if l, ok := c.Vars.(CaptureListener); ok {
 		l.ContextCaptured()
 	}
+}
+
+// forItem is the context a function item made here calls its function with:
+// c without 1.0 compatibility mode, which "has no effect on dynamic function
+// calls, […] partial function application, or implicit function calls that
+// occur when evaluating functions such as fn:for-each and fn:filter" (XPath 3.1
+// §3.1.5.2). The caller has captured c.
+func (c *Context) forItem() *Context {
+	if c == nil || !c.BC10 {
+		return c
+	}
+	d := *c
+	d.BC10 = false
+	return &d
 }
 
 // poll asks the host's Interrupt hook whether to stop.
@@ -3430,7 +3445,11 @@ func evalArrow(n *ArrowExpr, ctx *Context) (Object, error) {
 		var call func(filled []Object) (Object, error)
 		if step.Name != "" {
 			pre, name := step.Pre, step.Name
-			call = func(filled []Object) (Object, error) { return dispatchFunc(pre, name, filled, ctx) }
+			cc := ctx
+			if holes > 0 { // a partial application (kept: ctx.capture below)
+				cc = ctx.forItem()
+			}
+			call = func(filled []Object) (Object, error) { return dispatchFunc(pre, name, filled, cc) }
 		} else {
 			spec, err := evalExpr(step.Spec, ctx)
 			if err != nil {

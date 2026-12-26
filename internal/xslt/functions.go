@@ -243,7 +243,11 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			}
 		} else if ns, ok := xpath.ToNodeSet(argN(args, 1)); ok {
 			for _, n := range ns {
-				values = keyNodeStrings(values, n)
+				if n.Untyped() {
+					values = append(values, n.StringValue())
+				} else {
+					values = keyNodeStrings(values, n)
+				}
 			}
 			for i, v := range values {
 				values[i] = ks.canon(v, collURI)

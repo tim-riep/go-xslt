@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -43,6 +44,7 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		}
 		prefix, local := n.Prefix, n.Local
 		ctx.capture() // the partial application keeps ctx (its focus)
+		held := ctx.forItem()
 		return &Function{Arity: holes, Name: "", Call: func(supplied []Object) (Object, error) {
 			filled := make([]Object, len(template))
 			si := 0
@@ -56,7 +58,7 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 					filled[i] = template[i]
 				}
 			}
-			return dispatchFunc(prefix, local, filled, ctx)
+			return dispatchFunc(prefix, local, filled, held)
 		}}, nil
 	}
 
@@ -152,9 +154,13 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		// pass too, but reporting that from evalFusedArg — a result more,
 		// a word carried across the loop — cost every call more than the
 		// test it saved: sort read 0.25 % more.) Under 1.0 compatibility
-		// checkSig has rules of its own (compat10), for an argument that
-		// is not of the type expected: one that passes is left alone.
-		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || f.argsPass(args, n.pass.Load())) {
+		// checkSig has rules of its own (compat10): argsPass10 is the test
+		// for them.
+		if f := sig.form(len(n.Args)); f != nil && bc {
+			if !(f.self10 || f.allSkip || len(args) == 0 || f.argsPass10(args, n.pass.Load())) {
+				args, err = checkSig(sig, nsFn, n.Local, args, ctx)
+			}
+		} else if f == nil || !(f.allSkip || len(args) == 0 || f.argsPass(args, n.pass.Load())) {
 			args, err = checkSig(sig, nsFn, n.Local, args, ctx)
 		}
 		if err == nil {
@@ -1338,8 +1344,13 @@ func fnConcat(c *Context, a []Object) (Object, error) {
 		// (K2-ConcatFunc-1..3), a map or function item cannot be atomized
 		// (fn-concat-18: FOTY0013), and an array atomizes to its members.
 		// The argument check answers all of that; under 1.0 compatibility
-		// it leaves an array, a map or a function to be answered here.
-		if itemCount(x) == 1 {
+		// it does not run (sigForm.self10): the first item counts, and an
+		// array, a map or a function is answered here.
+		n := itemCount(x)
+		if n > 1 && c != nil && c.BC10 {
+			x, n = FromItems([]Item{itemAt(x, 0)}), 1
+		}
+		if n == 1 {
 			switch v := itemAt(x, 0).(type) {
 			case *Array:
 				atoms, err := Atomize(v)
@@ -1574,6 +1585,38 @@ func normalizeSpace(s string) string {
 	return b.String()
 }
 
+// translateTableMin is the length from which a table of the 128 characters is
+// filled for fn:translate instead of searching the map string per character.
+const translateTableMin = 128
+
+// translateASCII is fn:translate for three strings of ASCII characters.
+func translateASCII(s, from, to string) string {
+	const drop = 0xFF
+	var table [256]byte
+	for i := range table {
+		table[i] = byte(i)
+	}
+	for i := len(from) - 1; i >= 0; i-- { // the first occurrence counts
+		if i < len(to) {
+			table[from[i]] = to[i]
+		} else {
+			table[from[i]] = drop
+		}
+	}
+	buf := make([]byte, len(s))
+	n := 0
+	for i := 0; i < len(s); i++ {
+		ch := table[s[i]]
+		if n < len(buf) {
+			buf[n] = ch
+		}
+		if ch != drop {
+			n++
+		}
+	}
+	return unsafe.String(unsafe.SliceData(buf), n)
+}
+
 func fnTranslate(c *Context, a []Object) (Object, error) {
 	s := stringParam(a, 0)
 	fromS := stringParam(a, 1)
@@ -1585,6 +1628,9 @@ func fnTranslate(c *Context, a []Object) (Object, error) {
 		// slices and grows a builder rune by rune. The result is the same:
 		// the FIRST occurrence in the map string counts, a character with
 		// no replacement is dropped.
+		if len(s) >= translateTableMin {
+			return translateASCII(s, fromS, toS), nil
+		}
 		var b strings.Builder
 		b.Grow(len(s))
 		for i := 0; i < len(s); i++ {
