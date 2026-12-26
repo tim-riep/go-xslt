@@ -12,17 +12,17 @@ import (
 // stylesheet strips and for the annotations of a validation.
 func (ss *Stylesheet) documentSource(e *Entry) (*xmltree.Node, error) {
 	validates := e.SourceValidation != "" && ss.feat.SchemaAware
-	if len(ss.strip) == 0 && !validates {
+	if len(ss.space.strip) == 0 && !validates {
 		return e.Document.Root(), nil
 	}
-	d, err := e.Document.Private(ss.stripSpaceHook())
+	d, err := e.Document.Private(ss.space.hook(ss.feat.SchemaAware))
 	if err != nil {
 		return nil, err // (the text was parsed once: a file its DTD names has gone)
 	}
 	if err := ss.validateSourceDocument(d, e.SourceValidation, e.SourceSchemas); err != nil {
 		return nil, err
 	}
-	ss.applyStripSpace(d)
+	ss.space.apply(d)
 	return d, nil
 }
 

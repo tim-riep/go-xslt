@@ -456,7 +456,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			if eng.resolver == nil {
 				return nil, true, errAt(nil, "err:FODC0002: document(%q) could not be retrieved", uri)
 			}
-			d, ok := eng.resolver.ResolveDoc(resolved)
+			d, ok := eng.resolverAt(env.el).ResolveDoc(resolved)
 			if !ok {
 				return nil, true, errAt(nil, "err:FODC0002: document(%q) could not be retrieved", uri)
 			}

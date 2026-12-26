@@ -1,8 +1,8 @@
 # XSLT 3.0 (`xslt30-test`): failing cases
 
-Default mode (basic processor): 8,634 of 8,647 pass, 13 fail. Combined mode
+Default mode (basic processor): 8,641 of 8,647 pass, 6 fail. Combined mode
 (`XSLT30_FULL=1`, adding streaming, schema awareness and backwards
-compatibility): 12,287 of 12,317 pass, 30 fail: the 13 below plus 17
+compatibility): 12,300 of 12,317 pass, 17 fail: the 6 below plus 11
 combined-only cases. Measured offline.
 
 ## Default mode (also failing in combined mode)
@@ -14,23 +14,10 @@ so that a result never depends on the network. With `XSLT30_NETWORK=1` both
 pass.
 
 ### `base-uri-052`
-**Status:** Accepted.
-Needs XInclude, which go-xslt does not implement. XInclude is a separate
-specification, and XSLT 3.0 does not require it.
-
-### `collection-006`, `document-2401`, `document-2402`
-**Status:** Accepted (decision).
-`xsl:strip-space` must apply per package to documents loaded through
-`fn:collection`, `document()` and `fn:doc`. That would mean carrying a
-"current package" identity through every one of those calls down to the
-resolver, a large change touching many call sites, for three tests. Declined.
-
-### `output-0130`, `output-0715`
-**Status:** Accepted (suite contradiction).
-The reference files expect an XHTML `<meta http-equiv>` element in a form
-that the reference processor itself no longer produces (checked against a live run).
-The fixtures are stale; there is no single behaviour that matches both these
-cases and the rest of the output test set.
+**Status:** Accepted (another specification).
+The environment asks for the source to be read with XInclude. That is a
+specification of its own; XSLT 3.0 does not mention it, and go-xslt does not
+implement it.
 
 ### `date-018`
 **Status:** Accepted (suite defect, since 2026-12-23).
@@ -38,22 +25,14 @@ The case compares `current-dateTime()` with 2026-12-23T13:13:00 and expects
 that moment to lie in the future. It passed until then; no processor with a
 correct clock can pass it now.
 
-### `copy-3002`
-**Status:** Accepted (suite contradiction).
-The catalog entry itself says "the test should fail".
-
 ### `copy-1220`, `copy-1221`
-**Status:** Accepted.
-Namespaces in scope through the environment are not carried onto a copied
-element in the way these two cases expect. The only fix found so far loses
-more cases than it gains, measured several times.
-
-### `override-as-005`
-**Status:** Accepted (decision).
-Two packages each declare a *private* attribute set with the same name.
-Attribute-set references are resolved without their package. Keeping the two
-apart means threading the package through every `use-attribute-sets` site
-and through the streamability analysis, for one test.
+**Status:** Accepted (contradicts the REC in the first assertion).
+`<a xmlns:a="…">` is copied into `<doc xmlns="http://www.out.com/">`, and the
+suite expects the copy to have no default namespace. XSLT 3.0 §5.7.1 says that
+the children of a new element inherit its namespaces, the default one
+included, unless inherit-namespaces="no" was given (a prefixed element name
+does not stand against it). go-xslt lets `a` inherit it, so neither case can
+pass.
 
 ## Combined mode only
 
@@ -65,28 +44,27 @@ processor "but not guaranteed-streamable according to W3C rules", and the catalo
 requires of a construct declared streamable that is not
 guaranteed-streamable.
 
-### `si-fork-901`, `si-fork-951`, `si-fork-954`
-**Status:** Accepted (measured trade-off).
-§19.8.4.20 makes an `xsl:fork` branch that returns streamed nodes roaming
-and free-ranging, so XTSE3430 would be correct. Reporting it fails the
-suite's own `si-fork-006` and eight cases sharing its stylesheet, which
-expect the same shape to run. Measured: +1 / −9. go-xslt classifies the
-construct as unstreamable and runs it buffered, with correct output. See
-`internal/xslt/streamability.go`, `strmFork`.
-
 ### `si-fork-953`
-**Status:** Accepted.
-The case's own description asks "should this be an error?". The REC rule
-for a sorted group inside `xsl:fork` does not settle it.
+**Status:** Accepted (the REC allows it).
+A sorted `xsl:for-each-group` inside `xsl:fork`. The case's own description
+asks "should this be an error?". §19.8.4.19 answers it: a group with an
+`xsl:sort` is roaming only if it is *not* a child of `xsl:fork`.
 
-### `su-ascent-903`, `sx-square-array-201`
-**Status:** Accepted (earlier analysis, not re-verified in this round).
-Both expect XTSE3430 inside an `xsl:source-document`. go-xslt reports only
-the streamability rejections it can prove; widening `xsl:source-document`
-enforcement has been measured net-negative every time.
-`sx-square-array-201` additionally depends on global variables being
-evaluated lazily rather than eagerly. Both orders are allowed by the
-spec, and document order across trees is implementation-defined.
+### `su-ascent-903`
+**Status:** Accepted (the REC allows it).
+The case calls a function of the category `ascent` that returns its argument
+and expects XTSE3430. By §19.8.5.7 the function is correct (its body is
+climbing and motionless), and a call whose argument is only inspected is
+grounded and motionless by the rules for function calls of the same section,
+so nothing in the stylesheet is not streamable.
+
+### `accumulator-073`
+**Status:** Accepted (contradicts the REC and another case).
+The initial mode has an `xsl:mode` declaration without `use-accumulators`, and
+the case reads an accumulator for the source document. The default is the
+empty list (§18.2.2), so the call is the dynamic error XTDE3362. The working
+group confirmed that in 2022 for `copy-3002`, which it changed to expect the
+error; `accumulator-073` was not changed with it.
 
 ### `sf-reverse-001`
 **Status:** Accepted (expected result contradicts XPath).
@@ -117,17 +95,6 @@ file has a line break before `</p>` right after the text "…United States.".
 existing whitespace, and neither applies there. go-xslt keeps the data
 model unchanged at that point, so the case cannot pass without copying
 the reference file's choice.
-
-### `backwards-018`
-**Status:** Accepted.
-Needs the same XHTML `<meta>` heuristic as `output-0130` / `output-0715`
-above. It is not a backwards-compatibility gap.
-
-### `catalog-005`, `catalog-005b`
-**Status:** Accepted.
-They need schema components the stylesheet never imports (the schema for
-XSLT itself, XTTE1512). They rely on a global schema cache; §3.16 makes only
-imported components available.
 
 ### `docbook-001`, `docbook-002`
 **Status:** Accepted (decision).

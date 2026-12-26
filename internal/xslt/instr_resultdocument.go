@@ -405,7 +405,7 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		return n.recordSecondary(eng, href, content, method, cfg.Encoding, frag)
 	}
-	includeContentType := !cfg.NoContentType && cfg.Method != "" && (method == "xhtml" || method == "html")
+	includeContentType := !cfg.NoContentType && (method == "xhtml" || method == "html")
 	so := eng.sheet.serializeOptions(cfg, method, includeContentType)
 	foldC0 := method == "xml"
 	if err := checkSerializationErrors(cfg, method, frag, !foldC0); err != nil {

@@ -20,7 +20,7 @@ jobs:
     name: Build, vet, test (library)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # setup-go's go-version-file reads only the `go` directive (the minimum
       # for library users, 1.25.0), not the `toolchain` line, so it installed
@@ -38,7 +38,7 @@ jobs:
           test -n "$v" || { echo "no toolchain line in go.mod" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.gover.outputs.version }}
 
@@ -64,9 +64,9 @@ jobs:
     name: Frontend (tsc + vite build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
@@ -89,7 +89,7 @@ jobs:
     name: Licenses (documented and up to date)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read the Go version from the toolchain line
         id: gover
@@ -99,11 +99,11 @@ jobs:
           test -n "$v" || { echo "no toolchain line in go.mod" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.gover.outputs.version }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
@@ -126,7 +126,7 @@ jobs:
     name: Windows (file URIs, BaseDir-relative resolution)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read the Go version from the toolchain line
         id: gover
@@ -136,7 +136,7 @@ jobs:
           test -n "$v" || { echo "no toolchain line in go.mod" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.gover.outputs.version }}
 

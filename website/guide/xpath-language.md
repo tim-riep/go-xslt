@@ -59,6 +59,6 @@ separate matcher that is only used for patterns that need it.
 
 ## Not implemented
 
-- XQuery, including `fn:load-xquery-module`
+- XQuery; `fn:load-xquery-module` raises `FOQM0006`, the error for a processor without XQuery
 - the optional static typing feature of XPath 3.0, apart from a narrow check
   for provably empty axis steps

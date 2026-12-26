@@ -50,9 +50,8 @@ fetched for real (off by default, so a run never depends on the network).
 Results are summarised in `tools/qt3_results.txt` and `tools/qt3_byset.csv`.
 
 **Current: 99.7% pass** (22,419 of 22,478) of the applicable cases. Deliberately-unsupported
-clusters (regex back-refs beyond RE2's reach, deep UCA tailoring, ordinal-word
-locale spellout, an IANA timezone-abbreviation database, XQuery module
-loading, XPath 3.0's full optional Static Typing Feature) are documented in
+clusters (XQuery module loading, the optional Static Typing Feature, UCA
+`reorder`) are documented in
 `internal/xpath/UNSUPPORTED.md` and in the project root `CLAUDE.md`.
 
 ## XSLT 3.0 conformance (`xslt30_test.go`)
