@@ -284,7 +284,7 @@ func runXSDGroup(g xsdTestGroup, dir, ver string, r *xsdResult, verbose bool) {
 			// is unreachable — count it as a genuine miss.
 			r.score(it.Name, instExp, false, false, verbose)
 		default:
-			res, verr := sch.Validate(string(data))
+			res, verr := validateInstance(sch, string(data))
 			instUnsup := errors.Is(verr, xsd.ErrUnsupported)
 			ourValid := verr == nil && res.Valid
 			instLabel := it.Name
@@ -335,7 +335,7 @@ func runSchemalessInstances(g xsdTestGroup, dir, ver string, r *xsdResult, verbo
 			r.score(it.Name, instExp, errors.Is(cerr, xsd.ErrUnsupported), false, verbose)
 			continue
 		}
-		res, verr := sch.Validate(string(data))
+		res, verr := validateInstance(sch, string(data))
 		ourValid := verr == nil && res.Valid
 		label := it.Name
 		if xsdShowErr {
@@ -355,6 +355,7 @@ func runSchemalessInstances(g xsdTestGroup, dir, ver string, r *xsdResult, verbo
 }
 
 func TestXSD(t *testing.T) {
+	defer reportDocuments(t)
 	root := filepath.Join(repoRoot(), "test", "conformance", "xsdtests")
 	suitePath := filepath.Join(root, "suite.xml")
 	sb, err := os.ReadFile(suitePath)

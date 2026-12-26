@@ -2121,6 +2121,19 @@ Desktop GUI (**run from `desktop/`**):
   `assignOrder` leaves the places of the shared nodes free, so that nodes made
   later sort as if they had always been there. `TestNSList`,
   `TestSharedNamespacesMatchOwn` (`disableNSList`).
+- **A Document is shared by concurrent runs and never written to**
+  (`engine.ParseDocument`; internal/xmltree/document.go, internal/xslt/document.go,
+  `Schema.ValidateDocument`). Whoever has to change a source tree takes one of its
+  own (`Document.Private`): `documentSource` is THE place that decides it (white
+  space the stylesheet strips, a validation of the source); a new reason goes in
+  there. Validation reads the text again when there is a DOCTYPE, whose external
+  files it does not read. `NewDocument` copies a result tree into what parsing
+  its serialization gives, or returns nil, and the result is serialized and
+  parsed: anything the copy cannot say exactly makes it return nil
+  (`treeCopier.bad`). `DOCUMENTS=1` runs the XSLT and XSD suites through
+  documents: same verdicts, no node written (`fingerprint`), every result
+  document compared with the parsed one. Run it after a change to anything that
+  writes to a tree. `engine/document_test.go` (with -race).
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

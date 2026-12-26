@@ -127,6 +127,9 @@ type Schema struct {
 type InstanceRequest struct {
 	// Instance is the XML instance document to validate.
 	Instance string `json:"instance"`
+	// Document is the instance as a parsed document; it wins over Instance.
+	// The verdict and the diagnostics are those of its text.
+	Document *Document `json:"-"`
 	// Language selects the xml:lang of assertion messages; see
 	// ValidateRequest.Language.
 	Language string `json:"language"`
@@ -201,7 +204,13 @@ func (s *Schema) ValidateContext(ctx context.Context, req InstanceRequest) (res 
 }
 
 func (s *Schema) validate(ctx context.Context, req InstanceRequest) ValidateResult {
-	r, err := s.s.ValidateOptsCtx(ctx, req.Instance, req.Language, req.MaxErrors)
+	var r *xsd.Result
+	var err error
+	if req.Document != nil {
+		r, err = s.s.ValidateDocument(ctx, req.Document.d, req.Language, req.MaxErrors)
+	} else {
+		r, err = s.s.ValidateOptsCtx(ctx, req.Instance, req.Language, req.MaxErrors)
+	}
 	if err != nil {
 		return failedValidate(err)
 	}

@@ -147,6 +147,14 @@ schema, diags := engine.CompileSchema(engine.ValidateRequest{Schemas: []string{x
 v := schema.Validate(engine.InstanceRequest{Instance: xml})
 ```
 
+Parse a document once for many runs, concurrently:
+
+```go
+doc, diags := engine.ParseDocument(engine.DocumentRequest{Source: xml})
+v := schema.Validate(engine.InstanceRequest{Document: doc})
+res := sheet.Transform(engine.TransformRequest{Document: doc})
+```
+
 From the command line:
 
 ```bash

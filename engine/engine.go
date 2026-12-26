@@ -31,6 +31,11 @@ type (
 	Limits = engine.Limits
 	// Stylesheet is a stylesheet compiled once by Compile and run many times.
 	Stylesheet = engine.Stylesheet
+	// Document is a parsed document that any number of runs, also concurrent
+	// ones, take in place of a text (ParseDocument).
+	Document = engine.Document
+	// DocumentRequest is the text of a Document and where it comes from.
+	DocumentRequest = engine.DocumentRequest
 	// Result is the outcome of a transformation: the principal output, the
 	// documents written by xsl:result-document, messages and Diagnostics.
 	Result = engine.Result
@@ -168,3 +173,8 @@ func EvalXPathContext(ctx context.Context, req XPathRequest) XPathResult {
 // run (TransformRequest). On failure the Stylesheet is nil and the diagnostics
 // carry the error with its line and column in the stylesheet. It never panics.
 func Compile(req Request) (*Stylesheet, []Diagnostic) { return engine.Compile(req) }
+
+// ParseDocument parses a document for repeated use, also by concurrent runs:
+// as the source or a parameter of transformations and as the instance of
+// validations.
+func ParseDocument(req DocumentRequest) (*Document, []Diagnostic) { return engine.ParseDocument(req) }

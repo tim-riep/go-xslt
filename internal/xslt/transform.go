@@ -642,6 +642,15 @@ type Entry struct {
 	// A name present here wins over the same name in Params; an expression
 	// that fails to parse or evaluate falls back to the Params text.
 	ParamSelects map[string]string
+	// ParamDocuments supplies stylesheet parameters as documents (by local
+	// name; a name here wins over ParamSelects and Params).
+	ParamDocuments map[string]*xmltree.Document
+	// Document is the source document, in place of its text; its URI is the
+	// SourceURI. The run only reads it.
+	Document *xmltree.Document
+	// ResultDocument asks for the principal result as RunResult.Document in
+	// place of the Output (TransformEntry only).
+	ResultDocument bool
 	// GlobalContextItem overrides the item global variables are evaluated
 	// against — fn:transform's own "global-context-item" option (XSLT 3.0
 	// §21.2). By default this is the SAME node the initial match selection
@@ -689,6 +698,9 @@ func (ss *Stylesheet) TransformEntry(srcXML string, e Entry, baseDir string) (*R
 	if err != nil {
 		return nil, err
 	}
+	if e.ResultDocument {
+		return ss.finishDocument(eng, root)
+	}
 	return ss.finishRun(eng, root)
 }
 
@@ -735,7 +747,12 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 		}
 	}()
 	var doc *xmltree.Node
-	if xmltree.TrimSpace(srcXML) != "" {
+	if e.Document != nil {
+		e.SourceURI = e.Document.URI()
+		if doc, retErr = ss.documentSource(&e); retErr != nil {
+			return nil, nil, retErr
+		}
+	} else if xmltree.TrimSpace(srcXML) != "" {
 		d, err := xmltree.ParseLenient11WithBaseStripSpaceFS(srcXML, baseDir, e.filesOr(ss), ss.stripSpaceHook())
 		if err != nil {
 			if pe, ok := err.(*xmltree.ParseError); ok {
@@ -773,14 +790,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	}
 	res.setCollections(e.Collections)
 	res.setDocValidation(e.DocValidation, e.SourceSchemas)
-	// paramSelects: e.ParamSelects was already being read by evalGlobal (see
-	// its own doc comment there), but nothing ever copied it from Entry onto
-	// the engine — every caller-supplied param with a non-trivial @select
-	// (anything beyond a bare string literal, e.g. static-009a's
-	// "xs:untypedAtomic(23)") silently fell all the way through to the
-	// plain-string paramOverrides path instead, arriving as its own LITERAL
-	// EXPRESSION TEXT rather than that text's evaluated value.
-	eng := &engine{sheet: ss, doc: doc, globals: map[string]xpath.Object{}, baseDir: baseDir, resolver: res, now: time.Now().UTC(), principalSealedAt: -1, paramSelects: e.ParamSelects, outURI: e.BaseOutputURI, srcSchemas: e.SourceSchemas}
+	eng := &engine{sheet: ss, doc: doc, globals: map[string]xpath.Object{}, baseDir: baseDir, resolver: res, now: time.Now().UTC(), principalSealedAt: -1, outURI: e.BaseOutputURI, srcSchemas: e.SourceSchemas}
 	eng.budget, eng.depth = e.budget, e.startDepth
 	if eng.budget == nil {
 		eng.budget = newBudget(e.Limits, e.Context)
@@ -809,7 +819,9 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	// place BEFORE the globals are resolved — evalGlobal consults it first,
 	// falling back to the untypedAtomic Params text. Without this assignment
 	// the typed form was silently never used (assert-010, key-085a/b).
-	eng.paramSelects = e.ParamSelects
+	if len(e.ParamSelects) > 0 || len(e.ParamDocuments) > 0 {
+		eng.params = &suppliedParams{selects: e.ParamSelects, docs: e.ParamDocuments}
+	}
 
 	ctxNode := doc
 	// InitialItems: the host handed over the initial context item / match
@@ -1395,7 +1407,7 @@ type engine struct {
 	// have no context item (streamable-116).
 	streamedVarsNoFocus bool
 	origGlobals         map[*VarDef]xpath.Object // cached values of overridden globals read as $xsl:original
-	paramSelects        map[string]string        // externally-supplied top-level param values as XPath expressions (Entry.ParamSelects)
+	params              *suppliedParams          // top-level params supplied as expressions or documents (nil: none)
 	evaluateDepth       int                      // >0 while evaluating an xsl:evaluate @xpath expression
 	pendingErr          error                    // error raised in a context without an error channel
 	regexGroups         [][]string               // xsl:analyze-string group stack
@@ -1683,7 +1695,8 @@ type SecondaryDoc struct {
 
 // RunResult is the full outcome of a transformation.
 type RunResult struct {
-	Output string
+	Document *xmltree.Document // see Entry.ResultDocument
+	Output   string
 	// Encoding is the output encoding (UTF-8 where the declared one is
 	// unknown); Output is a Go string all the same.
 	Encoding  string
@@ -1784,7 +1797,10 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 		return vd.staticVal, nil
 	}
 	if vd.isParam {
-		if sel, ok := eng.paramSelects[vd.name.Local]; ok {
+		if v, ok, err := eng.documentParam(vd); ok {
+			return v, err
+		}
+		if sel, ok := eng.paramSelect(vd.name.Local); ok {
 			if p, perr := xpath.Parse(sel); perr == nil {
 				if v, verr := p.Eval(&xpath.Context{NoFocus: true}); verr == nil {
 					if vd.as != "" {

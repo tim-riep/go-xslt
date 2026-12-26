@@ -1147,7 +1147,19 @@ func runXSLTCase(tc xsltCase, set xsltSet, dir string, cache *ssCache) (string, 
 	if cerr != nil {
 		runErr = cerr
 	} else {
+		var before uint64
+		if asDocuments && strings.TrimSpace(srcXML) != "" {
+			if d, err := xmltree.ParseDocument(srcXML, dir, e.SourceURI, nil); err == nil {
+				e.Document, before = d, fingerprint(d.Root())
+			}
+		}
 		rr, terr := ss.TransformEntry(srcXML, e, dir)
+		if e.Document != nil {
+			checkUntouched(tc.Name, e.Document, before)
+		}
+		if asDocuments && terr == nil {
+			checkResultDocument(tc.Name, rr.Root)
+		}
 		if terr != nil {
 			runErr = terr
 		} else {
@@ -1899,6 +1911,7 @@ func serialEqual(expected, actual string, normWS bool) bool {
 // ---- the test ----
 
 func TestXSLT30(t *testing.T) {
+	defer reportDocuments(t)
 	// Headroom so the engine's depth guards (which error out) fire before a
 	// non-terminating stylesheet overflows the goroutine stack (unrecoverable).
 	debug.SetMaxStack(2 << 30)
