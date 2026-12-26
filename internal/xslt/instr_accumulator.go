@@ -249,9 +249,6 @@ func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xp
 	if def == nil {
 		return nil, true, errAt(nil, "err:XTDE3340: no xsl:accumulator named %q", nameStr)
 	}
-	if err := eng.acc2checkModeApplies(clarkN, nameStr); err != nil {
-		return nil, true, err
-	}
 
 	// accumulator-before/after read the accumulator at the XPath CONTEXT item,
 	// which inside a path step or predicate is not the XSLT current node
@@ -303,7 +300,7 @@ func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xp
 		return nil, true, errAt(nil, "err:XTDE3362: accumulator %q is not streamable but the context node is in a streamed document", nameStr)
 	}
 	if set, restricted := eng.accApplicable[root]; restricted && !set[def.clarkN] {
-		return nil, true, errAt(nil, "err:XTDE3362: accumulator %q is not applicable to this document (not in the use-accumulators list that read it)", nameStr)
+		return nil, true, errAt(nil, "err:XTDE3362: accumulator %q is not applicable to this document: it is not in the use-accumulators list of the instruction that read it, or of the initial mode", nameStr)
 	}
 	if err := eng.acc2ensure(def, root); err != nil {
 		return nil, false, err
@@ -337,36 +334,32 @@ func (eng *engine) acc2walking(def *acc2Def, root *xmltree.Node) bool {
 	return busy
 }
 
-// acc2checkModeApplies enforces XTDE3362: an accumulator may only be read in a
-// mode to which it applies. A mode says so with xsl:mode/@use-accumulators — a
-// whitespace-separated list of accumulator names (already expanded to Clark
-// form when the declaration was compiled), or the token #all.
-//
-// Only a mode that ACTUALLY SPECIFIES the attribute restricts anything: a mode
-// that never mentions accumulators places no limit on them, which is what every
-// accumulator test without an xsl:mode declaration relies on. An explicitly
-// EMPTY list therefore means "no accumulator applies here" and is the case the
-// suite pins down (mode-1106b/1106e/1107b: use-accumulators="" on the initial
-// mode, versus "counter" / "#all" on its siblings).
-func (eng *engine) acc2checkModeApplies(clarkN, nameStr string) error {
-	md, ok := eng.sheet.modes[eng.curMode]
-	if !ok {
-		return nil
+// restrictInitialAccumulators limits the accumulators of the documents holding
+// the initial match selection to those the initial mode's xsl:mode declaration
+// names in use-accumulators; without a declaration, or without the attribute,
+// none is applicable (XSLT 3.0 §18.2.2). A call for another is XTDE3362.
+func (eng *engine) restrictInitialAccumulators(sel xpath.NodeSet, mode string) {
+	if len(eng.sheet.accumulators) == 0 {
+		return
 	}
-	list, declared := md.attrs["use-accumulators"]
-	if !declared {
-		return nil
-	}
-	for _, tok := range xmltree.Fields(list) {
-		if tok == "#all" || tok == clarkN {
-			return nil
+	set := map[string]bool{}
+	if md := eng.sheet.modes[mode]; md != nil {
+		pk := eng.sheet.pkgKey(eng.sheet.principalRoot)
+		for _, tok := range xmltree.Fields(md.attrs["use-accumulators"]) {
+			if tok == "#all" {
+				return
+			}
+			set[scopedName(pk, tok)] = true
 		}
 	}
-	modeName := eng.curMode
-	if modeName == "" {
-		modeName = "#unnamed"
+	if eng.accApplicable == nil {
+		eng.accApplicable = map[*xmltree.Node]map[string]bool{}
 	}
-	return errAt(nil, "err:XTDE3362: accumulator %q does not apply to mode %q (its use-accumulators list does not include it)", nameStr, modeName)
+	for _, n := range sel {
+		if n != nil && !n.SynthCtx() {
+			eng.accApplicable[rootOfNode(n)] = set
+		}
+	}
 }
 
 // acc2find returns the compiled accumulator with the given clark name for the
@@ -728,7 +721,7 @@ func (eng *engine) acc2match(rule *acc2Rule, node *xmltree.Node) (bool, error) {
 	env := &evalEnv{eng: eng, el: rule.el, current: node}
 	eng.patternDepth++
 	defer func() { eng.patternDepth-- }()
-	return rule.match.Match(node, &xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: xpathDefaultNS(env.el), Now: eng.now, SchemaTypes: schemaTypesFor(rule.el), ArgStack: eng.patArgs()})
+	return rule.match.Match(node, &xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: xpathDefaultNS(env.el), Now: eng.now, SchemaTypes: schemaTypesFor(rule.el), ArgStack: eng.patArgs()})
 }
 
 // acc2eval computes a rule's new value with $value bound to the current value.

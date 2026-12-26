@@ -5,18 +5,18 @@ go-xslt is measured against the official W3C test suites. The numbers count
 the engine is (for example, XQuery-only cases are not run against an XPath
 processor). Skipped cases are reported separately and never counted.
 
-Measured on 2026-10-23 against the suite commits `fddf1cf9` (xslt30-test), `201a6e46` (qt3tests) and `7bc3365c` (xsdtests).
+Measured on 2026-12-26 against the suite commits `fddf1cf9` (xslt30-test), `201a6e46` (qt3tests) and `7bc3365c` (xsdtests).
 
 | Suite | Source | Pass rate |
 |---|---|---|
-| XSLT 3.0, basic processor | [w3c/xslt30-test](https://github.com/w3c/xslt30-test) | **99.8%** (8,634 of 8,647) |
-| XSLT 3.0 with streaming, schema-awareness and backwards compatibility | same | **99.8%** (12,287 of 12,317) |
+| XSLT 3.0, basic processor | [w3c/xslt30-test](https://github.com/w3c/xslt30-test) | **99.9%** (8,641 of 8,647) |
+| XSLT 3.0 with streaming, schema-awareness and backwards compatibility | same | **99.9%** (12,300 of 12,317) |
 | XPath 3.1 and F&O 3.1 (QT3) | [w3c/qt3tests](https://github.com/w3c/qt3tests) | **99.7%** (22,419 of 22,478) |
 | XSD 1.0 | [w3c/xsdtests](https://github.com/w3c/xsdtests) | **99.99%** (39,396 of 39,401) |
 | XSD 1.1 | same | **99.99%** (41,550 of 41,553) |
 
-Of the basic XSLT cases, 100% of those written for XSLT 1.0 pass, 99.8% of
-those for 2.0 and 99.8% of those for 3.0.
+All basic cases written for XSLT 1.0 pass; of the six that fail, three were
+written for 2.0 and three for 3.0.
 
 ## Every failure is documented
 
@@ -28,8 +28,8 @@ listed there makes the test fail.
 The remaining failures fall into a few groups:
 
 - cases that need live web pages (they pass when network access is enabled)
-- contradictions inside the suites, confirmed against an independent
-  processor
+- cases that contradict the W3C text or another case of the same suite, each
+  with the paragraph it contradicts
 - features outside the scope of the engine: XQuery modules, XPath's optional
   static typing, UCA `reorder`, XInclude
 - a few edge cases whose fix would cost far more than it is worth, each with

@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -36,12 +37,9 @@ func TestBuiltinCatalogComplete(t *testing.T) {
 	}
 }
 
-// The catalogue defines no function the engine lacks, except the ones it
-// knowingly does not implement (they still exist as function items that
-// raise FOXX0001 when called).
-func TestBuiltinCatalogOnlyKnownUnimplemented(t *testing.T) {
+// The catalogue defines no function the engine lacks.
+func TestBuiltinCatalogHasNoOther(t *testing.T) {
 	ensureCatalog()
-	unimplemented := map[string]bool{"fn:load-xquery-module": true}
 	for _, reg := range []struct {
 		pfx   string
 		funcs map[string]coreFunc
@@ -53,7 +51,7 @@ func TestBuiltinCatalogOnlyKnownUnimplemented(t *testing.T) {
 		{"array", arrayFuncs, sigArray},
 	} {
 		for n := range reg.set {
-			if _, ok := reg.funcs[n]; !ok && !unimplemented[reg.pfx+":"+n] {
+			if _, ok := reg.funcs[n]; !ok {
 				t.Errorf("%s:%s has a signature but no implementation", reg.pfx, n)
 			}
 		}
@@ -184,6 +182,27 @@ func TestBuiltinsNeverPanicOnOddArguments(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// Without an XQuery processor fn:load-xquery-module has an error of its own
+// (F&O 3.1 §16.3.1), after the check of its arguments.
+func TestLoadXQueryModule(t *testing.T) {
+	for expr, code := range map[string]string{
+		"load-xquery-module('urn:x')":                                "FOQM0006",
+		"load-xquery-module('urn:x', map{'xquery-version': 3.1})":    "FOQM0006",
+		"load-xquery-module('')":                                     "FOQM0001",
+		"load-xquery-module(1)":                                      "XPTY0004",
+		"for-each('urn:x', load-xquery-module#1)":                    "FOQM0006",
+		"function-lookup(xs:QName('fn:load-xquery-module'), 1)('x')": "FOQM0006",
+	} {
+		p, err := Parse(expr)
+		if err == nil {
+			_, err = p.Eval(&Context{})
+		}
+		if err == nil || !strings.Contains(err.Error(), code) {
+			t.Errorf("%s: want %s, got %v", expr, code, err)
 		}
 	}
 }

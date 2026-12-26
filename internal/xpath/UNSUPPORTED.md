@@ -1,50 +1,21 @@
-# Known-unsupported XPath/XQuery 3.1 features
+# What the XPath engine does not do
 
-This engine targets high QT3/FOTS conformance (currently ~86.6%, `tools/qt3_results.txt`).
-The clusters below are **deliberately not implemented** — each needs a capability Go's RE2
-cannot provide, a large CLDR/locale dataset, or stylesheet-prolog support outside the XPath
-engine's scope. They are documented here rather than worked around. Counts are the
-approximate number of remaining failing QT3 cases each represents.
+XPath 3.1, F&O 3.1 and their options, as far as they are not implemented. Every
+case of the W3C suite that fails because of one of them is listed with its
+reason in `docs/accepted-failures/qt3.md`.
 
-## Regex back-references & look-around — ~150 cases (`fn-matches.re`, parts of replace/tokenize)
-Go's `regexp` (RE2) by design has **no back-references** (`\1`, `\2`) and **no look-around**.
-XSD/XPath regex permits both. Everything else in the XSD regex grammar that RE2 lacks **is**
-now translated (`functions.go xsdRegexToGo` + `regex_blocks.go` + `regex_class.go`): the ~110
-Unicode block names `\p{IsBasicLatin}`, character-class subtraction `[a-z-[aeiou]]`, the
-`\i \I \c \C` escapes, and rejection of XSD-disallowed constructs (`\b`, inline-flag groups,
-invalid escapes). Only back-references / look-around remain impossible without a backtracking
-engine.
+| What | What happens instead | What the W3C text says |
+|---|---|---|
+| XQuery (`fn:load-xquery-module`) | FOQM0006 (no XQuery processor) | F&O 3.1 §16.3.1: the error for where none is available |
+| Static Typing Feature | types are checked when an expression is evaluated; only provably empty axis steps are reported, under `ParseStaticTyping` | XPath 3.1 §5.2: optional |
+| `reorder` in a UCA collation URI | ignored; FOCH0002 under `fallback=no` | F&O 3.1 §5.3.3: allowed |
+| `version` in a UCA collation URI | ignored; FOCH0002 under `fallback=no` for a version that cannot be | same |
+| Month and day names in languages other than English and German | English, marked `[Language: en]` | F&O 3.1 §9.8.4.8: allowed, languages are implementation-defined |
+| Numbers as words in languages other than English, German, French and Italian | English | F&O 3.1 §4.6.1: implementation-defined |
+| Calendars other than the Gregorian one | the Gregorian one, marked `[Calendar: AD]` | F&O 3.1 §9.8.4.8: implementation-defined |
+| External entities in the text given to `fn:parse-xml` | not read | F&O 3.1 §14.7.1: how the tree is built is implementation-defined |
 
-## format-number `declare decimal-format` — ~80 cases (`fn-format-number`)
-Most remaining `format-number` failures use a **named or default-overridden decimal-format**
-(custom zero-digit/grouping/decimal characters, `infinity`/`NaN` text, e.g.
-`format-number(x,'+!!!,!!!','myminus')`). Decimal-format declarations live in the XQuery/XSLT
-prolog, which the (XPath-only) engine and harness do not parse. Scientific notation, multi-grouping,
-and the standard `0`/`#` picture features **are** supported (`fn_numeric.go`).
-
-## format-date/time locale NAMES & non-Gregorian calendars — ~110 cases (`fn-format-date`/`-time`)
-Timezone (`[Z]`/`[z]`), numeric components, and fractional-second width modifiers are
-implemented. What is **not**: localized month/day **names** in languages other than English
-(`[MNn]`/`[FNn]` with `lang='de'`…), ordinal-name forms, non-Gregorian calendars, and non-ASCII
-**digit families** (Thai, Osmanya, …). These need CLDR locale data.
-
-## Per-type cast lexical validation — ~130 cases (`prod-CastExpr`)
-Many `cast as` cases expect an error for an **invalid lexical value** of a specific target type
-(malformed QName/anyURI/gregorian/duration strings, unresolvable type prefixes, multi-item
-source sequences). Source-type guards, derived-integer bounds, gregorian/duration/binary
-validation, and date range/leap-day validation **are** implemented; the long tail of per-type
-lexical-form regexes is not exhaustively covered.
-
-## Resolver-dependent functions — partial (`fn-doc`, `fn-collection`, some `fn-function-lookup`)
-`fn:unparsed-text`/`-available`/`-lines` and `fn:doc`/`doc-available` now work through a
-`Context.Resolver` (the QT3 harness wires the `<resource>` map). `fn:collection`,
-`fn:uri-collection`, `fn:parse-xml`, `fn:transform`, and XQuery-module loading remain
-unimplemented — they need host-application resource/transform infrastructure, not core XPath.
-
----
-**Now SUPPORTED (previously listed here):** UCA collation via `golang.org/x/text/collate`
-(`fn_collation.go`) and `fn:normalize-unicode` via `x/text/unicode/norm`. `go.mod` therefore
-depends on **`golang.org/x/text`** (BSD-3-Clause).
-
-By design, out of scope for the whole project (see `CLAUDE.md`): XSLT streaming, packages,
-schema-awareness.
+`fn:parse-xml` could read external entities in the directories that
+`engine.Security` opens, like a source document does. It does not, because the
+text it is given may come from anywhere: a message from outside could then name
+a file of the host.

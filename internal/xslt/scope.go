@@ -142,3 +142,48 @@ func (c *compiler) scopeCharMapRefs(o *Output, el *xmltree.Node) {
 		}
 	}
 }
+
+// splitAttrSets files the declarations of an attribute set by package where
+// several packages declare one of that name (at most one of them can be
+// visible to the others: XTSE3050 otherwise). An overriding declaration stands
+// alone, in place of what it overrides, for every package.
+func (ss *Stylesheet) splitAttrSets() {
+	if !ss.multiPkg {
+		return
+	}
+	for name, decls := range ss.attrSets {
+		byPkg := map[string][]attrSetDecl{}
+		for _, d := range decls {
+			pk := ss.pkgKey(d.el)
+			byPkg[pk] = append(byPkg[pk], d)
+		}
+		if len(byPkg) < 2 {
+			continue
+		}
+		if ss.attrSetsPkg == nil {
+			ss.attrSetsPkg = map[string]map[string][]attrSetDecl{}
+		}
+		ss.attrSetsPkg[name] = byPkg
+	}
+}
+
+// attrSetAt finds the attribute set a reference written at el means: that of
+// its own package, else that of a package it uses. key tells sets of one name
+// apart; it is the name itself unless several packages declare it.
+func (ss *Stylesheet) attrSetAt(el *xmltree.Node, name string) (decls []attrSetDecl, key string, ok bool) {
+	if byPkg := ss.attrSetsPkg[name]; byPkg != nil && el != nil {
+		pk := ss.pkgKey(el)
+		if d := byPkg[pk]; d != nil {
+			return d, scopedName(pk, name), true
+		}
+		if !ss.hiddenRef(el, "attribute-set#"+name) {
+			for _, u := range ss.usesPkg[pk] {
+				if d := byPkg[u]; d != nil {
+					return d, scopedName(u, name), true
+				}
+			}
+		}
+	}
+	decls, ok = ss.attrSets[name]
+	return decls, name, ok
+}

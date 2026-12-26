@@ -78,29 +78,10 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 			method = "xml"
 		}
 	}
-	// include-content-type's "yes" default only kicks in for an EXPLICITLY
-	// requested method="html"/"xhtml" (xsl:output/@method, or a named format /
-	// result-document override — anything landing in cfg.Method), OR when an
-	// xsl:output declaration is present at all even without @method
-	// (character-map-017: the method is auto-detected, but xsl:output itself
-	// was still explicitly used), OR when the auto-detected method-html/xhtml
-	// content came from an xsl:result-document instruction (eng.rdOutput !=
-	// nil — result-document-0209/0210). The legacy auto-detect (an html/HTML-
-	// or xhtml-namespaced root with NO xsl:output and NO xsl:result-document
-	// at all) predates the content-type-meta feature and must keep producing
-	// plain output — stylesheets relying on that heuristic (bug-1301, bug-1901,
-	// bug-2401, select-6201, sequence-0601) never asked for html/xhtml
-	// serialization and don't expect the extra <meta>, and in bug-1301/2401/
-	// select-6201's case an unclosed non-XHTML <meta> would also break their
-	// XPath-assertion re-parse.
-	// hasOutputDecl only widens the html-detection case for an xhtml method
-	// reached via a NAMESPACE match (an html element actually in the XHTML
-	// namespace) — sequence-0601 has an xsl:output (@indent only, no
-	// @method) too, but its root is a plain no-namespace <HTML> matched by
-	// LOCAL NAME alone, and that combination must still produce no meta.
-	autoXHTMLWithOutputDecl := method == "xhtml" && ss.hasOutputDecl
-	explicitOutput := cfg.Method != "" || eng.rdOutput != nil || autoXHTMLWithOutputDecl
-	includeContentType := !cfg.NoContentType && explicitOutput && (method == "xhtml" || method == "html")
+	// include-content-type is "yes" by default whether the html or xhtml method
+	// was named or chosen from the tree (XSLT 3.0 §26, Serialization 3.1
+	// §6.1.14, §7.4.13: the serializer MUST add the meta element).
+	includeContentType := !cfg.NoContentType && (method == "xhtml" || method == "html")
 	// The json and adaptive output methods serialize a VALUE, not a node tree:
 	// they take the (raw) result sequence and render maps, arrays, atomic
 	// values and nodes by their own rules — see serializeRawResult.
@@ -176,7 +157,7 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 	if eng.outWriter != nil {
 		return &RunResult{Encoding: xmltree.OutputEncodingName(cfg.Encoding), Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue}, nil
 	}
-	return &RunResult{Output: out, Encoding: xmltree.OutputEncodingName(cfg.Encoding), Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue, Indent: so.Indent}, nil
+	return &RunResult{Output: out, Encoding: xmltree.OutputEncodingName(cfg.Encoding), Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue, Indent: so.Indent, SeparateItems: so.SeparateItems, ItemSeparator: so.ItemSeparator}, nil
 }
 
 // serializeOptions maps a resolved xsl:output definition onto the serializer's
@@ -736,7 +717,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	}()
 	var doc *xmltree.Node
 	if xmltree.TrimSpace(srcXML) != "" {
-		d, err := xmltree.ParseLenient11WithBaseStripSpaceFS(srcXML, baseDir, e.filesOr(ss), ss.stripSpaceHook())
+		d, err := xmltree.ParseLenient11WithBaseStripSpaceFS(srcXML, baseDir, e.filesOr(ss), ss.space.hook(ss.feat.SchemaAware))
 		if err != nil {
 			if pe, ok := err.(*xmltree.ParseError); ok {
 				return nil, nil, &CompileError{Line: pe.Line, Col: pe.Col, Msg: "source: " + pe.Msg}
@@ -763,7 +744,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 		if err := ss.validateSourceDocument(d, e.SourceValidation, e.SourceSchemas); err != nil {
 			return nil, nil, err
 		}
-		ss.applyStripSpace(d)
+		ss.space.apply(d)
 		doc = d
 	}
 	res := newFileResolver(baseDir, ss)
@@ -1175,6 +1156,7 @@ entryKind:
 		// apply-templates/initial-match-selection entry exactly as much as
 		// for a named one; noteEntryValue itself already restricts this to
 		// the OUTERMOST rule via eng.depth==1, not a rule it in turn calls).
+		eng.restrictInitialAccumulators(sel, e.Mode)
 		eng.captureEntryValue = true
 		err := eng.applyToNodes(sel, e.Mode, resultRoot, modeParams, r)
 		eng.captureEntryValue = false
@@ -1266,14 +1248,14 @@ func autoMethod(root *xmltree.Node) string {
 // redirects the result to a writer instead of a string — variadic so the
 // ordinary two call sites stay as they are.
 func (ss *Stylesheet) transformInto(srcXML string, params map[string]string, baseDir string, tgt ...*outTarget) (*engine, *xmltree.Node, error) {
-	doc, err := xmltree.ParseLenient11WithBaseStripSpaceFS(srcXML, baseDir, ss.files, ss.stripSpaceHook())
+	doc, err := xmltree.ParseLenient11WithBaseStripSpaceFS(srcXML, baseDir, ss.files, ss.space.hook(ss.feat.SchemaAware))
 	if err != nil {
 		if pe, ok := err.(*xmltree.ParseError); ok {
 			return nil, nil, &CompileError{Line: pe.Line, Col: pe.Col, Msg: "source: " + pe.Msg}
 		}
 		return nil, nil, err
 	}
-	ss.applyStripSpace(doc)
+	ss.space.apply(doc)
 
 	eng := &engine{
 		sheet:    ss,
@@ -1314,6 +1296,7 @@ func (ss *Stylesheet) transformInto(srcXML string, params map[string]string, bas
 	}
 	// No initial mode is supplied: it is the default-mode of the top-level
 	// package (XSLT 3.0 §2.3.3), the unnamed mode when that is absent.
+	eng.restrictInitialAccumulators(xpath.NodeSet{doc}, ss.defaultMode)
 	if err := eng.applyToNodes(xpath.NodeSet{doc}, ss.defaultMode, resultRoot, nil, rt{node: doc, pos: 1, size: 1}); err != nil {
 		return nil, nil, err
 	}
@@ -1532,11 +1515,11 @@ type engine struct {
 	nodes xmltree.NodeAlloc
 	lists []*xmltree.Node
 	// accApplicable restricts, per document root, the accumulators
-	// applicable to that tree (XSLT 3.0 §18.2.4): the Clark names listed by
-	// the xsl:source-document / xsl:merge-source use-accumulators attribute
-	// that read it. A root with no entry keeps every accumulator (documents
-	// from fn:doc, temporary trees, the principal source — the modes-based
-	// rule for the latter is acc2checkModeApplies). See restrictAccumulators.
+	// applicable to that tree (XSLT 3.0 §18.2.2): the Clark names listed by the
+	// use-accumulators attribute of the xsl:source-document or xsl:merge-source
+	// that read it (restrictAccumulators), or of the initial mode's xsl:mode for
+	// the documents of the initial match selection
+	// (restrictInitialAccumulators). A root with no entry keeps every one.
 	accApplicable map[*xmltree.Node]map[string]bool
 	// mrgUndo stacks the restrictAccumulators undo funcs of the documents
 	// the currently running xsl:merge instructions read (see mrgInstr.exec).
@@ -1696,6 +1679,11 @@ type RunResult struct {
 	// indent="yes" (a test driver may then ignore the indentation
 	// whitespace, which the serializer chooses).
 	Indent bool
+	// SeparateItems and ItemSeparator are the item-separator parameter the
+	// principal result was serialized with: Root's top-level items do not
+	// have the separators between them.
+	SeparateItems bool
+	ItemSeparator string
 	// Value is the RAW sequence an initial-function entry point returned,
 	// before it was projected into the result tree. Output can only show that
 	// projection (a two-item sequence becomes one joined string), so a caller
@@ -2720,6 +2708,7 @@ func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOv
 	ctx.DefaultElemNS = dns
 	ctx.BaseURI, ctx.BaseNode = base, baseNode
 	ctx.HomeDoc = eng.homeDoc(root)
+	ctx.Resolver = eng.resolverAt(el)
 	ctx.DefaultCollation = coll
 	ctx.SchemaTypes = schemaTypes
 	ctx.BC10 = bc10
@@ -3555,7 +3544,7 @@ func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error 
 	if len(n.ns) > 0 {
 		shareScope(el, out, n.ns, n.shareNS)
 	}
-	if err := eng.applyAttrSets(n.useSets, r, el); err != nil {
+	if err := eng.applyAttrSets(n.useSets, n.el, r, el); err != nil {
 		return err
 	}
 	if len(el.Attrs) == 0 && len(n.attrs) > 0 && litAttrsNoNS(n.el) {
@@ -4894,7 +4883,7 @@ func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
 		}
 	}
 	el := xmltree.NewElement(qn)
-	if err := eng.applyAttrSets(n.useSets, r, el); err != nil {
+	if err := eng.applyAttrSets(n.useSets, n.el, r, el); err != nil {
 		return err
 	}
 	out.Append(el)
@@ -5090,7 +5079,7 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		if len(n.useSets) > 0 {
 			// (With no use-attribute-sets, applyAttrSets would hide and
 			// restore the local scopes around a walk of no names.)
-			if err := eng.applyAttrSets(n.useSets, r, el); err != nil {
+			if err := eng.applyAttrSets(n.useSets, n.el, r, el); err != nil {
 				return err
 			}
 		}
@@ -5496,7 +5485,11 @@ func (eng *engine) restrictAccumulators(root, el *xmltree.Node) func() {
 // see no whitespace-only text nodes). Cached per module so repeated reads
 // return the same nodes.
 func (eng *engine) homeDoc(mod *xmltree.Node) *xmltree.Node {
-	if mod == nil || len(eng.sheet.strip) == 0 {
+	if mod == nil || !eng.sheet.stripsSpace() {
+		return mod
+	}
+	rules := eng.sheet.spaceRulesAt(moduleRoot(mod))
+	if len(rules.strip) == 0 {
 		return mod
 	}
 	if d, ok := eng.homeDocs[mod]; ok {
@@ -5508,144 +5501,13 @@ func (eng *engine) homeDoc(mod *xmltree.Node) *xmltree.Node {
 	for _, c := range mod.Children {
 		deepCopyInto(c, cp)
 	}
-	eng.sheet.applyStripSpace(cp)
+	rules.apply(cp)
 	xmltree.AssignOrder(cp)
 	if eng.homeDocs == nil {
 		eng.homeDocs = map[*xmltree.Node]*xmltree.Node{}
 	}
 	eng.homeDocs[mod] = cp
 	return cp
-}
-
-// applyStripSpace removes whitespace-only text children of source elements
-// matched by xsl:strip-space, unless xsl:preserve-space or an ancestor
-// xml:space="preserve" overrides.
-func (ss *Stylesheet) applyStripSpace(doc *xmltree.Node) {
-	if doc == nil || len(ss.strip) == 0 {
-		return
-	}
-	ss.stripWalk(doc, false)
-}
-
-// stripSpaceHook builds the xmltree.StripSpaceHook a source-document parse
-// can consult to skip allocating a whitespace-only text node it already
-// knows applyStripSpace would remove a moment later — ss.spaceStripped IS
-// exactly that decision (strip-space vs preserve-space, by import precedence
-// and specificity), bound as a method value, so no wrapping is needed. nil
-// when there is nothing to strip (len(ss.strip)==0, applyStripSpace's own
-// early-out) or when this run is schema-aware: simpleContentTyped's
-// exemption (§4.4: simple-content elements keep their whitespace regardless
-// of xsl:strip-space) needs a type annotation that validation — which runs
-// AFTER parsing — hasn't produced yet, so a schema-aware run must see every
-// candidate node and make that call itself, in applyStripSpace, same as
-// today. The hook only ever answers the stylesheet-rule half of the
-// decision; the xml:space="preserve" half is tracked independently by the
-// parser itself, and applyStripSpace still runs afterward regardless of this
-// hook's answers, as a safety net.
-func (ss *Stylesheet) stripSpaceHook() xmltree.StripSpaceHook {
-	if len(ss.strip) == 0 || ss.feat.SchemaAware {
-		return nil
-	}
-	return ss.spaceStripped
-}
-
-func (ss *Stylesheet) stripWalk(n *xmltree.Node, preserve bool) {
-	if n.Kind == xmltree.KindElement {
-		if v, ok := n.Attr("http://www.w3.org/XML/1998/namespace", "space"); ok {
-			preserve = v == "preserve"
-		}
-		if !preserve && ss.spaceStripped(n.QName()) && !simpleContentTyped(n) {
-			kept := n.Children[:0:0]
-			for _, c := range n.Children {
-				if c.Kind == xmltree.KindText && xmltree.TrimSpace(c.Value) == "" {
-					continue
-				}
-				kept = append(kept, c)
-			}
-			n.Children = kept
-		}
-	}
-	for _, c := range n.Children {
-		if c.Kind == xmltree.KindElement {
-			ss.stripWalk(c, preserve)
-		}
-	}
-}
-
-// simpleContentTyped reports whether a source element's type annotation is a
-// simple type, or a complex type with SIMPLE content — the one case XSLT 3.0
-// §4.4 exempts from xsl:strip-space outright: "If an element in a source
-// document has a type annotation that is a simple type or a complex type with
-// simple content, then any whitespace text nodes among its children are
-// preserved, regardless of any xsl:strip-space declarations. The reason for
-// this is that stripping a whitespace text node from an element with simple
-// content could make the element invalid: for example, it could cause the
-// minLength facet to be violated."
-//
-// Simple content is exactly what leaves a TYPED VALUE on the element, so the
-// annotation itself is the test — an element-only, mixed or empty complex type
-// has no typed value and carries TypeAnno 0 (see xsd's typeAnnoFor). Inert on
-// an unannotated node, which is every node in a non-schema-aware run, and
-// correctly inert after input-type-annotations="strip", which the same section
-// says runs first ("Stripping of type annotations happens before stripping of
-// whitespace text nodes, so this situation will not occur").
-func simpleContentTyped(n *xmltree.Node) bool {
-	return xpath.IsTypeAnnotated(n) || n.ListTyped()
-}
-
-// spaceStripped decides strip vs preserve for an element name: the more
-// specific of the two lists wins (exact name > pre:* > *); preserve wins ties.
-func (ss *Stylesheet) spaceStripped(name xmltree.Name) bool {
-	sPrec, sRank, sOK := spaceMatchBest(ss.strip, name)
-	pPrec, pRank, pOK := spaceMatchBest(ss.preserve, name)
-	switch {
-	case !sOK:
-		return false
-	case !pOK:
-		return true
-	case sPrec != pPrec:
-		// Import precedence decides FIRST, regardless of which pattern is
-		// more specific (strip-space-020: a higher-precedence module's
-		// strip-space "abc:*" beats a lower-precedence module's exact
-		// preserve-space "abc:x").
-		return sPrec > pPrec
-	default:
-		// Same precedence: the more specific pattern wins; preserve wins a
-		// genuine tie.
-		return sRank > pRank
-	}
-}
-
-// spaceMatchBest finds the matching spaceTest in set with the highest import
-// precedence, breaking ties by specificity (exact name > pfx:*/*:local > *).
-func spaceMatchBest(set []spaceTest, name xmltree.Name) (prec, rank int, ok bool) {
-	rank = -1
-	for _, t := range set {
-		r := -1
-		switch t.kind {
-		case 0: // "*" — every element
-			r = 0
-		case 1: // wildcard: "pfx:*" (namespace match) or "*:local" (local match)
-			if t.anyNS {
-				if t.local == name.Local {
-					r = 1
-				}
-			} else if t.space == name.Space {
-				r = 1
-			}
-		case 2: // exact expanded-QName match (namespace URI + local)
-			if t.space == name.Space && t.local == name.Local {
-				r = 2
-			}
-		}
-		if r < 0 {
-			continue
-		}
-		if !ok || t.importPrec > prec || (t.importPrec == prec && r > rank) {
-			prec, rank, ok = t.importPrec, r, true
-		}
-	}
-	return prec, rank, ok
 }
 
 // appendAtomicText appends the string form of an atomic value to out. Per the
@@ -6589,7 +6451,7 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 					env, mctx = new(evalEnv), new(xpath.Context)
 				}
 				*env = evalEnv{eng: eng, el: kd.el, current: node}
-				*mctx = xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: dns, Now: eng.now, SchemaTypes: st, ArgStack: eng.patArgs()}
+				*mctx = xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: dns, Now: eng.now, SchemaTypes: st, ArgStack: eng.patArgs()}
 				eng.patternDepth++
 				ok, err = kd.match.Match(node, mctx)
 				eng.patternDepth--
