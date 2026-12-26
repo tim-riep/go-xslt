@@ -158,7 +158,7 @@ func (rc *restrictionChecker) particleRestrictsOKRaw(r, b *particle) bool {
 			if b.max != unbounded && (hi == unbounded || hi > b.max) {
 				return false
 			}
-			return leavesMatchWildcard(r, bt)
+			return rc.sch.leavesMatchWildcard(r, bt)
 		}
 		// Element/wildcard R: occurrences fit and its namespace is admitted. A
 		// derived wildcard additionally must not WEAKEN processContents
@@ -168,7 +168,7 @@ func (rc *restrictionChecker) particleRestrictsOKRaw(r, b *particle) bool {
 				return false
 			}
 		}
-		return occursOK(r, b) && leavesMatchWildcard(r, bt)
+		return occursOK(r, b) && rc.sch.leavesMatchWildcard(r, bt)
 	case *ElementDecl:
 		re, ok := r.term.(*ElementDecl)
 		if !ok {
@@ -568,7 +568,7 @@ func (rc *restrictionChecker) recurseSeqLenient(rs, bs []*particle) bool {
 			// A repeatable base wildcard absorbs the run of derived particles it can
 			// match; their summed occurrence range must fit within the wildcard's.
 			sumMin, sumMax, unbMax := 0, 0, false
-			for ri < len(rs) && leavesMatchWildcard(rs[ri], w) {
+			for ri < len(rs) && rc.sch.leavesMatchWildcard(rs[ri], w) {
 				lo, hi := particleElementBounds(rs[ri])
 				sumMin += lo
 				if hi == unbounded {
@@ -726,7 +726,7 @@ func (rc *restrictionChecker) recurseUnordered(rs, bs []*particle) bool {
 			if rw, isWc := rp.term.(*wildcard); isWc {
 				tgt := -1
 				for i, bp := range bs {
-					if bw, isW := bp.term.(*wildcard); isW && leavesMatchWildcard(rp, bw) {
+					if bw, isW := bp.term.(*wildcard); isW && rc.sch.leavesMatchWildcard(rp, bw) {
 						tgt = i
 						break
 					}
@@ -827,7 +827,7 @@ func (rc *restrictionChecker) recurseUnordered(rs, bs []*particle) bool {
 		if rc.sch != nil && rc.sch.version == Version11 {
 			tgt := -1
 			for i, bp := range bs {
-				if bw, isW := bp.term.(*wildcard); isW && leavesMatchWildcard(rp, bw) {
+				if bw, isW := bp.term.(*wildcard); isW && rc.sch.leavesMatchWildcard(rp, bw) {
 					tgt = i
 					break
 				}
@@ -987,7 +987,7 @@ func (rc *restrictionChecker) particleRestrictsGroup(r *particle, b *modelGroup)
 
 // leavesMatchWildcard reports whether every element/wildcard leaf of r is
 // admitted by wildcard w.
-func leavesMatchWildcard(r *particle, w *wildcard) bool {
+func (sch *Schema) leavesMatchWildcard(r *particle, w *wildcard) bool {
 	ok := true
 	seen := map[*modelGroup]bool{}
 	var walk func(p *particle)
@@ -1004,7 +1004,7 @@ func leavesMatchWildcard(r *particle, w *wildcard) bool {
 			// A restricting wildcard may neither widen the namespace set nor
 			// WEAKEN processContents (wildZ008/009), nor drop the base's
 			// notQName exclusions (wild050).
-			if !nsSubset(t, w) || wcProcessRank(t.process) < wcProcessRank(w.process) ||
+			if !sch.nsSubset(t, w) || wcProcessRank(t.process) < wcProcessRank(w.process) ||
 				!wcNameSubsetOK(t, w) {
 				ok = false
 			}
@@ -1022,77 +1022,46 @@ func leavesMatchWildcard(r *particle, w *wildcard) bool {
 	return ok
 }
 
-// nsSubset reports whether wildcard a's namespace constraint is a subset of b's.
-// Conservative: returns true unless it can show a admits a namespace b forbids.
-func nsSubset(a, b *wildcard) bool {
-	// XSD 1.1 negated constraints ("everything but these namespaces"). A larger
-	// exclusion list is the *smaller* set, so the subset direction inverts.
-	if len(b.notNS) > 0 {
-		switch a.nsMode {
-		case "list":
-			for _, ns := range a.namespaces {
-				if containsStr(b.notNS, ns) {
-					return false
-				}
-			}
-			return true
-		case "other":
-			// a admits everything but its target namespace and the absent one.
-			for _, ns := range b.notNS {
-				if ns != a.targetNS && ns != "" {
-					return false
-				}
-			}
-			return true
-		default: // "any", possibly itself negated
-			for _, ns := range b.notNS {
-				if !containsStr(a.notNS, ns) {
-					return false
-				}
-			}
-			return true
-		}
+// nsSubset reports whether wildcard a's namespace constraint is a subset of b's
+// (Wildcard Subset, 1.0 §3.10.6, 1.1 §3.10.6.2). Whether a wildcard admits a
+// namespace depends only on which of the namespaces named by it that is, so the
+// ones a and b name, the absent one and one that neither names decide.
+func (s *Schema) nsSubset(a, b *wildcard) bool {
+	if s.version == Version10 && a.nsMode == "other" && b.nsMode == "other" {
+		return a.targetNS == b.targetNS // clause 2.2: the same value
 	}
-	if len(a.notNS) > 0 {
-		switch b.nsMode {
-		case "any":
-			return true
-		case "other":
-			return containsStr(a.notNS, b.targetNS) && containsStr(a.notNS, "")
-		default:
-			return false // a is infinite, b is a finite list
-		}
-	}
-	switch b.nsMode {
-	case "any":
-		return true
-	case "other":
-		// b admits anything except its targetNS (and absent).
-		switch a.nsMode {
-		case "any":
-			return false
-		case "other":
-			return a.targetNS == b.targetNS
-		case "list":
-			for _, ns := range a.namespaces {
-				if ns == b.targetNS || ns == "" {
-					return false
-				}
-			}
-			return true
-		}
-	case "list":
-		if a.nsMode != "list" {
+	for _, ns := range append(wildcardNamespaces(b, wildcardNamespaces(a, nil)), "", unmentioned) {
+		if admitsNS(a, ns) && !admitsNS(b, ns) {
 			return false
 		}
-		for _, ns := range a.namespaces {
-			if !containsStr(b.namespaces, ns) {
-				return false
-			}
-		}
-		return true
 	}
 	return true
+}
+
+// wildcardNamespaces appends the namespaces that w names.
+func wildcardNamespaces(w *wildcard, out []string) []string {
+	for _, p := range w.parts {
+		out = wildcardNamespaces(p, out)
+	}
+	return append(append(append(out, w.namespaces...), w.notNS...), w.targetNS)
+}
+
+// admitsNS is Wildcard allows Namespace Name (1.1 §3.10.4.3).
+func admitsNS(w *wildcard, ns string) bool {
+	for _, p := range w.parts {
+		if admitsNS(p, ns) {
+			return true
+		}
+	}
+	switch {
+	case containsStr(w.notNS, ns):
+		return false
+	case w.nsMode == "list":
+		return containsStr(w.namespaces, ns)
+	case w.nsMode == "other":
+		return ns != "" && ns != w.targetNS
+	}
+	return w.nsMode == "any"
 }
 
 func containsStr(ss []string, s string) bool {

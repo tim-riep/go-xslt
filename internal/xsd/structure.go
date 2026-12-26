@@ -1403,7 +1403,7 @@ func (c *compiler) checkAllRestrictions() error {
 		// The restriction's own attribute wildcard may only narrow the base's
 		// (Schema Component Constraint: Attribute Wildcard Subset).
 		if rw := ct.attrWildcard; rw != nil {
-			if _, bw := c.sch.effectiveAttrs(base); bw == nil || !nsSubset(rw, bw) ||
+			if _, bw := c.sch.effectiveAttrs(base); bw == nil || !c.sch.nsSubset(rw, bw) ||
 				wcProcessRank(rw.process) < wcProcessRank(bw.process) ||
 				!wcNameSubsetOK(rw, bw) {
 				return invalidf("", "attribute wildcard is not a valid restriction of base type %s", base.name)
@@ -1511,7 +1511,7 @@ func (c *compiler) checkOpenContentDerivation(ct *ComplexType) error {
 			return invalidf("derivation-ok-restriction",
 				"open content mode cannot loosen suffix to interleave in a restriction of %s", base.name)
 		}
-		if !nsSubset(own.wc, bEff.wc) || !wcNameSubsetOK(own.wc, bEff.wc) ||
+		if !c.sch.nsSubset(own.wc, bEff.wc) || !wcNameSubsetOK(own.wc, bEff.wc) ||
 			wcProcessRank(own.wc.process) < wcProcessRank(bEff.wc.process) {
 			return invalidf("derivation-ok-restriction",
 				"open-content wildcard is not a valid restriction of the base's (%s)", base.name)
@@ -1545,7 +1545,7 @@ func (c *compiler) baseAdmitsOpenWildcard(base *ComplexType, own *openContent) b
 	}
 	covers := func(q *particle) bool {
 		w, ok := q.term.(*wildcard)
-		return ok && q.max == unbounded && nsSubset(own.wc, w) && wcNameSubsetOK(own.wc, w) &&
+		return ok && q.max == unbounded && c.sch.nsSubset(own.wc, w) && wcNameSubsetOK(own.wc, w) &&
 			wcProcessRank(own.wc.process) >= wcProcessRank(w.process)
 	}
 	// the particles the base's content model consists of at its top level
@@ -1584,12 +1584,20 @@ func wcUnionExpressible10(a, b *wildcard) bool {
 }
 
 func wcNameSubsetOK(a, b *wildcard) bool {
-	if b.notDefined && !a.notDefined {
+	if excludesDefined(b) && !excludesDefined(a) {
 		return false
 	}
 	for _, n := range b.notNames {
 		if wildcardMatches(a, n) {
 			return false
+		}
+	}
+	for _, p := range b.parts {
+		// A union excludes what one part excludes and no other takes.
+		for _, n := range p.notNames {
+			if wildcardMatches(a, n) && !wildcardMatches(b, n) {
+				return false
+			}
 		}
 	}
 	return true
@@ -2083,6 +2091,11 @@ func (c *compiler) fillAllWildcardSiblings() {
 // parseAttributes collects the attribute uses (and any attribute wildcard) that
 // are direct children of node (a complexType, extension, restriction, or
 // attributeGroup).
+// errWildcardIntersection: src-ct.4 and src-attribute_group.2 of XSD 1.0. The
+// two constraints are one rule for two places; the code names the first.
+var errWildcardIntersection = invalidf("src-ct.4",
+	"the intersection of the attribute wildcards is not expressible in XSD 1.0")
+
 func (c *compiler) parseAttributes(node *xmltree.Node) ([]*attrUse, *wildcard, error) {
 	var uses []*attrUse
 	var wc *wildcard
@@ -2130,36 +2143,39 @@ func (c *compiler) parseAttributes(node *xmltree.Node) ([]*attrUse, *wildcard, e
 				seen[gu.decl.name] = true
 				uses = append(uses, gu)
 			}
+			if c.sch.version == Version10 && !wcIntersectionExpressible10(wc, ag.wildcard) {
+				return nil, nil, errWildcardIntersection
+			}
 			wc = intersectWildcards(wc, ag.wildcard)
 		case isXS(ch, "anyAttribute"):
 			w, err := c.parseWildcard(ch)
 			if err != nil {
 				return nil, nil, err
 			}
-			wc = intersectWildcards(wc, w)
+			if c.sch.version == Version10 && !wcIntersectionExpressible10(w, wc) {
+				return nil, nil, errWildcardIntersection
+			}
+			wc = intersectWildcards(w, wc)
 		}
 	}
 	return uses, wc, nil
 }
 
-// intersectWildcards combines the attribute wildcards a complex type collects
-// from its own xs:anyAttribute and from each attributeGroup it references. XSD
-// §3.4.2 makes the type's "complete wildcard" their INTERSECTION, not the last
-// one seen: two groups admitting disjoint namespaces together admit nothing.
+// intersectWildcards is the Attribute Wildcard Intersection of two wildcards
+// (1.0 §3.10.6, 1.1 §3.10.6.4) a complex type or attribute group collects from
+// its own xs:anyAttribute and the attribute groups it refers to: two groups
+// admitting disjoint namespaces together admit nothing. {process contents} is
+// that of a: the wildcard written in the place itself, if there is one, else
+// the first group's (1.0 §3.4.2, 1.1 §3.6.2.2). Neither is ever a union, which
+// only an extension makes.
 func intersectWildcards(a, b *wildcard) *wildcard {
 	switch {
 	case a == nil:
 		return b
 	case b == nil:
 		return a
-	case len(a.parts) > 0 || len(b.parts) > 0:
-		return a // a union operand: leave the (already computed) result alone
 	}
-	proc := a.process
-	if proc != b.process {
-		proc = "strict" // the stronger requirement wins
-	}
-	out := &wildcard{process: proc, targetNS: a.targetNS,
+	out := &wildcard{process: a.process, nsMode: a.nsMode, namespaces: a.namespaces, targetNS: a.targetNS,
 		notNS:    append(append([]string{}, a.notNS...), b.notNS...),
 		notNames: append(append([]xname{}, a.notNames...), b.notNames...),
 		// ##defined survives an INTERSECTION when either operand carries it —
@@ -2168,24 +2184,19 @@ func intersectWildcards(a, b *wildcard) *wildcard {
 		notDefined:  a.notDefined || b.notDefined,
 		notDefNames: append(append([]xname{}, a.notDefNames...), b.notDefNames...)}
 	switch {
-	case a.nsMode == "any":
-		out.nsMode, out.namespaces = b.nsMode, b.namespaces
-		out.targetNS = b.targetNS
+	case a.nsMode == "any", a.nsMode == "other" && b.nsMode == "other" && a.targetNS == "":
+		out.nsMode, out.namespaces, out.targetNS = b.nsMode, b.namespaces, b.targetNS
 	case b.nsMode == "any":
-		out.nsMode, out.namespaces = a.nsMode, a.namespaces
 	case a.nsMode == "other" && b.nsMode == "other":
-		out.nsMode = "other"
-		if a.targetNS != b.targetNS {
-			// Two different ##other constraints: not expressible as one, so fall
-			// back to the empty set rather than admitting too much.
-			out.nsMode, out.namespaces = "list", nil
+		if b.targetNS != "" && b.targetNS != a.targetNS {
+			out.notNS = append(out.notNS, b.targetNS) // see wcIntersectionExpressible10
 		}
 	case a.nsMode == "other":
 		out.nsMode, out.namespaces = "list", excludeNS(b.namespaces, a.targetNS)
 	case b.nsMode == "other":
-		out.nsMode, out.namespaces = "list", excludeNS(a.namespaces, b.targetNS)
+		out.namespaces = excludeNS(a.namespaces, b.targetNS)
 	default: // both lists
-		out.nsMode = "list"
+		out.namespaces = nil
 		for _, ns := range a.namespaces {
 			if containsStr(b.namespaces, ns) {
 				out.namespaces = append(out.namespaces, ns)
@@ -2193,6 +2204,14 @@ func intersectWildcards(a, b *wildcard) *wildcard {
 		}
 	}
 	return out
+}
+
+// wcIntersectionExpressible10 reports whether XSD 1.0 can express the
+// intersection of two wildcards: not that of the negations of two different
+// namespace names (Attribute Wildcard Intersection, clause 5).
+func wcIntersectionExpressible10(a, b *wildcard) bool {
+	return a == nil || b == nil || a.nsMode != "other" || b.nsMode != "other" ||
+		a.targetNS == b.targetNS || a.targetNS == "" || b.targetNS == ""
 }
 
 func excludeNS(list []string, drop string) []string {

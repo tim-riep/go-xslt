@@ -127,7 +127,9 @@ func TestBlockFinalRules(t *testing.T) {
 // them (ct-props-correct.4, derivation-ok-restriction.2 to .4).
 func TestAttributeDerivationRules(t *testing.T) {
 	base := func(attr string) string { return ruleCT("B", attr) }
-	restr := func(attr string) string { return ruleCT("D", ruleRestr("t:B", attr)) + `<element name="r" type="t:D"/>` }
+	restr := func(attr string) string {
+		return ruleCT("D", ruleRestr("t:B", attr)) + `<element name="r" type="t:D"/>`
+	}
 	ext := func(attr string) string { return ruleCT("D", ruleExt("t:B", attr)) }
 	k := func(more string) string { return `<attribute name="k" ` + more + `/>` }
 	group := func(name, body string) string {
@@ -280,7 +282,9 @@ func TestOpenContentRules(t *testing.T) {
 	}
 	inter, suffix := open("interleave", `<any processContents="lax"/>`), open("suffix", `<any processContents="lax"/>`)
 	base := func(oc string) string { return ruleCT("B", oc+ruleSeq(ruleA)) }
-	restr := func(body string) string { return ruleCT("D", ruleRestr("t:B", body)) + `<element name="r" type="t:D"/>` }
+	restr := func(body string) string {
+		return ruleCT("D", ruleRestr("t:B", body)) + `<element name="r" type="t:D"/>`
+	}
 	ext := func(body string) string { return ruleCT("D", ruleExt("t:B", body)) + `<element name="r" type="t:D"/>` }
 	runSchemaRules(t, []schemaRule{
 		{"interleave", ver11, ruleRoot(inter + ruleSeq(ruleA+ruleB)), "", []string{`+<t:r><x/><a/><y/><b/><z/></t:r>`, `-<t:r><x/><a/></t:r>`}},
