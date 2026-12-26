@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // streamErr reads src with the streaming reader, chunk bytes at a time, and
@@ -124,5 +126,67 @@ func TestNamespaceWellFormed(t *testing.T) {
 func TestStreamErrReadsToTheEnd(t *testing.T) {
 	if err := streamErr("<a><b></a>", 0); err == nil || err == io.EOF {
 		t.Errorf("got %v", err)
+	}
+}
+
+// Two attributes with prefixes for one namespace are found wherever the
+// prefixes were declared: random documents against the definition.
+func TestAttributesUniqueMatchesDefinition(t *testing.T) {
+	bad := 0
+	for seed := range 4000 {
+		rnd := rand.New(rand.NewSource(int64(seed)))
+		uris := 2 + rnd.Intn(12) // more than nameTable.uris holds, too
+		var b strings.Builder
+		twin := false
+		var write func(scope map[string]string, depth int)
+		write = func(scope map[string]string, depth int) {
+			own := map[string]string{}
+			for p, u := range scope {
+				own[p] = u
+			}
+			b.WriteString("<e")
+			for _, p := range []string{"p", "q", "r"} {
+				if depth == 0 || rnd.Intn(4) == 0 {
+					own[p] = fmt.Sprint("u", rnd.Intn(uris))
+					fmt.Fprintf(&b, " xmlns:%s='%s'", p, own[p])
+				}
+			}
+			seen := map[string]bool{}
+			for _, p := range []string{"p", "q", "r"} {
+				if rnd.Intn(3) > 0 {
+					continue
+				}
+				fmt.Fprintf(&b, " %s:a=''", p)
+				twin = twin || seen[own[p]]
+				seen[own[p]] = true
+			}
+			b.WriteString(">")
+			for range rnd.Intn(4 - depth) {
+				write(own, depth+1)
+			}
+			b.WriteString("</e>")
+		}
+		write(nil, 0)
+		_, err := Parse(b.String())
+		if (err != nil) != twin {
+			t.Fatalf("%s: error %v, two attributes of one name: %v", b.String(), err, twin)
+		}
+		if err := streamErr(b.String(), 64); (err != nil) != twin {
+			t.Fatalf("streamed %s: error %v, two attributes of one name: %v", b.String(), err, twin)
+		}
+		if twin {
+			bad++
+		}
+	}
+	if bad < 400 || bad > 3600 {
+		t.Errorf("%d of 4000 documents have two attributes of one name", bad)
+	}
+}
+
+// A slab of known names ends below a size class (6,784 bytes, 8 of them the
+// allocator's).
+func TestKnownNameSize(t *testing.T) {
+	if n := unsafe.Sizeof(knownName{}); n > 104 {
+		t.Errorf("a knownName has %d bytes", n)
 	}
 }

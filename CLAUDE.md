@@ -2122,9 +2122,12 @@ Desktop GUI (**run from `desktop/`**):
   prefixes for one namespace (`nameTable.twins`), are found where a name is
   resolved, once per name and scope, and put into `nameTable.bad`: whoever calls
   `element` or `attribute` looks at it. The known names are compared by pointer,
-  so the table is never cleared within a tag. A new check goes into these cold
+  so the table is never cleared within a tag. A scope is searched for a second
+  prefix only if some scope of the document had two for one namespace
+  (`noteDecl`, called wherever a declaration is read). A new check goes into these cold
   paths, never into the loop over tags. `restoreError` puts repaired 5th-edition
   names back into a message. `TestNamespaceWellFormed`,
+  `TestAttributesUniqueMatchesDefinition`, `TestKnownNameSize`,
   `engine/namespacewf_test.go`.
 - **The rules of a mode are filed once per stylesheet** (`Stylesheet.modeRules`,
   modes.go, ruleindex.go): `modeRules` holds what `decide` and the rule index

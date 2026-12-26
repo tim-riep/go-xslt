@@ -569,6 +569,7 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 			uri = strings.Clone(uri)
 		}
 		frame[local] = uri
+		tz.names.noteDecl(local, uri)
 		if local == "" {
 			def = uri
 		}

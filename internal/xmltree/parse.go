@@ -809,6 +809,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 					scope = scopes
 				}
 				uri := wellKnownURI(a.Value)
+				tz.names.noteDecl(local, uri)
 				frame[local] = uri
 				if local == "" {
 					def = uri

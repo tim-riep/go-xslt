@@ -20,8 +20,10 @@ type knownName struct {
 	elemScope, attrScope uint32
 	all                  *sharedName
 
-	seen int // the tag that had an attribute written so last (tokenizer.checkTwice)
-
+	// seen is the tag that had an attribute written so last
+	// (tokenizer.checkTwice). With the flags it fills the last word: a slab of
+	// 64 names ends below a size class of the allocator.
+	seen  uint32
 	isNS  bool // xmlns or xmlns:p: a declaration
 	inXML bool // attr is in the namespace of the prefix xml
 }
@@ -29,6 +31,11 @@ type knownName struct {
 type sharedName struct {
 	Name
 	next *sharedName
+}
+
+type declaredURI struct {
+	uri, prefix string
+	twice       bool
 }
 
 // nameTable holds the known names of one document, and hands out the one Name
@@ -48,6 +55,14 @@ type nameTable struct {
 	// (nswf.go).
 	bad   string
 	twins map[xml.Name]int32
+
+	// uris are the namespaces declared so far, over all scopes, each with its
+	// prefix or, once it had two, with twice set. uriMany: there were more, and
+	// nothing is known of them. uriTwice: twice of any, or uriMany.
+	uris     [8]declaredURI
+	nURIs    int
+	uriMany  bool
+	uriTwice bool
 
 	// intern, if set, gives the string a name may keep in place of a part of
 	// the input: a stream reader's window must not be held on to.
@@ -189,7 +204,7 @@ func (n *nameTable) attribute(k *knownName, frame map[string]string, scope uint3
 		} else {
 			k.attr = n.prefixed(k, frame)
 			k.inXML = k.attr.Space == xmlNS
-			if boundTwice(frame, k.name.Space) {
+			if n.uriTwice && n.mayHaveTwo(k.attr.Space) && boundTwice(frame, k.name.Space) {
 				n.checkTwin(k, el)
 				k.attrScope = 0 // to be asked again for the next one
 				return k.attr

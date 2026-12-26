@@ -96,7 +96,7 @@ type tokenizer struct {
 	// only. (encoding/xml has nothing against it.) tags counts the tags that
 	// checkTwice compared.
 	twice *knownName
-	tags  int
+	tags  uint32
 
 	// nl is the number of line feeds in s[:pos] and ls the offset just
 	// after the last of them (0 while there is none): the parser reads a

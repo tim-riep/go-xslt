@@ -33,11 +33,49 @@ import (
 const xmlnsNS = "http://www.w3.org/2000/xmlns/"
 
 // checkColon refuses a name whose colon has nothing before or behind it: the
-// tokenizer passes it on as a name without a prefix.
+// tokenizer passes it on as a name without a prefix. (It refuses two colons.)
 func (n *nameTable) checkColon(k *knownName) {
-	if strings.IndexByte(k.name.Local, ':') >= 0 {
+	if l := k.name.Local; strings.HasPrefix(l, ":") || strings.HasSuffix(l, ":") {
 		n.bad = "the name " + k.raw + " is no qualified name"
 	}
+}
+
+// noteDecl remembers that prefix was declared as uri, somewhere in the document.
+func (n *nameTable) noteDecl(prefix, uri string) {
+	if prefix == "" || n.uriMany {
+		return // (an attribute without a prefix is in no namespace)
+	}
+	for i := range n.uris[:n.nURIs] {
+		if d := &n.uris[i]; d.uri == uri {
+			if d.prefix != prefix {
+				d.twice, n.uriTwice = true, true
+			}
+			return
+		}
+	}
+	if n.nURIs == len(n.uris) {
+		n.uriMany, n.uriTwice = true, true
+		return
+	}
+	if n.intern != nil {
+		prefix, uri = strings.Clone(prefix), strings.Clone(uri)
+	}
+	n.uris[n.nURIs] = declaredURI{uri: uri, prefix: prefix}
+	n.nURIs++
+}
+
+// mayHaveTwo is false if no scope of the document so far had two prefixes for
+// uri. It is asked if uriTwice says that there was one for any.
+func (n *nameTable) mayHaveTwo(uri string) bool {
+	if n.uriMany {
+		return true
+	}
+	for i := range n.uris[:n.nURIs] {
+		if d := &n.uris[i]; d.uri == uri {
+			return d.twice
+		}
+	}
+	return false
 }
 
 // boundTwice reports whether another prefix stands for the namespace of prefix.
@@ -69,7 +107,14 @@ func (n *nameTable) checkTwin(k *knownName, el int32) {
 // on, and of the second if it is the first one's.
 func (t *tokenizer) checkTwice(k *knownName, n int) {
 	if n <= 2 {
-		t.tags++
+		if t.tags++; t.tags == 0 { // (the numbers start again)
+			for _, b := range t.names.slots {
+				if b != nil {
+					b.seen = 0
+				}
+			}
+			t.tags = 1
+		}
 		for _, b := range t.tagAttrs[:n] {
 			b.seen = t.tags
 		}
@@ -86,10 +131,6 @@ func twiceMsg(name string) string { return "attribute " + name + " appears twice
 // decls, the ones before it in its tag ("" for nothing). xml10 says that a
 // prefix cannot be undeclared.
 func checkDecl(decls []*Node, prefix, uri string, xml10 bool) string {
-	written := "xmlns"
-	if prefix != "" {
-		written = "xmlns:" + prefix
-	}
 	switch {
 	case prefix == "xmlns":
 		return "the prefix xmlns must not be declared"
@@ -97,18 +138,26 @@ func checkDecl(decls []*Node, prefix, uri string, xml10 bool) string {
 		if prefix == "xml" {
 			return "the prefix xml must not be bound to another namespace"
 		}
-		return written + " must not be bound to the namespace of the prefix xml"
+		return declName(prefix) + " must not be bound to the namespace of the prefix xml"
 	case uri == xmlnsNS:
-		return written + " must not be bound to the namespace of the prefix xmlns"
+		return declName(prefix) + " must not be bound to the namespace of the prefix xmlns"
 	case xml10 && prefix != "" && uri == "":
 		return fmt.Sprintf("namespace constraint No Prefix Undeclaring: xmlns:%s may not be empty in an XML 1.0 document", prefix)
 	}
 	for _, d := range decls {
 		if d.Local() == prefix {
-			return twiceMsg(written)
+			return twiceMsg(declName(prefix))
 		}
 	}
 	return ""
+}
+
+// declName is the name of the attribute that declares prefix.
+func declName(prefix string) string {
+	if prefix == "" {
+		return "xmlns"
+	}
+	return "xmlns:" + prefix
 }
 
 // checkTarget returns what is wrong with a processing instruction's target.
