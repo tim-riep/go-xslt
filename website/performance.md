@@ -41,6 +41,24 @@ The times are elapsed time. go-xslt collects garbage on other cores while it
 works, which libxslt, a single thread, has no counterpart for. The processor
 time over all cores is in the next section.
 
+## What 0.5.3 changed
+
+0.5.3 is about many small documents and one compiled stylesheet. The index
+that finds the template rules for a node is kept in the compiled stylesheet,
+and constructed elements share one list of namespace declarations. 200 invoices
+checked with rules compiled from Schematron, one process, on the virtual machine
+of the second table, median of 9 runs, both versions in turns:
+
+| | 0.5.2 | 0.5.3 |
+|---|---|---|
+| time | 317 ms | 196 ms |
+| processor time | 413 ms | 274 ms |
+| memory allocated | 87 MB | 67 MB |
+| objects allocated | 965,316 | 756,363 |
+
+The workloads of the first tables execute the same number of instructions as
+with 0.5.2, within 0.4 %.
+
 ## What 0.5.2 changed
 
 0.5.2 takes less memory for a document and leaves less garbage behind. The
