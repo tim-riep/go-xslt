@@ -2118,8 +2118,14 @@ libxslt's time to where it is now:
 - a forty-second round did the same with schemas of several documents:
   `xs:include` into another namespace, `xs:redefine` and `xs:override`. It is
   about results alone.
+- a forty-third round went through *serialization* parameter by parameter: the
+  output encoding is a real one, the `html` method follows the rules of HTML 5
+  and writes foreign elements as XML, and secondary results report the same
+  errors as the principal one. Escaping goes straight into the output buffer in
+  one pass, which takes 3 % of the instructions and 4 % of the allocations out of
+  the `html` workload.
 
-The sixth to forty-second rounds were each measured on Linux (a 4-core x86-64
+The sixth to forty-third rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured with version 0.5.1, after the thirty-third.
 

@@ -241,6 +241,7 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		req.InitialTemplate = "xsl:initial-template"
 	}
 	req.Security = acc.security(sourceDir)
+	req.EncodeOutput = true
 
 	w := stdout
 	if *out != "" {
@@ -285,7 +286,11 @@ func writeSecondary(dir string, outs []engine.SecondaryOutput) error {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(p, []byte(o.Content), 0o644); err != nil {
+		content, err := engine.EncodeText(o.Content, o.Encoding)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, content, 0o644); err != nil {
 			return err
 		}
 	}

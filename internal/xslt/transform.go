@@ -190,13 +190,24 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 		if err != nil {
 			return nil, err
 		}
+		if method == "adaptive" {
+			out = xmltree.ReplaceUnencodable(out, cfg.Encoding)
+		}
 		if eng.outWriter != nil {
-			if _, err := io.WriteString(eng.outWriter, out); err != nil {
+			w, end := outputWriter(eng.outWriter, cfg.Encoding)
+			if _, err := io.WriteString(w, out); err != nil {
 				return nil, err
 			}
+			if end != nil {
+				if err := end(); err != nil {
+					return nil, err
+				}
+			}
 			out = ""
+		} else if err := xmltree.CheckOutputEncoding(out, cfg.Encoding); err != nil {
+			return nil, err
 		}
-		return &RunResult{Output: out, Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root}, nil
+		return &RunResult{Output: out, Encoding: xmltree.OutputEncodingName(cfg.Encoding), Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root}, nil
 	}
 	// The SERE0006 scan of the result tree rides on the serializer when the
 	// xml method writes the finished result (xmltree.SerializeChecking and
@@ -217,17 +228,26 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 		if err := eng.outSink.Finish(); err != nil {
 			return nil, err
 		}
-		return &RunResult{Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root}, nil
+		return &RunResult{Encoding: xmltree.OutputEncodingName(cfg.Encoding), Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root}, nil
 	}
 	var out string
 	var c0 bool
 	if eng.outWriter != nil {
 		var err error
-		if c0, err = xmltree.WriteToChecking(eng.outWriter, root, so); err != nil {
+		w, end := outputWriter(eng.outWriter, so.Encoding)
+		if c0, err = xmltree.WriteToChecking(w, root, so); err != nil {
 			return nil, err
+		}
+		if end != nil {
+			if err := end(); err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		out, c0 = xmltree.SerializeChecking(root, so)
+		if err := xmltree.CheckOutputEncoding(out, so.Encoding); err != nil {
+			return nil, err
+		}
 	}
 	if c0 && foldC0 && xmltree.TrimSpace(cfg.Version) != "1.1" {
 		if c, bad := firstIllegalXML10Char(root); bad {
@@ -235,9 +255,9 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 		}
 	}
 	if eng.outWriter != nil {
-		return &RunResult{Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue}, nil
+		return &RunResult{Encoding: xmltree.OutputEncodingName(cfg.Encoding), Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue}, nil
 	}
-	return &RunResult{Output: out, Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue, Indent: so.Indent}, nil
+	return &RunResult{Output: out, Encoding: xmltree.OutputEncodingName(cfg.Encoding), Method: method, Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue, Indent: so.Indent}, nil
 }
 
 // serializeOptions maps a resolved xsl:output definition onto the serializer's
@@ -342,11 +362,22 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 	// assert the serialized result is (or looks like) a single well-formed
 	// XML document — impossible with more than one top-level element
 	// (output-0182/0183).
+	// A text node there is as wrong (Serialization 3.1 §5); one of white space
+	// is what a document may have around its element, and is let through.
 	if isXML && (cfg.Standalone != "" || cfg.DoctypeSystem != "") {
 		n := 0
-		for _, c := range serializationTopLevel(root) {
-			if c.Kind == xmltree.KindElement {
+		top := serializationTopLevel(root)
+		if cfg.HasItemSeparator && len(top) > 1 && xmltree.TrimSpace(cfg.ItemSeparator) != "" {
+			return fmt.Errorf("err:SEPM0004: cannot serialize a top-level item separator %q with standalone or doctype-system set", cfg.ItemSeparator)
+		}
+		for _, c := range top {
+			switch c.Kind {
+			case xmltree.KindElement:
 				n++
+			case xmltree.KindText:
+				if xmltree.TrimSpace(c.Value) != "" {
+					return fmt.Errorf("err:SEPM0004: cannot serialize a top-level text node with standalone or doctype-system set")
+				}
 			}
 		}
 		if n > 1 {
@@ -380,10 +411,9 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 	}
 
 	// SESU0007: an encoding this serializer doesn't support, checked for the
-	// html/text methods (output-0184/0185) — the engine always serializes as
-	// UTF-8 internally regardless of @encoding, so a value outside this small
-	// recognized set is genuinely unsupported, not just untested.
-	if (method == "html" || method == "text") && cfg.Encoding != "" && !supportedOutputEncoding(cfg.Encoding) {
+	// html/text methods (output-0184/0185); the xml methods recover by using
+	// UTF-8 instead, as Serialization 3.1 §5.1.3 lets them.
+	if (method == "html" || method == "text") && cfg.Encoding != "" && !xmltree.OutputEncodingSupported(cfg.Encoding) {
 		return fmt.Errorf("err:SESU0007: unsupported encoding %q", cfg.Encoding)
 	}
 
@@ -463,8 +493,6 @@ func htmlVersionAtLeast5(cfg Output) bool {
 	return err == nil && f >= 5
 }
 
-// supportedOutputEncoding is the small set of @encoding values this
-// (internally always-UTF-8) serializer treats as genuinely usable.
 // validPubidLiteral reports whether s consists solely of XML PubidChars
 // (the grammar for a DOCTYPE PUBLIC identifier literal): #x20 | #xD | #xA |
 // [a-zA-Z0-9] | [-'()+,./:=?;!*#@$_%].
@@ -479,14 +507,6 @@ func validPubidLiteral(s string) bool {
 		}
 	}
 	return true
-}
-
-func supportedOutputEncoding(enc string) bool {
-	switch strings.ToUpper(xmltree.TrimSpace(enc)) {
-	case "UTF-8", "UTF-16", "UTF-16BE", "UTF-16LE", "US-ASCII", "ASCII", "ISO-8859-1":
-		return true
-	}
-	return false
 }
 
 func supportedNormalizationForm(v string) bool {
@@ -623,11 +643,14 @@ type EntryParam struct {
 // Entry runs the default: apply-templates to the source document in the unnamed
 // mode. Exactly one of Template / Mode / Function selects an alternative entry.
 type Entry struct {
-	Template    string   // initial named template
-	Mode        string   // initial mode for apply-templates
-	Function    string   // initial function (QName/local)
-	FuncArgs    []string // positional argument selects for the initial function
-	ContextItem string   // XPath select for the initial context item (optional)
+	// EncodeOutput makes TransformEntryTo write the octets of the output
+	// encoding rather than UTF-8.
+	EncodeOutput bool
+	Template     string   // initial named template
+	Mode         string   // initial mode for apply-templates
+	Function     string   // initial function (QName/local)
+	FuncArgs     []string // positional argument selects for the initial function
+	ContextItem  string   // XPath select for the initial context item (optional)
 	// InitialItems supplies the initial context item / initial match selection
 	// as REAL XDM items rather than as an expression to evaluate. It is what
 	// fn:transform's source-node / initial-match-selection options carry: the
@@ -1755,6 +1778,8 @@ type SecondaryDoc struct {
 	Href    string
 	Content string
 	Method  string
+	// Encoding is the document's output encoding; see RunResult.Encoding.
+	Encoding string
 	// Root is the constructed result tree behind Content, kept so a caller
 	// that wants the nodes rather than the serialization can have them —
 	// fn:transform's delivery-format="document"/"raw" (transform-008/009).
@@ -1763,7 +1788,10 @@ type SecondaryDoc struct {
 
 // RunResult is the full outcome of a transformation.
 type RunResult struct {
-	Output    string
+	Output string
+	// Encoding is the output encoding (UTF-8 where the declared one is
+	// unknown); Output is a Go string all the same.
+	Encoding  string
 	Method    string
 	Messages  []string
 	Secondary []SecondaryDoc

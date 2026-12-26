@@ -37,9 +37,9 @@ func run(ctx context.Context, req Request) Result {
 	if terr != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(terr, "run")}}
 	}
-	res := Result{Output: rr.Output, Method: rr.Method, Messages: rr.Messages}
+	res := Result{Output: rr.Output, Encoding: rr.Encoding, Method: rr.Method, Messages: rr.Messages}
 	for _, s := range rr.Secondary {
-		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: s.Href, Content: s.Content, Method: s.Method})
+		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: s.Href, Content: s.Content, Method: s.Method, Encoding: s.Encoding})
 	}
 	if err := req.Limits.checkOutputSize(0, res); err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}

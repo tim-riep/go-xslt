@@ -456,38 +456,32 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		return n.recordSecondary(eng, href, content, method, frag)
+		return n.recordSecondary(eng, href, content, method, cfg.Encoding, frag)
 	}
 	includeContentType := !cfg.NoContentType && cfg.Method != "" && (method == "xhtml" || method == "html")
-	content := xmltree.Serialize(frag, xmltree.SerializeOptions{
-		Method:                method,
-		Indent:                cfg.Indent,
-		OmitXMLDeclaration:    cfg.OmitXMLDeclaration,
-		Encoding:              cfg.Encoding,
-		CharacterMap:          mergeCharMaps(eng.sheet.resolveCharMap(cfg.UseCharacterMaps, map[string]bool{}), cfg.InlineCharMap),
-		DoctypePublic:         cfg.DoctypePublic,
-		DoctypeSystem:         cfg.DoctypeSystem,
-		NoEscapeURIAttributes: cfg.NoEscapeURIAttributes,
-		Standalone:            cfg.Standalone,
-		MediaType:             cfg.MediaType,
-		IncludeContentType:    includeContentType,
-		CDATAElements:         cfg.CDATASectionElements,
-		SuppressIndentation:   cfg.SuppressIndentation,
-		HTMLVersion:           cfg.HTMLVersion,
-		ByteOrderMark:         cfg.ByteOrderMark,
-		NormalizationForm:     cfg.NormalizationForm,
-		XMLVersion:            cfg.Version,
-		UndeclarePrefixes:     cfg.UndeclarePrefixes,
-		SeparateItems:         cfg.HasItemSeparator,
-		ItemSeparator:         cfg.ItemSeparator,
-	})
+	so := eng.sheet.serializeOptions(cfg, method, includeContentType)
+	foldC0 := method == "xml"
+	if err := checkSerializationErrors(cfg, method, frag, !foldC0); err != nil {
+		return err
+	}
+	content, c0 := xmltree.SerializeChecking(frag, so)
+	if c0 && foldC0 && xmltree.TrimSpace(cfg.Version) != "1.1" {
+		if err := checkSerializationErrors(cfg, method, frag, true); err != nil {
+			return err
+		}
+	}
 
-	return n.recordSecondary(eng, href, content, method, frag)
+	return n.recordSecondary(eng, href, content, method, cfg.Encoding, frag)
 }
 
 // recordSecondary files one finished secondary result under its href, refusing
 // a second result for a URI already written (XTDE1490).
-func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method string, frag *xmltree.Node) error {
+func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method, encoding string, frag *xmltree.Node) error {
+	if method == "adaptive" {
+		content = xmltree.ReplaceUnencodable(content, encoding)
+	} else if err := xmltree.CheckOutputEncoding(content, encoding); err != nil {
+		return err
+	}
 	for _, sec := range eng.secondary {
 		if sec.Href == href {
 			return errAt(n.el, "err:XTDE1490: two xsl:result-document instructions write to %q", href)
@@ -498,6 +492,8 @@ func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method st
 		Content: content,
 		Method:  method,
 		Root:    frag,
+
+		Encoding: xmltree.OutputEncodingName(encoding),
 	})
 	return nil
 }

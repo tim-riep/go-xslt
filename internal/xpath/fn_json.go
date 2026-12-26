@@ -1850,6 +1850,9 @@ func serMaxRune(encoding string) rune {
 	case "ISO-8859-1", "ISO8859-1", "LATIN1", "LATIN-1":
 		return 0xFF
 	}
+	if xmltree.OutputEncodingLimited(encoding) {
+		return 0x7F // the escapes say the same for what the encoding does have
+	}
 	return 0
 }
 

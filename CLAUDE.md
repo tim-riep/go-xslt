@@ -1375,7 +1375,7 @@ Desktop GUI (**run from `desktop/`**):
   nothing is indented, in one local slice (tail, escaped text, end tag)
   with one store of `s.out` and one flush test: the bytes are the child
   loop's — a change to the loop's text case (`escTextXML`,
-  `textXMLReplacer`) is made there too — and only the flush boundaries
+  `appendEscaped`) is made there too — and only the flush boundaries
   may differ.
 - **Round 20B's shortcuts and their contracts.** The serializer's escaper
   table has an `escC0` class (0x01–0x1F bar tab, LF and CR; not NUL, like
@@ -1947,6 +1947,28 @@ Desktop GUI (**run from `desktop/`**):
   `blockedMethod` is the one test for a derivation that is blocked.
   `c.alternated` lists every declaration with type alternatives, local ones
   too. Tests: multidoc_test.go, schema_rules_test.go.
+- **Round 43's rules** (serialization, compared with another processor on random
+  `xsl:output` definitions; Serialization 3.1 §5–§8). The serializer writes
+  UTF-8 text; `internal/xmltree/outenc.go` is THE place for output encodings:
+  what one can carry (`outEncoding.fits`), its name (an unknown one is UTF-8 for
+  the xml methods, SESU0007 for html and text) and its octets
+  (`NewOutputWriter`, used by TransformTo under `Request.EncodeOutput`, which the
+  command line program sets, and by `EncodeText`). A character the encoding lacks
+  and that is still in the finished text stands where no character reference can
+  be written: SERE0008, tested on the output (`CheckOutputEncoding`, the writer),
+  not in the serializer. `appendEscaped` is the ONE escaper: a class of `escapeClass` per method and
+  place, written straight into `s.out` (DEL, C1, NEL and U+2028 are references
+  for xml and xhtml, their first bytes in the classes); a new character goes into
+  the table AND its switch. The html method: `alien` is the ONE test for an
+  element that is written as XML (another namespace; the XHTML namespace too
+  below version 5); `rawText` is on below script and style, attributes included;
+  "<" and "&{" stay in attribute values; doctype-public or doctype-system gives
+  the DOCTYPE; the requested HTML version is html-version, else version. A
+  secondary result goes through `checkSerializationErrors` like the principal
+  one. Not taken over: a DOCTYPE when no version is asked for, and an error for
+  an XML version other than 1.0 and 1.1. Tests: `TestOutputSpecMarkup`,
+  `TestOutputSpecEncoding`, `TestOutputWriterOctets`,
+  `TestEscapersMatchDefinition`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

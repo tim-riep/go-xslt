@@ -59,6 +59,9 @@ func (ss *Stylesheet) TransformFullTo(w io.Writer, srcXML string, params map[str
 // point when srcXML is empty), writing the principal result to w instead of
 // returning it. See TransformFullTo for the allowChunked contract.
 func (ss *Stylesheet) TransformEntryTo(w io.Writer, srcXML string, e Entry, baseDir string, allowChunked bool) (*RunResult, error) {
+	if e.EncodeOutput {
+		w = encodedOutput{w}
+	}
 	tgt := &outTarget{w: w}
 	if allowChunked {
 		tgt.sink = ss.outSink(w)
@@ -68,6 +71,25 @@ func (ss *Stylesheet) TransformEntryTo(w io.Writer, srcXML string, e Entry, base
 		return nil, err
 	}
 	return ss.finishRun(eng, root)
+}
+
+// encodedOutput marks the writer of a run that wants the octets of the output
+// encoding (Entry.EncodeOutput) rather than UTF-8.
+type encodedOutput struct{ io.Writer }
+
+// outputWriter wraps the writer the principal result goes to for the output
+// encoding (see xmltree.NewOutputWriter); end finishes the output. A Unicode
+// encoding with nothing to convert needs neither: w is returned, end is nil.
+func outputWriter(w io.Writer, encoding string) (out io.Writer, end func() error) {
+	eo, convert := w.(encodedOutput)
+	if convert {
+		w = eo.Writer
+	}
+	if !convert && !xmltree.OutputEncodingLimited(encoding) {
+		return w, nil
+	}
+	ow := xmltree.NewOutputWriter(w, encoding, convert)
+	return ow, ow.Close
 }
 
 // outSink returns the incremental writer for a run whose caller allows one,
@@ -80,7 +102,9 @@ func (ss *Stylesheet) outSink(w io.Writer) *xmltree.ChunkWriter {
 	if !ok {
 		return nil
 	}
+	w, end := outputWriter(w, so.Encoding)
 	cw := xmltree.NewChunkWriter(w, so)
+	cw.End = end
 	strmChunkedRuns.Add(1)
 	// checkSerializationErrors' SERE0006 scan cannot run at the end any more —
 	// by then the tree has been written and released — so the same check
