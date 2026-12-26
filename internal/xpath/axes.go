@@ -98,7 +98,11 @@ func namespaceNodes(n *xmltree.Node, cache map[*xmltree.Node][]*xmltree.Node) No
 	seen := map[string]bool{}
 	var out NodeSet
 	for cur := n; cur != nil && cur.Kind == xmltree.KindElement; cur = cur.Parent {
-		for _, ns := range cur.NSDecls() {
+		decls := cur.NSDecls()
+		if cur == n {
+			decls = n.OwnNSDecls()
+		}
+		for _, ns := range decls {
 			if seen[ns.Local()] {
 				continue
 			}

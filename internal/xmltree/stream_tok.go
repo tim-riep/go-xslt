@@ -1,6 +1,7 @@
 package xmltree
 
 import (
+	"fmt"
 	"io"
 	"strings"
 	"unicode/utf8"
@@ -36,6 +37,7 @@ type streamTokenizer struct {
 	base  int  // input offset of tz.s[0]
 	eof   bool // r has been read to its end
 	chunk int  // bytes read per fill (grown for a token longer than that)
+	col   int  // bytes of tz.s[0]'s line that are before it
 }
 
 // streamChunk is the size of one read.
@@ -92,6 +94,11 @@ func (w *streamTokenizer) fill() error {
 	rest := w.tz.s[w.tz.pos:]
 	w.tz.lineBase += strings.Count(w.tz.s[:w.tz.pos], "\n")
 	w.base += w.tz.pos
+	if i := strings.LastIndexByte(w.tz.s[:w.tz.pos], '\n'); i >= 0 {
+		w.col = w.tz.pos - i - 1
+	} else {
+		w.col += w.tz.pos
+	}
 	n := w.chunk
 	if len(rest) > n {
 		n = len(rest)
@@ -109,4 +116,16 @@ func (w *streamTokenizer) fill() error {
 	w.tz.s, w.tz.pos = string(buf[:len(rest)+got]), 0
 	w.tz.nl, w.tz.ls = 0, 0 // the count is per window; lineBase carries the rest
 	return nil
+}
+
+// errAtTag is the error msg about the tag (open is "<") or processing
+// instruction ("<?" and its target) read last, with the place it begins at.
+func (w *streamTokenizer) errAtTag(open, msg string) error {
+	// (A "<" cannot stand within a tag.)
+	before := w.tz.s[:max(strings.LastIndex(w.tz.s[:w.tz.pos], open), 0)]
+	line, col := 1+w.tz.lineBase+strings.Count(before, "\n"), w.col+len(before)+1
+	if i := strings.LastIndexByte(before, '\n'); i >= 0 {
+		col = len(before) - i
+	}
+	return fmt.Errorf("line %d, column %d: %s", line, col, msg)
 }

@@ -188,8 +188,6 @@ func (f *facetSet) none() bool {
 
 // check applies the atomic constraining facets to an already-normalized value of
 // primitive type prim.
-func (f *facetSet) check(v string, prim xpath.AtomType) error { return f.checkIn(v, prim, nil) }
-
 func (f *facetSet) checkIn(v string, prim xpath.AtomType, at *xmltree.Node) error {
 	if err := f.checkPatternEnumIn(v, prim, at); err != nil {
 		return err
@@ -241,10 +239,6 @@ func lexicalHasTZ(v string) bool {
 	_, ok1 := twoDigits(v, n-5)
 	_, ok2 := twoDigits(v, n-2)
 	return ok1 && ok2
-}
-
-func (f *facetSet) checkPatternEnum(v string, prim xpath.AtomType) error {
-	return f.checkPatternEnumIn(v, prim, nil)
 }
 
 func (f *facetSet) checkPatternEnumIn(v string, prim xpath.AtomType, at *xmltree.Node) error {

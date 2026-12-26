@@ -46,8 +46,35 @@ type canceled struct{ err error }
 func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, maxErrors int) (res *Result, rerr error) {
 	doc, err := xmltree.ParseLenient11(instance)
 	if err != nil {
-		return &Result{Valid: false, Errors: []Error{{Message: "instance not well-formed: " + err.Error()}}}, nil
+		return notWellFormed(err), nil
 	}
+	return s.validateTree(ctx, doc, xmltree.UnparsedEntities(xmltree.DecodeBOM(instance)), lang, maxErrors)
+}
+
+// ValidateDocument is ValidateOptsCtx for a parsed document, which it only
+// reads. The verdict is that of the document's text: a DTD is read again, for
+// it counts for less here than for the source of a transformation.
+func (s *Schema) ValidateDocument(ctx context.Context, d *xmltree.Document, lang string, maxErrors int) (*Result, error) {
+	if text, ok := d.Source(); ok {
+		return s.ValidateOptsCtx(ctx, text, lang, maxErrors)
+	}
+	if !d.WellFormed() {
+		return notWellFormed(errors.New("a document has exactly one document element and no text outside it")), nil
+	}
+	return s.validateTree(ctx, d.Root(), nil, lang, maxErrors)
+}
+
+func notWellFormed(err error) *Result {
+	e := Error{Message: "instance not well-formed: " + err.Error()}
+	if pe, ok := err.(*xmltree.ParseError); ok {
+		e.Line, e.Col = pe.Line, pe.Col
+	}
+	return &Result{Valid: false, Errors: []Error{e}}
+}
+
+// validateTree validates the document doc, to whose nodes it does not write;
+// unparsed are the names of its unparsed entities.
+func (s *Schema) validateTree(ctx context.Context, doc *xmltree.Node, unparsed map[string]bool, lang string, maxErrors int) (res *Result, rerr error) {
 	root := xmltree.RootElement(doc)
 	if root == nil {
 		return &Result{Valid: false, Errors: []Error{{Message: "no document element"}}}, nil
@@ -63,7 +90,7 @@ func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, max
 	local.ids = &idTable{bound: map[string]idBinding{}}
 	local.typeCache = map[*xmltree.Node]Type{}
 	local.noXSI = doc.BindsNoXSI()
-	local.unparsed = xmltree.UnparsedEntities(xmltree.DecodeBOM(instance))
+	local.unparsed = unparsed
 	local.unassessed = map[*xmltree.Node]bool{}
 	if local.version == Version11 && local.hasAsserts {
 		// Recorded only where assertTree can ever read them: see
@@ -779,9 +806,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		// alternatives select.
 		declared := decl.typ
 		if s.version == Version11 && len(decl.alternatives) > 0 {
-			if alt, err := s.selectAlternativeType(decl, el); err != nil {
-				return err
-			} else if alt != nil {
+			if alt := s.selectAlternativeType(decl, el); alt != nil {
 				declared = alt
 			}
 		}
@@ -795,9 +820,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	} else if s.version == Version11 && len(decl.alternatives) > 0 {
 		// selectAlternativeType's own first test, made here so that the
 		// call is spared for every element without alternatives.
-		if alt, err := s.selectAlternativeType(decl, el); err != nil {
-			return err
-		} else if alt != nil {
+		if alt := s.selectAlternativeType(decl, el); alt != nil {
 			typ = alt // XSD 1.1 conditional type assignment
 		}
 	}
@@ -1297,20 +1320,7 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 	return s.checkAssertsIn(ct, el, cm, false)
 }
 
-// yearZeroOK rejects the year 0000 in the date family under XSD 1.0 (1.1
-// adopts the proleptic calendar where it is valid).
-func (s *Schema) yearZeroOK(t Type, raw string) error {
-	if s.version != Version10 {
-		return nil
-	}
-	st, ok := t.(*SimpleType)
-	if !ok || st == nil {
-		return nil
-	}
-	return s.yearZeroOKSimple(st, raw)
-}
-
-// yearZeroPrim reports whether yearZeroOK has anything to check for a value
+// yearZeroPrim reports whether yearZeroOKSimple has anything to check for a value
 // of primitive prim (for a list or a union: of its item or a member).
 func yearZeroPrim(prim xpath.AtomType) bool {
 	switch prim {
@@ -1320,7 +1330,8 @@ func yearZeroPrim(prim xpath.AtomType) bool {
 	return false
 }
 
-// yearZeroOKSimple is yearZeroOK for a simple type held as such; a type the
+// yearZeroOKSimple rejects the year 0000 in the date family under XSD 1.0 (1.1
+// adopts the proleptic calendar where it is valid); a type the
 // compile pass cached answers without resolving its primitive.
 func (s *Schema) yearZeroOKSimple(st *SimpleType, raw string) error {
 	if s.version != Version10 || st.cacheOK && !st.yearZero {
@@ -1457,11 +1468,8 @@ type childModel struct {
 	// under its own name is decl's answer for that name (bigRun.decls).
 	uniqueDecls bool
 	// split holds the names whose declaration in decls need not be the one
-	// governing a child (declmatch.go), nil for nearly every model. nfa is the
-	// model's automaton, made when the children of one must be followed.
+	// governing a child (declmatch.go), nil for nearly every model.
 	split                   map[xname]bool
-	nfa                     *nfa
-	nfaTried                bool
 	fixedsByName            map[xname][]string
 	skipWc, laxWc, strictWc []*wildcard
 	asserts                 []*assertion // the type's effective assertions (1.1)
@@ -1612,10 +1620,6 @@ func (s *Schema) childModelOf(ct *ComplexType) *childModel {
 
 // validateChildren checks the child element sequence against the content model
 // and recursively validates each child against its governing declaration.
-func (s *Schema) validateChildren(ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, scopes map[xname]*keyTable) error {
-	return s.validateChildrenIn(ct, el, kids, scopes, nil)
-}
-
 // validateChildrenIn is validateChildren given ct's child model when the
 // caller holds it (nil: looked up here).
 func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, scopes map[xname]*keyTable, cm *childModel) error {
@@ -2276,8 +2280,8 @@ func childElements(el *xmltree.Node) []*xmltree.Node {
 	return out
 }
 
-// childElementsAndText is childElements(el) together with hasNonWSText(el),
-// in one pass over the children.
+// childElementsAndText is childElements(el) together with whether el has a
+// text child that nonWSText holds of, in one pass over the children.
 func childElementsAndText(el *xmltree.Node) (kids []*xmltree.Node, nonWS bool) {
 	n := 0
 	for _, ch := range el.Children {
@@ -2308,15 +2312,6 @@ func childElementsAndText(el *xmltree.Node) (kids []*xmltree.Node, nonWS bool) {
 func hasChildElements(el *xmltree.Node) bool {
 	for _, ch := range el.Children {
 		if ch.Kind == xmltree.KindElement {
-			return true
-		}
-	}
-	return false
-}
-
-func hasNonWSText(el *xmltree.Node) bool {
-	for _, ch := range el.Children {
-		if ch.Kind == xmltree.KindText && nonWSText(ch.Value) {
 			return true
 		}
 	}

@@ -10,9 +10,8 @@ import (
 // XPath 3.1 §2.3.1: a name that nothing declares is a static error, also in a
 // branch that is never evaluated.
 func TestUndeclaredNamesAreStaticErrors(t *testing.T) {
-	const ns = `xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:math="http://www.w3.org/2005/xpath-functions/math" xmlns:f="urn:f" xmlns:g="urn:f"`
 	sheet := func(version, decls, body string) string {
-		return `<xsl:stylesheet version="` + version + `" ` + specNS + ` ` + ns + ` exclude-result-prefixes="#all"><xsl:output method="text"/>` + decls +
+		return `<xsl:stylesheet version="` + version + `" ` + specNS + ` xmlns:g="urn:f"><xsl:output method="text"/>` + decls +
 			`<xsl:template name="xsl:initial-template" match="/">ok` + body + `</xsl:template></xsl:stylesheet>`
 	}
 	dead := func(expr string) string {
@@ -72,7 +71,7 @@ func TestUndeclaredNamesAreStaticErrors(t *testing.T) {
 
 // The variables noted as they are compiled are those the walk finds.
 func TestSeesLocalMatchesWalk(t *testing.T) {
-	doc, err := xmltree.Parse(`<xsl:stylesheet version="3.0" ` + specNS + ` xmlns:f="urn:f">
+	doc, err := xmltree.Parse(`<xsl:stylesheet version="3.0" ` + specNS + `>
 <xsl:variable name="a"/>
 <xsl:template name="t"><xsl:param name="a"/><xsl:param name="f:b"/><xsl:variable name="c"><xsl:variable name="d"/><e/></xsl:variable>
  <xsl:for-each select="1"><xsl:variable name="c"/><e/><xsl:variable name="d"><e/></xsl:variable><e><xsl:variable name="a"/><e/></e></xsl:for-each><e/><xsl:variable name="d"/><e/></xsl:template>

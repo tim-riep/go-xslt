@@ -63,7 +63,7 @@ The engine is measured against the official W3C test suites — together about
 | XSD 1.0 ([xsdtests](https://github.com/w3c/xsdtests)) | **99.99%** (39,396 of 39,401) |
 | XSD 1.1 (same) | **99.99%** (41,550 of 41,553) |
 
-Measured on 2026-10-23 for v0.3.0 against the pinned suite commits; a
+Measured on 2026-12-26 for v0.5.3 against the pinned suite commits; a
 [nightly job](https://github.com/tim-riep/go-xslt/actions/workflows/conformance.yml)
 reruns all four measurements and fails as soon as a number differs or a case
 fails that is not documented.
@@ -145,6 +145,14 @@ Compile a schema once and validate many documents, concurrently:
 ```go
 schema, diags := engine.CompileSchema(engine.ValidateRequest{Schemas: []string{xsd}, BaseDir: dir})
 v := schema.Validate(engine.InstanceRequest{Instance: xml})
+```
+
+Parse a document once for many runs, concurrently:
+
+```go
+doc, diags := engine.ParseDocument(engine.DocumentRequest{Source: xml})
+v := schema.Validate(engine.InstanceRequest{Document: doc})
+res := sheet.Transform(engine.TransformRequest{Document: doc})
 ```
 
 From the command line:

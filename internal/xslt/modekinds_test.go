@@ -56,7 +56,7 @@ func TestModeKindsMatchWalk(t *testing.T) {
 			}
 			for _, n := range nodes {
 				a := eng.matchingTemplates(n, mode)
-				b := eng.matchingTemplatesWalk(n, new(modeKinds).rulesFor(eng, n, mode))
+				b := eng.matchingTemplatesWalk(n, ss.modeRules.of(mode).rules)
 				if len(a) != len(b) {
 					t.Errorf("case %d mode %q node kind %d: memo %d candidates, walk %d", i, mode, n.Kind, len(a), len(b))
 					continue

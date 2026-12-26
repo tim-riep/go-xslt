@@ -92,7 +92,7 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 						if out.NSAbove() {
 							out.OwnScope(out)
 						}
-						out.NSDecls()[i].Value = uri // fixup: replace the self-binding
+						out.OwnNSDecls()[i].Value = uri // fixup: replace the self-binding
 						return nil
 					}
 				}

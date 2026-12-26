@@ -22,6 +22,7 @@ Full generated documentation:
 | `EvalXPath(XPathRequest) XPathResult` | Evaluates a standalone XPath 3.1 expression. |
 | `Validate(ValidateRequest) ValidateResult` | Validates an XML document against XSD schemas. |
 | `CompileSchema(ValidateRequest) (*Schema, []Diagnostic)` | Compiles XSD schemas for repeated use. |
+| `ParseDocument(DocumentRequest) (*Document, []Diagnostic)` | Parses a document for repeated use. |
 | `TransformContext`, `TransformToContext`, `EvalXPathContext`, `ValidateContext` | The same, taking a `context.Context` first: the run stops when it is done. See [Time](/guide/security#time-cancel-with-a-context). |
 
 ## Stylesheet
@@ -104,6 +105,10 @@ type TransformRequest struct {
 	Security        Security
 	Limits          Limits
 	EncodeOutput    bool // TransformTo writes the encoding xsl:output names, not UTF-8
+
+	Document       *Document            // the source as a parsed document; wins over Source
+	ParamDocuments map[string]*Document // global parameters as documents; win over ParamExprs
+	ResultDocument bool                 // Transform gives Result.Document, not Output
 }
 ```
 
@@ -118,6 +123,7 @@ type Result struct {
 	Encoding         string            // the output encoding; see EncodeText
 	Messages         []string          // xsl:message output
 	SecondaryOutputs []SecondaryOutput // xsl:result-document output
+	Document         *Document         // with TransformRequest.ResultDocument
 }
 
 func (r Result) HasErrors() bool
@@ -191,10 +197,28 @@ One validation with a compiled `Schema`. The schemas, `Version`, `BaseDir` and
 ```go
 type InstanceRequest struct {
 	Instance  string
+	Document  *Document // the instance as a parsed document; wins over Instance
 	Language  string
 	MaxErrors int
 }
 ```
+
+## Document
+
+A parsed document, for many runs. Immutable and safe for concurrent use. See
+[One document, many runs](/guide/compiled-stylesheets#one-document-many-runs).
+
+```go
+type DocumentRequest struct {
+	Source    string
+	SourceURI string   // where Source was read from
+	BaseDir   string   // resolves relative URIs without a SourceURI
+	Security  Security // the files its DTD may name
+}
+```
+
+`ParseDocument` returns no `Document` for a text that is not a well-formed
+document with one document element, but a diagnostic with line and column.
 
 ## Security
 

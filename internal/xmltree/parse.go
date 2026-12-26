@@ -196,7 +196,7 @@ func parseRepairing(src, baseDir string, files *fsaccess.Guard, strip StripSpace
 		// it is an ASCII token, not a PUA rune.
 		bad, ok := invalidNameIn(err)
 		if !ok {
-			return doc, err
+			return doc, restoreError(err, prepped, tokens)
 		}
 		added := false
 		for _, r := range bad {
@@ -224,6 +224,30 @@ func parseRepairing(src, baseDir string, files *fsaccess.Guard, strip StripSpace
 			return doc, first
 		}
 	}
+}
+
+// restoreError puts the characters the tokens stand for back into the message
+// of err and into the part of prepped's line its column counts.
+func restoreError(err error, prepped string, tokens map[string]rune) error {
+	pe, ok := err.(*ParseError)
+	if !ok || len(tokens) == 0 {
+		return err
+	}
+	fix := func(s string) string {
+		for tok, r := range tokens {
+			s = strings.ReplaceAll(s, tok, string(r))
+		}
+		return s
+	}
+	out := *pe
+	out.Msg = fix(pe.Msg)
+	for n := pe.Line; n > 1; n-- {
+		_, prepped, _ = strings.Cut(prepped, "\n")
+	}
+	if c := pe.Col - 1; c > 0 && c <= len(prepped) {
+		out.Col = len(fix(prepped[:c])) + 1
+	}
+	return &out
 }
 
 // restoredNamesValid reports whether every element and attribute name of the
@@ -289,7 +313,7 @@ func substC0Refs(src string) (string, map[rune]rune) {
 		end += j
 		body := src[j+2 : end]
 		var v int64 = -1
-		if strings.HasPrefix(body, "x") || strings.HasPrefix(body, "X") {
+		if strings.HasPrefix(body, "x") { // "&#X3;" is no reference (XML 1.1 §4.1)
 			if n, err := strconv.ParseInt(body[1:], 16, 32); err == nil {
 				v = n
 			}
@@ -490,7 +514,10 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	stamp(doc)
 	if hasDTD {
 		idKinds = idAttrKinds(src)
-		attrDefaults = attlistDefaults(src)
+		var err error
+		if attrDefaults, err = attlistDefaults(src, ents); err != nil {
+			return nil, err
+		}
 		elemOnly = elementOnlyDecls(src, baseDir, files)
 		if u := unparsedEntityDecls(src, baseDir, files); len(u) > 0 {
 			doc.SetUnparsed(u)
@@ -761,6 +788,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// have supplied one to: nearly every tag has neither, and the
 			// pass copied every attribute into its variable.
 			for i := 0; (tz.attrNS || hasDTD) && i < len(attrs); i++ {
+				if tz.twice != nil {
+					return nil, &ParseError{Line: line, Col: col, Msg: twiceMsg(tz.twice.raw)}
+				}
 				a := attrs[i]
 				local, isNS := "", false
 				switch {
@@ -772,8 +802,8 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				if !isNS {
 					continue
 				}
-				if xml10 && local != "" && a.Value == "" {
-					return nil, fmt.Errorf("namespace constraint No Prefix Undeclaring: xmlns:%s may not be empty in an XML 1.0 document", local)
+				if msg := checkDecl(decls, local, a.Value, xml10); msg != "" {
+					return nil, &ParseError{Line: line, Col: col, Msg: msg}
 				}
 				if !cloned {
 					frame = cloneNS(frame)
@@ -782,6 +812,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 					scope = scopes
 				}
 				uri := wellKnownURI(a.Value)
+				tz.names.noteDecl(local, uri)
 				frame[local] = uri
 				if local == "" {
 					def = uri
@@ -798,6 +829,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				el.NameRef = k.elem
 			} else {
 				el.NameRef = tz.names.element(k, frame, def, scope)
+				if tz.names.bad != "" {
+					return nil, &ParseError{Line: line, Col: col, Msg: tz.names.bad}
+				}
 			}
 			el.SetNSDecls(decls)
 			stamp(el)
@@ -831,7 +865,10 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				if k.attrScope == scope {
 					an.NameRef = k.attr
 				} else {
-					an.NameRef = tz.names.attribute(k, frame, scope)
+					an.NameRef = tz.names.attribute(k, frame, scope, el.order)
+					if tz.names.bad != "" {
+						return nil, &ParseError{Line: line, Col: col, Msg: tz.names.bad}
+					}
 				}
 				an.Line, an.Col = int32(line), int32(col)
 				if k.inXML && !hasSpace && k.name.Local == "space" {
@@ -988,6 +1025,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				continue // XML declaration, not a PI node
 			}
 			line, col := 1+nl, startOff-ls+1
+			if msg := checkTarget(tz.target); msg != "" {
+				return nil, &ParseError{Line: line, Col: col, Msg: msg}
+			}
 			pi := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: tz.str, Line: int32(line), Col: int32(col)}
 			stamp(pi)
 			addChild(open[len(open)-1].node, pi)
@@ -1046,16 +1086,6 @@ func RootElement(n *Node) *Node {
 		}
 	}
 	return nil
-}
-
-// intern returns the single shared copy of s held in m, recording s as that
-// copy on its first occurrence.
-func intern(m map[string]string, s string) string {
-	if v, ok := m[s]; ok {
-		return v
-	}
-	m[s] = s
-	return s
 }
 
 func cloneNS(m map[string]string) map[string]string {
@@ -1227,10 +1257,14 @@ func assignOrder(root *Node) {
 		n.order = counter
 		n.tree = tree
 		counter++
-		for _, ns := range n.NSDecls() {
-			ns.order = counter
-			ns.tree = tree
-			counter++
+		if n.SharesNS() {
+			counter += int32(len(n.extPtr.NS)) // their places (OwnNSDecls)
+		} else {
+			for _, ns := range n.NSDecls() {
+				ns.order = counter
+				ns.tree = tree
+				counter++
+			}
 		}
 		for _, a := range n.Attrs {
 			a.order = counter
@@ -1253,8 +1287,6 @@ func lineColAt(src string, off int) (int, int) {
 	line := 1 + strings.Count(src[:off], "\n")
 	return line, off - strings.LastIndexByte(src[:off], '\n')
 }
-
-var _ = fmt.Sprintf
 
 // applyEntityBases gives every element and processing instruction that came
 // out of an external parsed entity that entity's own location as its intrinsic

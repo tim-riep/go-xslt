@@ -71,6 +71,7 @@ func unparsedEntityDecls(src, baseDir string, files *fsaccess.Guard) map[string]
 // scanUnparsedEntityDecls records every NDATA entity declaration found in one
 // DTD subset into out, never overriding a name already present.
 func scanUnparsedEntityDecls(sub string, out map[string]UnparsedEntity) {
+	sub = declText(sub)
 	for i := 0; ; {
 		j := strings.Index(sub[i:], "<!ENTITY")
 		if j < 0 {
@@ -87,7 +88,7 @@ func scanUnparsedEntityDecls(sub string, out map[string]UnparsedEntity) {
 			p++
 		}
 		name := sub[start:p]
-		end := strings.IndexByte(sub[p:], '>')
+		end := declEnd(sub[p:])
 		if end < 0 {
 			break
 		}
@@ -117,9 +118,60 @@ func scanUnparsedEntityDecls(sub string, out map[string]UnparsedEntity) {
 	}
 }
 
-func internalEntities(src string) map[string]string {
-	ents, _ := documentEntities(src, "", nil)
-	return ents
+// declText is the text of a DTD subset without its comments and processing
+// instructions: what looks like a declaration inside one is none (XML 1.0
+// §2.5, §2.6). A literal keeps what it holds.
+func declText(sub string) string {
+	if !strings.Contains(sub, "<!--") && !strings.Contains(sub, "<?") {
+		return sub
+	}
+	var b strings.Builder
+	from := 0
+	for i := 0; i < len(sub); {
+		end := ""
+		switch {
+		case strings.HasPrefix(sub[i:], "<!--"):
+			end = "-->"
+		case strings.HasPrefix(sub[i:], "<?"):
+			end = "?>"
+		case strings.HasPrefix(sub[i:], "<!"):
+			n := declEnd(sub[i:])
+			if n < 0 {
+				return b.String() + sub[from:]
+			}
+			i += n + 1
+			continue
+		default:
+			i++
+			continue
+		}
+		b.WriteString(sub[from:i])
+		n := strings.Index(sub[i:], end)
+		if n < 0 {
+			return b.String() // unterminated: no declaration follows
+		}
+		i += n + len(end)
+		from = i
+	}
+	return b.String() + sub[from:]
+}
+
+// declEnd is the offset of the ">" that ends the markup declaration s is in,
+// or -1: one inside a literal does not (XML 1.0 §2.3, AttValue and EntityValue).
+func declEnd(s string) int {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '>':
+			return i
+		case '"', '\'':
+			n := strings.IndexByte(s[i+1:], s[i])
+			if n < 0 {
+				return -1
+			}
+			i += 1 + n
+		}
+	}
+	return -1
 }
 
 // entityExpansionFloor is the least text entity expansion may produce; see
@@ -239,6 +291,7 @@ func entityRefVolume(body string, ents map[string]string, limit int) int {
 // documentEntities: internal-subset entities must win over external-subset
 // ones of the same name).
 func scanEntityDecls(text string, ents map[string]string) {
+	text = declText(text)
 	for i := 0; ; {
 		j := strings.Index(text[i:], "<!ENTITY")
 		if j < 0 {
@@ -613,6 +666,7 @@ func externalGeneralEntityDecls(src, baseDir string, files *fsaccess.Guard) map[
 }
 
 func scanExternalEntityDecls(text, baseDir string, files *fsaccess.Guard, out map[string]string) {
+	text = declText(text)
 	for i := 0; ; {
 		j := strings.Index(text[i:], "<!ENTITY")
 		if j < 0 {
@@ -629,7 +683,7 @@ func scanExternalEntityDecls(text, baseDir string, files *fsaccess.Guard, out ma
 			p++
 		}
 		name := text[start:p]
-		end := strings.IndexByte(text[p:], '>')
+		end := declEnd(text[p:])
 		if end < 0 {
 			return
 		}
@@ -740,13 +794,12 @@ func spliceEntities(text string, reps, paths map[string]string, offset, depth in
 	}
 	var b strings.Builder
 	i := 0
-	for {
-		j := strings.IndexByte(text[i:], '&')
+	for from := 0; ; from = i {
+		j := nextReference(text, from)
 		if j < 0 {
 			b.WriteString(text[i:])
 			break
 		}
-		j += i
 		k := strings.IndexByte(text[j:], ';')
 		if k < 0 {
 			b.WriteString(text[i:])
@@ -772,6 +825,42 @@ func spliceEntities(text string, reps, paths map[string]string, offset, depth in
 		i = j + k + 1
 	}
 	return b.String()
+}
+
+// nextReference is the offset of the first "&" of document content at or after
+// from that is markup, or -1: in a comment, a processing instruction and a CDATA
+// section it is a character like any other (XML 1.0 §2.4).
+func nextReference(text string, from int) int {
+	amp := -1
+	for i := from; ; {
+		if amp < i {
+			n := strings.IndexByte(text[i:], '&')
+			if n < 0 {
+				return -1
+			}
+			amp = i + n
+		}
+		n := strings.IndexByte(text[i:amp], '<')
+		if n < 0 {
+			return amp
+		}
+		i += n + 1
+		end := ""
+		switch rest := text[i:]; {
+		case strings.HasPrefix(rest, "!--"):
+			end = "-->"
+		case strings.HasPrefix(rest, "?"):
+			end = "?>"
+		case strings.HasPrefix(rest, "![CDATA["):
+			end = "]]>"
+		default:
+			continue
+		}
+		if n = strings.Index(text[i:], end); n < 0 {
+			return -1
+		}
+		i += n + len(end)
+	}
 }
 
 // entitySpan records where one external entity's replacement text landed in
@@ -843,6 +932,7 @@ func expandParamEntities(sub, baseDir string, files *fsaccess.Guard, limit int) 
 	if !strings.Contains(sub, "%") {
 		return sub, nil
 	}
+	sub = declText(sub)
 	vals := map[string]string{}
 	for i := 0; ; {
 		j := strings.Index(sub[i:], "<!ENTITY")
@@ -861,7 +951,7 @@ func expandParamEntities(sub, baseDir string, files *fsaccess.Guard, limit int) 
 			p++
 		}
 		name := sub[start:p]
-		end := strings.IndexByte(sub[p:], '>')
+		end := declEnd(sub[p:])
 		if end < 0 {
 			break
 		}

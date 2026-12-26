@@ -467,12 +467,12 @@ func (c *compiler) finishHidden(root *xmltree.Node, own, incRoots []*xmltree.Nod
 			}
 		}
 	}
-	// A name hidden from one used package but made visible by another means
-	// the visible one; the hidden declaration must not take the flattened
-	// slot (see shadowedByVisibleHomonym).
+	// A name hidden from one used package but made visible by another, or
+	// declared by this package, means that one; the hidden declaration must not
+	// take the flattened slot (see shadowedByVisibleHomonym).
 	for _, uv := range infos {
 		for sym := range uv.hidden {
-			if visible[sym] && uv.root != nil {
+			if (visible[sym] || ownDeclared[sym]) && uv.root != nil {
 				if c.loseHomonym == nil {
 					c.loseHomonym = map[*xmltree.Node]map[string]bool{}
 				}
@@ -577,31 +577,46 @@ func pkgRootOf(pkgOf map[*xmltree.Node]*xmltree.Node, el *xmltree.Node) *xmltree
 // losing declaration is kept in ss.pkgFuncs for its own package's code. It
 // reports true when fd itself loses (and must not be stored).
 func (c *compiler) shadowedByVisibleHomonym(ss *Stylesheet, key string, fd *FuncDef, el *xmltree.Node) bool {
-	if len(c.loseHomonym) == 0 || c.overrideNodes[el] {
+	prev := ss.functions[key]
+	if prev == nil || c.overrideNodes[el] {
 		return false
 	}
-	prev, ok := ss.functions[key]
-	if !ok || prev.el == nil {
-		return false
-	}
-	sym := "function#" + key
-	stash := func(pkg *xmltree.Node, f *FuncDef) {
-		if ss.pkgFuncs == nil {
-			ss.pkgFuncs = map[*xmltree.Node]map[string]*FuncDef{}
-		}
-		if ss.pkgFuncs[pkg] == nil {
-			ss.pkgFuncs[pkg] = map[string]*FuncDef{}
-		}
-		ss.pkgFuncs[pkg][key] = f
-	}
-	if p := pkgRootOf(c.pkgOf, el); c.loseHomonym[p][sym] {
-		stash(p, fd)
+	if c.losesSlot(el, "function#"+key) {
+		stashFor(&ss.pkgFuncs, pkgRootOf(c.pkgOf, el))[key] = fd
 		return true
 	}
-	if p := pkgRootOf(c.pkgOf, prev.el); c.loseHomonym[p][sym] {
-		stash(p, prev)
+	if c.losesSlot(prev.el, "function#"+key) {
+		stashFor(&ss.pkgFuncs, pkgRootOf(c.pkgOf, prev.el))[key] = prev
 	}
 	return false
+}
+
+// losesSlot reports whether the component sym declared at el gives way to
+// another of its name (loseHomonym).
+func (c *compiler) losesSlot(el *xmltree.Node, sym string) bool {
+	return len(c.loseHomonym) > 0 && el != nil && c.loseHomonym[pkgRootOf(c.pkgOf, el)][sym]
+}
+
+// stashFor is the table of the package pkg in m, made if there is none.
+func stashFor[T any](m *map[*xmltree.Node]map[string]T, pkg *xmltree.Node) map[string]T {
+	if *m == nil {
+		*m = map[*xmltree.Node]map[string]T{}
+	}
+	if (*m)[pkg] == nil {
+		(*m)[pkg] = map[string]T{}
+	}
+	return (*m)[pkg]
+}
+
+// templateFor resolves the expanded name key of a named template for code
+// written at el, like funcFor; nil if there is none.
+func (ss *Stylesheet) templateFor(el *xmltree.Node, key string) *Template {
+	if len(ss.pkgNamed) > 0 && el != nil {
+		if t := ss.pkgNamed[pkgRootOf(ss.pkgOf, el)][key]; t != nil {
+			return t
+		}
+	}
+	return ss.named[key]
 }
 
 // funcFor resolves the function key for code written at el: its own

@@ -523,7 +523,7 @@ func (sc *strbScan) instrGrounded(in instruction) bool {
 				return false
 			}
 		}
-		t := sc.eng.sheet.named[c.name]
+		t := sc.eng.sheet.templateFor(c.el, c.key)
 		if t == nil {
 			return false
 		}

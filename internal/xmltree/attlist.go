@@ -21,6 +21,7 @@ func idAttrKinds(src string) map[string]map[string]uint8 {
 	if !ok {
 		return nil
 	}
+	sub = declText(sub)
 	out := map[string]map[string]uint8{}
 	for i := 0; ; {
 		j := strings.Index(sub[i:], "<!ATTLIST")
@@ -28,7 +29,7 @@ func idAttrKinds(src string) map[string]map[string]uint8 {
 			break
 		}
 		p := i + j + len("<!ATTLIST")
-		end := strings.IndexByte(sub[p:], '>')
+		end := declEnd(sub[p:])
 		if end < 0 {
 			break
 		}
@@ -111,13 +112,14 @@ func elementOnlyDecls(src, baseDir string, files *fsaccess.Guard) map[string]boo
 // scanElementOnlyDecls scans DTD subset text for <!ELEMENT> declarations and
 // records the element-content ones (see elementOnlyDecls) into out.
 func scanElementOnlyDecls(sub string, out map[string]bool) {
+	sub = declText(sub)
 	for i := 0; ; {
 		j := strings.Index(sub[i:], "<!ELEMENT")
 		if j < 0 {
 			break
 		}
 		p := i + j + len("<!ELEMENT")
-		end := strings.IndexByte(sub[p:], '>')
+		end := declEnd(sub[p:])
 		if end < 0 {
 			break
 		}
@@ -144,8 +146,7 @@ func scanElementOnlyDecls(sub string, out map[string]bool) {
 // from the instance (attribute-0501).
 type attlistDefault struct {
 	value string
-	fixed bool // #FIXED "value" vs a plain default "value" (both supply value; unused here beyond documentation)
-	seq   int  // declaration order within the element, so defaults are added in it
+	seq   int // declaration order within the element, so defaults are added in it
 }
 
 // attlistDefaults scans the DOCTYPE internal subset for <!ATTLIST> declared
@@ -153,11 +154,19 @@ type attlistDefault struct {
 // local-name. #REQUIRED and #IMPLIED attributes supply no value and are not
 // recorded. Only the internal subset is read — no external DTD subset is
 // fetched here (unlike documentEntities' character-entity support).
-func attlistDefaults(src string) map[string]map[string]attlistDefault {
+//
+// The references in a default value are expanded as in any attribute value
+// (XML 1.0 §3.3.3), the entities being ents (documentEntities' values, which
+// hold no reference any more); what they expand to together is bounded like all
+// entity expansion.
+func attlistDefaults(src string, ents map[string]string) (map[string]map[string]attlistDefault, error) {
 	sub, ok := internalSubset(src)
 	if !ok {
-		return nil
+		return nil, nil
 	}
+	sub = declText(sub)
+	limit := expansionLimit(len(src))
+	room := limit
 	out := map[string]map[string]attlistDefault{}
 	for i := 0; ; {
 		j := strings.Index(sub[i:], "<!ATTLIST")
@@ -165,7 +174,7 @@ func attlistDefaults(src string) map[string]map[string]attlistDefault {
 			break
 		}
 		p := i + j + len("<!ATTLIST")
-		end := strings.IndexByte(sub[p:], '>')
+		end := declEnd(sub[p:])
 		if end < 0 {
 			break
 		}
@@ -206,20 +215,22 @@ func attlistDefaults(src string) map[string]map[string]attlistDefault {
 					continue
 				}
 				pos = dp2
-				if lit, ok := unquoteAttlist(val); ok {
-					recordAttlistDefault(out, elem, attlistKey(name), attlistDefault{value: lit, fixed: true})
-				}
+				def = val
+				fallthrough
 			default:
 				if lit, ok := unquoteAttlist(def); ok {
-					recordAttlistDefault(out, elem, attlistKey(name), attlistDefault{value: lit})
+					if room -= entityRefVolume(lit, ents, room); room < 0 {
+						return nil, errEntityExpansion(limit)
+					}
+					recordAttlistDefault(out, elem, attlistKey(name), attlistDefault{value: attrText(lit, ents)})
 				}
 			}
 		}
 	}
 	if len(out) == 0 {
-		return nil
+		return nil, nil
 	}
-	return out
+	return out, nil
 }
 
 // isNSDecl reports an ATTLIST name that declares a namespace (xmlns, xmlns:p).
@@ -280,6 +291,37 @@ func withNSDefaults(attrs []xml.Attr, defaults map[string]attlistDefault) []xml.
 		out = append(out, xml.Attr{Name: an, Value: defaults[name].value})
 	}
 	return out
+}
+
+// attrText is the value a literal gives an attribute (XML 1.0 §3.3.3): white
+// space becomes a space, also in the text of an entity, a character reference
+// the character itself.
+func attrText(lit string, ents map[string]string) string {
+	if !strings.ContainsAny(lit, "&\t\r\n") {
+		return lit
+	}
+	space := strings.NewReplacer("\t", " ", "\r", " ", "\n", " ")
+	var b strings.Builder
+	for lit != "" {
+		i := strings.IndexByte(lit, '&')
+		k := -1
+		if i >= 0 {
+			k = strings.IndexByte(lit[i:], ';')
+		}
+		if k < 0 {
+			break
+		}
+		b.WriteString(space.Replace(lit[:i]))
+		ref := lit[i : i+k+1]
+		if v, ok := ents[ref[1:k]]; ok {
+			b.WriteString(space.Replace(v))
+		} else {
+			b.WriteString(expandBuiltinRefs(ref))
+		}
+		lit = lit[i+k+1:]
+	}
+	b.WriteString(space.Replace(lit))
+	return b.String()
 }
 
 // The first declaration of an attribute is binding (XML 1.0 §3.3: "the first

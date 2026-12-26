@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -272,7 +271,9 @@ func isHTML5BooleanAttr(elem, lower string) bool {
 // percent-escape non-ASCII (and other unsafe) bytes in these — but only
 // these — attribute values by default (escape-uri-attributes, XSLT §21.2;
 // attribute-0301: <a href> is escaped, <input value>/<textarea> content is
-// not). Both take lower-cased names.
+// not). Both take lower-cased names. The table is appendix D of Serialization 3.1
+// without its last row, value on input, which is no URI and stays as it is, and
+// with attributes of older browsers.
 const (
 	uriHref uint32 = 1 << iota
 	uriSrc
@@ -289,20 +290,36 @@ const (
 	uriLowsrc
 	uriDynsrc
 	uriPoster
+	uriArchive
+	uriDatasrc
+	uriFor
+	uriIcon
+	uriManifest
+	uriName
 )
 
 func htmlURIAttrsOf(elem string) uint32 {
 	switch elem {
-	case "a", "area", "base", "link", "xmp":
+	case "a":
+		return uriHref | uriName
+	case "area", "base", "link", "xmp":
 		return uriHref
 	case "applet":
 		return uriCodebase
 	case "blockquote", "del", "ins", "q":
 		return uriCite
-	case "body", "table", "tbody", "td", "tfoot", "th", "thead", "tr":
+	case "table":
+		return uriBackground | uriDatasrc
+	case "div", "select", "span", "textarea":
+		return uriDatasrc
+	case "command":
+		return uriIcon
+	case "html":
+		return uriManifest
+	case "body", "tbody", "td", "tfoot", "th", "thead", "tr":
 		return uriBackground
 	case "button":
-		return uriFormaction
+		return uriFormaction | uriDatasrc
 	case "form":
 		return uriAction
 	case "frame", "iframe":
@@ -312,10 +329,12 @@ func htmlURIAttrsOf(elem string) uint32 {
 	case "img":
 		return uriLongdesc | uriSrc | uriUsemap | uriLowsrc | uriDynsrc
 	case "input":
-		return uriSrc | uriUsemap | uriFormaction
+		return uriSrc | uriUsemap | uriFormaction | uriDatasrc
 	case "object":
-		return uriClassid | uriCodebase | uriData | uriUsemap
-	case "script", "audio", "source", "track":
+		return uriClassid | uriCodebase | uriData | uriUsemap | uriArchive | uriDatasrc
+	case "script":
+		return uriSrc | uriFor
+	case "audio", "embed", "source", "track":
 		return uriSrc
 	case "video":
 		return uriSrc | uriPoster
@@ -355,6 +374,18 @@ func htmlURIAttrBit(attr string) uint32 {
 		return uriDynsrc
 	case "poster":
 		return uriPoster
+	case "archive":
+		return uriArchive
+	case "datasrc":
+		return uriDatasrc
+	case "for":
+		return uriFor
+	case "icon":
+		return uriIcon
+	case "manifest":
+		return uriManifest
+	case "name":
+		return uriName
 	}
 	return 0
 }
@@ -934,7 +965,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// validation-0201's "Kennedy <span>").
 	pos := s.child
 	indent := s.opts.Indent && !s.suppress && !triggersSuppress && hasElementChildren(n) &&
-		s.mayIndentIn(n) && !s.inlineElement(lastChild(n))
+		s.mayIndentIn(n) && !s.inlineElement(n.Children[len(n.Children)-1])
 
 	// The whole start tag — its indentation, "<", the name, the namespace
 	// declarations and the attributes — is gathered in the serializer's
@@ -1475,10 +1506,10 @@ func (s *serializer) element(n *Node, depth int) {
 			s.flushTagEmpty() // the xml method: no meta (htmlish only), no void elements
 		} else {
 			switch {
+			case o.meta != "": // also in an XML island (§7.1), as with children
+				s.flushTag(">" + o.meta + "</" + o.qname + ">")
 			case s.html && s.alien(n):
 				s.flushTagEmpty() // an XML island (§7.1)
-			case o.meta != "":
-				s.flushTag(">" + o.meta + "</" + o.qname + ">")
 			case isHTMLVoidElement(lowerName(n.Local())):
 				// HTML void element: <br>; XHTML keeps the XML self-close, with the
 				// HTML4-compatibility space before the slash: <br />
@@ -1729,14 +1760,8 @@ func (s *serializer) inlineElement(n *Node) bool {
 }
 
 // mayIndentIn reports whether indentation whitespace may be added in the
-// immediate content of p.
+// immediate content of the element p.
 func (s *serializer) mayIndentIn(p *Node) bool {
-	if p == nil || p.Kind == KindDocument {
-		return true
-	}
-	if p.Kind != KindElement {
-		return false
-	}
 	if s.htmlElement(p) && htmlFormattedElements[strings.ToLower(p.Local())] {
 		return false
 	}
@@ -1746,13 +1771,6 @@ func (s *serializer) mayIndentIn(p *Node) bool {
 		}
 	}
 	return true
-}
-
-func lastChild(n *Node) *Node {
-	if n == nil || len(n.Children) == 0 {
-		return nil
-	}
-	return n.Children[len(n.Children)-1]
 }
 
 func hasElementChildren(n *Node) bool {
@@ -2399,15 +2417,3 @@ func (c *ChunkWriter) Finish() error {
 	c.root = nil
 	return c.err
 }
-
-// sortedKeys is a small helper used by tests/debug.
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-var _ = sortedKeys
