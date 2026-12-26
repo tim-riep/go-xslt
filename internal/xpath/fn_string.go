@@ -88,10 +88,7 @@ func strEmptySeq() Object { return emptySeq }
 func fnStringToCodepoints(c *Context, a []Object) (Object, error) {
 	// $arg is xs:string?: a non-string atomic is XPTY0004
 	// (fn-string-to-codepoints1args-7).
-	s, err := stringArgStrict("string-to-codepoints", a, 0, true)
-	if err != nil {
-		return nil, err
-	}
+	s := stringParam(a, 0)
 	if s == "" {
 		return strEmptySeq(), nil
 	}
@@ -163,14 +160,8 @@ func fnCompare(c *Context, a []Object) (Object, error) {
 		return strEmptySeq(), nil
 	}
 	// Both operands are xs:string?: compare(123, 456) is XPTY0004 (compare-011).
-	s1, err := stringArgStrict("compare", a, 0, true)
-	if err != nil {
-		return nil, err
-	}
-	s2, err := stringArgStrict("compare", a, 1, true)
-	if err != nil {
-		return nil, err
-	}
+	s1 := stringParam(a, 0)
+	s2 := stringParam(a, 1)
 	cmp := cmpFn(s1, s2)
 	if cmp < 0 {
 		cmp = -1
@@ -188,14 +179,8 @@ func fnCodepointEqual(c *Context, a []Object) (Object, error) {
 		return strEmptySeq(), nil
 	}
 	// xs:string? operands: an xs:integer is XPTY0004 (fn-codepoint-equal-10/11).
-	s1, err := stringArgStrict("codepoint-equal", a, 0, true)
-	if err != nil {
-		return nil, err
-	}
-	s2, err := stringArgStrict("codepoint-equal", a, 1, true)
-	if err != nil {
-		return nil, err
-	}
+	s1 := stringParam(a, 0)
+	s2 := stringParam(a, 1)
 	return NewBool(s1 == s2), nil
 }
 
@@ -205,16 +190,10 @@ func fnCodepointEqual(c *Context, a []Object) (Object, error) {
 func fnNormalizeUnicode(c *Context, a []Object) (Object, error) {
 	// $arg is xs:string? (fn-normalize-unicode1args-7: 12 is XPTY0004) and
 	// $normalizationForm a REQUIRED xs:string (2args-5: () is XPTY0004).
-	s, err := stringArgStrict("normalize-unicode", a, 0, true)
-	if err != nil {
-		return nil, err
-	}
+	s := stringParam(a, 0)
 	form := "NFC"
 	if len(a) >= 2 {
-		f, err := stringArgStrict("normalize-unicode", a, 1, false)
-		if err != nil {
-			return nil, err
-		}
+		f := stringParam(a, 1)
 		form = strings.ToUpper(xmltree.TrimSpace(f))
 	}
 	switch form {
@@ -261,13 +240,6 @@ func fnCollationKey(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	items := Items(arg(a, 0))
-	if len(items) != 1 {
-		return nil, fmt.Errorf("err:XPTY0004: collation-key requires exactly one string")
-	}
-	if at, ok := items[0].(*Atomic); ok && !(isStringType(at.T) || at.T == XSuntypedAtomic || at.T == XSanyURI) {
-		return nil, fmt.Errorf("err:XPTY0004: collation-key requires a string, got %s", at.T)
-	}
 	return &Atomic{T: XSbase64Binary, ext: &atomExt{bin: keyer(ToString(arg(a, 0)))}}, nil
 }
 
@@ -288,9 +260,6 @@ func fnGenerateID(c *Context, a []Object) (Object, error) {
 		}
 		nd, ok := itemAt(v, 0).(*xmltree.Node)
 		if !ok {
-			return nil, fmt.Errorf("err:XPTY0004: generate-id argument must be a node")
-		}
-		if count > 1 && !(c != nil && c.BC10) {
 			return nil, fmt.Errorf("err:XPTY0004: generate-id argument must be a node")
 		}
 		n = nd

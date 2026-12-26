@@ -566,7 +566,7 @@ func jsDecodeOrdered(t *jsTokenizer) (any, error) {
 	}
 	tok, err := t.token()
 	if err != nil {
-		return nil, fmt.Errorf("err:FOJS0001: invalid JSON: %v", err)
+		return nil, jsParseErr(err)
 	}
 	switch v := tok.(type) {
 	case json.Delim:
@@ -576,7 +576,7 @@ func jsDecodeOrdered(t *jsTokenizer) (any, error) {
 			for t.more() {
 				kt, err := t.token()
 				if err != nil {
-					return nil, fmt.Errorf("err:FOJS0001: invalid JSON: %v", err)
+					return nil, jsParseErr(err)
 				}
 				key, _ := kt.(string)
 				val, err := jsDecodeOrdered(t)
@@ -621,7 +621,7 @@ func jsDecodeOrdered(t *jsTokenizer) (any, error) {
 func jsDecodeOrderedFast(t *jsTokenizer) (any, error) {
 	kind, s, err := t.scan()
 	if err != nil {
-		return nil, fmt.Errorf("err:FOJS0001: invalid JSON: %v", err)
+		return nil, jsParseErr(err)
 	}
 	switch kind {
 	case '{':
@@ -629,7 +629,7 @@ func jsDecodeOrderedFast(t *jsTokenizer) (any, error) {
 		for t.more() {
 			kk, key, err := t.scan()
 			if err != nil {
-				return nil, fmt.Errorf("err:FOJS0001: invalid JSON: %v", err)
+				return nil, jsParseErr(err)
 			}
 			val, err := jsDecodeOrderedFast(t)
 			if err != nil {
@@ -1455,9 +1455,6 @@ func serSetMapValue(p *serParams, name string, v Object) error {
 					return err
 				}
 				return serApply(p, name, boolLex(bv.Bool()))
-			}
-			if name == "standalone" && b.T == XSstring && b.Lexical() == "omit" {
-				return serApply(p, name, "omit")
 			}
 		}
 		return fmt.Errorf("err:XPTY0004: serialize: %s must be an xs:boolean", name)

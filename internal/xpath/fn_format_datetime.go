@@ -38,13 +38,6 @@ func formatDTArgs(a []Object) (Object, error) {
 			return nil, fmt.Errorf("err:XPTY0004: format-date/time expects a date/time value")
 		}
 	}
-	// $language, $calendar and $place are xs:string? — a non-string atomic
-	// there is a type error (format-date-inpt-er3 passes the integer 5).
-	for i := 2; i < len(a) && i <= 4; i++ {
-		if x := numFirstAtomic(a[i]); x != nil && !isStringType(x.T) && x.T != XSuntypedAtomic && x.T != XSanyURI {
-			return nil, fmt.Errorf("err:XPTY0004: format-date/time argument %d must be xs:string?, got %s", i+1, x.T)
-		}
-	}
 	var opts dtOptions
 	if len(a) > 2 && !numIsEmpty(a[2]) {
 		// Only English is supported: another language falls back to it and

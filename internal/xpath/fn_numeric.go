@@ -64,12 +64,6 @@ func normalizedExponentSep(df DecimalFormat) rune {
 // The optional third argument names an xsl:decimal-format registered by the
 // host in Context.DecimalFormats; an unknown NAMED format is FODF1280.
 func numFormatNumber(c *Context, a []Object) (Object, error) {
-	// $picture is xs:string: a numeric picture is a type error
-	// (numberformat907InputErr), not a picture to be stringified.
-	if pa := numFirstAtomic(arg(a, 1)); pa != nil && !isStringType(pa.T) &&
-		pa.T != XSuntypedAtomic && pa.T != XSanyURI {
-		return nil, fmt.Errorf("err:XPTY0004: format-number picture must be a string, not %s", pa.T)
-	}
 	df := DefaultDecimalFormat()
 	name := ""
 	if len(a) > 2 {

@@ -27,14 +27,6 @@ func init() {
 }
 
 func fnTransform(ctx *Context, args []Object) (Object, error) {
-	items := Items(arg(args, 0))
-	if len(items) != 1 {
-		return nil, fmt.Errorf("err:XPTY0004: transform() expects a single map")
-	}
-	opts, ok := items[0].(*Map)
-	if !ok {
-		return nil, fmt.Errorf("err:XPTY0004: transform() expects a map")
-	}
 	if ctx != nil && ctx.Funcs != nil {
 		// Reuse the XSLT engine's own richer in-stylesheet implementation
 		// unchanged (it knows the calling stylesheet's package registry,
@@ -50,5 +42,5 @@ func fnTransform(ctx *Context, args []Object) (Object, error) {
 		// available."
 		return nil, fmt.Errorf("err:FOXT0001: no XSLT processor is available")
 	}
-	return TransformFunc(ctx, opts)
+	return TransformFunc(ctx, mapParam(args, 0))
 }

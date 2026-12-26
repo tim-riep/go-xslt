@@ -398,12 +398,11 @@ func atomAcceptedAsIs(target, t AtomType) bool {
 // --- the check ---------------------------------------------------------------
 
 // callBuiltin calls the built-in function local of the namespace whose
-// catalogue is set (ns is that namespace's URI, reg its implementation
-// registry): it enforces the arity, applies the function conversion rules to
-// args and runs the implementation. ok is false when the namespace has no such
-// function. A registered function with no catalogue entry (a gap
-// TestBuiltinCatalogComplete exists to prevent) is checked for arity only.
-func callBuiltin(set sigSet, reg map[string]coreFunc, ns, local string, args []Object, ctx *Context) (v Object, ok bool, err error) {
+// catalogue is set (ns is that namespace's URI): it enforces the arity,
+// applies the function conversion rules to args and runs the implementation.
+// ok is false when the namespace has no such function; every registered one
+// has a catalogue entry (TestBuiltinCatalogComplete).
+func callBuiltin(set sigSet, ns, local string, args []Object, ctx *Context) (v Object, ok bool, err error) {
 	if sig := set[local]; sig != nil && sig.fn != nil {
 		args, err = checkSig(sig, ns, local, args, ctx)
 		if err != nil {
@@ -412,15 +411,7 @@ func callBuiltin(set sigSet, reg map[string]coreFunc, ns, local string, args []O
 		v, err = sig.fn(ctx, args)
 		return v, true, err
 	}
-	fn, found := reg[local]
-	if !found {
-		return nil, false, nil
-	}
-	if err = checkStdArity(ns, local, len(args)); err != nil {
-		return nil, true, err
-	}
-	v, err = fn(ctx, args)
-	return v, true, err
+	return nil, false, nil
 }
 
 // checkSig enforces the arity of sig and applies the conversion rules to args.
@@ -433,7 +424,7 @@ func checkSig(sig *builtinSig, ns, local string, args []Object, ctx *Context) ([
 		return args, nil
 	}
 	if ctx != nil && ctx.BC10 {
-		return f.compat10(args, ctx)
+		return f.compat10(local, args, ctx)
 	}
 	return f.convert(local, args, ctx)
 }
@@ -441,19 +432,34 @@ func checkSig(sig *builtinSig, ns, local string, args []Object, ctx *Context) ([
 // compat10 applies the conversions of XPath 1.0 compatibility mode (XPath 3.1
 // §3.1.5.2) to arguments: where a single item is expected the first one is
 // taken, where a string is expected a value of another kind becomes its
-// fn:string, where a double is expected its fn:number. The rest is left to
-// the implementation, which reads its arguments leniently in this mode.
-func (f *sigForm) compat10(args []Object, ctx *Context) ([]Object, error) {
+// fn:string, where a double is expected its fn:number. A parameter that takes
+// a node, a map, an array or a function has no such conversion: another value
+// is the XPTY0004 it always is. The rest is left to the implementation, which
+// reads its atomic arguments leniently in this mode.
+func (f *sigForm) compat10(fname string, args []Object, ctx *Context) ([]Object, error) {
 	var out []Object
 	for i, a := range args {
 		p := f.spec(i)
-		if p == nil || p.occ == '*' || p.occ == '+' || p.st.Empty {
+		if p == nil || p.st.Empty {
+			continue
+		}
+		if p.occ == '*' || p.occ == '+' {
+			if p.kind == akNode || p.kind == akOther {
+				if _, _, err := p.convert(fname, i, a, ctx); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		v, changed := a, false
 		n := itemCount(a)
 		if n > 1 {
 			v, n, changed = FromItems([]Item{itemAt(a, 0)}), 1, true
+		}
+		if (p.kind == akNode || p.kind == akOther) && !p.fast(v) {
+			if _, _, err := p.convert(fname, i, v, ctx); err != nil {
+				return nil, err
+			}
 		}
 		if p.kind == akAtomic && (n == 1 || p.occ == 0) {
 			switch p.atom {
@@ -1033,7 +1039,7 @@ func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out [
 		return args, true, true, nil
 	}
 	if ctx != nil && ctx.BC10 {
-		out, err = f.compat10(args, ctx)
+		out, err = f.compat10(local, args, ctx)
 	} else {
 		out, err = f.convert(local, args, ctx)
 	}
@@ -1066,7 +1072,7 @@ func (c *SigCatalog) Check(local string, args []Object, ctx *Context) ([]Object,
 		return args, nil
 	}
 	if ctx != nil && ctx.BC10 {
-		return f.compat10(args, ctx)
+		return f.compat10(local, args, ctx)
 	}
 	return f.convert(local, args, ctx)
 }

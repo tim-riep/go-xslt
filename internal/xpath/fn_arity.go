@@ -1,7 +1,5 @@
 package xpath
 
-import "fmt"
-
 // Arity catalog for fn:function-lookup and named-function references. It records
 // the valid arities of standard functions so that (a) a standard function the
 // engine does not implement (doc, collection, …) is still reported as existing,
@@ -54,19 +52,6 @@ func stdArityOutside(ns, local string, lo, hi, n int) bool {
 		return !sig.hasArity(n)
 	}
 	return false
-}
-
-// checkStdArity rejects a DIRECT call at an arity the catalog forbids
-// (XPST0017) — abs(), abs(1,2), string(1,2) were silently tolerated before.
-func checkStdArity(ns, local string, n int) error {
-	lo, hi, known := stdArity(ns, local)
-	if !known {
-		return nil
-	}
-	if stdArityOutside(ns, local, lo, hi, n) {
-		return fmt.Errorf("err:XPST0017: %s() does not accept %d arguments", local, n)
-	}
-	return nil
 }
 
 // StdFuncArity reports whether ns/local is a cataloged standard function

@@ -101,18 +101,10 @@ func qnAsQName(o Object) (*Atomic, error) {
 	return nil, fmt.Errorf("err:XPTY0004: argument is not an xs:QName")
 }
 
-// qnElement extracts the element node operand used by the namespace-context
-// functions. The argument is required to be a single element node.
-func qnElement(o Object) (*xmltree.Node, error) {
-	ns, ok := ToNodeSet(o)
-	if !ok || len(ns) == 0 {
-		return nil, fmt.Errorf("err:XPTY0004: expected an element node")
-	}
-	n := ns.first()
-	if n == nil || n.Kind != xmltree.KindElement {
-		return nil, fmt.Errorf("err:XPTY0004: expected an element node")
-	}
-	return n, nil
+// qnElement is the element a parameter declared element() takes.
+func qnElement(o Object) *xmltree.Node {
+	n, _ := firstItem(o).(*xmltree.Node)
+	return n
 }
 
 // qnFnQName implements fn:QName($paramURI, $paramQName).
@@ -228,10 +220,7 @@ func qnFnNamespaceURIForPrefix(c *Context, a []Object) (Object, error) {
 	if !qnIsEmpty(arg(a, 0)) {
 		prefix = ToString(arg(a, 0))
 	}
-	elem, err := qnElement(arg(a, 1))
-	if err != nil {
-		return nil, err
-	}
+	elem := qnElement(arg(a, 1))
 	uri, ok := elem.LookupPrefix(prefix)
 	if !ok || uri == "" {
 		// An undeclaration (xmlns="", or xmlns:p="" in XML 1.1) leaves no
@@ -247,10 +236,7 @@ func qnFnNamespaceURIForPrefix(c *Context, a []Object) (Object, error) {
 // binding is reported with the zero-length-string prefix; "xml" is always in
 // scope.
 func qnFnInScopePrefixes(c *Context, a []Object) (Object, error) {
-	elem, err := qnElement(arg(a, 0))
-	if err != nil {
-		return nil, err
-	}
+	elem := qnElement(arg(a, 0))
 	bindings := elem.InScopeNamespaces()
 	prefixes := make([]string, 0, len(bindings)+1)
 	for p, uri := range bindings {
@@ -277,10 +263,7 @@ func qnFnResolveQName(c *Context, a []Object) (Object, error) {
 		return emptySeq, nil
 	}
 	lexical := xmltree.TrimSpace(ToString(arg(a, 0)))
-	elem, err := qnElement(arg(a, 1))
-	if err != nil {
-		return nil, err
-	}
+	elem := qnElement(arg(a, 1))
 	pre, loc := qnSplit(lexical)
 	// The prefix (if any) and local part must each be a valid NCName — in
 	// particular neither may itself contain a ':' (a lexical QName has AT

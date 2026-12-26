@@ -370,11 +370,7 @@ func strMatcherArg(c *Context, a []Object, i int) (*strMatcher, error) {
 		}
 		return nil, nil
 	}
-	items := Items(a[i])
-	if len(items) != 1 {
-		return nil, fmt.Errorf("err:XPTY0004: the collation argument must be a single xs:string")
-	}
-	uri := xmltree.TrimSpace(itemString(items[0]))
+	uri := xmltree.TrimSpace(stringParam(a, i))
 	if c != nil && uri != "" && c.StaticBase() != "" {
 		if u, err := url.Parse(uri); err == nil && !u.IsAbs() {
 			uri = resolveAgainstBase(c.BaseURI, uri)
@@ -569,11 +565,7 @@ func CollatorForLang(lang, caseOrder string) func(a, b string) int {
 }
 
 func collationArg(o Object) (func(a, b string) int, error) {
-	items := Items(o)
-	if len(items) != 1 {
-		return nil, fmt.Errorf("err:XPTY0004: the collation argument must be a single xs:string")
-	}
-	uri := xmltree.TrimSpace(itemString(items[0]))
+	uri := xmltree.TrimSpace(ToString(o))
 	if uri == "" || uri == collCodepoint {
 		return nil, nil
 	}

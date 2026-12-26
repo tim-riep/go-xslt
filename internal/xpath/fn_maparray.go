@@ -29,12 +29,11 @@ func init() {
 	arrayFuncs["sort"] = maArraySort
 }
 
-// maArrayArg returns the *Array from argument i, or an error if it is not one.
-func maArrayArg(args []Object, i int) (*Array, error) {
-	if ar, ok := firstItem(arg(args, i)).(*Array); ok {
-		return ar, nil
-	}
-	return nil, fmt.Errorf("err:XPTY0004: argument %d is not an array", i+1)
+// arrayParam is argument i of a parameter declared array(*): one array, or the
+// argument check (checkSig) would have refused the call.
+func arrayParam(a []Object, i int) *Array {
+	ar, _ := firstItem(arg(a, i)).(*Array)
+	return ar
 }
 
 // maFuncArg returns the *Function from argument i, or an error.
@@ -73,10 +72,7 @@ func maMapFind(c *Context, a []Object) (Object, error) {
 // maArraySubarray implements array:subarray($a, $start [, $length]).
 // 1-based; $start in 1..size+1; $length defaults to size-start+1.
 func maArraySubarray(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	m := ar.Members()
 	start := int(maRound(ToNumber(arg(a, 1))))
 	length := len(m) - start + 1
@@ -103,10 +99,7 @@ func maArraySubarray(c *Context, a []Object) (Object, error) {
 // maArrayRemove implements array:remove($a, $positions). $positions may be a
 // sequence of integer positions to drop (1-based).
 func maArrayRemove(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	m := ar.Members()
 	drop := map[int]bool{}
 	for _, it := range Items(arg(a, 1)) {
@@ -129,10 +122,7 @@ func maArrayRemove(c *Context, a []Object) (Object, error) {
 // the member at $position (1..size) replaced by $member (a whole new member,
 // which may itself be a sequence). $position out of range is FOAY0001.
 func maArrayPut(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	m := ar.Members()
 	p := int(maRound(itemNumber(firstItem(arg(a, 1)))))
 	if p < 1 || p > len(m) {
@@ -147,10 +137,7 @@ func maArrayPut(c *Context, a []Object) (Object, error) {
 // maArrayInsertBefore implements array:insert-before($a, $position, $member).
 // $position in 1..size+1; the new member is inserted before that position.
 func maArrayInsertBefore(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	m := ar.Members()
 	pos := int(maRound(ToNumber(arg(a, 1))))
 	if pos < 1 || pos > len(m)+1 {
@@ -168,10 +155,7 @@ func maArrayInsertBefore(c *Context, a []Object) (Object, error) {
 
 // maArrayHead implements array:head($a) -> the first member.
 func maArrayHead(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	if ar.Size() == 0 {
 		return nil, fmt.Errorf("err:FOAY0001: array:head of empty array")
 	}
@@ -180,10 +164,7 @@ func maArrayHead(c *Context, a []Object) (Object, error) {
 
 // maArrayTail implements array:tail($a) -> the array without its first member.
 func maArrayTail(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	if ar.Size() == 0 {
 		return nil, fmt.Errorf("err:FOAY0001: array:tail of empty array")
 	}
@@ -193,10 +174,7 @@ func maArrayTail(c *Context, a []Object) (Object, error) {
 
 // maArrayReverse implements array:reverse($a).
 func maArrayReverse(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	m := ar.Members()
 	out := make([]Object, len(m))
 	for i := range m {
@@ -208,10 +186,7 @@ func maArrayReverse(c *Context, a []Object) (Object, error) {
 // maArrayFilter implements array:filter($a, $f) keeping members for which the
 // supplied function returns an effective boolean true.
 func maArrayFilter(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	fn, err := maFuncArg(a, 1, 1)
 	if err != nil {
 		return nil, err
@@ -239,10 +214,7 @@ func maArrayFilter(c *Context, a []Object) (Object, error) {
 
 // maArrayFoldLeft implements array:fold-left($a, $zero, $f).
 func maArrayFoldLeft(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	fn, err := maFuncArg(a, 2, 2)
 	if err != nil {
 		return nil, err
@@ -259,10 +231,7 @@ func maArrayFoldLeft(c *Context, a []Object) (Object, error) {
 
 // maArrayFoldRight implements array:fold-right($a, $zero, $f).
 func maArrayFoldRight(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	fn, err := maFuncArg(a, 2, 2)
 	if err != nil {
 		return nil, err
@@ -282,14 +251,8 @@ func maArrayFoldRight(c *Context, a []Object) (Object, error) {
 // to corresponding members and returns an array of the results, stopping at
 // the shorter array.
 func maArrayForEachPair(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
-	br, err := maArrayArg(a, 1)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
+	br := arrayParam(a, 1)
 	fn, err := maFuncArg(a, 2, 2)
 	if err != nil {
 		return nil, err
@@ -314,10 +277,7 @@ func maArrayForEachPair(c *Context, a []Object) (Object, error) {
 // argument is accepted and ignored; the optional key function maps each member
 // to a sort key.
 func maArraySort(c *Context, a []Object) (Object, error) {
-	ar, err := maArrayArg(a, 0)
-	if err != nil {
-		return nil, err
-	}
+	ar := arrayParam(a, 0)
 	var keyFn *Function
 	if len(a) > 2 && arg(a, 2) != nil {
 		keyFn, _ = asFunc(a[2])
