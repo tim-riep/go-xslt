@@ -297,5 +297,8 @@ func TestConstraintNameRules(t *testing.T) {
 		{"different", verBoth, ruleRoot(ruleSeq(ruleSeq(key("a", "k")) + ruleSeq(key("b", "l")))), "", nil},
 		{"twice", verBoth, ruleRoot(ruleSeq(ruleSeq(key("a", "k")) + ruleSeq(key("b", "k")))), "!", nil},
 		{"twice-global", verBoth, key("a", "k") + key("b", "k"), "!", nil},
+		{"twice-in-unused-types", verBoth, ruleCT("T", ruleSeq(key("a", "k"))) + ruleCT("U", ruleSeq(key("b", "k"))), "c-props-correct.1", nil},
+		{"unused-types", verBoth, ruleCT("T", ruleSeq(key("a", "k"))) + ruleCT("U", ruleSeq(key("b", "l"))), "", nil},
+		{"keyref-without-refer", verBoth, `<element name="r">` + ruleKey("keyref", `name="k"`, "a", "b") + `</element>`, "!", nil},
 	})
 }

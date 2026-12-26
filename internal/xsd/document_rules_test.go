@@ -253,3 +253,22 @@ func TestGlobalComponentRules(t *testing.T) {
 			ruleHead("t", `defaultAttributes="u:g"`) + `<import namespace="u" schemaLocation="u.xsd"/></schema>`, "u:u.xsd", ruleAttrGroup("g", "")}, "", nil},
 	})
 }
+
+// What stands in xs:override is a component of a schema document like any
+// other: declared by name, and nothing but one of the seven kinds (Structures
+// 1.1 §4.2.5, XML Representation Summary, and the schema for schemas).
+func TestOverrideContentRules(t *testing.T) {
+	orig := `<simpleType name="x"><restriction base="xs:int"/></simpleType><element name="r" type="t:x"/>`
+	doc := func(name, content, want string, docs ...string) documentRule {
+		return documentRule{name, ver11, []string{"a.xsd", ruleOverride(content), "b.xsd", orig}, want, docs}
+	}
+	runDocumentRules(t, []documentRule{
+		doc("named", `<simpleType name="x"><restriction base="xs:date"/></simpleType>`, "", `+<t:r>2001-01-01</t:r>`, `-<t:r>1</t:r>`),
+		doc("annotated", `<annotation/><notation name="n" public="p"/><annotation/>`, "", `+<t:r>1</t:r>`),
+		doc("unnamed-type", `<simpleType><restriction base="xs:date"/></simpleType>`, "!"),
+		doc("unnamed-notation", `<notation public="p"/>`, "!"),
+		doc("include", `<include schemaLocation="b.xsd"/>`, "!"),
+		doc("open-content", `<defaultOpenContent><any/></defaultOpenContent>`, "!"),
+		doc("particle", `<sequence/>`, "!"),
+	})
+}

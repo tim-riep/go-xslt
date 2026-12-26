@@ -145,6 +145,7 @@ func unboundPrefix(el, a *xmltree.Node) (string, bool) {
 // child-checked.
 var xsdAllowedChildren = map[string]map[string]bool{
 	"redefine":           cset("simpleType", "complexType", "group", "attributeGroup"),
+	"override":           cset("simpleType", "complexType", "group", "attributeGroup", "element", "attribute", "notation"),
 	"element":            cset("simpleType", "complexType", "key", "keyref", "unique", "alternative"),
 	"attribute":          cset("simpleType"),
 	"simpleType":         cset("restriction", "list", "union"),
@@ -337,7 +338,7 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 		el.Parent.Space() == xsNS &&
 		(el.Parent.Local() == "schema" || el.Parent.Local() == "redefine" || el.Parent.Local() == "override")
 	switch el.Local() {
-	case "complexType", "group", "attributeGroup":
+	case "simpleType", "complexType", "group", "attributeGroup", "notation":
 		if topLevel && !has("name") {
 			return invalidf("", "a top-level xs:%s requires a name", el.Local())
 		}
