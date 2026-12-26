@@ -207,6 +207,12 @@ func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
 	var walk func(el *xmltree.Node) error
 	walk = func(el *xmltree.Node) error {
 		if el.Kind == xmltree.KindElement && el.Space() == NS {
+			// @default-mode names a mode as well, used or not.
+			if m, ok := el.AttrLocal("default-mode"); ok && xmltree.TrimSpace(m) != "#unnamed" {
+				if err := check(el, resolveModeName(el, xmltree.TrimSpace(m))); err != nil {
+					return err
+				}
+			}
 			isTemplateRule := el.Local() == "template"
 			if isTemplateRule {
 				if _, ok := el.AttrLocal("match"); !ok {

@@ -2547,6 +2547,7 @@ func (n *msgAssert) strmShape() strmShape {
 		ops: []strmOperandRef{
 			{expr: n.test, usage: xpath.UsageInspection},
 			{expr: n.sel, usage: xpath.UsageAbsorption},
+			{avt: n.errorCode, usage: xpath.UsageAbsorption},
 			{body: n.body, usage: xpath.UsageAbsorption},
 		}}
 }

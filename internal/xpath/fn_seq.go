@@ -35,7 +35,12 @@ func sqIntegerArg(fn string, o Object) (int, error) {
 	if len(items) != 1 {
 		return 0, fmt.Errorf("err:XPTY0004: %s: position must be a single xs:integer, got %d items", fn, len(items))
 	}
-	switch v := items[0].(type) {
+	return arrayPosition(fn, items[0])
+}
+
+// arrayPosition is sqIntegerArg for one item.
+func arrayPosition(fn string, it Item) (int, error) {
+	switch v := it.(type) {
 	case *Atomic:
 		if isIntegerType(v.T) {
 			return sqToInt(v), nil
@@ -56,8 +61,10 @@ func sqIntegerArg(fn string, o Object) (int, error) {
 		return sqToInt(iv), nil
 	case string:
 		return 0, fmt.Errorf("err:XPTY0004: %s: position must be xs:integer, got xs:string", fn)
+	case bool:
+		return 0, fmt.Errorf("err:XPTY0004: %s: position must be xs:integer, got xs:boolean", fn)
 	}
-	return sqToInt(items[0]), nil
+	return sqToInt(it), nil
 }
 
 // fn:insert-before($target, $position as xs:integer, $inserts)

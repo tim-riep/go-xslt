@@ -162,7 +162,10 @@ func fnBaseURI(c *Context, a []Object) (Object, error) {
 func fnDocumentURI(c *Context, a []Object) (Object, error) {
 	var n *xmltree.Node
 	if len(a) == 0 {
-		n = c.Node
+		var err error
+		if n, err = focusNode(c); err != nil {
+			return nil, err
+		}
 	} else {
 		items := Items(arg(a, 0))
 		if len(items) == 0 {

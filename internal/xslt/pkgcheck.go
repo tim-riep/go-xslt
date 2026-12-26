@@ -2,6 +2,7 @@ package xslt
 
 import (
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -147,7 +148,7 @@ func (c *compiler) packageExports(abs string, root *xmltree.Node, stack map[stri
 	if err != nil {
 		return nil, err
 	}
-	var out []pkgComponent
+	var out, private []pkgComponent
 	for _, ch := range elementChildren(root) {
 		if ch.Space() != NS {
 			continue
@@ -186,11 +187,21 @@ func (c *compiler) packageExports(abs string, root *xmltree.Node, stack map[stri
 			comp.visibility = v // xsl:expose decided (expose.go)
 		}
 		if !isExposed(comp.visibility) {
+			if ch.Local() != "param" {
+				comp.visibility = "private"
+				private = append(private, comp)
+			}
 			continue
 		}
 		out = append(out, comp)
 	}
 	c.pkgExports[abs] = out
+	if len(private) > 0 {
+		if c.pkgPrivate == nil {
+			c.pkgPrivate = map[string][]pkgComponent{}
+		}
+		c.pkgPrivate[abs] = private
+	}
 	return out, nil
 }
 
@@ -324,8 +335,11 @@ func parseArityDigits(s string) (int, bool) {
 // accepted accumulates the symbolic names already accepted, keyed by the abs
 // path of the used package they came from, from EARLIER xsl:use-package
 // elements of the same package manifest.
-func checkUsePackage(el *xmltree.Node, usedAbs string, exports []pkgComponent, accepted map[string]string) error {
+func checkUsePackage(el *xmltree.Node, usedAbs string, exports, private []pkgComponent, accepted map[string]string) error {
 	byName := map[string]pkgComponent{}
+	for _, comp := range private {
+		byName[comp.symbolic()] = comp // so that naming one is told from naming none
+	}
 	for _, comp := range exports {
 		byName[comp.symbolic()] = comp
 	}
@@ -396,15 +410,14 @@ func checkUsePackage(el *xmltree.Node, usedAbs string, exports []pkgComponent, a
 				}
 			}
 			if !hit {
-				// A non-wildcard token may also name a component that exists
-				// but is PRIVATE in the used package, which never reaches the
-				// manifest; that is an incompatible visibility (XTSE3040), not
-				// a no-match. Distinguishing the two needs the used package's
-				// private declarations, which checkOverrideDecl's caller
-				// supplies via byName only for exposed ones, so treat an
-				// unmatched non-wildcard token as no-match here and let the
-				// XTSE3030 test below fire when nothing at all matched.
-				_ = hit
+				// A token that names a private component of the used package
+				// asks for a visibility it cannot have (§3.5.3.2); one that
+				// names nothing is left to the XTSE3030 test below.
+				for _, comp := range private {
+					if acceptTokenMatches(ac, tok, comp) && acceptMatches(ac, comp) {
+						return errAt(ac, "err:XTSE3040: cannot accept %s %q (private in the used package) with visibility %q", comp.kind, tok, vis)
+					}
+				}
 			}
 		}
 		// XTSE3030: the xsl:accept matched no component at all, and not every
@@ -429,20 +442,22 @@ func checkUsePackage(el *xmltree.Node, usedAbs string, exports []pkgComponent, a
 }
 
 // visibilityCompatible implements the xsl:accept visibility table (XSLT 3.0
-// §3.5.5): a public component may be accepted with any visibility; a final one
-// may not be made public or abstract; an abstract one may take any; a private
-// component is not in the manifest at all.
+// §3.5.3.2): a public component may be accepted as anything but abstract; a
+// final one may not be made public either; an abstract one stays abstract or is
+// hidden; a private component is not in the manifest at all.
 func visibilityCompatible(declared, accepted string) bool {
 	if accepted == "" {
 		return true
 	}
 	switch declared {
-	case "public", "abstract":
+	case "public":
 		switch accepted {
-		case "public", "private", "final", "abstract", "hidden":
+		case "public", "private", "final", "hidden":
 			return true
 		}
 		return false
+	case "abstract":
+		return accepted == "abstract" || accepted == "hidden"
 	case "final":
 		switch accepted {
 		case "private", "final", "hidden":
@@ -500,7 +515,42 @@ func checkOverrideDecl(d *xmltree.Node, byName map[string]pkgComponent, overridd
 	if err := checkOverrideSignature(d, target); err != nil {
 		return err
 	}
+	if target.visibility == "abstract" && refersToOriginal(d) {
+		return errAt(d, "err:XTSE3075: xsl:original refers to %s %q, which is abstract in the used package", d.Local(), xmltree.TrimSpace(name))
+	}
 	return checkNoApplyImports(d)
+}
+
+// xpathStrings matches the string literals of an XPath expression.
+var xpathStrings = regexp.MustCompile(`"[^"]*"|'[^']*'`)
+
+// refersToOriginal reports whether an attribute at or below el names the
+// component xsl:original.
+func refersToOriginal(el *xmltree.Node) bool {
+	for _, a := range el.Attrs {
+		v := a.Value
+		if !strings.Contains(v, "original") {
+			continue
+		}
+		for prefix, uri := range el.InScopeNamespaces() {
+			if uri != NS || prefix == "" {
+				continue
+			}
+			for _, w := range strings.FieldsFunc(xpathStrings.ReplaceAllString(v, " "), func(r rune) bool {
+				return r != ':' && !xmltree.IsNameChar(r)
+			}) {
+				if w == prefix+":original" {
+					return true
+				}
+			}
+		}
+	}
+	for _, ch := range elementChildren(el) {
+		if refersToOriginal(ch) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkOverrideSignature implements XTSE3070: an overriding component's

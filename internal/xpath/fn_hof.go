@@ -94,7 +94,7 @@ func registryHas(ns, local string) bool {
 		if _, ok := xsListItemType(local); ok {
 			return true
 		}
-		_, ok := AtomTypeByName(local)
+		_, ok := constructorType(local)
 		return ok
 	}
 	return false
@@ -148,7 +148,7 @@ func lookupFunction(ctx *Context, ns, local string, arity int) (*Function, bool)
 							return nil, err
 						}
 						if !ok {
-							return nil, fmt.Errorf("unknown function %s()", hostLocal)
+							return nil, fmt.Errorf("err:XPST0017: unknown function %s()", hostLocal)
 						}
 						return v, nil
 					}}, true

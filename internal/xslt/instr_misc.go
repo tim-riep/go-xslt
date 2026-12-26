@@ -70,7 +70,7 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		return errAt(n.el, "err:XTDE0440: cannot declare a default namespace on an element that is itself in no namespace")
 	}
 	// A conflicting binding for the same prefix already on this element is
-	// XTDE0905 — UNLESS the conflict is with the element's own name-derived
+	// XTDE0430 — UNLESS the conflict is with the element's own name-derived
 	// prefix binding, in which case it depends on whether that binding was
 	// only kept because it is structurally required (the enclosing literal
 	// element's own exclude-result-prefixes actually asked to drop it, but
@@ -98,7 +98,7 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 				}
 				return errAt(n.el, "err:XTDE0430: namespace node conflict for prefix %q", prefix)
 			}
-			return errAt(n.el, "err:XTDE0905: conflicting namespace binding for prefix %q", prefix)
+			return errAt(n.el, "err:XTDE0430: conflicting namespace binding for prefix %q", prefix)
 		}
 	}
 	addNSItem(out, &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri, Parent: out})
@@ -414,13 +414,13 @@ func compileFork(c *compiler, el *xmltree.Node) (instruction, error) {
 
 func init() {
 	instrRegistry["namespace"] = func(c *compiler, el *xmltree.Node) (instruction, error) {
-		name, err := requireAVT(el, "name")
+		name, err := c.requireAVT(el, "name")
 		if err != nil {
 			return nil, err
 		}
 		n := &nsInstr{name: name, el: el}
 		if sel, ok := el.AttrLocal("select"); ok {
-			p, perr := parseXPathFor(el, sel)
+			p, perr := c.parseXPathFor(el, sel)
 			if perr != nil {
 				return nil, errAt(el, "bad select %q: %v", sel, perr)
 			}
@@ -511,7 +511,7 @@ func (n *onEmptyInstr) emit(eng *engine, r rt, out *xmltree.Node) error {
 func compileOnEmpty(c *compiler, el *xmltree.Node, nonEmpty bool) (instruction, error) {
 	n := &onEmptyInstr{nonEmpty: nonEmpty, el: el}
 	if sel, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, sel)
+		p, err := c.parseXPathFor(el, sel)
 		if err != nil {
 			return nil, errAt(el, "bad select %q: %v", sel, err)
 		}

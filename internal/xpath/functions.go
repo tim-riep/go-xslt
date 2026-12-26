@@ -630,14 +630,14 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 	switch sw {
 	case "xs":
 		// Atomic-type constructors take exactly one argument.
-		if _, isType := AtomTypeByName(local); isType || local == "QName" {
+		if _, isType := constructorType(local); isType || local == "QName" {
 			if len(args) != 1 {
 				return nil, fmt.Errorf("err:XPST0017: xs:%s() requires exactly one argument", local)
 			}
 		}
 		if len(args) == 1 {
 			if n := itemCount(args[0]); n > 1 {
-				if _, isType := AtomTypeByName(local); isType || local == "QName" {
+				if _, isType := constructorType(local); isType || local == "QName" {
 					return nil, fmt.Errorf("err:XPTY0004: %s() requires a single atomic value, got %d items", local, n)
 				}
 			}
@@ -722,7 +722,22 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 	if v, ok, err := schemaTypeConstructor(prefix, local, args, ctx); ok {
 		return v, err
 	}
-	return nil, fmt.Errorf("unknown function %s()", qn(prefix, local))
+	return nil, unknownFunction(prefix, local, ctx)
+}
+
+// unknownFunction is the error of a call that nothing answers.
+func unknownFunction(prefix, local string, ctx *Context) error {
+	if ctx.NS != nil && xmltree.IsNCName(prefix) { // else a URI (Q{uri}name)
+		if _, ok := ctx.NS.ResolveNS(prefix); !ok {
+			return fmt.Errorf("err:XPST0081: prefix %q of %s() has no namespace binding", prefix, qn(prefix, local))
+		}
+	}
+	if ctx.BC10 && prefix != "" {
+		// XSLT 3.0 §3.9.1: with 1.0 behaviour such a call is an error only when
+		// it is evaluated, and has a code of its own.
+		return fmt.Errorf("err:XTDE1425: extension function %s() is not available", qn(prefix, local))
+	}
+	return fmt.Errorf("err:XPST0017: unknown function %s()", qn(prefix, local))
 }
 
 // schemaTypeConstructor implements the constructor function of a user-defined

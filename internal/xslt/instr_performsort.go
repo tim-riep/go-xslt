@@ -28,7 +28,7 @@ func init() {
 func psCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 	n := &performSort{el: el}
 	if s, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, s)
+		p, err := c.parseXPathFor(el, s)
 		if err != nil {
 			return nil, errAt(el, "bad select %q: %v", s, err)
 		}

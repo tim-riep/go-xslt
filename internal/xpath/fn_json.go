@@ -84,7 +84,8 @@ type jsPreEscaped string
 // applied it (serNodeString), and mapping twice would corrupt the text.
 type jsNodeText string
 
-// jsMarshal renders a Go value graph (jsObj, []any, json.RawMessage, string,
+// jsMarshal renders a Go value graph (jsObj, []any, json.RawMessage, a decimal
+// or integer *Atomic, string,
 // bool, float64, nil) as JSON. It is a self-contained serializer so we control
 // key order and string escaping exactly (no HTML escaping of <, >, &; no key
 // sorting), matching the XPath 3.1 JSON output rules.
@@ -185,6 +186,8 @@ func jsEmit(b *strings.Builder, v any, o jsEmitOpts) error {
 			jsEmitNewline(b, o)
 		}
 		b.WriteByte(']')
+	case *Atomic: // a decimal or an integer
+		b.WriteString(t.Lexical())
 	case json.RawMessage:
 		b.Write(t)
 	case jsPreEscaped:
@@ -211,7 +214,7 @@ func jsEmit(b *strings.Builder, v any, o jsEmitOpts) error {
 		}
 		b.WriteString(s)
 	default:
-		return fmt.Errorf("err:FOJS0006: cannot serialize %T to JSON", v)
+		return fmt.Errorf("err:SERE0021: cannot serialize %T to JSON", v)
 	}
 	return nil
 }
@@ -561,7 +564,7 @@ func jsMarshalNumber(f float64) (string, error) {
 	// JSON has no representation for NaN or infinity — serializing one is an
 	// error (serialize-json-122).
 	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return "", fmt.Errorf("err:FOJS0006: cannot serialize %v to JSON", f)
+		return "", fmt.Errorf("err:SERE0020: cannot serialize %v to JSON", f)
 	}
 	return formatDouble(f, 64), nil
 }
@@ -1534,7 +1537,7 @@ func serReadParams(o Object) (serParams, error) {
 						return p, fmt.Errorf("err:XPTY0004: use-character-maps key must be a string")
 					}
 					if utf8.RuneCountInString(ks) != 1 {
-						return p, fmt.Errorf("err:SEPM0018: use-character-maps key must be one character")
+						return p, fmt.Errorf("err:SEPM0016: use-character-maps key must be one character")
 					}
 					vitems := Items(cm.Get(ck))
 					if len(vitems) != 1 {
@@ -1564,18 +1567,7 @@ func serReadParams(o Object) (serParams, error) {
 			return p, fmt.Errorf("err:XPTY0004: serialize: parameter element must be {%s}serialization-parameters", serNS)
 		}
 	}
-	// Legacy bare-sequence fallback.
-	for _, it := range items {
-		n, ok := it.(*xmltree.Node)
-		if !ok || n.Kind != xmltree.KindElement {
-			continue
-		}
-		val, _ := n.AttrLocal("value")
-		if err := serSetLexical(&p, n, val); err != nil {
-			return p, err
-		}
-	}
-	return p, nil
+	return p, fmt.Errorf("err:XPTY0004: serialize: the parameters must be a map or one serialization-parameters element")
 }
 
 // serSetLexical applies one element-form parameter from its @value. Values are
@@ -1658,6 +1650,12 @@ func serValidBool(s string) bool {
 	return false
 }
 
+// CheckSerializationParameters reports what is wrong with an
+// output:serialization-parameters element (Serialization 3.1 §3.1).
+func CheckSerializationParameters(root *xmltree.Node) error {
+	return serReadParamElement(&serParams{}, root)
+}
+
 // serReadParamElement validates and reads the element form of the
 // serialization parameters (the output:serialization-parameters wrapper),
 // per the XSLT/XQuery serialization spec §3.1. Any violation is reported as
@@ -1700,7 +1698,7 @@ func serReadParamElement(p *serParams, root *xmltree.Node) error {
 			return fmt.Errorf("err:SEPM0017: serialization parameter %q has unexpected attribute %q", c.Local(), a.Local())
 		}
 		if serBoolParams[c.Local()] && !serValidBool(xmltree.TrimSpace(val)) {
-			return fmt.Errorf("err:SEPM0016: parameter %q has invalid boolean value %q", c.Local(), val)
+			return fmt.Errorf("err:SEPM0017: parameter %q has invalid boolean value %q", c.Local(), val)
 		}
 		if err := serSetLexical(p, c, val); err != nil {
 			return err
@@ -1740,7 +1738,7 @@ func serReadCharMapElement(p *serParams, uc *xmltree.Node) error {
 			return fmt.Errorf("err:SEPM0017: character-map needs character and map-string")
 		}
 		if utf8.RuneCountInString(ch) != 1 {
-			return fmt.Errorf("err:SEPM0018: character-map @character must be one character, got %q", ch)
+			return fmt.Errorf("err:SEPM0017: character-map @character must be one character, got %q", ch)
 		}
 		if _, dup := p.charMaps[ch]; dup {
 			return fmt.Errorf("err:SEPM0018: duplicate character map for %q", ch)
@@ -1772,7 +1770,7 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		}
 		b, err := jsMarshalOpts(v, jsEmitOpts{maxRune: serMaxRune(p.encoding), charMap: p.charMaps})
 		if err != nil {
-			return nil, fmt.Errorf("err:SERE0020: %v", err)
+			return nil, err
 		}
 		return NewString(b), nil
 	}
@@ -1954,8 +1952,11 @@ func jsToJSONValue(o Object, p *serParams) (any, error) {
 		switch {
 		case v.T == XSboolean:
 			return v.Bool(), nil
-		case v.IsNumeric():
+		case v.T == XSdouble || v.T == XSfloat:
 			return v.Float(), nil
+		case v.IsNumeric():
+			// The value itself: as a double it would lose digits.
+			return v, nil
 		default:
 			return v.Lexical(), nil
 		}
@@ -1972,7 +1973,7 @@ func jsToJSONValue(o Object, p *serParams) (any, error) {
 		if len(v) == 1 {
 			return jsToJSONValue(v[0], p)
 		}
-		return nil, fmt.Errorf("err:FOJS0006: sequence of more than one item cannot be serialized to JSON")
+		return nil, fmt.Errorf("err:SERE0023: sequence of more than one item cannot be serialized to JSON")
 	case NodeSet:
 		if len(v) == 0 {
 			return nil, nil
@@ -1980,11 +1981,11 @@ func jsToJSONValue(o Object, p *serParams) (any, error) {
 		if len(v) == 1 {
 			return serNodeString(v[0], p)
 		}
-		return nil, fmt.Errorf("err:FOJS0006: sequence of more than one item cannot be serialized to JSON")
+		return nil, fmt.Errorf("err:SERE0023: sequence of more than one item cannot be serialized to JSON")
 	case nil:
 		return nil, nil
 	default:
-		return nil, fmt.Errorf("err:FOJS0006: value cannot be serialized to JSON")
+		return nil, fmt.Errorf("err:SERE0021: value cannot be serialized to JSON")
 	}
 }
 
@@ -2382,7 +2383,7 @@ func fnJSXMLToJSON(ctx *Context, args []Object) (Object, error) {
 		root = el
 	}
 	if root.Kind != xmltree.KindElement || root.Space() != jsXFNS {
-		return nil, fmt.Errorf("err:XPTY0004: xml-to-json root must be an element in the xpath-functions namespace")
+		return nil, fmt.Errorf("err:FOJS0006: xml-to-json root must be an element in the xpath-functions namespace")
 	}
 	v, err := jsXMLNodeToValue(root)
 	if err != nil {
@@ -2571,7 +2572,7 @@ func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 		return emptySeq, nil
 	}
 	// Validate the options map: 'liberal'/'validate' must be xs:boolean.
-	reject, useFirst, validate := false, false, false
+	reject, useFirst, validate, dupGiven := false, false, false, false
 	var opts jsOptions
 	if len(args) > 1 {
 		if m, ok := arg(args, 1).(*Map); ok {
@@ -2602,12 +2603,24 @@ func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 			// json-to-xml accepts only reject|use-first|retain for duplicates
 			// (use-last/use-any are parse-json-only → FOJS0005, json-to-xml-error-040).
 			if dv := m.Get(NewString("duplicates")); !jsIsEmpty(dv) {
+				dupGiven = true
+				switch it := firstItem(dv).(type) {
+				case *Atomic:
+					if !isStringType(it.T) && it.T != XSuntypedAtomic && it.T != XSanyURI {
+						return nil, fmt.Errorf("err:XPTY0004: the option 'duplicates' is a string, not %s", it.T)
+					}
+				case bool, float64:
+					return nil, fmt.Errorf("err:XPTY0004: the option 'duplicates' is a string")
+				}
 				switch itemString(firstItem(dv)) {
 				case "reject":
 					reject = true
 				case "use-first":
 					useFirst = true
 				case "retain":
+					if validate {
+						return nil, fmt.Errorf("err:FOJS0005: duplicates=\"retain\" cannot be combined with validate")
+					}
 				default:
 					return nil, fmt.Errorf("err:FOJS0005: invalid 'duplicates' value for json-to-xml")
 				}
@@ -2639,6 +2652,9 @@ func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 	}
 	if err := tok.trailing(); err != nil {
 		return nil, err
+	}
+	if validate && !dupGiven {
+		reject = true // the default, as the schema admits no duplicates
 	}
 	if reject {
 		if err := jsCheckNoDupKeys(v); err != nil {

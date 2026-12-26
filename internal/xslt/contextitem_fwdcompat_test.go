@@ -55,10 +55,10 @@ func TestCompileSpecForwardsCompatible(t *testing.T) {
 	specRunAll(t, "", []specCase{
 		{name: "unknown instruction with fallback", want: "fb1fb2", sheet: fwd(`
 <xsl:template match="/"><xsl:future-thing><xsl:fallback>fb1</xsl:fallback><xsl:fallback>fb2</xsl:fallback></xsl:future-thing></xsl:template>`)},
-		// Not an error unless the instruction is actually evaluated.
-		{name: "unknown instruction not evaluated", want: "ok", sheet: fwd(`
+		// A static error, evaluated or not (§3.10).
+		{name: "unknown instruction not evaluated", code: "XTSE0010", sheet: fwd(`
 <xsl:template match="/"><xsl:if test="false()"><xsl:future-thing/></xsl:if>ok</xsl:template>`)},
-		{name: "unknown instruction evaluated without fallback", code: "XTDE1425", sheet: fwd(`
+		{name: "unknown instruction evaluated without fallback", code: "XTSE0010", sheet: fwd(`
 <xsl:template match="/"><xsl:future-thing/></xsl:template>`)},
 		{name: "unknown top-level declaration ignored", want: "ok", sheet: fwd(`
 <xsl:future-declaration/><xsl:template match="/">ok</xsl:template>`)},

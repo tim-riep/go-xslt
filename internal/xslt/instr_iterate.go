@@ -94,7 +94,7 @@ type itrBreak struct{}
 func (itrBreak) Error() string { return "xsl:break" }
 
 func itrCompileIterate(c *compiler, el *xmltree.Node) (instruction, error) {
-	sel, err := requireExpr(el, "select")
+	sel, err := c.requireExpr(el, "select")
 	if err != nil {
 		return nil, err
 	}
@@ -105,12 +105,15 @@ func itrCompileIterate(c *compiler, el *xmltree.Node) (instruction, error) {
 			if err != nil {
 				return nil, err
 			}
+			if vd.requiredParam {
+				return nil, errAt(ch, "err:XTSE3520: parameter $%s of xsl:iterate has neither a value to begin with nor a type that allows the empty sequence", vd.name.Local)
+			}
 			it.params = append(it.params, vd)
 			continue
 		}
 		if ch.Space() == NS && ch.Local() == "on-completion" {
 			if v, ok := ch.AttrLocal("select"); ok {
-				sel, err := parseXPathFor(ch, v)
+				sel, err := c.parseXPathFor(ch, v)
 				if err != nil {
 					return nil, errAt(ch, "bad select %q: %v", v, err)
 				}
@@ -229,7 +232,7 @@ func itrCompileNext(c *compiler, el *xmltree.Node) (instruction, error) {
 func itrCompileBreak(c *compiler, el *xmltree.Node) (instruction, error) {
 	b := &itrBreakInstr{el: el}
 	if sel, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, sel)
+		p, err := c.parseXPathFor(el, sel)
 		if err != nil {
 			return nil, errAt(el, "bad select %q: %v", sel, err)
 		}

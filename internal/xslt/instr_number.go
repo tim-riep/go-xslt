@@ -71,21 +71,21 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 	n := &num2Number{el: el, level: "single"}
 
 	if v, ok := el.AttrLocal("value"); ok {
-		p, err := parseXPathFor(el, v)
+		p, err := c.parseXPathFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad value %q: %v", v, err)
 		}
 		n.value = p
 	}
 	if v, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, v)
+		p, err := c.parseXPathFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad select %q: %v", v, err)
 		}
 		n.sel = p
 	}
 	if v, ok := el.AttrLocal("count"); ok {
-		p, err := parsePatternFor(el, v)
+		p, err := c.parsePatternFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad count pattern %q: %v", v, err)
 		}
@@ -95,7 +95,7 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 		n.count = p
 	}
 	if v, ok := el.AttrLocal("from"); ok {
-		p, err := parsePatternFor(el, v)
+		p, err := c.parsePatternFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad from pattern %q: %v", v, err)
 		}
@@ -111,7 +111,7 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 		case "single", "multiple", "any":
 			n.level = v
 		default:
-			return nil, errAt(el, "bad level %q", v)
+			return nil, errAt(el, "err:XTSE0020: bad level %q", v)
 		}
 	}
 
@@ -119,7 +119,7 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 	if v, ok := el.AttrLocal("format"); ok {
 		fmtStr = v
 	}
-	a, err := parseAVTFor(el, fmtStr)
+	a, err := c.parseAVTFor(el, fmtStr)
 	if err != nil {
 		return nil, errAt(el, "bad format %q: %v", fmtStr, err)
 	}
@@ -133,17 +133,17 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 	}
 
 	if v, ok := el.AttrLocal("grouping-separator"); ok {
-		if n.groupSep, err = parseAVTFor(el, v); err != nil {
+		if n.groupSep, err = c.parseAVTFor(el, v); err != nil {
 			return nil, errAt(el, "bad grouping-separator: %v", err)
 		}
 	}
 	if v, ok := el.AttrLocal("grouping-size"); ok {
-		if n.groupSz, err = parseAVTFor(el, v); err != nil {
+		if n.groupSz, err = c.parseAVTFor(el, v); err != nil {
 			return nil, errAt(el, "bad grouping-size: %v", err)
 		}
 	}
 	if v, ok := el.AttrLocal("ordinal"); ok {
-		if n.ordinal, err = parseAVTFor(el, v); err != nil {
+		if n.ordinal, err = c.parseAVTFor(el, v); err != nil {
 			return nil, errAt(el, "bad ordinal: %v", err)
 		}
 	}
@@ -151,23 +151,24 @@ func num2Compile(c *compiler, el *xmltree.Node) (instruction, error) {
 	if v, ok := el.AttrLocal("start-at"); ok {
 		startAtStr = v
 	}
-	if n.startAt, err = parseAVTFor(el, startAtStr); err != nil {
+	if n.startAt, err = c.parseAVTFor(el, startAtStr); err != nil {
 		return nil, errAt(el, "bad start-at %q: %v", startAtStr, err)
 	}
 	if lit, ok := n.startAt.isConstant(); ok {
-		// An invalid constant stays a runtime error, reported as before.
-		if starts, err := num2ParseStartAt(lit); err == nil {
-			n.startStatic = starts
-			n.startDefault = true
-			for _, v := range starts {
-				if v != 1 {
-					n.startDefault = false
-				}
+		starts, err := num2ParseStartAt(lit)
+		if err != nil {
+			return nil, errAt(el, "err:XTSE0020: invalid start-at %q: %v", lit, err)
+		}
+		n.startStatic = starts
+		n.startDefault = true
+		for _, v := range starts {
+			if v != 1 {
+				n.startDefault = false
 			}
 		}
 	}
 	if v, ok := el.AttrLocal("lang"); ok {
-		if n.lang, err = parseAVTFor(el, v); err != nil {
+		if n.lang, err = c.parseAVTFor(el, v); err != nil {
 			return nil, errAt(el, "bad lang: %v", err)
 		}
 	}
@@ -199,7 +200,7 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 				return err
 			}
 			if starts, err = num2ParseStartAt(startAtStr); err != nil {
-				return errAt(n.el, "invalid start-at %q: %v", startAtStr, err)
+				return errAt(n.el, "err:XTDE0030: invalid start-at %q: %v", startAtStr, err)
 			}
 		}
 		// Each computed number's (1-based, per-level or per-value) position i
@@ -239,9 +240,11 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		if v, e := strconv.Atoi(xmltree.TrimSpace(s)); e == nil {
-			size = v
+		v, e := strconv.Atoi(xmltree.TrimSpace(s))
+		if e != nil && xmltree.TrimSpace(s) != "" {
+			return errAt(n.el, "err:XTDE0030: xsl:number/@grouping-size %q is not an integer", s)
 		}
+		size = v
 	}
 	lang := ""
 	if n.lang != nil {
@@ -249,7 +252,7 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 			return err
 		}
 		if lang != "" && !num2isLangTag(lang) {
-			return errAt(n.el, "err:XTTE0990: xsl:number/@lang %q is not a valid language code", lang)
+			return errAt(n.el, "err:XTDE0030: xsl:number/@lang %q is not a valid language code", lang)
 		}
 	}
 	ordinal := ""

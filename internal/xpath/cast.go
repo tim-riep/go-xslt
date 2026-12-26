@@ -476,7 +476,7 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 		}
 		d, err := parseDurationValue(target, a.Lexical())
 		if err != nil {
-			return nil, fmt.Errorf("err:FORG0001: %v", err)
+			return nil, castFailed(err)
 		}
 		if target == XSyearMonthDuration && d.Secs != 0 {
 			return nil, fmt.Errorf("err:FORG0001: yearMonthDuration with time component")
@@ -537,6 +537,9 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 			prefix, local = local[:i], local[i+1:]
 		}
 		return NewQName(xmltree.Name{Prefix: prefix, Local: local}), nil
+	}
+	if target == XSerror { // no value at all (F&O 3.1 §18.2, xs-error-009)
+		return nil, fmt.Errorf("err:FORG0001: %s cannot be cast to xs:error", a.T)
 	}
 	return nil, fmt.Errorf("err:XPST0080: cannot cast to %s", target)
 }
@@ -658,6 +661,10 @@ func castToBool(a *Atomic) (*Atomic, error) {
 		f := a.Float()
 		return NewBool(f != 0 && !math.IsNaN(f)), nil
 	}
+	if !isStringType(a.T) && a.T != XSuntypedAtomic {
+		// F&O 3.1 §19.1: from no other type, whatever its lexical form.
+		return nil, fmt.Errorf("err:XPTY0004: cannot cast %s to xs:boolean", a.T)
+	}
 	switch xmltree.TrimSpace(a.Lexical()) {
 	case "true", "1":
 		return NewBool(true), nil
@@ -752,12 +759,21 @@ func castLexical(s string, target AtomType) (*Atomic, bool, error) {
 	return nil, false, nil
 }
 
+// castFailed gives an error met in a cast its code: FORG0001 for a value that is
+// not in the lexical space, the code it has already for one beyond the limits.
+func castFailed(err error) error {
+	if strings.HasPrefix(err.Error(), "err:") {
+		return err
+	}
+	return fmt.Errorf("err:FORG0001: %v", err)
+}
+
 // dateTimeFromLexical casts a string or xs:untypedAtomic source's lexical
 // form to the date/time type target.
 func dateTimeFromLexical(lex string, target AtomType) (*Atomic, error) {
 	tm, hasTZ, err := parseDateTimeValue(target, lex)
 	if err != nil {
-		return nil, fmt.Errorf("err:FORG0001: %v", err)
+		return nil, castFailed(err)
 	}
 	res := NewDateTime(target, tm, hasTZ)
 	// xs:dateTimeStamp is an xs:dateTime whose timezone is REQUIRED
@@ -995,9 +1011,16 @@ func Castable(it Item, target AtomType) bool {
 	return err == nil
 }
 
+// constructorType is AtomTypeByName for the types that have a constructor
+// function: the abstract ones have none (F&O 3.1 §18.1).
+func constructorType(local string) (AtomType, bool) {
+	t, ok := AtomTypeByName(local)
+	return t, ok && t != XSnotation && t != XSanyAtomicType
+}
+
 // CallConstructor implements an xs:T(arg) type-constructor function call.
 func CallConstructor(local string, arg Object) (Object, bool, error) {
-	t, ok := AtomTypeByName(local)
+	t, ok := constructorType(local)
 	if !ok {
 		return nil, false, nil
 	}

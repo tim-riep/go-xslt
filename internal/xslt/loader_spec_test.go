@@ -64,25 +64,23 @@ func TestLoaderSpecModules(t *testing.T) {
 		{name: "xpath-default-namespace on an included module", src: xdnSrc, want: "[2][2]", sheet: xdnMain(`<xsl:include href="xdn-inc.xsl"/>`)},
 		{name: "xpath-default-namespace on an imported module", src: xdnSrc, want: "[2][2]", sheet: xdnMain(`<xsl:import href="xdn-inc.xsl"/>`)},
 	})
-	// Behaviour that disagrees with the REC, skipped with the bug it shows.
-	bugs := []struct {
-		bug string
-		c   specCase
-	}{
-		{"BUG: an xsl:include whose resource cannot be retrieved fails without an error code; §3.11.1 defines XTSE0165",
-			specCase{name: "missing module", code: "XTSE0165", sheet: main(`<xsl:include href="missing.xsl"/>`)}},
-		{"BUG: a module that includes itself (indirectly) fails without an error code; §3.11.2 defines XTSE0180",
-			specCase{name: "include cycle", code: "XTSE0180", sheet: main(`<xsl:include href="cyc1.xsl"/>`)}},
-		{"BUG: a module that imports itself (indirectly) fails without an error code; §3.11.3 defines XTSE0210",
-			specCase{name: "import cycle", code: "XTSE0210", sheet: main(`<xsl:import href="icyc1.xsl"/>`)}},
-		{"BUG: xsl:import after another declaration is accepted; §3.11.3 requires imports first (XTSE0200)",
-			specCase{name: "import after a declaration", code: "XTSE0200", sheet: `<xsl:stylesheet version="3.0" ` + specNS + `><xsl:template match="/">x</xsl:template><xsl:import href="inc.xsl"/></xsl:stylesheet>`}},
+	// A conflict between declarations of one precedence is no error if a
+	// declaration of higher precedence settles it (XTSE1560, XTSE0810).
+	specWrite(t, dir, "conflict.xsl", `<xsl:stylesheet version="3.0" `+specNS+`><xsl:output method="xml"/><xsl:output method="html"/><xsl:namespace-alias stylesheet-prefix="f" result-prefix="fn"/><xsl:namespace-alias stylesheet-prefix="f" result-prefix="xs"/></xsl:stylesheet>`)
+	specRunAll(t, dir, []specCase{
+		{name: "conflicts settled by the importing module", want: "x", sheet: `<xsl:stylesheet version="3.0" ` + specNS + `><xsl:import href="conflict.xsl"/><xsl:output method="text"/><xsl:namespace-alias stylesheet-prefix="f" result-prefix="xs"/><xsl:template match="/">x</xsl:template></xsl:stylesheet>`},
+		{name: "conflicting outputs in an imported module", code: "XTSE1560", sheet: `<xsl:stylesheet version="3.0" ` + specNS + `><xsl:import href="conflict.xsl"/><xsl:namespace-alias stylesheet-prefix="f" result-prefix="xs"/><xsl:template match="/">x</xsl:template></xsl:stylesheet>`},
+		{name: "conflicting aliases in an imported module", code: "XTSE0810", sheet: `<xsl:stylesheet version="3.0" ` + specNS + `><xsl:import href="conflict.xsl"/><xsl:output method="text"/><xsl:template match="/">x</xsl:template></xsl:stylesheet>`},
+	})
+	// XSLT 3.0 dropped the rule that xsl:import comes first (XTSE0200 of 2.0).
+	specRunAll(t, dir, []specCase{{name: "import after a declaration", want: "x", sheet: `<xsl:stylesheet version="3.0" ` + specNS + `><xsl:output method="text"/><xsl:template match="/">x</xsl:template><xsl:import href="inc.xsl"/></xsl:stylesheet>`}})
+	coded := []specCase{
+		{name: "missing module", code: "XTSE0165", sheet: main(`<xsl:include href="missing.xsl"/>`)},
+		{name: "include cycle", code: "XTSE0180", sheet: main(`<xsl:include href="cyc1.xsl"/>`)},
+		{name: "import cycle", code: "XTSE0210", sheet: main(`<xsl:import href="icyc1.xsl"/>`)},
 	}
-	for _, b := range bugs {
-		t.Run(b.c.name, func(t *testing.T) {
-			t.Skip(b.bug)
-			specCheck(t, dir, b.c)
-		})
+	for _, c := range coded {
+		t.Run(c.name, func(t *testing.T) { specCheck(t, dir, c) })
 	}
 }
 

@@ -87,10 +87,10 @@ func init() {
 func acc2compile(c *compiler, el *xmltree.Node) (*acc2Def, error) {
 	nameStr, ok := el.AttrLocal("name")
 	if !ok {
-		return nil, errAt(el, "xsl:accumulator requires a name attribute")
+		return nil, errAt(el, "err:XTSE0010: xsl:accumulator requires a name attribute")
 	}
 	name := resolveQName(el, nameStr)
-	initial, err := requireExpr(el, "initial-value")
+	initial, err := c.requireExpr(el, "initial-value")
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +102,9 @@ func acc2compile(c *compiler, el *xmltree.Node) (*acc2Def, error) {
 		importPrec: c.importPrec,
 	}
 	if as, ok := el.AttrLocal("as"); ok {
+		if err := c.checkAs(el, as); err != nil {
+			return nil, err
+		}
 		def.as = as
 	}
 	// @streamable is an XSLT boolean; anything else is XTSE0020 even though
@@ -134,9 +137,9 @@ func acc2compile(c *compiler, el *xmltree.Node) (*acc2Def, error) {
 func acc2compileRule(c *compiler, el *xmltree.Node) (*acc2Rule, error) {
 	matchStr, ok := el.AttrLocal("match")
 	if !ok {
-		return nil, errAt(el, "xsl:accumulator-rule requires a match attribute")
+		return nil, errAt(el, "err:XTSE0010: xsl:accumulator-rule requires a match attribute")
 	}
-	pat, err := parsePatternFor(el, matchStr)
+	pat, err := c.parsePatternFor(el, matchStr)
 	if err != nil {
 		return nil, errAt(el, "bad match pattern %q: %v", matchStr, err)
 	}
@@ -157,11 +160,11 @@ func acc2compileRule(c *compiler, el *xmltree.Node) (*acc2Rule, error) {
 		case "end":
 			rule.end = true
 		default:
-			return nil, errAt(el, "xsl:accumulator-rule phase must be 'start' or 'end', got %q", phase)
+			return nil, errAt(el, "err:XTSE0020: xsl:accumulator-rule phase must be 'start' or 'end', got %q", phase)
 		}
 	}
 	if sel, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, sel)
+		p, err := c.parseXPathFor(el, sel)
 		if err != nil {
 			return nil, errAt(el, "bad select %q: %v", sel, err)
 		}

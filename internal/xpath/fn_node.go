@@ -18,12 +18,18 @@ func init() {
 
 // ndNodeArg returns the node argument at index i, defaulting to the context
 // node when the argument is absent.
-func ndNodeArg(c *Context, a []Object, i int) *xmltree.Node {
+func ndNodeArg(c *Context, a []Object, i int) (*xmltree.Node, error) {
 	if i < len(a) {
 		ns, _ := ToNodeSet(a[i])
-		return ns.first()
+		return ns.first(), nil
 	}
-	return c.Node
+	return focusNode(c)
+}
+
+// focusNode is the node a function without its argument works on: XPDY0002
+// without a context item, XPTY0004 where that is no node.
+func focusNode(c *Context) (*xmltree.Node, error) {
+	return firstNodeOrContextErr(c, nil)
 }
 
 // ndNodes flattens an Object argument into the list of *xmltree.Node items it
@@ -76,10 +82,11 @@ func fnHasChildren(c *Context, a []Object) (Object, error) {
 		if _, ok := items[0].(*xmltree.Node); !ok || len(items) > 1 {
 			return nil, fmt.Errorf("err:XPTY0004: fn:has-children requires a single node")
 		}
-	} else if c.Node == nil {
-		return nil, fmt.Errorf("err:XPDY0002: fn:has-children has no context node")
 	}
-	n := ndNodeArg(c, a, 0)
+	n, err := ndNodeArg(c, a, 0)
+	if err != nil {
+		return nil, err
+	}
 	if n == nil {
 		return NewBool(false), nil
 	}
@@ -254,7 +261,10 @@ func ndStepLabel(n *xmltree.Node) string {
 // with "@". Positional predicates ([n]) are always emitted for element/text/
 // comment/PI steps.
 func fnPath(c *Context, a []Object) (Object, error) {
-	n := ndNodeArg(c, a, 0)
+	n, err := ndNodeArg(c, a, 0)
+	if err != nil {
+		return nil, err
+	}
 	if n == nil {
 		return emptySeq, nil
 	}

@@ -276,10 +276,10 @@ func fnCollationKey(c *Context, a []Object) (Object, error) {
 func fnGenerateID(c *Context, a []Object) (Object, error) {
 	var n *xmltree.Node
 	if len(a) == 0 {
-		if c.Node == nil {
-			return nil, fmt.Errorf("err:XPDY0002: generate-id() with no context node")
+		var err error
+		if n, err = focusNode(c); err != nil {
+			return nil, err
 		}
-		n = c.Node
 	} else {
 		v := arg(a, 0)
 		count := itemCount(v)

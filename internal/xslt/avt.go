@@ -39,7 +39,11 @@ func parseAVT(s string) (*avt, error) { return parseAVTFor(nil, s) }
 // (validation-0801/1001/1002 write "{... instance of schema-element(t:x)}";
 // notation-0002 writes "{$q castable as n:nota}"). A nil el, or a stylesheet
 // with no schema in scope, is exactly the old behaviour.
-func parseAVTFor(el *xmltree.Node, s string) (*avt, error) {
+func parseAVTFor(el *xmltree.Node, s string) (*avt, error) { return parseAVTWith(s, el, nil) }
+
+// parseAVTWith is parseAVTFor, the names in its expressions checked by c if
+// there is one.
+func parseAVTWith(s string, el *xmltree.Node, cc *compiler) (*avt, error) {
 	a := &avt{}
 	var lit strings.Builder
 	flush := func() {
@@ -70,7 +74,13 @@ func parseAVTFor(el *xmltree.Node, s string) (*avt, error) {
 				i = j
 				continue
 			}
-			parsed, perr := parseXPathFor(el, expr)
+			var parsed *xpath.Parsed
+			var perr error
+			if cc != nil {
+				parsed, perr = cc.parseXPathFor(el, expr)
+			} else {
+				parsed, perr = parseXPathFor(el, expr)
+			}
 			if perr != nil {
 				return nil, perr
 			}
@@ -115,7 +125,7 @@ func scanAVTExpr(s string, i int) (string, int, error) {
 				i++
 			}
 			if i >= len(s) {
-				return "", 0, fmt.Errorf("unterminated string literal in attribute value template %q", s)
+				return "", 0, fmt.Errorf("err:XTSE0350: unterminated string literal in attribute value template %q", s)
 			}
 			i++
 		case '(':
@@ -141,7 +151,7 @@ func scanAVTExpr(s string, i int) (string, int, error) {
 			i++
 		}
 	}
-	return "", 0, fmt.Errorf("unbalanced '{' in attribute value template %q", s)
+	return "", 0, fmt.Errorf("err:XTSE0350: unbalanced '{' in attribute value template %q", s)
 }
 
 // skipXPathComment returns the index just past the (: … :) comment starting at
@@ -163,7 +173,7 @@ func skipXPathComment(s string, i int) (int, error) {
 			i++
 		}
 	}
-	return 0, fmt.Errorf("unterminated XPath comment in attribute value template %q", s)
+	return 0, fmt.Errorf("err:XTSE0350: unterminated XPath comment in attribute value template %q", s)
 }
 
 // isBlankXPath reports whether an expression consists solely of whitespace and

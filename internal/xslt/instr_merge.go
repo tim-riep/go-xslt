@@ -157,7 +157,7 @@ func mrgCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 		}
 	}
 	if len(m.sources) == 0 {
-		return nil, errAt(el, "xsl:merge requires at least one xsl:merge-source")
+		return nil, errAt(el, "err:XTSE0010: xsl:merge requires at least one xsl:merge-source")
 	}
 	seenNames := map[string]bool{}
 	for _, src := range m.sources {
@@ -185,7 +185,7 @@ func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
 	if hasItem && hasSrc {
 		return nil, errAt(el, "err:XTSE3195: xsl:merge-source must not have both for-each-item and for-each-source")
 	}
-	sel, err := requireExpr(el, "select")
+	sel, err := c.requireExpr(el, "select")
 	if err != nil {
 		return nil, err
 	}
@@ -211,22 +211,27 @@ func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
 		src.streamable = isXSLTTrue(xmltree.TrimSpace(v))
 	}
 	if v, ok := el.AttrLocal("for-each-item"); ok {
-		p, err := parseXPathFor(el, v)
+		p, err := c.parseXPathFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad for-each-item %q: %v", v, err)
 		}
 		src.forEachItem = p
 	}
 	if v, ok := el.AttrLocal("for-each-source"); ok {
-		p, err := parseXPathFor(el, v)
+		p, err := c.parseXPathFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad for-each-source %q: %v", v, err)
 		}
 		src.forEachSource = p
 	}
 	if v, ok := el.AttrLocal("sort-before-merge"); ok {
-		v = xmltree.TrimSpace(v)
-		src.sortBeforeMerge = v == "yes" || v == "true" || v == "1"
+		switch v = xmltree.TrimSpace(v); v {
+		case "yes", "true", "1":
+			src.sortBeforeMerge = true
+		case "no", "false", "0":
+		default:
+			return nil, errAt(el, "err:XTSE0020: sort-before-merge=%q is neither yes nor no", v)
+		}
 	}
 	for _, ch := range elementChildren(el) {
 		if ch.Space() != NS || ch.Local() != "merge-key" {
@@ -239,7 +244,7 @@ func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
 		src.keys = append(src.keys, k)
 	}
 	if len(src.keys) == 0 {
-		return nil, errAt(el, "xsl:merge-source requires at least one xsl:merge-key")
+		return nil, errAt(el, "err:XTSE0010: xsl:merge-source requires at least one xsl:merge-key")
 	}
 	val, verr := compileValidation(el, vkSourceDoc)
 	if verr != nil {
@@ -252,7 +257,7 @@ func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
 func mrgCompileKey(c *compiler, el *xmltree.Node) (*mrgKey, error) {
 	k := &mrgKey{el: el, dataType: "text", order: "ascending"}
 	if v, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, v)
+		p, err := c.parseXPathFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "bad merge-key select %q: %v", v, err)
 		}
@@ -551,19 +556,24 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// run the identical stylesheet with collation="{$collation}" bound to two
 	// different UCA tailorings, and inputs sorted for one of them are NOT sorted
 	// for the other).
-	effOrder := func(k *mrgKey) string { return eng.mrgKeyAttr(k, k.order, r) }
-	effDataType := func(k *mrgKey) string { return eng.mrgKeyAttr(k, k.dataType, r) }
+	specs := make([]mrgKeySpec, nk)
+	var err error
 	for ki, k := range keySpecs {
+		if specs[ki], err = eng.mrgKeySpecOf(k, r); err != nil {
+			return err
+		}
 		o := &orders[ki]
-		o.descending = effOrder(k) == "descending"
+		o.descending = specs[ki].order == "descending"
 		o.dataType = mrgEffectiveDataType(items, ki, k)
 		if strings.Contains(k.dataType, "{") {
-			o.dataType = effDataType(k)
+			o.dataType = specs[ki].dataType
 		}
 		if o.dataType == "" {
 			o.dataType = k.dataType
 		}
-		o.coll, o.caseOrder = eng.mrgCollatorFor(k, r)
+		if o.coll, o.caseOrder, err = mrgCollatorFor(k, specs[ki]); err != nil {
+			return err
+		}
 	}
 	// XTDE2210: corresponding merge-keys of different sources must have the
 	// same EFFECTIVE order/data-type/collation/lang/case-order. The static
@@ -572,13 +582,18 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// is caught here instead (merge-011).
 	for _, src := range m.sources[1:] {
 		for ki, k := range src.keys {
-			if effOrder(k) != effOrder(keySpecs[ki]) {
-				return errAt(k.el, "err:XTDE2210: corresponding xsl:merge-key elements have different effective order")
+			spec, err := eng.mrgKeySpecOf(k, r)
+			if err != nil {
+				return err
 			}
-			if _, explicit := k.el.AttrLocal("data-type"); explicit && effDataType(k) != orders[ki].dataType {
-				return errAt(k.el, "err:XTDE2210: corresponding xsl:merge-key elements have different effective data-type")
+			if name := spec.differsIn(specs[ki]); name != "" {
+				return errAt(k.el, "err:XTDE2210: corresponding xsl:merge-key elements have different effective %s", name)
 			}
 		}
+	}
+
+	if err := mrgCheckComparable(items); err != nil {
+		return err
 	}
 
 	// Unless sort-before-merge="yes", each source's own sequence must already
@@ -599,10 +614,6 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 				return errAt(sr.src.el, "err:XTDE2220: xsl:merge-source input is not correctly sorted by its merge keys")
 			}
 		}
-	}
-
-	if err := mrgCheckComparable(items); err != nil {
-		return err
 	}
 
 	// Sort all items by their merge keys (stable, so equal-key items keep
@@ -753,50 +764,91 @@ func (eng *engine) mrgAnchors(src *mrgSource, r rt) ([]rt, error) {
 	return []rt{r}, nil
 }
 
-// mrgKeyAttr evaluates one xsl:merge-key attribute value, which is an
-// attribute value template, in the focus of the xsl:merge instruction.
-func (eng *engine) mrgKeyAttr(k *mrgKey, raw string, r rt) string {
-	if !strings.Contains(raw, "{") {
-		return raw
+// mrgKeySpec holds the effective values of the attributes of one
+// xsl:merge-key.
+type mrgKeySpec struct {
+	order, dataType, lang, collation, caseOrder string
+}
+
+// mrgKeySpecOf evaluates the attributes of k, which are attribute value
+// templates, in the focus of the xsl:merge instruction.
+func (eng *engine) mrgKeySpecOf(k *mrgKey, r rt) (spec mrgKeySpec, err error) {
+	for _, a := range []struct {
+		name string
+		to   *string
+		raw  string
+	}{
+		{"order", &spec.order, k.order}, {"data-type", &spec.dataType, k.dataType}, {"lang", &spec.lang, k.lang},
+		{"collation", &spec.collation, k.collation}, {"case-order", &spec.caseOrder, k.caseOrder},
+	} {
+		if *a.to = a.raw; !strings.Contains(a.raw, "{") {
+			continue
+		}
+		t, err := parseAVTFor(k.el, a.raw)
+		if err != nil {
+			return spec, errAt(k.el, "%v", err)
+		}
+		v, err := eng.evalAVT(t, k.el, r)
+		if err != nil {
+			return spec, err
+		}
+		v = xmltree.TrimSpace(v)
+		if a.name == "lang" {
+			if v != "" && !isValidLangLiteral(v) {
+				err = errAt(k.el, "err:XTDE0030: invalid value %q for xsl:merge-key/@lang", v)
+			}
+		} else if a.name != "collation" {
+			v, err = sortAttrValue(k.el, a.name, v)
+		}
+		if err != nil {
+			return spec, err
+		}
+		*a.to = v
 	}
-	a, err := parseAVTFor(k.el, raw)
-	if err != nil {
-		return raw
+	return spec, nil
+}
+
+// differsIn names an attribute in which two keys differ, or is "".
+func (s mrgKeySpec) differsIn(o mrgKeySpec) string {
+	switch {
+	case s.order != o.order:
+		return "order"
+	case s.dataType != o.dataType:
+		return "data-type"
+	case s.lang != o.lang:
+		return "lang"
+	case s.collation != o.collation:
+		return "collation"
+	case s.caseOrder != o.caseOrder:
+		return "case-order"
 	}
-	v, err := eng.evalAVT(a, k.el, r)
-	if err != nil {
-		return raw
-	}
-	return xmltree.TrimSpace(v)
+	return ""
 }
 
 // mrgCollatorFor resolves one xsl:merge-key's effective collation and
-// case-order in the focus of the xsl:merge instruction. All of @collation,
-// @case-order and @lang are attribute value templates (XSLT 3.0 §15.4's syntax
-// summary), so each is evaluated rather than read as compile-time text.
+// case-order from its attributes' effective values. An unknown collation is
+// XTDE1035, as for xsl:sort.
 //
 // The precedence mirrors xsl:sort: an explicit @collation wins; failing that,
 // @lang selects a tailored collator (Swedish sorts a-ring/a-diaeresis/
 // o-diaeresis after z, German does not — which is exactly what merge-071 and
 // merge-072 turn on); @case-order applies only when no collator was chosen,
 // since a real collator already fixes case ordering itself.
-func (eng *engine) mrgCollatorFor(k *mrgKey, r rt) (func(a, b string) int, string) {
-	var coll func(a, b string) int
-	var caseOrder string
-	if k.hasCollation {
-		if uri := eng.mrgKeyAttr(k, k.collation, r); uri != "" {
-			coll, _ = xpath.ResolveCollator(uri)
+func mrgCollatorFor(k *mrgKey, spec mrgKeySpec) (coll func(a, b string) int, caseOrder string, err error) {
+	if k.hasCollation && spec.collation != "" {
+		if coll, err = xpath.ResolveCollator(spec.collation); err != nil {
+			return nil, "", errAt(k.el, "err:XTDE1035: unsupported collation %q", spec.collation)
 		}
 	}
 	if k.hasCaseOrder && coll == nil {
-		caseOrder = eng.mrgKeyAttr(k, k.caseOrder, r)
+		caseOrder = spec.caseOrder
 	}
 	if coll == nil && k.hasLang {
-		if lc := xpath.CollatorForLang(eng.mrgKeyAttr(k, k.lang, r), caseOrder); lc != nil {
+		if lc := xpath.CollatorForLang(spec.lang, caseOrder); lc != nil {
 			coll, caseOrder = lc, ""
 		}
 	}
-	return coll, caseOrder
+	return coll, caseOrder, nil
 }
 
 // mrgCheckComparable reports XTTE2230: a type error if some key item selected
@@ -944,9 +996,6 @@ func mrgToNodesOrig(v xpath.Object) ([]*xmltree.Node, []xpath.Item) {
 }
 
 // mrgCompare orders two merged items by their keys.
-//
-// An unresolvable collation URI falls back to the default comparator rather
-// than raising XTDE1035 (mrgCollatorFor): there is no error return here.
 func mrgCompare(a, b *mrgItem, orders []mrgOrder) int {
 	for ki := range orders {
 		o, x, y := &orders[ki], &a.keys[ki], &b.keys[ki]

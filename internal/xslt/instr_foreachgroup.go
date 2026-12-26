@@ -39,7 +39,7 @@ func (*fegInstr) instr() {}
 
 func init() {
 	instrRegistry["for-each-group"] = func(c *compiler, el *xmltree.Node) (instruction, error) {
-		sel, err := requireExpr(el, "select")
+		sel, err := c.requireExpr(el, "select")
 		if err != nil {
 			return nil, err
 		}
@@ -48,14 +48,14 @@ func init() {
 		switch {
 		case fegHasAttr(el, "group-by"):
 			n.mode = fegGroupBy
-			p, err := requireExpr(el, "group-by")
+			p, err := c.requireExpr(el, "group-by")
 			if err != nil {
 				return nil, err
 			}
 			n.key = p
 		case fegHasAttr(el, "group-adjacent"):
 			n.mode = fegGroupAdjacent
-			p, err := requireExpr(el, "group-adjacent")
+			p, err := c.requireExpr(el, "group-adjacent")
 			if err != nil {
 				return nil, err
 			}
@@ -63,7 +63,7 @@ func init() {
 		case fegHasAttr(el, "group-starting-with"):
 			n.mode = fegGroupStartingWith
 			v, _ := el.AttrLocal("group-starting-with")
-			pat, err := parsePatternFor(el, v)
+			pat, err := c.parsePatternFor(el, v)
 			if err != nil {
 				return nil, errAt(el, "bad group-starting-with pattern %q: %v", v, err)
 			}
@@ -74,7 +74,7 @@ func init() {
 		case fegHasAttr(el, "group-ending-with"):
 			n.mode = fegGroupEndingWith
 			v, _ := el.AttrLocal("group-ending-with")
-			pat, err := parsePatternFor(el, v)
+			pat, err := c.parsePatternFor(el, v)
 			if err != nil {
 				return nil, errAt(el, "bad group-ending-with pattern %q: %v", v, err)
 			}
@@ -83,7 +83,7 @@ func init() {
 			}
 			n.pat = pat
 		default:
-			return nil, errAt(el, "xsl:for-each-group requires one of group-by, group-adjacent, group-starting-with, group-ending-with")
+			return nil, errAt(el, "err:XTSE1080: xsl:for-each-group requires one of group-by, group-adjacent, group-starting-with, group-ending-with")
 		}
 
 		if v, ok := el.AttrLocal("composite"); ok {
@@ -95,7 +95,7 @@ func init() {
 			if n.mode != fegGroupBy && n.mode != fegGroupAdjacent {
 				return nil, errAt(el, "err:XTSE1090: xsl:for-each-group/@collation requires group-by or group-adjacent")
 			}
-			a, err := parseAVTFor(el, v)
+			a, err := c.parseAVTFor(el, v)
 			if err != nil {
 				return nil, errAt(el, "bad collation %q: %v", v, err)
 			}
@@ -272,7 +272,7 @@ func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 			return err
 		}
 		if coll, err = xpath.ResolveCollator(s); err != nil {
-			return errAt(n.el, "%v", err)
+			return errAt(n.el, "err:XTDE1110: unsupported collation %q", s)
 		}
 	} else {
 		coll = eng.ambientDefaultCollation(n.el)

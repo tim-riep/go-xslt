@@ -52,6 +52,42 @@ func TestArithmeticCorrections(t *testing.T) {
 	})
 }
 
+// TestTypeAndNameErrors: what F&O 3.1 §19.1 and XPath 3.1 §2.3 say is an error,
+// with its code.
+func TestTypeAndNameErrors(t *testing.T) {
+	tyCheck(t, []tyCase{
+		// Only strings, untyped values and numbers cast to xs:boolean, whatever
+		// the lexical form of the others.
+		{`xs:boolean(xs:anyURI('true'))`, "!XPTY0004"},
+		{`xs:base64Binary('true') cast as xs:boolean`, "!XPTY0004"},
+		{`xs:anyURI('1') castable as xs:boolean`, "false"},
+		{`xs:boolean(xs:untypedAtomic(' true '))`, "true"},
+		// The key of an array lookup is an xs:integer.
+		{`['a', 'b']?('1')`, "!XPTY0004"},
+		{`['a', 'b']?(true())`, "!XPTY0004"},
+		{`['a', 'b']?first`, "!XPTY0004"},
+		{`['a', 'b']?(xs:untypedAtomic('2'))`, "b"},
+		{`['a', 'b']?3`, "!FOAY0001"},
+		// Functions of the context item.
+		{`1 ! path()`, "!XPTY0004"},
+		{`1 ! document-uri()`, "!XPTY0004"},
+		{`1 ! generate-id()`, "!XPTY0004"},
+		{`1 ! has-children()`, "!XPTY0004"},
+		{`xs:error('a')`, "!FORG0001"},
+		{`xs:NOTATION('a')`, "!XPST0017"},
+		{`xs:anyAtomicType('a')`, "!XPST0017"},
+		{`xs:duration('P999999999999999999999Y')`, "!FODT0002"},
+		{`xs:double('INF') idiv 0`, "!FOAR0001"},
+		{`item()`, "!XPST0003"},
+		{`switch(1)`, "!XPST0003"},
+		{`node#0`, "!XPST0003"},
+		{`1 instance of document()`, "!XPST0003"},
+		{`Q{http://www.w3.org/2005/xpath-functions/math pi()`, "!XPST0003"},
+		{`Q{{u}pi()`, "!XPST0003"},
+		{`Q{urn:u}pi()`, "!XPST0017"},
+	})
+}
+
 // TestPowMatchesExact compares pow for whole exponents with the exact product.
 func TestPowMatchesExact(t *testing.T) {
 	r := rand.New(rand.NewSource(1))

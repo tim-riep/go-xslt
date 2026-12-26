@@ -42,7 +42,7 @@ func (c *compiler) compileTopLevelExtra(ss *Stylesheet, el *xmltree.Node) error 
 		}
 		return errAt(el, "err:XTSE0010: xsl:expose is only allowed as a child of xsl:package")
 	case "package":
-		return errAt(el, "xsl:%s is an optional feature (packages/schema-awareness) not supported by this processor", el.Local())
+		return errAt(el, "err:XTSE0010: xsl:%s is not allowed here", el.Local())
 	}
 	// An XSLT instruction is never permitted as a top-level declaration (a direct
 	// child of xsl:stylesheet); doing so is a static error (XTSE0010). These names

@@ -2130,8 +2130,19 @@ libxslt's time to where it is now:
   no longer depend on the depth of the program's stack, repetitions have no upper
   limit, in schemas either, and case-insensitive matching, nested class
   subtraction and the anchors under the `m` flag follow the specification.
+- a forty-fifth round was about *errors*: every one carries the code the
+  specification gives it, more of them are found when the stylesheet is
+  compiled, and a result document can take back a serialization parameter of
+  `xsl:output`. No workload became slower.
+- a forty-sixth round made *undeclared names* an error of the compilation, and
+  paid for it there: a path of one step and a pattern of one alternative are one
+  object with what they hold, short numbers are read without big integers, and
+  what the tables say of an XSLT element is looked up once. DocBook compiles with
+  1 % fewer instructions and 15 % fewer allocations than before the check, a
+  stylesheet of 2,000 small templates with 10 % fewer instructions. JSON output
+  of integers and decimals makes no object of its own.
 
-The sixth to forty-fourth rounds were each measured on Linux (a 4-core x86-64
+The sixth to forty-sixth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured with version 0.5.1, after the thirty-third.
 

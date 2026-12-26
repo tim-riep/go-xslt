@@ -42,11 +42,9 @@ type msgAssert struct {
 	test *xpath.Parsed // @test boolean (required)
 	sel  *xpath.Parsed // @select (optional, combines with body — see above)
 	body []instruction // sequence constructor (additional content after @select, or the whole content when @select is absent)
-	// code is the EQName xsl:assert/@error-code names for the dynamic error a
-	// failed assertion raises; "" means the default err:XTMM9001. It is
-	// written in the "err:LOCAL"/"{uri}LOCAL" form the engine's error strings
-	// and xsl:catch/@errors matching already use.
-	code string
+	// errorCode is @error-code, the EQName of the error a failed assertion
+	// raises (an AVT; default err:XTMM9001).
+	errorCode *avt
 }
 
 func (*msgAssert) instr() {}
@@ -54,7 +52,7 @@ func (*msgAssert) instr() {}
 func msgCompileMessage(c *compiler, el *xmltree.Node) (instruction, error) {
 	m := &msgMessage{el: el}
 	if s, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, s)
+		p, err := c.parseXPathFor(el, s)
 		if err != nil {
 			return nil, errAt(el, "xsl:message bad select %q: %v", s, err)
 		}
@@ -66,14 +64,14 @@ func msgCompileMessage(c *compiler, el *xmltree.Node) (instruction, error) {
 	}
 	m.body = body
 	if t, ok := el.AttrLocal("terminate"); ok {
-		a, err := parseAVTFor(el, t)
+		a, err := c.parseAVTFor(el, t)
 		if err != nil {
 			return nil, errAt(el, "xsl:message bad terminate %q: %v", t, err)
 		}
 		m.terminate = a
 	}
 	if ec, ok := el.AttrLocal("error-code"); ok {
-		a, err := parseAVTFor(el, ec)
+		a, err := c.parseAVTFor(el, ec)
 		if err != nil {
 			return nil, errAt(el, "xsl:message bad error-code %q: %v", ec, err)
 		}
@@ -82,15 +80,15 @@ func msgCompileMessage(c *compiler, el *xmltree.Node) (instruction, error) {
 	return m, nil
 }
 
-// msgErrorCode is the error QName of a terminating xsl:message (XSLT 3.0
-// §23.1): the effective value of @error-code when it is a valid EQName,
-// otherwise err:XTMM9000.
-func (n *msgMessage) msgErrorCode(eng *engine, r rt) (xmltree.Name, error) {
-	def := xmltree.Name{Space: tcErrNS, Local: "XTMM9000", Prefix: "err"}
-	if n.errorCode == nil {
+// msgErrorCode is the error QName of a terminating xsl:message or a failed
+// xsl:assert (XSLT 3.0 §23.1, §23.2): the effective value of @error-code when it
+// is a valid EQName, otherwise the instruction's own code.
+func (eng *engine) msgErrorCode(code *avt, el *xmltree.Node, own string, r rt) (xmltree.Name, error) {
+	def := xmltree.Name{Space: tcErrNS, Local: own, Prefix: "err"}
+	if code == nil {
 		return def, nil
 	}
-	v, err := eng.evalAVT(n.errorCode, n.el, r)
+	v, err := eng.evalAVT(code, el, r)
 	if err != nil {
 		return def, err
 	}
@@ -110,7 +108,7 @@ func (n *msgMessage) msgErrorCode(eng *engine, r rt) (xmltree.Name, error) {
 	}
 	uri := ""
 	if prefix != "" {
-		u, ok := n.el.LookupPrefix(prefix)
+		u, ok := el.LookupPrefix(prefix)
 		if !ok {
 			return def, nil
 		}
@@ -120,17 +118,20 @@ func (n *msgMessage) msgErrorCode(eng *engine, r rt) (xmltree.Name, error) {
 }
 
 func msgCompileAssert(c *compiler, el *xmltree.Node) (instruction, error) {
-	test, err := requireExpr(el, "test")
+	test, err := c.requireExpr(el, "test")
 	if err != nil {
 		return nil, err
 	}
 	a := &msgAssert{el: el, test: test}
-	if ec, ok := el.AttrLocal("error-code"); ok && xmltree.TrimSpace(ec) != "" {
-		qn := resolveQName(el, xmltree.TrimSpace(ec))
-		a.code = "{" + qn.Space + "}" + qn.Local
+	if ec, ok := el.AttrLocal("error-code"); ok {
+		code, err := c.parseAVTFor(el, ec)
+		if err != nil {
+			return nil, errAt(el, "xsl:assert bad error-code %q: %v", ec, err)
+		}
+		a.errorCode = code
 	}
 	if s, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, s)
+		p, err := c.parseXPathFor(el, s)
 		if err != nil {
 			return nil, errAt(el, "xsl:assert bad select %q: %v", s, err)
 		}
@@ -245,7 +246,7 @@ func (n *msgMessage) exec(eng *engine, r rt, out *xmltree.Node) error {
 			// must be err:XTMM9000, $err:description the message, and
 			// $err:value the message CONTENT as a node sequence
 			// (message-0501).
-			code, err := n.msgErrorCode(eng, r)
+			code, err := eng.msgErrorCode(n.errorCode, n.el, "XTMM9000", r)
 			if err != nil {
 				return err
 			}
@@ -264,25 +265,32 @@ func (n *msgMessage) exec(eng *engine, r rt, out *xmltree.Node) error {
 	return nil
 }
 
+// exec evaluates @test; a value that is false, or an error, makes the assertion
+// fail, which is what xsl:message terminate="yes" does (XSLT 3.0 §23.2).
 func (n *msgAssert) exec(eng *engine, r rt, out *xmltree.Node) error {
 	v, err := eng.eval(n.test, n.el, r)
-	if err != nil {
-		return err
+	holds := false
+	if err == nil {
+		holds, err = xpath.EffectiveBoolErr(v)
 	}
-	if xpath.ToBool(v) {
+	if holds {
 		return nil
 	}
-	// Assertion failed: this is a dynamic error. Record the message and abort.
+	if err != nil && strings.Contains(err.Error(), "XPDY0130") {
+		return err // a limit of the run, not of the assertion
+	}
+	desc := "xsl:assert failed: "
+	if err != nil {
+		desc = "xsl:assert failed, its test is an error (" + err.Error() + "): "
+	}
 	msg, err := msgContent(eng, n.el, n.sel, n.body, r)
+	if err != nil {
+		msg = err.Error()
+	}
+	eng.messages = append(eng.messages, msg)
+	code, err := eng.msgErrorCode(n.errorCode, n.el, "XTMM9001", r)
 	if err != nil {
 		return err
 	}
-	eng.messages = append(eng.messages, msg)
-	// A failed assertion raises a DYNAMIC ERROR whose code is XTMM9001 (or
-	// xsl:assert/@error-code), so xsl:try/xsl:catch errors="*:XTMM9001" can
-	// catch it (assert-005/010).
-	if n.code != "" {
-		return errAt(n.el, "err:%s: xsl:assert failed: %s", n.code, msg)
-	}
-	return errAt(n.el, "err:XTMM9001: xsl:assert failed: %s", msg)
+	return xpath.NewError(code, desc+msg, msgContentNodes(eng, n.el, n.sel, n.body, r))
 }

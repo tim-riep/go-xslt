@@ -1315,7 +1315,7 @@ func checkXSLTAssert(a fotsAssert, output string, runErr error, dir, baseURI str
 				if got == "" {
 					got = "(uncatalogued)"
 				}
-				return "fail", "error-code " + got + " != " + want
+				return "fail", "error-code " + got + " != " + want + ": " + runErr.Error()
 			}
 		}
 		return "pass", ""

@@ -337,11 +337,11 @@ func doubleArith(op string, a, b float64) (Object, error) {
 	case "div":
 		return NewDouble(a / b), nil
 	case "idiv":
-		if math.IsNaN(a) || math.IsNaN(b) || math.IsInf(a, 0) {
-			return nil, fmt.Errorf("err:FOAR0002: idiv with NaN or INF operand")
-		}
 		if b == 0 {
 			return nil, fmt.Errorf("err:FOAR0001: integer division by zero")
+		}
+		if math.IsNaN(a) || math.IsNaN(b) || math.IsInf(a, 0) {
+			return nil, fmt.Errorf("err:FOAR0002: idiv with NaN or INF operand")
 		}
 		q := math.Trunc(a / b)
 		if math.IsInf(q, 0) {

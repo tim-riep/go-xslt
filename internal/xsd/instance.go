@@ -1910,6 +1910,12 @@ func cloneScopes(m map[xname]*keyTable) map[xname]*keyTable {
 }
 
 func (s *Schema) resolveInstanceType(el *xmltree.Node, q string) (Type, error) {
+	q = xmltree.TrimSpace(q)
+	if i := strings.IndexByte(q, ':'); i >= 0 {
+		if _, bound := el.LookupPrefix(q[:i]); !bound {
+			return nil, invalidf("cvc-elt.4.1", "undefined namespace prefix in xsi:type %q", q)
+		}
+	}
 	n := resolveQName(el, q)
 	if n.Space == xsNS {
 		// XDM-only types are not schema types, and 1.1-only built-ins do not

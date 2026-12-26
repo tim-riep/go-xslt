@@ -91,6 +91,14 @@ func compileContextItemDecl(el *xmltree.Node) (*contextItemDecl, error) {
 			return nil, errAt(el, "err:XTSE0020: invalid value %q for xsl:context-item/@use", v)
 		}
 	}
+	if d.use != "required" && el.Parent != nil {
+		if _, named := el.Parent.AttrLocal("name"); !named {
+			if _, ok := el.AttrLocal("use"); ok {
+				// §10.1.1: a template rule always has a context item.
+				return nil, errAt(el, "err:XTSE0020: use=%q is not allowed on the xsl:context-item of a template without a name", d.use)
+			}
+		}
+	}
 	if v, ok := el.AttrLocal("as"); ok {
 		if d.use == "absent" {
 			// §6.4: the two attributes contradict each other — a template

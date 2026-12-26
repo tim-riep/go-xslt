@@ -50,92 +50,11 @@ func (ss *Stylesheet) TransformFull(srcXML string, params map[string]string, bas
 func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, error) {
 	cfg := ss.output
 	if eng.rdOutput != nil {
-		// An empty-href xsl:result-document redirects the principal output and
-		// carries its own serialization attributes.
-		if eng.rdOutput.Method != "" {
-			cfg.Method = eng.rdOutput.Method
-		}
-		if eng.rdOutput.Encoding != "" {
-			cfg.Encoding = eng.rdOutput.Encoding
-		}
-		if eng.rdOutput.Indent {
-			// One-way like NoEscapeURIAttributes/NoContentType below: the
-			// principal xsl:output's own indent="yes" (if any) isn't
-			// overridden back to "no" by a result-document redirect that
-			// simply didn't mention @indent (result-document-0277).
-			cfg.Indent = true
-		}
-		if len(eng.rdOutput.UseCharacterMaps) > 0 {
-			cfg.UseCharacterMaps = eng.rdOutput.UseCharacterMaps
-		}
-		if eng.rdOutput.NoEscapeURIAttributes {
-			// "true" is the only non-default state for this flag (default is
-			// escaping ON), so — like the string/slice fields above — it only
-			// overrides the principal xsl:output when actually set, rather
-			// than blindly resetting an inherited "no" back to the default.
-			cfg.NoEscapeURIAttributes = true
-		}
-		if eng.rdOutput.NoContentType {
-			// Same one-way pattern as NoEscapeURIAttributes above (default is
-			// content-type ON): result-document-0271/0273/0275.
-			cfg.NoContentType = true
-		}
-		if eng.rdOutput.OmitXMLDeclaration {
-			cfg.OmitXMLDeclaration = true
-		}
-		if eng.rdOutput.DoctypePublic != "" {
-			cfg.DoctypePublic = eng.rdOutput.DoctypePublic
-		}
-		if eng.rdOutput.DoctypeSystem != "" {
-			cfg.DoctypeSystem = eng.rdOutput.DoctypeSystem
-		}
-		if len(eng.rdOutput.CDATASectionElements) > 0 {
-			cfg.CDATASectionElements = eng.rdOutput.CDATASectionElements
-		}
-		if len(eng.rdOutput.SuppressIndentation) > 0 {
-			cfg.SuppressIndentation = eng.rdOutput.SuppressIndentation
-		}
-		if eng.rdOutput.Standalone != "" {
-			cfg.Standalone = eng.rdOutput.Standalone
-		}
-		if eng.rdOutput.MediaType != "" {
-			cfg.MediaType = eng.rdOutput.MediaType
-		}
-		if eng.rdOutput.HTMLVersion != "" {
-			cfg.HTMLVersion = eng.rdOutput.HTMLVersion
-		}
-		if eng.rdOutput.ByteOrderMark {
-			cfg.ByteOrderMark = true
-		}
-		if eng.rdOutput.Version != "" {
-			cfg.Version = eng.rdOutput.Version
-		}
-		if eng.rdOutput.NormalizationForm != "" {
-			cfg.NormalizationForm = eng.rdOutput.NormalizationForm
-		}
-		if eng.rdOutput.UndeclarePrefixes {
-			cfg.UndeclarePrefixes = true
-		}
-		if eng.rdOutput.HasItemSeparator {
-			cfg.ItemSeparator, cfg.HasItemSeparator = eng.rdOutput.ItemSeparator, true
-		}
-		if len(eng.rdOutput.InlineCharMap) > 0 {
-			// Character mappings spelled out inline by a serialization
-			// PARAMETER DOCUMENT reached through this instruction
-			// (@parameter-document, or a named @format that has one) — same
-			// one-way override as the named-map list above
-			// (result-document-1406/1411).
-			cfg.InlineCharMap = mergeCharMaps(cfg.InlineCharMap, eng.rdOutput.InlineCharMap)
-		}
-		if eng.rdOutput.JSONNodeOutputMethod != "" {
-			cfg.JSONNodeOutputMethod = eng.rdOutput.JSONNodeOutputMethod
-		}
-		if eng.rdOutput.AllowDuplicateNames {
-			cfg.AllowDuplicateNames = true
-		}
-		if eng.rdOutput.BuildTree != "" {
-			cfg.BuildTree = eng.rdOutput.BuildTree
-		}
+		// An empty-href xsl:result-document writes the principal result, under
+		// the output definition it says (XSLT 3.0 §25.1): the one @format names
+		// or the unnamed one, with the instruction's own attributes over it
+		// (rdEffectiveOutput). Nothing of the principal definition is added.
+		cfg = *eng.rdOutput
 	}
 	if eng.outSink != nil && eng.rdOutput != nil {
 		// An empty-href xsl:result-document rewrites the principal output
@@ -1927,7 +1846,7 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 			// (compileVarDef: an @as with no select/content whose declared
 			// type does not admit the empty-sequence default) — is a
 			// non-recoverable dynamic error (error-0610d).
-			return nil, errAt(vd.el, "err:XTDE0700: required parameter $%s was not supplied", vd.name.Local)
+			return nil, errAt(vd.el, "err:XTDE0050: required parameter $%s was not supplied", vd.name.Local)
 		}
 	}
 	if eng.globalBusy == nil {
@@ -4791,7 +4710,7 @@ func (eng *engine) callTarget(n *callTemplate, r rt) (*Template, map[string]xpat
 		}
 	}
 	if !ok {
-		return nil, nil, errAt(n.el, "no template named %q", n.name)
+		return nil, nil, errAt(n.el, "err:XTSE0650: no template named %q", n.name)
 	}
 	if len(eng.sheet.hiddenAt) > 0 && eng.sheet.hiddenRef(n.el, "template#"+clarkName(resolveQName(n.el, n.name))) {
 		return nil, nil, errAt(n.el, "err:XTSE0650: no template named %q is visible here (it is hidden by the used package)", n.name)
@@ -5179,7 +5098,7 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		// context with no context item at all (error-0945a: xsl:copy reached
 		// from a named template's initial call, which has none) is a type
 		// error, not a crash.
-		return errAt(n.el, "err:XPDY0002: xsl:copy has no context item to copy")
+		return errAt(n.el, "err:XTTE0945: xsl:copy has no context item to copy")
 	}
 	switch node.Kind {
 	case xmltree.KindElement:
@@ -6352,7 +6271,11 @@ func (eng *engine) execAnalyzeString(n *analyzeString, r rt, out *xmltree.Node) 
 	}
 	re, err := xpath.CompileRegexStrict(pattern, flags)
 	if err != nil {
-		return errAt(n.el, "bad regex %q: %v", pattern, err)
+		code := "XTDE1140"
+		if tcExtractCode(err.Error()) == "FORX0001" {
+			code = "XTDE1145"
+		}
+		return errAt(n.el, "err:%s: xsl:analyze-string, regex %q: %s", code, pattern, strings.Replace(err.Error(), "err:", "", 1))
 	}
 
 	// The context position/size inside matching/non-matching-substring count
@@ -7076,6 +6999,27 @@ func simpleContentJoin(items []xpath.Item, sep string, mergeText bool) string {
 	return out.String()
 }
 
+// sortAttrValue is the effective value v of the attribute name of el, an
+// xsl:sort or xsl:merge-key, without the white space round it, or XTDE0030 if
+// the attribute may not have it. A prefixed data-type is the implementation's
+// own affair.
+func sortAttrValue(el *xmltree.Node, name, v string) (string, error) {
+	v = xmltree.TrimSpace(v)
+	ok := false
+	switch name {
+	case "order":
+		ok = v == "ascending" || v == "descending"
+	case "data-type":
+		ok = v == "text" || v == "number" || strings.Contains(v, ":") || strings.HasPrefix(v, "Q{")
+	case "case-order":
+		ok = v == "upper-first" || v == "lower-first"
+	}
+	if !ok {
+		return "", errAt(el, "err:XTDE0030: invalid value %q for xsl:%s/@%s", v, el.Local(), name)
+	}
+	return v, nil
+}
+
 // resolveSortAttrs evaluates one xsl:sort key's data-type/order attribute
 // value templates (sort-041/042: a stylesheet may compute data-type from a
 // variable) once — per XSLT convention these are not expected to vary across
@@ -7084,12 +7028,18 @@ func simpleContentJoin(items []xpath.Item, sep string, mergeText bool) string {
 func (eng *engine) resolveSortAttrs(sk sortKey, el *xmltree.Node, ctx rt) (dataType, order, caseOrder string, coll func(a, b string) int, err error) {
 	dataType, order = "text", "ascending"
 	if sk.dataType != nil {
-		if dataType, err = eng.evalAVT(sk.dataType, el, ctx); err != nil {
+		if dataType, err = eng.evalAVT(sk.dataType, el, ctx); err == nil {
+			dataType, err = sortAttrValue(sk.el, "data-type", dataType)
+		}
+		if err != nil {
 			return "", "", "", nil, err
 		}
 	}
 	if sk.order != nil {
-		if order, err = eng.evalAVT(sk.order, el, ctx); err != nil {
+		if order, err = eng.evalAVT(sk.order, el, ctx); err == nil {
+			order, err = sortAttrValue(sk.el, "order", order)
+		}
+		if err != nil {
 			return "", "", "", nil, err
 		}
 	}
@@ -7108,13 +7058,19 @@ func (eng *engine) resolveSortAttrs(sk sortKey, el *xmltree.Node, ctx rt) (dataT
 		// (collations-0101/0104 use this via a default-collation attribute).
 		coll = eng.ambientDefaultCollation(el)
 	}
-	if sk.caseOrder != nil && coll == nil {
+	if sk.caseOrder != nil {
+		if caseOrder, err = eng.evalAVT(sk.caseOrder, el, ctx); err == nil {
+			caseOrder, err = sortAttrValue(sk.el, "case-order", caseOrder)
+		}
+		if err != nil {
+			return "", "", "", nil, err
+		}
 		// case-order has an effect only under the default, codepoint
 		// collation (collations-0201): an explicit OR ambient default
 		// @collation makes it a no-op here, same as a real collation-aware
 		// comparator would ignore it too.
-		if caseOrder, err = eng.evalAVT(sk.caseOrder, el, ctx); err != nil {
-			return "", "", "", nil, err
+		if coll != nil {
+			caseOrder = ""
 		}
 	}
 	if sk.lang != nil {
@@ -7183,7 +7139,10 @@ func (eng *engine) sortKeyValue(sk sortKey, outerEl *xmltree.Node, ctx rt, pre x
 			}
 		}
 		frag := newValueFrag()
-		if err := eng.execSequence(sk.body, ctx, frag); err != nil {
+		eng.tempOutputDepth++ // no xsl:result-document here (XTDE1480)
+		err := eng.execSequence(sk.body, ctx, frag)
+		eng.tempOutputDepth--
+		if err != nil {
 			return nil, "", err
 		}
 		v := fragAsSequence(frag)

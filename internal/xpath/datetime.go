@@ -400,7 +400,7 @@ func parseDurationValue(t AtomType, s string) (Duration, error) {
 	years, okY := field(m[1])
 	mons, okM := field(m[2])
 	if !okY || !okM || years > (math.MaxInt64-mons)/12 {
-		return Duration{}, fmt.Errorf("invalid duration %q: months out of range", s)
+		return Duration{}, fmt.Errorf("err:FODT0002: the months of the duration %q are out of range", s)
 	}
 	months := int(years*12 + mons)
 	num := func(x string) float64 {

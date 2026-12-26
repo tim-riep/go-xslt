@@ -79,7 +79,7 @@ func init() {
 			t.rollback = isXSLTTrue(xmltree.TrimSpace(v))
 		}
 		if sel, ok := el.AttrLocal("select"); ok {
-			p, err := parseXPathFor(el, sel)
+			p, err := c.parseXPathFor(el, sel)
 			if err != nil {
 				return nil, errAt(el, "bad select %q: %v", sel, err)
 			}
@@ -107,7 +107,7 @@ func init() {
 			t.body = body
 		}
 		if len(t.catches) == 0 {
-			return nil, errAt(el, "xsl:try requires at least one xsl:catch child")
+			return nil, errAt(el, "err:XTSE0010: xsl:try requires at least one xsl:catch child")
 		}
 		return t, nil
 	}
@@ -135,7 +135,7 @@ func tcCompileCatch(c *compiler, el *xmltree.Node) (*tcCatch, error) {
 	}
 	tcUses(el, &cat.uses)
 	if sel, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, sel)
+		p, err := c.parseXPathFor(el, sel)
 		if err != nil {
 			return nil, errAt(el, "bad xsl:catch select %q: %v", sel, err)
 		}

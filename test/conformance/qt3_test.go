@@ -1477,6 +1477,12 @@ func checkAssert(a fotsAssert, env assertEnv, result xpath.Object, resErr error,
 		return "skip", "not"
 
 	case "error":
+		// QT3_STRICTCODE=1 asks for the catalog's code instead of any error.
+		if resErr != nil && os.Getenv("QT3_STRICTCODE") != "" {
+			if want := a.attr("code"); want != "" && want != "*" && !strings.Contains(resErr.Error(), "err:"+want) {
+				return "fail", "error-code, want " + want + ": " + resErr.Error()
+			}
+		}
 		return pass(resErr != nil)
 
 	case "assert-true":

@@ -115,7 +115,6 @@ func TestInstrSpecMiscKnownBugs(t *testing.T) {
 <xsl:template match="/"><xsl:value-of select="count(f:w($empty))"/></xsl:template>`})
 	})
 	t.Run("conflicting xsl:namespace bindings are XTDE0430", func(t *testing.T) {
-		t.Skip("BUG: two xsl:namespace for prefix p with different URIs raise XTDE0905, §11.7.? defines XTDE0430")
 		specCheck(t, "", specCase{name: "conflict", code: "XTDE0430", sheet: specXML(`
 <xsl:template match="/"><e><xsl:namespace name="p" select="'urn:a'"/><xsl:namespace name="p" select="'urn:b'"/></e></xsl:template>`)})
 	})

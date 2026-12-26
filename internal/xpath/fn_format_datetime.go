@@ -382,20 +382,17 @@ func splitWidthModifier(rest string) (mod string, wmin, wmax int, err error) {
 
 // presentNumberOrName applies the presentation/width modifiers to a component.
 func presentNumberOrName(comp rune, num int, name, mod string, wmin, wmax int, opts *dtOptions) (string, error) {
-	// Second presentation modifier: 'o' (ordinal), 't' (traditional),
-	// 'c' (cardinal), 'a' (alphabetic after a digit pattern).
+	// The last of several characters is the second presentation modifier if it is
+	// one (F&O 3.1 §9.8.4.1): 'o' (ordinal), 'c' (cardinal), 'a' (alphabetic)
+	// or 't' (traditional).
 	ordinal := false
 	if n := len(mod); n > 1 {
 		switch mod[n-1] {
 		case 'o':
 			ordinal = true
 			mod = mod[:n-1]
-		case 't', 'c':
+		case 'a', 'c', 't':
 			mod = mod[:n-1]
-		case 'a':
-			if p := mod[n-2]; p == '#' || (p >= '0' && p <= '9') {
-				mod = mod[:n-1]
-			}
 		}
 	}
 	// A maximum width on the year keeps its low-order digits whatever the

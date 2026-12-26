@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="schema-documents">
+  <annotation><documentation>What a schema document may say: names with a bound prefix, the constructs of its version only,
+    and the rules on the XML representation of components (Part 1, 3.2.3, 3.3.3, 3.12.3, 3.17.6).</documentation></annotation>
+  <testGroup name="local-unbound-prefix">
+    <annotation><documentation>A QName in a schema document needs a binding for its prefix (src-resolve).</documentation></annotation>
+    <schemaTest name="local-unbound-prefix.s">
+      <schemaDocument xlink:href="unbound-prefix.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-unbound-prefix-union">
+    <annotation><documentation>So does each name in memberTypes.</documentation></annotation>
+    <schemaTest name="local-unbound-prefix-union.s">
+      <schemaDocument xlink:href="unbound-prefix-union.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-bound-prefix">
+    <annotation><documentation>Control.</documentation></annotation>
+    <schemaTest name="local-bound-prefix.s">
+      <schemaDocument xlink:href="bound-prefix.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-assert-10" version="1.0">
+    <annotation><documentation>xs:assert is not known to 1.0.</documentation></annotation>
+    <schemaTest name="local-assert-10.s">
+      <schemaDocument xlink:href="assert-10.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-assert-11" version="1.1">
+    <annotation><documentation>Control.</documentation></annotation>
+    <schemaTest name="local-assert-11.s">
+      <schemaDocument xlink:href="assert-11.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-override-10" version="1.0">
+    <annotation><documentation>Nor is xs:override.</documentation></annotation>
+    <schemaTest name="local-override-10.s">
+      <schemaDocument xlink:href="override-10.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-inheritable-10" version="1.0">
+    <annotation><documentation>Nor the attribute inheritable.</documentation></annotation>
+    <schemaTest name="local-inheritable-10.s">
+      <schemaDocument xlink:href="inheritable-10.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-inheritable-11" version="1.1">
+    <annotation><documentation>Control.</documentation></annotation>
+    <schemaTest name="local-inheritable-11.s">
+      <schemaDocument xlink:href="inheritable-11.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-timezone-10" version="1.0">
+    <annotation><documentation>Nor the facet explicitTimezone.</documentation></annotation>
+    <schemaTest name="local-timezone-10.s">
+      <schemaDocument xlink:href="timezone-10.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-timezone-11" version="1.1">
+    <annotation><documentation>Control.</documentation></annotation>
+    <schemaTest name="local-timezone-11.s">
+      <schemaDocument xlink:href="timezone-11.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-target-form" version="1.1">
+    <annotation><documentation>targetNamespace and form exclude each other (src-element).</documentation></annotation>
+    <schemaTest name="local-target-form.s">
+      <schemaDocument xlink:href="target-form.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-target-form-attribute" version="1.1">
+    <annotation><documentation>For an attribute too (src-attribute).</documentation></annotation>
+    <schemaTest name="local-target-form-attribute.s">
+      <schemaDocument xlink:href="target-form-attribute.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-target-only" version="1.1">
+    <annotation><documentation>Control.</documentation></annotation>
+    <schemaTest name="local-target-only.s">
+      <schemaDocument xlink:href="target-only.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-alternative-two-types" version="1.1">
+    <annotation><documentation>An alternative has a type attribute or an inline type, not both (src-ta).</documentation></annotation>
+    <schemaTest name="local-alternative-two-types.s">
+      <schemaDocument xlink:href="alternative-two-types.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-alternative-no-type" version="1.1">
+    <annotation><documentation>And it has one of them.</documentation></annotation>
+    <schemaTest name="local-alternative-no-type.s">
+      <schemaDocument xlink:href="alternative-no-type.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-white-space-value">
+    <annotation><documentation>whiteSpace is preserve, replace or collapse.</documentation></annotation>
+    <schemaTest name="local-white-space-value.s">
+      <schemaDocument xlink:href="white-space-value.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-white-space-collapsed">
+    <annotation><documentation>Control: the white space round the value does not count.</documentation></annotation>
+    <schemaTest name="local-white-space-collapsed.s">
+      <schemaDocument xlink:href="white-space-collapsed.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-substitution-head-11" version="1.1">
+    <annotation><documentation>A substitution group needs its head (src-resolve).</documentation></annotation>
+    <schemaTest name="local-substitution-head-11.s">
+      <schemaDocument xlink:href="substitution-head-11.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-type-prefix">
+    <annotation><documentation>The prefix in xsi:type needs a binding too (cvc-elt.4.1).</documentation></annotation>
+    <schemaTest name="local-type-prefix.s">
+      <schemaDocument xlink:href="type-prefix.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-type-prefix.v1">
+      <instanceDocument xlink:href="type-prefix.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-type-prefix.i1">
+      <instanceDocument xlink:href="type-prefix.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+</testSet>

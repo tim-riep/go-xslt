@@ -71,7 +71,7 @@ func TestSchemaRepresentation(t *testing.T) {
 		{"sc-extension-of-element-only", verBoth, `<xs:complexType name="b"><xs:sequence><xs:element name="a"/></xs:sequence></xs:complexType><xs:complexType name="c"><xs:simpleContent><xs:extension base="b"/></xs:simpleContent></xs:complexType>`, false},
 		{"sc-facet-after-attribute", verBoth, `<xs:complexType name="b"><xs:simpleContent><xs:extension base="xs:int"/></xs:simpleContent></xs:complexType><xs:complexType name="c"><xs:simpleContent><xs:restriction base="b"><xs:attribute name="a"/><xs:maxInclusive value="3"/></xs:restriction></xs:simpleContent></xs:complexType>`, false},
 		{"sc-simpletype-after-attribute", verBoth, `<xs:complexType name="b"><xs:simpleContent><xs:extension base="xs:int"/></xs:simpleContent></xs:complexType><xs:complexType name="c"><xs:simpleContent><xs:restriction base="b"><xs:attribute name="a"/><xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType></xs:restriction></xs:simpleContent></xs:complexType>`, false},
-		{"sc-inline-type-not-derived", verBoth + skipBug, `<xs:complexType name="b"><xs:simpleContent><xs:extension base="xs:decimal"/></xs:simpleContent></xs:complexType><xs:complexType name="c"><xs:simpleContent><xs:restriction base="b"><xs:simpleType><xs:restriction base="xs:string"/></xs:simpleType></xs:restriction></xs:simpleContent></xs:complexType>`, false},
+		{"sc-inline-type-not-derived", verBoth, `<xs:complexType name="b"><xs:simpleContent><xs:extension base="xs:decimal"/></xs:simpleContent></xs:complexType><xs:complexType name="c"><xs:simpleContent><xs:restriction base="b"><xs:simpleType><xs:restriction base="xs:string"/></xs:simpleType></xs:restriction></xs:simpleContent></xs:complexType>`, false},
 		{"sc-inline-type-derived", verBoth, `<xs:complexType name="b"><xs:simpleContent><xs:extension base="xs:decimal"/></xs:simpleContent></xs:complexType><xs:complexType name="c"><xs:simpleContent><xs:restriction base="b"><xs:simpleType><xs:restriction base="xs:integer"/></xs:simpleType></xs:restriction></xs:simpleContent></xs:complexType>`, true},
 		// 1.1: {final} of a simple type may contain extension, which forbids
 		// using it as the base of a simpleContent extension (cos-ct-extends 1.1).
@@ -141,11 +141,11 @@ func TestSchemaRepresentation(t *testing.T) {
 		// restriction whose base is not xs:anyType, and never with @form.
 		{"local-tns-1.0", ver10, tns + `<xs:complexType name="c"><xs:sequence><xs:element name="a" targetNamespace="urn:t"/></xs:sequence></xs:complexType></xs:schema>`, false},
 		{"local-tns-outside-restriction-1.1", ver11, tns + `<xs:complexType name="c"><xs:sequence><xs:element name="a" targetNamespace="urn:x"/></xs:sequence></xs:complexType></xs:schema>`, false},
-		{"local-tns-with-form-1.1", ver11 + skipBug, tns + `<xs:complexType name="c"><xs:sequence><xs:element name="a" targetNamespace="urn:t" form="qualified"/></xs:sequence></xs:complexType></xs:schema>`, false},
+		{"local-tns-with-form-1.1", ver11, tns + `<xs:complexType name="c"><xs:sequence><xs:element name="a" targetNamespace="urn:t" form="qualified"/></xs:sequence></xs:complexType></xs:schema>`, false},
 		{"local-tns-same-1.1", ver11, tns + `<xs:complexType name="c"><xs:sequence><xs:element name="a" targetNamespace="urn:t"/></xs:sequence></xs:complexType></xs:schema>`, true},
 		{"local-tns-in-restriction-1.1", ver11, tns + `<xs:complexType name="b"><xs:sequence><xs:any namespace="##any" processContents="lax"/></xs:sequence></xs:complexType>
 		  <xs:complexType name="c"><xs:complexContent><xs:restriction base="t:b"><xs:sequence><xs:element name="a" targetNamespace="urn:x"/></xs:sequence></xs:restriction></xs:complexContent></xs:complexType></xs:schema>`, true},
-		{"local-attr-tns-with-form-1.1", ver11 + skipBug, tns + `<xs:complexType name="c"><xs:attribute name="a" targetNamespace="urn:t" form="qualified"/></xs:complexType></xs:schema>`, false},
+		{"local-attr-tns-with-form-1.1", ver11, tns + `<xs:complexType name="c"><xs:attribute name="a" targetNamespace="urn:t" form="qualified"/></xs:complexType></xs:schema>`, false},
 
 		// Wildcards (src-wildcard; 1.1 notNamespace / notQName).
 		{"wildcard-any-in-list", verBoth, `<xs:complexType name="c"><xs:sequence><xs:any namespace="##any urn:a"/></xs:sequence></xs:complexType>`, false},
@@ -153,14 +153,14 @@ func TestSchemaRepresentation(t *testing.T) {
 		{"wildcard-list-ok", verBoth, `<xs:complexType name="c"><xs:sequence><xs:any namespace="urn:a ##local ##targetNamespace"/></xs:sequence></xs:complexType>`, true},
 		{"wildcard-bad-keyword", verBoth, `<xs:complexType name="c"><xs:sequence><xs:any namespace="##foo"/></xs:sequence></xs:complexType>`, false},
 		{"wildcard-ns-and-notns-1.1", ver11, `<xs:complexType name="c"><xs:sequence><xs:any namespace="urn:a" notNamespace="urn:b"/></xs:sequence></xs:complexType>`, false},
-		{"wildcard-notns-1.0", ver10 + skipBug, `<xs:complexType name="c"><xs:sequence><xs:any notNamespace="urn:b"/></xs:sequence></xs:complexType>`, false},
+		{"wildcard-notns-1.0", ver10, `<xs:complexType name="c"><xs:sequence><xs:any notNamespace="urn:b"/></xs:sequence></xs:complexType>`, true}, // no attribute of 1.0, but the W3C suite (s3_10_*) wants it obeyed there
 		{"wildcard-notns-keywords-1.1", ver11, `<xs:complexType name="c"><xs:sequence><xs:any notNamespace="##local ##targetNamespace urn:b"/></xs:sequence></xs:complexType>`, true},
 		{"wildcard-notns-any-1.1", ver11, `<xs:complexType name="c"><xs:sequence><xs:any notNamespace="##any"/></xs:sequence></xs:complexType>`, false},
 		{"wildcard-notqname-defined-1.1", ver11, `<xs:complexType name="c"><xs:sequence><xs:any notQName="##defined ##definedSibling"/></xs:sequence></xs:complexType>`, true},
 		{"anyattribute-notqname-sibling-1.1", ver11, `<xs:complexType name="c"><xs:anyAttribute notQName="##definedSibling"/></xs:complexType>`, false},
 		{"anyattribute-notqname-defined-1.1", ver11, `<xs:complexType name="c"><xs:anyAttribute notQName="##defined"/></xs:complexType>`, true},
 		{"wildcard-notqname-bad-1.1", ver11, `<xs:complexType name="c"><xs:sequence><xs:any notQName="1x"/></xs:sequence></xs:complexType>`, false},
-		{"wildcard-notqname-1.0", ver10 + skipBug, `<xs:complexType name="c"><xs:sequence><xs:any notQName="a"/></xs:sequence></xs:complexType>`, false},
+		{"wildcard-notqname-1.0", ver10, `<xs:complexType name="c"><xs:sequence><xs:any notQName="a"/></xs:sequence></xs:complexType>`, true}, // no attribute of 1.0, but the W3C suite (s3_10_*) wants it obeyed there
 		{"anyattribute-twice", verBoth, `<xs:complexType name="c"><xs:anyAttribute/><xs:anyAttribute/></xs:complexType>`, false},
 		{"anyattribute-before-attribute", verBoth, `<xs:complexType name="c"><xs:anyAttribute/><xs:attribute name="a"/></xs:complexType>`, false},
 
@@ -224,8 +224,9 @@ func TestSchemaRepresentation(t *testing.T) {
 		{"subst-head-final-restriction-ok", verBoth, `<xs:complexType name="b"/><xs:complexType name="d"><xs:complexContent><xs:extension base="b"><xs:sequence><xs:element name="z"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>
 		  <xs:element name="h" type="b" final="restriction"/><xs:element name="m" substitutionGroup="h" type="d"/>`, true},
 		{"subst-cycle", verBoth, `<xs:element name="a" substitutionGroup="b"/><xs:element name="b" substitutionGroup="a"/>`, false},
-		{"subst-unresolved-head", verBoth + skipBug, `<xs:element name="a" substitutionGroup="nope"/>`, false},
-		{"subst-multiple-heads-1.0", ver10 + skipBug, `<xs:element name="h1"/><xs:element name="h2"/><xs:element name="m" substitutionGroup="h1 h2"/>`, false},
+		{"subst-unresolved-head-1.0", ver10, `<xs:element name="a" substitutionGroup="nope"/>`, true}, // a missing component (§5.3; the suite's missing001)
+		{"subst-unresolved-head-1.1", ver11, `<xs:element name="a" substitutionGroup="nope"/>`, false},
+		{"subst-multiple-heads-1.0", ver10, `<xs:element name="h1"/><xs:element name="h2"/><xs:element name="m" substitutionGroup="h1 h2"/>`, false},
 		{"subst-multiple-heads-1.1", ver11, `<xs:element name="h1"/><xs:element name="h2"/><xs:element name="m" substitutionGroup="h1 h2"/>`, true},
 
 		// Identity-constraint names share one symbol space per namespace.
@@ -250,11 +251,8 @@ func TestSchemaRepresentation(t *testing.T) {
 		{"notation-no-enumeration", verBoth, `<xs:simpleType name="s"><xs:restriction base="xs:NOTATION"/></xs:simpleType><xs:element name="e" type="s"/>`, false},
 	}
 	for _, tc := range cases {
-		for _, v := range versionsOf(tc.ver % skipBug) {
+		for _, v := range versionsOf(tc.ver) {
 			t.Run(tc.name+"/"+v.String(), func(t *testing.T) {
-				if tc.ver >= skipBug {
-					t.Skip("BUG: engine verdict disagrees with the spec")
-				}
 				if got := schemaVerdict(t, reprSchema(tc.body), v); got != tc.valid {
 					t.Fatalf("schema valid=%v, want %v", got, tc.valid)
 				}

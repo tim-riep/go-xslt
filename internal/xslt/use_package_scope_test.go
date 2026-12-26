@@ -64,7 +64,6 @@ func TestUsePackageMoreAcceptErrors(t *testing.T) {
 // component can be accepted as abstract; anything else named explicitly is
 // XTSE3040.
 func TestUsePackageAbstractAcceptTable(t *testing.T) {
-	t.Skip("engine bug: visibilityCompatible permits abstract->public/private/final and public->abstract (the last reported as XTSE3080 instead)")
 	lib := pkAPkg("urn:pkA:abs", "", `
 		<xsl:function name="l:abs" visibility="abstract"/>
 		<xsl:function name="l:pub" visibility="public"><xsl:sequence select="1"/></xsl:function>`)
@@ -111,10 +110,33 @@ func TestUsePackageLocalDeclarations(t *testing.T) {
 // TestUsePackageOriginalAbstract: xsl:original may not be used when the
 // overridden component is abstract (XTSE3075, §3.5.3.4).
 func TestUsePackageOriginalAbstract(t *testing.T) {
-	t.Skip("engine bug: XTSE3075 is not detected; the call fails at run time with XTDE3052 instead")
 	lib := pkAPkg("urn:pkA:abs", "", `<xsl:function name="l:abs" visibility="abstract" as="xs:string"/>`)
 	main := pkAMain(`<xsl:use-package name="urn:pkA:abs"><xsl:override>
 			<xsl:function name="l:abs" visibility="public" as="xs:string"><xsl:sequence select="xsl:original()"/></xsl:function>
 		</xsl:override></xsl:use-package><xsl:template match="/"><xsl:value-of select="l:abs()"/></xsl:template>`)
 	pkAWantErr(t, "xsl:original of abstract", main, []string{lib}, "XTSE3075")
+}
+
+// TestAbstractComponentsHaveNoContent: evaluating an abstract template or
+// variable is XTDE3052 whatever it declares, not an empty result; naming a
+// private component is told from naming none (XSLT 3.0 §3.5.3.2, §3.5.3.3).
+func TestAbstractComponentsHaveNoContent(t *testing.T) {
+	lib := pkAPkg("urn:pkA:abs2", "", `
+		<xsl:template name="t" visibility="abstract"/>
+		<xsl:variable name="v" visibility="abstract"/>
+		<xsl:template name="hid" visibility="private"/>
+		<xsl:function name="l:t" visibility="public"><xsl:call-template name="t"/></xsl:function>
+		<xsl:function name="l:v" visibility="public"><xsl:sequence select="$v"/></xsl:function>`)
+	use := func(in, call string) string {
+		return pkAPkg("urn:pkA:main", "", `<xsl:mode/><xsl:use-package name="urn:pkA:abs2">`+in+`</xsl:use-package>
+		<xsl:template match="/" name="main" visibility="public"><xsl:sequence select="`+call+`"/></xsl:template>`)
+	}
+	for _, call := range []string{"l:t()", "l:v()"} {
+		pkAWantErr(t, call, use("", call), []string{lib}, "XTDE3052")
+	}
+	pkAWantErr(t, "accept a private template", use(`<xsl:accept component="template" names="hid" visibility="public"/>`, "1"), []string{lib}, "XTSE3040")
+	pkAWantErr(t, "accept no template", use(`<xsl:accept component="template" names="none" visibility="public"/>`, "1"), []string{lib}, "XTSE3030")
+	pkAWantErr(t, "override a private template", use(`<xsl:override><xsl:template name="hid"/></xsl:override>`, "1"), []string{lib}, "XTSE3060")
+	pkAWantErr(t, "override no template", use(`<xsl:override><xsl:template name="none"/></xsl:override>`, "1"), []string{lib}, "XTSE3058")
+	pkAWantErr(t, "undeclared default mode", `<xsl:package name="urn:pkA:dm" version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" default-mode="nope"/>`, nil, "XTSE3085")
 }

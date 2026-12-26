@@ -3,6 +3,7 @@ package xsd
 import (
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -95,6 +96,46 @@ var xsd11OnlyElements = map[string]bool{
 	"defaultOpenContent": true,
 	"assert":             true,
 	"alternative":        true,
+	"override":           true,
+}
+
+// xsd11OnlyAttrs are the attributes XSD 1.1 added, by element. notNamespace and
+// notQName are not among them: the W3C suite runs its cases of both (s3_10_*)
+// under 1.0 as well and wants them obeyed.
+var xsd11OnlyAttrs = map[string]map[string]bool{
+	"schema":      {"defaultAttributes": true, "xpathDefaultNamespace": true},
+	"element":     {"targetNamespace": true},
+	"attribute":   {"targetNamespace": true, "inheritable": true},
+	"complexType": {"defaultAttributesApply": true},
+	"key":         {"ref": true},
+	"keyref":      {"ref": true},
+	"unique":      {"ref": true},
+	"selector":    {"xpathDefaultNamespace": true},
+	"field":       {"xpathDefaultNamespace": true},
+}
+
+// qnameAttrs are the attributes of a schema document whose value is a QName or
+// a list of them.
+var qnameAttrs = map[string]bool{
+	"type": true, "ref": true, "base": true, "refer": true, "itemType": true,
+	"memberTypes": true, "substitutionGroup": true, "defaultAttributes": true,
+	"notQName": true,
+}
+
+// unboundPrefix returns the first name in the attribute a whose prefix is not
+// bound where it is written: no QName, so it names nothing (src-resolve).
+func unboundPrefix(el, a *xmltree.Node) (string, bool) {
+	if strings.IndexByte(a.Value, ':') < 0 {
+		return "", false
+	}
+	for _, q := range xmltree.Fields(a.Value) {
+		if i := strings.IndexByte(q, ':'); i > 0 {
+			if _, bound := el.LookupPrefix(q[:i]); !bound {
+				return q, true
+			}
+		}
+	}
+	return "", false
 }
 
 // xsdAllowedChildren gives the permitted child elements for XSD elements whose
@@ -615,10 +656,32 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 				return invalidf("", "xs:attribute default requires use=optional")
 			}
 		}
+		if has("targetNamespace") && has("form") {
+			return invalidf("src-attribute.6.2", "xs:attribute has both targetNamespace and form")
+		}
 		if n := val("name"); n == "xmlns" {
 			return invalidf("", "an attribute declaration must not be named xmlns")
 		}
+	case "alternative":
+		n := 0
+		for _, is := range []bool{has("type"), hasChild("simpleType"), hasChild("complexType")} {
+			if is {
+				n++
+			}
+		}
+		if n != 1 {
+			return invalidf("src-ta", "xs:alternative must have either a type attribute or one inline type")
+		}
+	case "whiteSpace":
+		switch applyWhiteSpace("collapse", val("value")) {
+		case "preserve", "replace", "collapse":
+		default:
+			return invalidf("", "facet xs:whiteSpace has an invalid value %q", val("value"))
+		}
 	case "element":
+		if has("targetNamespace") && has("form") {
+			return invalidf("src-element.4.2", "xs:element has both targetNamespace and form")
+		}
 		if has("default") && has("fixed") {
 			return invalidf("", "xs:element has both default and fixed")
 		}
@@ -791,6 +854,14 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 				}
 				if !allowed[a.Local()] {
 					return invalidf("", "attribute %q is not allowed on xs:%s", a.Local(), el.Local())
+				}
+				if v == Version10 && xsd11OnlyAttrs[el.Local()][a.Local()] {
+					return invalidAt(el, "", "attribute %q of xs:%s is not allowed in XSD 1.0", a.Local(), el.Local())
+				}
+				if qnameAttrs[a.Local()] {
+					if q, bad := unboundPrefix(el, a); bad {
+						return invalidAt(el, "src-resolve", "undefined namespace prefix in %q", q)
+					}
 				}
 			}
 		}

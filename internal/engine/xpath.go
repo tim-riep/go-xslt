@@ -139,7 +139,8 @@ func EvalXPathContext(ctx context.Context, req XPathRequest) (res XPathResult) {
 }
 
 func runXPath(cctx context.Context, req XPathRequest) XPathResult {
-	parsed, err := xpath.Parse(req.Expression)
+	var names xpath.NameUses
+	parsed, err := xpath.ParseNames(req.Expression, nil, &names)
 	if err != nil {
 		d := xpathDiag("parse", err)
 		if d.Code == "" {
@@ -220,6 +221,9 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 		}
 		ctx.Vars = vars
 	}
+	if err := checkNames(names.List, ns, &req); err != nil {
+		return XPathResult{Diagnostics: []Diagnostic{xpathDiag("parse", err)}}
+	}
 	v, eerr := parsed.Eval(ctx)
 	if eerr != nil {
 		return XPathResult{Diagnostics: []Diagnostic{xpathDiag("run", eerr)}}
@@ -237,6 +241,45 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 	// value) and returns only the first item for multi-item sequences.
 	res.Value = strings.Join(parts, "\n")
 	return res
+}
+
+// checkNames reports the first name of an expression that nothing declares, a
+// static error whether or not that part of it is evaluated (XPath 3.1 §2.3.1).
+func checkNames(names []xpath.NameUse, ns nsBindings, req *XPathRequest) error {
+	for _, u := range names {
+		uri, braced := "", strings.HasPrefix(u.Prefix, "Q{")
+		switch {
+		case braced:
+			uri = u.Prefix[2 : len(u.Prefix)-1]
+		case u.Prefix != "":
+			var ok bool
+			if uri, ok = ns[u.Prefix]; !ok {
+				return fmt.Errorf("err:XPST0081: the prefix %q has no namespace binding", u.Prefix)
+			}
+		case u.Kind == xpath.UseFunc:
+			uri = predeclaredNS["fn"]
+		}
+		switch u.Kind {
+		case xpath.UseVar:
+			_, isText := req.Variables[u.Local]
+			if _, isExpr := req.VariableExprs[u.Local]; !isText && !isExpr {
+				return fmt.Errorf("err:XPST0008: the variable $%s is not declared", u)
+			}
+		case xpath.UseFunc:
+			_, known, arityOK := xpath.StandardFunction(uri, u.Local, u.Arity)
+			if known && !arityOK {
+				return fmt.Errorf("err:XPST0017: %s() does not accept %d arguments", u, u.Arity)
+			}
+			if !known {
+				return fmt.Errorf("err:XPST0017: there is no function %s()", u)
+			}
+		case xpath.UseType:
+			if uri != predeclaredNS["xs"] {
+				return fmt.Errorf("err:XPST0051: there is no type %s", u)
+			}
+		}
+	}
+	return nil
 }
 
 // xpathDiag turns an XPath parse/eval error into a Diagnostic, extracting a

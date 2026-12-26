@@ -1141,6 +1141,14 @@ func (c *compiler) parseGlobalElement(node *xmltree.Node) error {
 			}
 		}
 	}
+	for _, h := range decl.substGroups {
+		if c.sch.version == Version10 {
+			break // a missing component is no error of the schema (Structures 1.0 §5.3; missing001, missing003)
+		}
+		if c.sch.elements[h] == nil || !c.reachableNS(h.Space) {
+			return invalidAt(node, "src-resolve", "the substitution group head %s of element %s is not declared", h, name)
+		}
+	}
 	decl.abstract = attrIs(node, "abstract", "true")
 	cs, err := c.parseIdentityConstraints(node)
 	if err != nil {
@@ -2337,8 +2345,11 @@ func (c *compiler) parseFacets(st *SimpleType, r *xmltree.Node) error {
 			}
 			st.facets.totalDigits, st.facets.hasTotalDigits = n, true
 		case "whiteSpace":
-			st.facets.whiteSpace = val
+			st.facets.whiteSpace = applyWhiteSpace("collapse", val)
 		case "explicitTimezone":
+			if c.sch.version != Version11 {
+				return invalidf("", "unknown facet xs:explicitTimezone")
+			}
 			st.facets.explicitTZ = applyWhiteSpace("collapse", val)
 		case "assertion":
 			// XSD 1.1 simple-type assertion facet; 1.0 has no such facet.

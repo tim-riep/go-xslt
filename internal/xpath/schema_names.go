@@ -267,7 +267,7 @@ func castToNamedSchemaType(it Item, name xmltree.SchemaTypeName, ctx *Context) (
 	if lc, ok := c.(SchemaListTypeCaster); ok {
 		item, itemName, isList, lerr := lc.CastToSchemaListType(name, lex, prefixCarrier(lex, ctx))
 		if lerr != nil {
-			return nil, lerr
+			return nil, castFailed(lerr)
 		}
 		if isList {
 			out := []Item{}
@@ -295,7 +295,7 @@ func castToNamedSchemaType(it Item, name xmltree.SchemaTypeName, ctx *Context) (
 		prim, err = c.CastToSchemaType(name, lex)
 	}
 	if err != nil {
-		return nil, err
+		return nil, castFailed(err)
 	}
 	// A named type whose primitive is xs:QName or xs:NOTATION inherits the
 	// casting table's SOURCE restriction (F&O 3.0 §19.1, shipped with the
@@ -525,14 +525,14 @@ func lexicalNameOf(t NodeTest) string {
 func ParseWithheldSchema(src string) (*Parsed, error) {
 	tp, err := lex(src)
 	if err != nil {
-		return nil, fmt.Errorf("xpath %q: %w", src, err)
+		return nil, syntaxError(src, err)
 	}
 	defer releaseTokens(tp)
 	toks := *tp
 	p := &parser{toks: toks, schemaWithheld: true}
 	e, err := p.parseExpr()
 	if err != nil {
-		return nil, fmt.Errorf("xpath %q: %w", src, err)
+		return nil, syntaxError(src, err)
 	}
 	if p.cur().kind != tEOF {
 		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)

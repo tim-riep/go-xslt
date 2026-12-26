@@ -774,7 +774,7 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 	case *NamedFuncRef:
 		return evalNodeNamedFuncRef(n, ctx)
 	case *Placeholder:
-		return nil, fmt.Errorf("argument placeholder '?' outside a function call")
+		return nil, fmt.Errorf("err:XPST0003: argument placeholder '?' outside a function call")
 	case *SequenceExpr:
 		return evalSequence(n, ctx)
 	case *RangeExpr:
@@ -810,7 +810,7 @@ func evalNodeVarRef(n *VarRef, ctx *Context) (Object, error) {
 			return v, nil
 		}
 	}
-	return nil, fmt.Errorf("undefined variable $%s", qn(n.Prefix, n.Local))
+	return nil, fmt.Errorf("err:XPST0008: undefined variable $%s", qn(n.Prefix, n.Local))
 }
 
 func evalNodeUnaryExpr(n *UnaryExpr, ctx *Context) (Object, error) {
@@ -1765,15 +1765,12 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 				}
 			} else {
 				for _, k := range keys {
-					// An array lookup key must be an xs:integer value —
-					// ?1.0 (decimal) is XPTY0004 (Lookup-018/019).
-					if a, ok := k.(*Atomic); ok && !isIntegerType(a.T) && a.T != XSuntypedAtomic {
-						return nil, fmt.Errorf("err:XPTY0004: array lookup key must be an integer, got %s", a.T)
+					// The key is array:get's $position, an xs:integer: neither
+					// ?1.0 nor ?name (Lookup-009/018/019).
+					idx, err := arrayPosition("array lookup", k)
+					if err != nil {
+						return nil, err
 					}
-					if f, ok := k.(float64); ok && f != float64(int64(f)) {
-						return nil, fmt.Errorf("err:XPTY0004: array lookup key must be an integer")
-					}
-					idx := int(itemNumber(k))
 					if idx < 1 || idx > v.Size() {
 						return nil, fmt.Errorf("err:FOAY0001: array index %d out of bounds [1,%d]", idx, v.Size())
 					}
@@ -2087,7 +2084,7 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 		}
 		ns, ok := ToNodeSet(sv)
 		if !ok {
-			return nil, nil, false, fmt.Errorf("path step applied to non-node-set")
+			return nil, nil, false, fmt.Errorf("err:XPTY0019: a path step needs nodes on its left side")
 		}
 		current = ns
 	} else if n.Absolute {
@@ -2121,7 +2118,7 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 				root = effectiveRoot(cn)
 				if root.Kind != xmltree.KindDocument {
 					// XPDY0050: '/' requires a tree rooted at a document node.
-					return nil, nil, false, fmt.Errorf("XPDY0050: the tree has no document root")
+					return nil, nil, false, fmt.Errorf("err:XPDY0050: the tree has no document root")
 				}
 			}
 			one = root
@@ -2382,7 +2379,7 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 			ns, ok := ToNodeSet(result)
 			if !ok {
 				bufs.giveNodes(cur, nxt)
-				return nil, nil, false, fmt.Errorf("path step after a non-node value")
+				return nil, nil, false, fmt.Errorf("err:XPTY0019: a path step needs nodes on its left side")
 			}
 			current = ns.normalize()
 			continue
@@ -2759,8 +2756,8 @@ func (p *Parsed) EvalStaticStepUnionInto(n *xmltree.Node, scratch *Context, buf 
 // expanded name's parts are compared with what. A candidate matches when
 // its kind is kind and each part that is compared equals the test's.
 type plainNameTest struct {
-	kind             xmltree.Kind
 	uri, local       string
+	kind             xmltree.Kind
 	cmpURI, cmpLocal bool
 	// noNS: the namespace compared with is the empty one, so a candidate
 	// matches it by the length of its namespace alone (no memequal call

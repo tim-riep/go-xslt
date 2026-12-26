@@ -1,6 +1,8 @@
 package xslt
 
 import (
+	"errors"
+	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"path/filepath"
 	"strings"
@@ -84,7 +86,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 			}
 			href, ok := child.AttrLocal("href")
 			if !ok {
-				return nil, errAt(child, "xsl:%s requires href", child.Local())
+				return nil, errAt(child, "err:XTSE0010: xsl:%s requires href", child.Local())
 			}
 			hrefBase := baseDir
 			// applyEntityBases records an entity-spliced node's origin on
@@ -106,7 +108,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 			}
 			subRoot, subBase, abs, err := c.loadFile(href, hrefBase, seen)
 			if err != nil {
-				return nil, errAt(child, "%v", err)
+				return nil, errAt(child, "err:%s: %s", moduleErrCode(child, err), strings.TrimPrefix(err.Error(), "err:XTSE0165: "))
 			}
 			if subRoot.Space() != NS {
 				// An included/imported SIMPLIFIED stylesheet (a literal result
@@ -239,7 +241,7 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := checkUsePackage(el, abs, exports, accepted); err != nil {
+	if err := checkUsePackage(el, abs, exports, c.pkgPrivate[abs], accepted); err != nil {
 		return nil, nil, err
 	}
 	c.noteUsedVisibility(el, root, exports)
@@ -383,6 +385,21 @@ func embeddedBaseDir(el *xmltree.Node, dir string) string {
 	return dir
 }
 
+// errModuleCycle is loadFile's error for a module that is being loaded already.
+var errModuleCycle = errors.New("import/include cycle")
+
+// moduleErrCode is the code of the error err of loading the module the
+// xsl:include or xsl:import child names (XSLT 3.0 §3.11).
+func moduleErrCode(child *xmltree.Node, err error) string {
+	switch {
+	case !errors.Is(err, errModuleCycle):
+		return "XTSE0165"
+	case child.Local() == "import":
+		return "XTSE0210"
+	}
+	return "XTSE0180"
+}
+
 // loadFile resolves href against baseDir, reads + parses the stylesheet, and
 // returns its root element, the directory to resolve nested references, and
 // its own resolved absolute path (for the caller to un-mark in seen once the
@@ -406,7 +423,7 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 		return nil, "", "", err
 	}
 	if seen[abs] {
-		return nil, "", "", errAt(nil, "import/include cycle at %q", href)
+		return nil, "", "", fmt.Errorf("%w at %q", errModuleCycle, href)
 	}
 	seen[abs] = true
 	var doc *xmltree.Node

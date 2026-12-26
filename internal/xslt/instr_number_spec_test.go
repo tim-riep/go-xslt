@@ -116,23 +116,14 @@ func TestNumberSpecDefaultCount(t *testing.T) {
 	})
 }
 
-// Behaviour that disagrees with the REC; kept as skipped tests naming the bug.
-func TestNumberSpecKnownBugs(t *testing.T) {
-	cases := []struct {
-		bug string
-		c   specCase
-	}{
-		{"BUG: invalid start-at AVT value has no error code, XTDE0030 expected",
-			specCase{name: "start-at", code: "XTDE0030", sheet: `<xsl:template match="/"><xsl:number value="1" start-at="{'x'}"/></xsl:template>`}},
-		{"BUG: an invalid AVT-valued @lang raises XTTE0990; XTDE0030 is the code for an invalid AVT value (the W3C case number-0826 expects it too)",
-			specCase{name: "lang", code: "XTDE0030", sheet: `<xsl:template match="/"><xsl:number value="1" lang="{'42'}"/></xsl:template>`}},
-		{"BUG: invalid static @level has no error code, XTSE0020 expected",
-			specCase{name: "level", code: "XTSE0020", sheet: `<xsl:template match="/"><xsl:number level="all"/></xsl:template>`}},
+// The error codes the REC gives.
+func TestNumberSpecCodes(t *testing.T) {
+	cases := []specCase{
+		{name: "start-at", code: "XTDE0030", sheet: `<xsl:template match="/"><xsl:number value="1" start-at="{'x'}"/></xsl:template>`},
+		{name: "lang", code: "XTDE0030", sheet: `<xsl:template match="/"><xsl:number value="1" lang="{'42'}"/></xsl:template>`},
+		{name: "level", code: "XTSE0020", sheet: `<xsl:template match="/"><xsl:number level="all"/></xsl:template>`},
 	}
-	for _, k := range cases {
-		t.Run(k.c.name, func(t *testing.T) {
-			t.Skip(k.bug)
-			specCheck(t, "", k.c)
-		})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { specCheck(t, "", c) })
 	}
 }

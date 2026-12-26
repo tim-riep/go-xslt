@@ -11,4 +11,5 @@
   <testSetRef xlink:type="simple" xlink:href="datatypes/instance-type.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="datatypes/pattern.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="composition/composition.testSet"/>
+  <testSetRef xlink:type="simple" xlink:href="documents/documents.testSet"/>
 </testSuite>

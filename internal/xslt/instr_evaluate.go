@@ -1,6 +1,8 @@
 package xslt
 
 import (
+	"strings"
+
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -37,40 +39,43 @@ func init() {
 }
 
 func evCompile(c *compiler, el *xmltree.Node) (instruction, error) {
-	xp, err := requireExpr(el, "xpath")
+	xp, err := c.requireExpr(el, "xpath")
 	if err != nil {
 		return nil, err
 	}
 	n := &evEvaluate{xpath: xp, el: el}
 	if v, ok := el.AttrLocal("context-item"); ok {
-		p, perr := parseXPathFor(el, v)
+		p, perr := c.parseXPathFor(el, v)
 		if perr != nil {
 			return nil, errAt(el, "bad context-item %q: %v", v, perr)
 		}
 		n.ctx, n.hasCtx = p, true
 	}
 	if v, ok := el.AttrLocal("namespace-context"); ok {
-		p, perr := parseXPathFor(el, v)
+		p, perr := c.parseXPathFor(el, v)
 		if perr != nil {
 			return nil, errAt(el, "bad namespace-context %q: %v", v, perr)
 		}
 		n.nsCtx = p
 	}
 	if v, ok := el.AttrLocal("with-params"); ok {
-		p, perr := parseXPathFor(el, v)
+		p, perr := c.parseXPathFor(el, v)
 		if perr != nil {
 			return nil, errAt(el, "bad with-params %q: %v", v, perr)
 		}
 		n.withParams = p
 	}
 	if v, ok := el.AttrLocal("base-uri"); ok {
-		a, perr := parseAVTFor(el, v)
+		a, perr := c.parseAVTFor(el, v)
 		if perr != nil {
 			return nil, errAt(el, "bad base-uri %q: %v", v, perr)
 		}
 		n.baseURI = a
 	}
 	if v, ok := el.AttrLocal("as"); ok {
+		if err := c.checkAs(el, v); err != nil {
+			return nil, err
+		}
 		n.as = v
 	}
 	_, params, err := c.compileSortsAndParams(el)
@@ -144,7 +149,7 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 		parsed, err = eng.evParse(n, exprStr)
 	}
 	if err != nil {
-		return nil, errAt(n.el, "xsl:evaluate could not parse xpath %q: %v", exprStr, err)
+		return nil, evStaticError(n.el, err)
 	}
 
 	// 2. Determine the context item for the evaluated expression: a node is
@@ -228,16 +233,16 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 			m, _ = wits[0].(*xpath.Map)
 		}
 		if m == nil {
-			return nil, errAt(n.el, "err:XPTY0004: xsl:evaluate/@with-params must be a map")
+			return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate/@with-params must be a map")
 		}
 		for _, k := range m.Keys() {
 			a, aerr := xpath.AtomicFromItem(k)
 			if aerr != nil {
-				return nil, errAt(n.el, "err:XPTY0004: xsl:evaluate/@with-params keys must be xs:QName values")
+				return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate/@with-params keys must be xs:QName values")
 			}
 			qn, qok := a.QNameValue()
 			if !qok {
-				return nil, errAt(n.el, "err:XPTY0004: xsl:evaluate/@with-params keys must be xs:QName values")
+				return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate/@with-params keys must be xs:QName values")
 			}
 			v := m.Get(k)
 			eng.bindVar(qn, v)
@@ -252,6 +257,10 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 	v, err := eng.evalWith(parsed, nsEl, er, ov)
 	eng.evaluateDepth--
 	if err != nil {
+		if strings.HasPrefix(tcExtractCode(err.Error()), "XPST") {
+			// A name that means nothing is found out only now.
+			return nil, evStaticError(n.el, err)
+		}
 		return nil, err
 	}
 	if n.as != "" {
@@ -262,6 +271,13 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 		v = cv
 	}
 	return v, nil
+}
+
+// evStaticError is XTDE3160, the dynamic error of an xsl:evaluate whose target
+// expression has the static error err (XSLT 3.0 §10.4.1).
+func evStaticError(el *xmltree.Node, err error) error {
+	return errAt(el, "err:XTDE3160: the target expression of xsl:evaluate is not valid: %s",
+		strings.Replace(err.Error(), "err:", "", 1))
 }
 
 // maxEvParsed bounds the expressions kept for one instruction.

@@ -2,6 +2,7 @@ package xslt
 
 import (
 	"errors"
+	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"os"
 	"path/filepath"
@@ -60,7 +61,7 @@ func init() {
 			// Unchanged basic-processor behaviour, word for word: the 31
 			// conformance cases written for a processor WITHOUT schema
 			// awareness assert exactly this rejection.
-			return errAt(el, "xsl:%s is an optional feature (packages/schema-awareness) not supported by this processor", el.Local())
+			return errAt(el, "err:XTSE1650: xsl:%s is an optional feature (packages/schema-awareness) not supported by this processor", el.Local())
 		}
 		// The declaration itself was already gathered, checked and compiled by
 		// compileImportedSchemas, which must run before any expression is
@@ -490,9 +491,32 @@ func parseXPathFor(el *xmltree.Node, src string) (*xpath.Parsed, error) {
 	return xpath.ParseSchemaAware(src, schemaLookupFor(el))
 }
 
+// checkAs reports what is wrong with the SequenceType el declares with @as.
+func checkAs(el *xmltree.Node, as string) error {
+	if err := xpath.CheckDeclaredType(as, asTypeCtx(el)); err != nil {
+		return errAt(el, "bad type as=%q: %v", as, err)
+	}
+	return nil
+}
+
 // parsePatternFor is parseXPathFor for an XSLT match pattern.
 func parsePatternFor(el *xmltree.Node, src string) (*xpath.Pattern, error) {
-	return xpath.ParsePatternSchemaAware(src, schemaLookupFor(el))
+	p, err := xpath.ParsePatternSchemaAware(src, schemaLookupFor(el))
+	return p, patternError(err)
+}
+
+// patternError gives an error in a pattern that has no code of its own, or the
+// one of an expression, the code of a pattern.
+func patternError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if msg, isSyntax := strings.CutPrefix(err.Error(), "err:XPST0003: "); isSyntax {
+		return fmt.Errorf("err:XTSE0340: %s", msg)
+	} else if tcExtractCode(msg) == "" {
+		return fmt.Errorf("err:XTSE0340: %w", err)
+	}
+	return err
 }
 
 // schemaAdapter bridges the stylesheet's compiled schema to internal/xpath: it

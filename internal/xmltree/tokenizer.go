@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -741,6 +740,22 @@ func (t *tokenizer) scanQuotedFast(class *[256]uint8, quote byte) bool {
 	return true
 }
 
+// charRefValue is the character a reference names by its digits, which are
+// digits of base (10 or 16).
+func charRefValue(digits string, base int) (rune, bool) {
+	n := 0
+	for i := 0; i < len(digits); i++ {
+		d := int(digits[i] - '0')
+		if d > 9 {
+			d = int(digits[i]|0x20-'a') + 10
+		}
+		if n = n*base + d; n > unicode.MaxRune {
+			return 0, false
+		}
+	}
+	return rune(n), len(digits) > 0
+}
+
 // scanText reads character data: text up to the next '<' (quote < 0, !cdata),
 // a quoted attribute value up to its closing quote (quote is the quote
 // byte), or a CDATA section up to "]]>" (cdata). The result is str (raw) or
@@ -887,9 +902,8 @@ Input:
 				if b != ';' {
 					t.ungetc()
 				} else {
-					n, err := strconv.ParseUint(s[digits:t.pos-1], base, 64)
-					if err == nil && n <= unicode.MaxRune {
-						text = string(rune(n))
+					if r, ok := charRefValue(s[digits:t.pos-1], base); ok {
+						text = string(r)
 						haveText = true
 					}
 				}

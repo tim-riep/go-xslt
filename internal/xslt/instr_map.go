@@ -107,7 +107,7 @@ func mpCompileMap(c *compiler, el *xmltree.Node) (instruction, error) {
 }
 
 func mpCompileEntry(c *compiler, el *xmltree.Node) (instruction, error) {
-	key, err := requireExpr(el, "key")
+	key, err := c.requireExpr(el, "key")
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ func mpCompileEntry(c *compiler, el *xmltree.Node) (instruction, error) {
 				return nil, errAt(el, "err:XTSE3280: xsl:map-entry has both a select attribute and content")
 			}
 		}
-		p, perr := parseXPathFor(el, sel)
+		p, perr := c.parseXPathFor(el, sel)
 		if perr != nil {
 			return nil, errAt(el, "bad select %q: %v", sel, perr)
 		}
@@ -261,7 +261,7 @@ func mpSingleKey(obj xpath.Object) (xpath.Item, error) {
 		return nil, err
 	}
 	if n != 1 {
-		return nil, fmt.Errorf("key must atomize to a single item, got %d", n)
+		return nil, fmt.Errorf("err:XPTY0004: key must atomize to a single item, got %d", n)
 	}
 	if a, ok := key.(*xpath.Atomic); ok && a.T == xpath.XSuntypedAtomic {
 		return xpath.NewString(a.Lexical()), nil // §21.3

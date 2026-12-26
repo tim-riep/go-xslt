@@ -11,8 +11,8 @@ import (
 // declaring a version attribute greater than this processor implements may
 // use element names it doesn't know, and per XSLT §3.4 that is a static
 // no-op — at runtime the instruction instantiates its xsl:fallback children's
-// content (all of them, concatenated), or raises a dynamic error if it has
-// none (version-001/004/005/008/017).
+// content (all of them, concatenated); one without any is a static error
+// (version-001/004/005/008/017).
 type fwdCompatInstr struct {
 	name        string
 	hasFallback bool
@@ -23,10 +23,7 @@ type fwdCompatInstr struct {
 func (*fwdCompatInstr) instr() {}
 
 func (n *fwdCompatInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
-	if n.hasFallback {
-		return eng.execSequence(n.body, r, out)
-	}
-	return errAt(n.el, "err:XTDE1425: unknown instruction xsl:%s has no xsl:fallback", n.name)
+	return eng.execSequence(n.body, r, out)
 }
 
 // compileForwardsCompat compiles an unrecognized xsl: element as a
@@ -43,6 +40,11 @@ func (c *compiler) compileForwardsCompat(el *xmltree.Node) (instruction, error) 
 			return nil, err
 		}
 		n.body = append(n.body, body...)
+	}
+	if !n.hasFallback {
+		// §3.10: "a static error is reported in the same way as if forwards
+		// compatible behavior were not enabled".
+		return nil, errAt(el, "err:XTSE0010: unknown instruction xsl:%s has no xsl:fallback", n.name)
 	}
 	return n, nil
 }

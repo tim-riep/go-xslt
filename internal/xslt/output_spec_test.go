@@ -85,11 +85,18 @@ func TestOutputSpecParameterDocument(t *testing.T) {
   <output:method value="text"/>
   <output:item-separator value="|"/>
 </output:serialization-parameters>`)
+	specWrite(t, dir, "bad.xml", `<a>`)
+	specWrite(t, dir, "badval.xml", `<output:serialization-parameters xmlns:output="http://www.w3.org/2010/xslt-xquery-serialization"><output:indent value="often"/></output:serialization-parameters>`)
 	specRunAll(t, dir, []specCase{
 		{name: "xsl:output parameter document", want: "1|2", sheet: outSheet(`parameter-document="params.xml"`, `<xsl:sequence select="1, 2"/>`)},
 		{name: "result-document parameter document", want: "", sheet: `<xsl:stylesheet version="3.0" ` + specNS + `><xsl:output method="text"/>
 <xsl:template match="/"><xsl:result-document href="out.txt" parameter-document="params.xml"><xsl:sequence select="1, 2"/></xsl:result-document></xsl:template></xsl:stylesheet>`},
-		{name: "attribute overrides the parameter document", want: "1;2", sheet: outSheet(`parameter-document="params.xml" item-separator=";"`, `<xsl:sequence select="1, 2"/>`)},
+		{name: "the parameter document overrides an attribute", want: "1|2", sheet: outSheet(`parameter-document="params.xml" item-separator=";"`, `<xsl:sequence select="1, 2"/>`)},
+		{name: "the parameter document overrides a result-document attribute", want: "1|2", sheet: `<xsl:stylesheet version="3.0" ` + specNS + `>
+<xsl:template match="/"><xsl:result-document parameter-document="params.xml" item-separator=";"><xsl:sequence select="1, 2"/></xsl:result-document></xsl:template></xsl:stylesheet>`},
+		{name: "a missing parameter document is ignored", want: "1;2", sheet: outSheet(`method="text" parameter-document="none.xml" item-separator=";"`, `<xsl:sequence select="1, 2"/>`)},
+		{name: "an ill-formed parameter document", code: "SEPM0017", sheet: outSheet(`parameter-document="bad.xml"`, `x`)},
+		{name: "a parameter document with an invalid value", code: "SEPM0017", sheet: outSheet(`parameter-document="badval.xml"`, `x`)},
 	})
 }
 

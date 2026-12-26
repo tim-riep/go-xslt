@@ -426,6 +426,10 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			if haveBaseNode && base == "" && uri != "" && !strings.Contains(uri, ":") {
 				return nil, true, errAt(nil, "err:XTDE1162: the second argument of document() has no base URI, so %q cannot be resolved", uri)
 			}
+			if nd, ok := it.(*xmltree.Node); ok && base == "" && uri != "" && !strings.Contains(uri, ":") &&
+				nd.Kind != xmltree.KindElement && nd.Kind != xmltree.KindDocument && xpath.NodeBaseURI(nd, "/") == "" {
+				return nil, true, errAt(nil, "err:XTDE1162: the node holding %q has no base URI to resolve it against", uri)
+			}
 			resolved := uri
 			if r, rerr := xpath.ResolveURIRef(uri, base); rerr == nil {
 				resolved = r
@@ -450,11 +454,11 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 				}
 			}
 			if eng.resolver == nil {
-				return nil, true, errAt(nil, "err:XTDE1460: document(%q) could not be retrieved", uri)
+				return nil, true, errAt(nil, "err:FODC0002: document(%q) could not be retrieved", uri)
 			}
 			d, ok := eng.resolver.ResolveDoc(resolved)
 			if !ok {
-				return nil, true, errAt(nil, "err:XTDE1460: document(%q) could not be retrieved", uri)
+				return nil, true, errAt(nil, "err:FODC0002: document(%q) could not be retrieved", uri)
 			}
 			if err := checkXMLFragment(frag); err != nil {
 				return nil, true, err
@@ -626,7 +630,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 
 	case "type-available":
 		name := xpath.ToString(arg0(args))
-		if err := checkQNameArg(env, name, "XTDE1450"); err != nil {
+		if err := checkQNameArg(env, name, "XTDE1428"); err != nil {
 			return nil, true, err
 		}
 		var el *xmltree.Node
@@ -637,6 +641,10 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		return typeAvailable(el, uri, local), true, nil
 
 	case "unparsed-entity-uri", "unparsed-entity-public-id":
+		notInDoc := "XTDE1370"
+		if local == "unparsed-entity-public-id" {
+			notInDoc = "XTDE1380"
+		}
 		node := env.current
 		if len(args) > 1 {
 			if ns, ok := xpath.ToNodeSet(args[1]); ok && len(ns) > 0 {
@@ -644,11 +652,11 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			}
 		}
 		if node == nil {
-			return nil, true, errAt(nil, "err:XTDE1370: %s() requires a context node in a document", local)
+			return nil, true, errAt(nil, "err:%s: %s() requires a context node in a document", notInDoc, local)
 		}
 		root := xdmRoot(node)
 		if root == nil || root.Kind != xmltree.KindDocument {
-			return nil, true, errAt(nil, "err:XTDE1370: %s() requires the context node's tree to be rooted in a document node", local)
+			return nil, true, errAt(nil, "err:%s: %s() requires the context node's tree to be rooted in a document node", notInDoc, local)
 		}
 		ent, ok := root.Unparsed()[xpath.ToString(arg0(args))]
 		if !ok {
@@ -903,12 +911,13 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 		// Coerce the argument to the parameter's declared @as type under the
 		// function-conversion rules (e.g. xs:anyURI → xs:string, numeric
 		// promotion) — function-1015. A supplied value the conversion
-		// rules cannot reconcile with the declared type is XTTE0790
+		// rules cannot reconcile with the declared type is XPTY0004, as for
+		// any function call (XSLT 3.0 §10.3.1 refers to XPath)
 		// (function-1019: 'banana' passed where xs:integer is declared).
 		if p.as != "" {
 			cv, ok := eng.coerceAs(p.as, v, p.el)
 			if !ok {
-				return nil, true, errAt(p.el, "err:XTTE0790: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
+				return nil, true, errAt(p.el, "err:XPTY0004: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
 			}
 			v = cv
 		}
@@ -938,7 +947,7 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	// XTDE0560 rather than a continuation of the caller's rule.
 	savedApply := eng.applyStack
 	eng.applyStack = nil
-	result, confident, err := eng.evalFuncBody(fd, r)
+	result, err := eng.evalFuncBody(fd, r)
 	eng.applyStack = savedApply
 	eng.curMode = savedMode
 	eng.regexGroups = savedGroups
@@ -950,21 +959,10 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 		// constructor's result is converted to the required type using the
 		// function conversion rules; it is a type error (XTTE0780) if this
 		// conversion fails (as-0113/0136/0146).
-		//
-		// That enforcement is only raised when the value came from the
-		// single-instruction fast path below (a direct, unambiguous XPath
-		// value — confident=true): the general multi-instruction path built
-		// via xsl:copy/tree construction can under-report a node's true
-		// shape (e.g. xsl:copy of a document node flattens its children
-		// instead of yielding one wrapped document-node item — copy-4802's
-		// recursive identity-transform helper relies on that), so a mismatch
-		// there stays best-effort/lenient, matching every other @as site in
-		// this engine (VarDef, template params, …) rather than raising a
-		// false positive.
 		cv, ok := eng.coerceAs(fd.as, result, fd.el)
 		if ok {
 			result = cv
-		} else if confident {
+		} else {
 			return nil, true, errAt(fd.el, "err:XTTE0780: result of function %s does not match declared return type %q", fd.name.Local, fd.as)
 		}
 	}
@@ -978,11 +976,9 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 }
 
 // evalFuncBody computes the raw (pre-@as-conversion) value of an xsl:function
-// body: a leading xsl:sequence/xsl:value-of yields its raw value directly
-// (confident=true — a direct, unambiguous XPath value), otherwise the body's
-// constructed content (confident=false — tree construction can under-report
-// a result's true shape, e.g. document-node flattening in xsl:copy).
-func (eng *engine) evalFuncBody(fd *FuncDef, r rt) (result xpath.Object, confident bool, err error) {
+// body: a leading xsl:sequence/xsl:value-of yields its raw value directly,
+// otherwise the body's constructed content.
+func (eng *engine) evalFuncBody(fd *FuncDef, r rt) (result xpath.Object, err error) {
 	// An xsl:function body runs in TEMPORARY OUTPUT STATE: it is not writing a
 	// result document, so fn:current-output-uri() is the empty sequence there
 	// (current-output-uri-005/008). The general path below increments this too;
@@ -990,24 +986,24 @@ func (eng *engine) evalFuncBody(fd *FuncDef, r rt) (result xpath.Object, confide
 	// that return early were previously not covered at all. Restored without
 	// a defer (a panic ends the run).
 	eng.tempOutputDepth++
-	result, confident, err = eng.evalFuncBodyRaw(fd, r)
+	result, err = eng.evalFuncBodyRaw(fd, r)
 	eng.tempOutputDepth--
-	return result, confident, err
+	return result, err
 }
 
 // evalFuncBodyRaw is evalFuncBody inside the temporary-output count.
-func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, confident bool, err error) {
+func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err error) {
 	var made xpath.Object // a valued body's value that has to go through the tree
 	if fd.valued && !disableValueBody {
 		v, err := eng.bodyValue(fd.body, r)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if v == nil {
 			v = xpath.Sequence{}
 		}
 		if !fd.wantsNodes || allTreeNodes(v) {
-			return v, false, nil
+			return v, nil
 		}
 		made = v
 	}
@@ -1016,7 +1012,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 		case *sequenceInstr:
 			if b.sel != nil { // body (content) form falls through to general handling
 				v, err := eng.eval(b.sel, b.el, r)
-				return v, true, err
+				return v, err
 			}
 		case *valueOf:
 			if b.sel == nil { // body (content) form falls through to general handling
@@ -1031,17 +1027,17 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 			if hasSep {
 				var serr error
 				if sep, serr = eng.evalAVT(b.sep, b.el, r); serr != nil {
-					return nil, true, serr
+					return nil, serr
 				}
 			}
 			sv, err := eng.eval(b.sel, b.el, r)
 			if err != nil {
-				return nil, true, err
+				return nil, err
 			}
 			for _, it := range xpath.Flatten(xpath.Items(sv)) {
 				switch it.(type) {
 				case *xpath.Map, *xpath.Function:
-					return nil, true, errAt(b.el, "err:FOTY0013: xsl:value-of cannot compute the string value of a map or function item")
+					return nil, errAt(b.el, "err:FOTY0013: xsl:value-of cannot compute the string value of a map or function item")
 				}
 			}
 			var s string
@@ -1051,7 +1047,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 				s = joinSeq(sv, sep)
 			}
 			if fd.as == "" {
-				return s, true, nil
+				return s, nil
 			}
 			if !xpath.SeqTypeWantsNodes(fd.as) {
 				// xsl:value-of constructs a TEXT NODE, whose atomized value is
@@ -1062,16 +1058,16 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 				// conversion rules) instead of an XSstring mismatch (as-0146:
 				// as="xs:nonPositiveInteger" over <xsl:value-of
 				// select="xs:nonPositiveInteger(...)"/>).
-				return xpath.NewUntyped(s), true, nil
+				return xpath.NewUntyped(s), nil
 			}
 			// A node-kind target (text()/node()) needs an actual text node —
 			// xsl:value-of always constructs exactly one (avt-1205: as="text()*").
-			return xpath.NodeSet{textNode(s, b.doe)}, true, nil
+			return xpath.NodeSet{textNode(s, b.doe)}, nil
 		case *evEvaluate:
 			// A function body that is a single xsl:evaluate returns the
 			// dynamic expression's SEQUENCE (evaluate-028/029).
 			v, err := b.value(eng, r)
-			return v, true, err
+			return v, err
 		case *performSort:
 			// xsl:perform-sort's result is a SEQUENCE, and a function whose
 			// whole body is one such instruction returns exactly that — not
@@ -1080,11 +1076,11 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 			// over in-scope-prefixes() feeding xsl:value-of/@separator).
 			nodes, err := psInput(b, eng, r)
 			if err != nil {
-				return nil, true, err
+				return nil, err
 			}
 			if len(b.sorts) > 0 {
 				if nodes, err = eng.sortNodes(nodes, b.sorts, b.el, r); err != nil {
-					return nil, true, err
+					return nil, err
 				}
 			}
 			items := make([]xpath.Item, 0, len(nodes))
@@ -1099,7 +1095,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 				}
 				items = append(items, nd)
 			}
-			return xpath.FromItems(items), true, nil
+			return xpath.FromItems(items), nil
 		case *wherePopulated:
 			// xsl:where-populated's result is well-defined and precisely
 			// computed by its own exec (itemPopulated's doc comment) —
@@ -1117,7 +1113,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 			frag.SetKeepDocItems(true)
 			frag.SetEphemeral(true)
 			if err := b.exec(eng, r, frag); err != nil {
-				return nil, true, err
+				return nil, err
 			}
 			// Give this now-finalized temporary tree real document-order
 			// numbering (xmltree.AssignOrder's doc comment), the same
@@ -1125,7 +1121,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 			// a function's returned value is just as reachable as a
 			// standalone sequence a caller may later sort/union/compare.
 			xmltree.AssignOrder(frag)
-			return fragAsSequence(frag), true, nil
+			return fragAsSequence(frag), nil
 		}
 	}
 	// General case: an xsl:function body is a sequence constructor. When it
@@ -1189,7 +1185,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 	}
 	eng.tempOutputDepth--
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	// Same treatment as xsl:variable's RTF (transform.go:2139): once this
 	// tree is finished it is an independently-reachable value, so it needs
@@ -1197,7 +1193,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 	// the returned nodes — see xmltree.AssignOrder's doc comment.
 	xmltree.AssignOrder(frag)
 	if fragHasMarkup(frag) {
-		return fnUntypeAtomics(fragAsSequence(frag)), false, nil
+		return fnUntypeAtomics(fragAsSequence(frag)), nil
 	}
 	if len(frag.Children) == 0 {
 		// A body that constructed NOTHING (e.g. xsl:copy-of over an empty
@@ -1206,7 +1202,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 		// is what a recursive helper call returns on its terminating branch,
 		// and a caller re-embedding it via xsl:sequence must see zero items
 		// contributed, not a spurious empty text node).
-		return xpath.EmptySequence, false, nil
+		return xpath.EmptySequence, nil
 	}
 	if fd.as == "" && len(frag.Children) == 1 &&
 		frag.Children[0].Kind == xmltree.KindText && !frag.Children[0].Atomic() {
@@ -1218,7 +1214,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 		// value produced by xsl:value-of / xsl:sequence is modelled as a
 		// SYNTHETIC text node (Node.Atomic), and those keep the long-standing
 		// flat-string treatment.
-		return xpath.NodeSet{frag.Children[0]}, false, nil
+		return xpath.NodeSet{frag.Children[0]}, nil
 	}
 	if wantsNodes {
 		// A node-kind declared type (text()/node()) needs an actual text
@@ -1227,17 +1223,17 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 		// always has (avt-1205: as="text()*" over <xsl:text/>[<xsl:value-of/
 		// >]<xsl:text/> must read back as "[N]", not just its first
 		// constituent node's value; static-032: a leaf xsl:value-of inside
-		// xsl:choose under as="text()"). This is still not "confident": a
+		// xsl:choose under as="text()"). A
 		// leaf of copy-4802's recursive identity-transform helper can
 		// legitimately need >1 item here (its xsl:copy of a document node
 		// flattens instead of yielding one wrapped document-node item).
-		return xpath.NodeSet{textNode(frag.StringValue(), false)}, false, nil
+		return xpath.NodeSet{textNode(frag.StringValue(), false)}, nil
 	}
 	if len(frag.Children) > 1 {
 		// Genuinely multiple discrete atomic items (NoAtomicMerge kept them
 		// apart during construction) — return the actual sequence, each item
 		// independently typed/atomizable, not a single joined string.
-		return fragAsSequence(frag), false, nil
+		return fragAsSequence(frag), nil
 	}
 	if ch := frag.Children[0]; xpath.IsTypeAnnotated(ch) || ch.RealItem() != nil {
 		if it, ok := xpath.TypedTextItem(ch); ok {
@@ -1246,7 +1242,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 			// xsl:function body of xsl:try select="false()" must return the
 			// xs:boolean false — as a node it would have an effective boolean
 			// value of TRUE (higher-order-functions-067).
-			return xpath.FromItems([]xpath.Item{it}), false, nil
+			return xpath.FromItems([]xpath.Item{it}), nil
 		}
 		// ONE item, but one whose real XDM identity the construction recorded
 		// (a type annotation, or a carried map/array/function): flattening it
@@ -1255,7 +1251,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 		// whose effective boolean value is TRUE
 		// (higher-order-functions-067). Untyped text content — the ordinary
 		// case — still takes the string path below.
-		return fragAsSequence(frag), false, nil
+		return fragAsSequence(frag), nil
 	}
 	s := frag.StringValue()
 	if fd.as != "" {
@@ -1266,9 +1262,9 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 		// (function conversion rules), not a spurious XSstring mismatch
 		// (function-1001: a recursive xsl:choose/xsl:sequence body declared
 		// as="xs:integer").
-		return xpath.NewUntyped(s), false, nil
+		return xpath.NewUntyped(s), nil
 	}
-	return s, false, nil
+	return s, nil
 }
 
 // fragHasMarkup reports whether frag's constructed content includes anything

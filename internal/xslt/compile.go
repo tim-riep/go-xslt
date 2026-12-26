@@ -888,6 +888,9 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 		}
 		tmpl.body = body
 		ss.templates = append(ss.templates, tmpl)
+		if err := c.checkOpenNames(ss); err != nil {
+			return nil, err
+		}
 		ss.NoNextMatch = !c.nextMatchUsed
 		return ss, nil
 	}
@@ -900,7 +903,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	// See checkDeclaredModes for the one package-only static rule that does
 	// apply to a stand-alone package.
 	if root.Local() != "stylesheet" && root.Local() != "transform" && root.Local() != "package" {
-		return nil, errAt(root, "root element must be xsl:stylesheet or xsl:transform")
+		return nil, errAt(root, "err:XTSE0010: the root element must be xsl:stylesheet or xsl:transform")
 	}
 	ss.isPackage = root.Local() == "package"
 	ss.principalVersionIsOne = principalVersionIsOne(root)
@@ -992,6 +995,9 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	if c.nsAliasErr != nil {
 		return nil, c.nsAliasErr
 	}
+	if err := c.conflicts.first(); err != nil {
+		return nil, err
+	}
 	// Static validation (XTSE0010/0020/0090/0120/0500/0550) of every module.
 	for _, mod := range mods {
 		if len(mod.children) > 0 && mod.children[0].Parent != nil {
@@ -1045,6 +1051,9 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 			declared = isXSLTTrue(xmltree.TrimSpace(v))
 		}
 		if declared {
+			if len(roots) == 0 {
+				roots = append(roots, root)
+			}
 			if err := checkDeclaredModes(ss, roots); err != nil {
 				return nil, err
 			}
@@ -1057,9 +1066,6 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 		return nil, err
 	}
 	if err := checkKeyConflicts(ss); err != nil {
-		return nil, err
-	}
-	if err := checkPatternFunctions(ss); err != nil {
 		return nil, err
 	}
 	if err := checkDecimalFormatConflicts(ss); err != nil {
@@ -1082,6 +1088,12 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 		return nil, err
 	}
 	finishTemplates(ss)
+	if err := c.conflicts.first(); err != nil {
+		return nil, err
+	}
+	if err := c.checkOpenNames(ss); err != nil {
+		return nil, err
+	}
 	ss.NoNextMatch = !c.nextMatchUsed
 	return ss, nil
 }
@@ -1185,8 +1197,14 @@ func (c *compiler) addNamespaceAlias(el *xmltree.Node, prec int) {
 		uri, _ := el.LookupPrefix(p)
 		return uri
 	}
-	sp, _ := el.AttrLocal("stylesheet-prefix")
-	rp, _ := el.AttrLocal("result-prefix")
+	sp, hasSP := el.AttrLocal("stylesheet-prefix")
+	rp, hasRP := el.AttrLocal("result-prefix")
+	if !hasSP || !hasRP {
+		if c.nsAliasErr == nil {
+			c.nsAliasErr = errAt(el, "err:XTSE0010: xsl:namespace-alias requires stylesheet-prefix and result-prefix")
+		}
+		return
+	}
 	for _, p := range []string{sp, rp} {
 		if p == "#default" {
 			continue
@@ -1207,12 +1225,15 @@ func (c *compiler) addNamespaceAlias(el *xmltree.Node, prec int) {
 	aliases, precs := c.nsAliasTables(el)
 	styURI := lookup(sp)
 	target := xmltree.Name{Space: lookup(rp), Prefix: pfx}
-	if prev, ok := aliases[styURI]; ok && prev != target {
-		if precs[styURI] == prec {
-			c.nsAliasErr = errAt(el, "err:XTSE0810: conflicting xsl:namespace-alias declarations for prefix %q", sp)
+	if prev, ok := aliases[styURI]; ok {
+		key := "alias " + c.pkgKey(el) + " " + styURI
+		if precs[styURI] != prec {
+			// A different precedence always means prec is HIGHER (modules are
+			// scanned lowest-first): it settles the declarations below it.
+			c.conflicts.settle(key)
+		} else if prev.Space != target.Space {
+			c.conflicts.add(key, errAt(el, "err:XTSE0810: conflicting xsl:namespace-alias declarations for prefix %q", sp))
 		}
-		// A different precedence always means prec is HIGHER (modules are
-		// scanned lowest-first), so it overrides below with no error.
 	}
 	aliases[styURI] = target
 	precs[styURI] = prec
@@ -1315,6 +1336,7 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 			}
 			continue
 		}
+		c.memo.locals = c.memo.locals[:0]
 		switch child.Local() {
 		case "template":
 			// If this template is an xsl:override declaration that shadows an
@@ -1355,7 +1377,7 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 			if t.pattern != nil && !t.hasPriority {
 				alts := xpath.PatternAlternatives(t.matchSrc)
 				for i, src := range alts {
-					pat, perr := parsePatternFor(t.el, src)
+					pat, perr := c.parsePatternFor(t.el, src)
 					if perr != nil {
 						return errAt(child, "bad match pattern %q: %v", src, perr)
 					}
@@ -1399,25 +1421,21 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 				// via a different prefix bound to the same namespace
 				// (result-document-0238).
 				key := scopedName(c.pkgKey(child), clarkName(resolveQName(child, name))) // named outputs are local to a package
-				if err := c.checkOutputConflict(key, child); err != nil {
-					return err
-				}
+				c.checkOutputConflict(key, child)
 				o := ss.namedOutputs[key]
+				applyOutput(&o, child)
+				c.scopeCharMapRefs(&o, child)
 				if err := c.applyParameterDocument(&o, child); err != nil {
 					return err
 				}
-				applyOutput(&o, child)
-				c.scopeCharMapRefs(&o, child)
 				ss.namedOutputs[key] = o
 			} else {
-				if err := c.checkOutputConflict("", child); err != nil {
-					return err
-				}
+				c.checkOutputConflict("", child)
+				applyOutput(&ss.output, child)
+				c.scopeCharMapRefs(&ss.output, child)
 				if err := c.applyParameterDocument(&ss.output, child); err != nil {
 					return err
 				}
-				applyOutput(&ss.output, child)
-				c.scopeCharMapRefs(&ss.output, child)
 				ss.hasOutputDecl = true
 			}
 		case "param":
@@ -1566,7 +1584,12 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 }
 
 type compiler struct {
-	wsSeen [16]string // see spaceOnly
+	// names collects the names of the expression parsed last, openNames those
+	// that no declaration around their expression settles (staticnames.go).
+	names     xpath.NameUses
+	openNames []openName
+	memo      nameMemo
+	wsSeen    [16]string // see spaceOnly
 	// files checks every file the compile reads; nil checks nothing.
 	files *fsaccess.Guard
 	// exclDecl caches each element's own exclude-result-prefixes
@@ -1598,6 +1621,7 @@ type compiler struct {
 	// pkgExports caches each library package's component manifest by absolute
 	// path (pkgcheck.go) — a package graph is commonly a diamond.
 	pkgExports map[string][]pkgComponent
+	pkgPrivate map[string][]pkgComponent // the private ones a package declares itself, for error messages
 	// useVis / hiddenAt: what each package's xsl:use-package elements keep
 	// from their using package (expose.go).
 	useVis   map[*xmltree.Node][]usedVisibility
@@ -1648,10 +1672,10 @@ type compiler struct {
 	nsAliasPkg     map[string]map[string]xmltree.Name // per-package tables when several packages take part (scope.go)
 	nsAliasPrecPkg map[string]map[string]int
 	nsAliasPrec    map[string]int                       // stylesheet URI -> import precedence of the recorded alias
-	nsAliasErr     error                                // conflicting alias declarations (XTSE0810)
+	nsAliasErr     error                                // an alias with an unbound prefix (XTSE0812)
+	conflicts      declConflicts                        // of xsl:output and xsl:namespace-alias (XTSE1560, XTSE0810)
 	inputTypeAnn   string                               // first explicit input-type-annotations value seen across all modules (XTSE0265)
 	outputSeen     map[string]map[string]outputAttrSeen // xsl:output conflict tracking (XTSE1560): output key ("" = unnamed) -> attr name -> last seen value/precedence
-	decFmtSeen     map[string]map[string]outputAttrSeen // xsl:decimal-format merge/conflict tracking (XTSE1290), same shape as outputSeen
 	// overrideNodes marks the top-level declaration nodes that are direct
 	// children of an xsl:override (gatherUsedPackage) — the population that
 	// may legitimately call xsl:original (XSLT 3.0 §3.6.3.2).
@@ -1672,12 +1696,48 @@ type outputAttrSeen struct {
 	prec  int
 }
 
-// checkOutputConflict reports XTSE1560: two xsl:output declarations within
+// declConflicts are the conflicts between declarations of one import
+// precedence. A declaration of higher precedence for the same thing settles
+// one, and modules are read lowest precedence first, so they are errors only
+// once every module has been read.
+type declConflicts struct {
+	keys []string
+	errs map[string]error
+}
+
+func (d *declConflicts) add(key string, err error) {
+	if d.errs == nil {
+		d.errs = map[string]error{}
+	}
+	if d.errs[key] == nil {
+		d.keys = append(d.keys, key)
+		d.errs[key] = err
+	}
+}
+
+func (d *declConflicts) settle(key string) {
+	if d.errs[key] != nil {
+		delete(d.errs, key)
+	}
+}
+
+// first is the first conflict that nothing settled.
+func (d *declConflicts) first() error {
+	for _, k := range d.keys {
+		if err := d.errs[k]; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkOutputConflict records XTSE1560: two xsl:output declarations within
 // the same output definition (key = "" for the unnamed one, else the named
 // output's expanded QName) giving different explicit values for the same
-// attribute at the same import precedence — cdata-section-elements and
-// use-character-maps are exempt (they accumulate as a union instead).
-func (c *compiler) checkOutputConflict(key string, el *xmltree.Node) error {
+// attribute at the same import precedence, and none of higher precedence.
+// cdata-section-elements, suppress-indentation and use-character-maps are
+// exempt: they accumulate.
+func (c *compiler) checkOutputConflict(key string, el *xmltree.Node) {
 	if c.outputSeen == nil {
 		c.outputSeen = map[string]map[string]outputAttrSeen{}
 	}
@@ -1687,7 +1747,7 @@ func (c *compiler) checkOutputConflict(key string, el *xmltree.Node) error {
 		c.outputSeen[key] = m
 	}
 	for _, name := range outputAttrNames {
-		if name == "cdata-section-elements" || name == "use-character-maps" {
+		if name == "cdata-section-elements" || name == "suppress-indentation" || name == "use-character-maps" {
 			continue
 		}
 		v, ok := el.AttrLocal(name)
@@ -1695,11 +1755,12 @@ func (c *compiler) checkOutputConflict(key string, el *xmltree.Node) error {
 			continue
 		}
 		if prev, seen := m[name]; seen && prev.prec == c.importPrec && prev.value != v {
-			return errAt(el, "err:XTSE1560: conflicting xsl:output/@%s values %q and %q at the same import precedence", name, prev.value, v)
+			c.conflicts.add("output "+key+" "+name, errAt(el, "err:XTSE1560: conflicting xsl:output/@%s values %q and %q at the same import precedence", name, prev.value, v))
+		} else if seen && prev.prec != c.importPrec {
+			c.conflicts.settle("output " + key + " " + name)
 		}
 		m[name] = outputAttrSeen{value: v, prec: c.importPrec}
 	}
-	return nil
 }
 
 // outputAttrNames lists every serialization attribute applyOutput/
@@ -1723,8 +1784,8 @@ const serParamNS = "http://www.w3.org/2010/xslt-xquery-serialization"
 // applyParameterDocument implements xsl:output/@parameter-document: the named
 // document holds <output:NAME value="..."/> serialization parameters (plus an
 // output:use-character-maps element whose output:character-map children give
-// inline character mappings). They are applied BEFORE the attributes written on
-// the xsl:output element itself, which override them.
+// inline character mappings). It takes precedence over the attributes written
+// on the xsl:output element (XSLT 3.0 §26.1), so it is applied after them.
 func (c *compiler) applyParameterDocument(o *Output, el *xmltree.Node) error {
 	href, ok := el.AttrLocal("parameter-document")
 	if !ok || xmltree.TrimSpace(href) == "" {
@@ -1753,11 +1814,17 @@ func loadParameterDocument(o *Output, el *xmltree.Node, baseDir, href string, fi
 	}
 	doc, ok := res.ResolveDoc(target)
 	if !ok || doc == nil {
-		return errAt(el, "err:XTDE1460: cannot retrieve parameter-document %q", href)
+		if res.missing(target) {
+			return nil // "the attribute should be ignored"
+		}
+		return errAt(el, "err:SEPM0017: cannot read the parameter-document %q", href)
 	}
 	root := xmltree.RootElement(doc)
-	if root == nil || root.Space() != serParamNS {
-		return errAt(el, "err:XTSE0020: %q is not a serialization-parameters document", href)
+	if root == nil || root.Space() != serParamNS || root.Local() != "serialization-parameters" {
+		return errAt(el, "err:SEPM0017: %q is not a serialization-parameters document", href)
+	}
+	if err := xpath.CheckSerializationParameters(root); err != nil {
+		return errAt(el, "%v", err)
 	}
 	for _, p := range root.Children {
 		if p.Kind != xmltree.KindElement || p.Space() != serParamNS {
@@ -1770,10 +1837,7 @@ func loadParameterDocument(o *Output, el *xmltree.Node, baseDir, href string, fi
 				}
 				ch, _ := cm.AttrLocal("character")
 				to, _ := cm.AttrLocal("map-string")
-				r := []rune(ch)
-				if len(r) != 1 {
-					return errAt(el, "err:XTSE0020: output:character-map/@character must be a single character")
-				}
+				r := []rune(ch) // one character, as checked above
 				if o.InlineCharMap == nil {
 					o.InlineCharMap = map[rune]string{}
 				}
@@ -1977,6 +2041,9 @@ func addNames(set *[]spaceTest, el *xmltree.Node, prec int) error {
 	}
 	for _, tok := range xmltree.Fields(v) {
 		var t spaceTest
+		if !isNameTest(tok) {
+			return errAt(el, "err:XTSE0020: %q in xsl:%s/@elements is not a name test", tok, el.Local())
+		}
 		switch {
 		case tok == "*":
 			t = spaceTest{kind: 0}
@@ -1986,6 +2053,9 @@ func addNames(set *[]spaceTest, el *xmltree.Node, prec int) error {
 				return errAt(el, "err:XTSE0280: %q is not a valid EQName in xsl:%s/@elements", tok, el.Local())
 			}
 			t = spaceTest{kind: 2, space: uri, local: local}
+			if local == "*" { // Q{uri}*
+				t = spaceTest{kind: 1, space: uri}
+			}
 		case strings.HasSuffix(tok, ":*"): // pfx:*
 			pfx := tok[:len(tok)-2]
 			uri, bound := el.LookupPrefix(pfx)
@@ -2023,6 +2093,20 @@ func addNames(set *[]spaceTest, el *xmltree.Node, prec int) error {
 		*set = append(*set, t)
 	}
 	return nil
+}
+
+// isNameTest reports whether tok is a NameTest of XPath 3.1: "*", "p:*", "*:n",
+// "Q{uri}*" or an EQName.
+func isNameTest(tok string) bool {
+	if strings.HasPrefix(tok, "Q{") {
+		i := strings.IndexByte(tok, '}')
+		return i > 0 && !strings.Contains(tok[2:i], "{") && (tok[i+1:] == "*" || isNCName(tok[i+1:]))
+	}
+	pfx, local, ok := strings.Cut(tok, ":")
+	if !ok {
+		return tok == "*" || isNCName(tok)
+	}
+	return pfx == "*" && isNCName(local) || isNCName(pfx) && (local == "*" || isNCName(local))
 }
 
 // checkStripPreserveConflict reports XTSE0270: the same element NameTest (two
@@ -2197,7 +2281,7 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 	t := &Template{el: el, order: order, importPrec: c.importPrec, importLo: c.importLo}
 	if m, ok := el.AttrLocal("match"); ok {
 		t.matchSrc = m
-		pat, err := parsePatternFor(el, m)
+		pat, err := c.parsePatternFor(el, m)
 		if err != nil {
 			return nil, errAt(el, "bad match pattern %q: %v", m, err)
 		}
@@ -2240,15 +2324,18 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 		}
 		f, err := strconv.ParseFloat(trimmed, 64)
 		if err != nil {
-			return nil, errAt(el, "bad priority %q", p)
+			return nil, errAt(el, "err:XTSE0530: bad priority %q", p)
 		}
 		t.priority = f
 		t.hasPriority = true
 	}
 	if t.matchSrc == "" && t.name == "" {
-		return nil, errAt(el, "xsl:template needs a match or name attribute")
+		return nil, errAt(el, "err:XTSE0500: xsl:template needs a match or name attribute")
 	}
 	if a, ok := el.AttrLocal("as"); ok {
+		if err := c.checkAs(el, a); err != nil {
+			return nil, err
+		}
 		t.as = a
 	}
 
@@ -2273,6 +2360,14 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 		return nil, err
 	}
 	t.body = body
+	if t.visibility == "abstract" {
+		// Its parameters stay known to xsl:with-param, and ask for nothing.
+		for i, p := range t.params {
+			t.params[i] = &VarDef{name: p.name, el: p.el, isParam: true, tunnel: p.tunnel}
+		}
+		t.ctxItem, t.as = nil, ""
+		t.body = []instruction{&abstractBody{el: el, what: "template", name: t.name}}
+	}
 	return t, nil
 }
 
@@ -2280,20 +2375,28 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 	vd := &VarDef{el: el, isParam: isParam}
 	name, ok := el.AttrLocal("name")
 	if !ok {
-		return nil, errAt(el, "xsl:%s requires a name", el.Local())
+		return nil, errAt(el, "err:XTSE0010: xsl:%s requires a name", el.Local())
 	}
 	vd.name = resolveQName(el, name)
+	c.memo.addLocal(el, vd.name)
 	if t, ok := el.AttrLocal("tunnel"); ok && xsltBool(t) {
 		vd.tunnel = true
 	}
 	if a, ok := el.AttrLocal("as"); ok {
+		if err := c.checkAs(el, a); err != nil {
+			return nil, err
+		}
 		vd.as = a
 	}
 	if rq, ok := el.AttrLocal("required"); ok && (rq == "yes" || rq == "true" || rq == "1") {
 		vd.requiredParam = true
 	}
 	if isParam && vd.requiredParam {
-		if _, hasSel := el.AttrLocal("select"); hasSel {
+		_, hasSel := el.AttrLocal("select")
+		if !hasSel && len(childNodesForBody(el)) > 0 {
+			return nil, errAt(el, "err:XTSE0010: xsl:%s may not specify both required=\"yes\" and a default value", el.Local())
+		}
+		if hasSel {
 			// XTSE0010: an xsl:param (global or local, including
 			// with-param's own required — though with-param has no
 			// required attribute in practice, xsl:param does) may not
@@ -2304,20 +2407,15 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 		}
 	}
 	if sel, ok := el.AttrLocal("select"); ok {
-		// @select and non-empty content are mutually exclusive (XTSE0620 for
-		// variables, XTSE0760 for params).
+		// @select and non-empty content are mutually exclusive.
 		for _, ch := range el.Children {
 			bad := ch.Kind == xmltree.KindElement ||
 				(ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "")
 			if bad {
-				code := "XTSE0620"
-				if isParam || el.Local() == "with-param" || el.Local() == "param" {
-					code = "XTSE0760"
-				}
-				return nil, errAt(el, "err:%s: xsl:%s has both a select attribute and content", code, el.Local())
+				return nil, errAt(el, "err:XTSE0620: xsl:%s has both a select attribute and content", el.Local())
 			}
 		}
-		p, err := parseXPathFor(el, sel)
+		p, err := c.parseXPathFor(el, sel)
 		if err != nil {
 			return nil, errAt(el, "bad select %q: %v", sel, err)
 		}
@@ -2328,6 +2426,10 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 			return nil, err
 		}
 		vd.body = body
+	}
+	if v, ok := el.AttrLocal("visibility"); ok && !isParam && xmltree.TrimSpace(v) == "abstract" {
+		vd.as, vd.sel = "", nil
+		vd.body = []instruction{&abstractBody{el: el, what: "variable", name: clarkName(vd.name)}}
 	}
 	// "If an optional parameter has no select attribute and has an empty
 	// sequence constructor, and there is an as attribute, then the default
@@ -2700,7 +2802,7 @@ func (c *compiler) compileSequence(nodes []*xmltree.Node) ([]instruction, error)
 				out = make([]instruction, 0, c.instructionsUpTo(nodes, i))
 			}
 			if c.expandTextFor(n) {
-				a, err := parseAVTFor(n, n.Value) // TVT uses the same {expr} syntax as AVTs
+				a, err := c.parseAVTFor(n, n.Value) // TVT uses the same {expr} syntax as AVTs
 				if err != nil {
 					return nil, err
 				}
@@ -2772,7 +2874,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 	case "value-of":
 		vo := &valueOf{el: el}
 		if s, ok := el.AttrLocal("separator"); ok {
-			sepavt, err := parseAVTFor(el, s)
+			sepavt, err := c.parseAVTFor(el, s)
 			if err != nil {
 				return nil, errAt(el, "bad separator %q: %v", s, err)
 			}
@@ -2782,7 +2884,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			vo.doe = true
 		}
 		if sel, ok := el.AttrLocal("select"); ok {
-			p, err := parseXPathFor(el, sel)
+			p, err := c.parseXPathFor(el, sel)
 			if err != nil {
 				return nil, errAt(el, "bad select %q: %v", sel, err)
 			}
@@ -2813,7 +2915,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		}
 		// Text value templates apply inside xsl:text too when expand-text is on.
 		if firstText != nil && c.expandTextFor(firstText) {
-			a, err := parseAVTFor(el, sb.String())
+			a, err := c.parseAVTFor(el, sb.String())
 			if err != nil {
 				return nil, err
 			}
@@ -2826,7 +2928,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 	case "apply-templates":
 		at := &applyTemplates{el: el}
 		if sel, ok := el.AttrLocal("select"); ok {
-			p, err := parseXPathFor(el, sel)
+			p, err := c.parseXPathFor(el, sel)
 			if err != nil {
 				return nil, errAt(el, "bad select %q: %v", sel, err)
 			}
@@ -2849,7 +2951,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		at.params = params
 		return at, nil
 	case "for-each":
-		sel, err := requireExpr(el, "select")
+		sel, err := c.requireExpr(el, "select")
 		if err != nil {
 			return nil, err
 		}
@@ -2866,7 +2968,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		fe.body = body
 		return fe, nil
 	case "if":
-		test, err := requireExpr(el, "test")
+		test, err := c.requireExpr(el, "test")
 		if err != nil {
 			return nil, err
 		}
@@ -2899,7 +3001,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 	case "call-template":
 		name, ok := el.AttrLocal("name")
 		if !ok {
-			return nil, errAt(el, "xsl:call-template requires name")
+			return nil, errAt(el, "err:XTSE0010: xsl:call-template requires name")
 		}
 		_, params, err := c.compileSortsAndParams(el)
 		if err != nil {
@@ -2914,13 +3016,13 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		}
 		return &callTemplate{name: name, params: params, el: el}, nil
 	case "attribute":
-		name, err := requireAVT(el, "name")
+		name, err := c.requireAVT(el, "name")
 		if err != nil {
 			return nil, err
 		}
 		var nsavt *avt
 		if v, ok := el.AttrLocal("namespace"); ok {
-			nsavt, _ = parseAVTFor(el, v)
+			nsavt, _ = c.parseAVTFor(el, v)
 		}
 		// @select (XSLT 2.0+) computes the value directly from an XPath
 		// expression instead of a sequence-constructor body
@@ -2929,7 +3031,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		var sepavt *avt
 		if s, ok := el.AttrLocal("separator"); ok {
 			var serr error
-			if sepavt, serr = parseAVTFor(el, s); serr != nil {
+			if sepavt, serr = c.parseAVTFor(el, s); serr != nil {
 				return nil, errAt(el, "bad separator %q: %v", s, serr)
 			}
 		}
@@ -2938,7 +3040,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			return nil, err
 		}
 		if v, ok := el.AttrLocal("select"); ok {
-			sel, err := parseXPathFor(el, v)
+			sel, err := c.parseXPathFor(el, v)
 			if err != nil {
 				return nil, errAt(el, "bad select %q: %v", v, err)
 			}
@@ -2950,7 +3052,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		}
 		return &attrInstr{name: name, ns: nsavt, body: body, sep: sepavt, el: el, val: val}, nil
 	case "element":
-		name, err := requireAVT(el, "name")
+		name, err := c.requireAVT(el, "name")
 		if err != nil {
 			return nil, err
 		}
@@ -2961,7 +3063,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		}
 		var nsavt *avt
 		if v, ok := el.AttrLocal("namespace"); ok {
-			nsavt, _ = parseAVTFor(el, v)
+			nsavt, _ = c.parseAVTFor(el, v)
 		}
 		val, err := compileValidation(el, vkElement)
 		if err != nil {
@@ -2987,7 +3089,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			ci.noCopyNS = true
 		}
 		if v, ok := el.AttrLocal("select"); ok {
-			sel, err := parseXPathFor(el, v)
+			sel, err := c.parseXPathFor(el, v)
 			if err != nil {
 				return nil, errAt(el, "bad select %q: %v", v, err)
 			}
@@ -2995,7 +3097,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		}
 		return ci, nil
 	case "copy-of":
-		sel, err := requireExpr(el, "select")
+		sel, err := c.requireExpr(el, "select")
 		if err != nil {
 			return nil, err
 		}
@@ -3018,7 +3120,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		// @select (XSLT 2.0+) computes the value directly from an XPath
 		// expression instead of a sequence-constructor body.
 		if v, ok := el.AttrLocal("select"); ok {
-			sel, err := parseXPathFor(el, v)
+			sel, err := c.parseXPathFor(el, v)
 			if err != nil {
 				return nil, errAt(el, "bad select %q: %v", v, err)
 			}
@@ -3030,12 +3132,12 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		}
 		return &commentInstr{body: body, el: el}, nil
 	case "processing-instruction":
-		name, err := requireAVT(el, "name")
+		name, err := c.requireAVT(el, "name")
 		if err != nil {
 			return nil, err
 		}
 		if v, ok := el.AttrLocal("select"); ok {
-			sel, err := parseXPathFor(el, v)
+			sel, err := c.parseXPathFor(el, v)
 			if err != nil {
 				return nil, errAt(el, "bad select %q: %v", v, err)
 			}
@@ -3049,7 +3151,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 	case "sequence":
 		// XSLT 3.0 allows either @select or a contained sequence constructor.
 		if _, ok := el.AttrLocal("select"); ok {
-			sel, err := requireExpr(el, "select")
+			sel, err := c.requireExpr(el, "select")
 			if err != nil {
 				return nil, err
 			}
@@ -3078,14 +3180,14 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		if inForwardsCompatScope(el) {
 			return c.compileForwardsCompat(el)
 		}
-		return nil, errAt(el, "unsupported instruction xsl:%s", el.Local())
+		return nil, errAt(el, "err:XTSE0010: unknown instruction xsl:%s", el.Local())
 	}
 }
 
 func (c *compiler) compileKey(el *xmltree.Node) (*KeyDef, error) {
 	name, ok := el.AttrLocal("name")
 	if !ok {
-		return nil, errAt(el, "xsl:key requires a name")
+		return nil, errAt(el, "err:XTSE0010: xsl:key requires a name")
 	}
 	// The key name is a QName resolved against the in-scope namespaces of the
 	// xsl:key declaration; store its expanded (Clark) form so key('prefix:name',
@@ -3111,9 +3213,9 @@ func (c *compiler) compileKey(el *xmltree.Node) (*KeyDef, error) {
 	}
 	m, ok := el.AttrLocal("match")
 	if !ok {
-		return nil, errAt(el, "xsl:key requires a match")
+		return nil, errAt(el, "err:XTSE0010: xsl:key requires a match")
 	}
-	pat, err := parsePatternFor(el, m)
+	pat, err := c.parsePatternFor(el, m)
 	if err != nil {
 		return nil, errAt(el, "bad key match %q: %v", m, err)
 	}
@@ -3136,7 +3238,7 @@ func (c *compiler) compileKey(el *xmltree.Node) (*KeyDef, error) {
 		if hasContent {
 			return nil, errAt(el, "err:XTSE1205: xsl:key has both a use attribute and non-empty content")
 		}
-		use, err := parseXPathFor(el, useSrc)
+		use, err := c.parseXPathFor(el, useSrc)
 		if err != nil {
 			return nil, errAt(el, "bad use %q: %v", useSrc, err)
 		}
@@ -3160,16 +3262,19 @@ func (c *compiler) compileKey(el *xmltree.Node) (*KeyDef, error) {
 func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 	name, ok := el.AttrLocal("name")
 	if !ok {
-		return nil, errAt(el, "xsl:function requires a name")
+		return nil, errAt(el, "err:XTSE0010: xsl:function requires a name")
 	}
 	fd := &FuncDef{name: resolveQName(el, name), el: el, importPrec: c.importPrec}
 	if fd.name.Space == "" {
-		return nil, errAt(el, "xsl:function name %q must be in a namespace", name)
+		return nil, errAt(el, "err:XTSE0740: xsl:function name %q must be in a namespace", name)
 	}
 	if isReservedNS(fd.name.Space) {
 		return nil, errAt(el, "err:XTSE0080: xsl:function name %q is in a reserved namespace", name)
 	}
 	if a, ok := el.AttrLocal("as"); ok {
+		if err := c.checkAs(el, a); err != nil {
+			return nil, err
+		}
 		fd.as = a
 	}
 	if v, ok := el.AttrLocal("visibility"); ok {
@@ -3222,17 +3327,17 @@ func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 }
 
 func (c *compiler) compileAnalyzeString(el *xmltree.Node) (instruction, error) {
-	sel, err := requireExpr(el, "select")
+	sel, err := c.requireExpr(el, "select")
 	if err != nil {
 		return nil, err
 	}
-	regex, err := requireAVT(el, "regex")
+	regex, err := c.requireAVT(el, "regex")
 	if err != nil {
 		return nil, err
 	}
 	as := &analyzeString{sel: sel, regex: regex, el: el}
 	if v, ok := el.AttrLocal("flags"); ok {
-		a, err := parseAVTFor(el, v)
+		a, err := c.parseAVTFor(el, v)
 		if err != nil {
 			return nil, errAt(el, "xsl:analyze-string bad flags %q: %v", v, err)
 		}
@@ -3274,7 +3379,7 @@ func (c *compiler) compileChoose(el *xmltree.Node) (instruction, error) {
 		}
 		switch w.Local() {
 		case "when":
-			test, err := requireExpr(w, "test")
+			test, err := c.requireExpr(w, "test")
 			if err != nil {
 				return nil, err
 			}
@@ -3693,7 +3798,7 @@ func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) 
 		if a.Space() == NS {
 			continue
 		}
-		av, err := parseAVTFor(el, a.Value)
+		av, err := c.parseAVTFor(el, a.Value)
 		if err != nil {
 			return nil, errAt(el, "bad attribute value template %q: %v", a.Value, err)
 		}
@@ -3741,7 +3846,7 @@ func (c *compiler) compileSortsAndParams(el *xmltree.Node) ([]sortKey, []*VarDef
 		case "sort":
 			sk := sortKey{el: ch}
 			if v, ok := ch.AttrLocal("select"); ok {
-				p, err := parseXPathFor(ch, v)
+				p, err := c.parseXPathFor(ch, v)
 				if err != nil {
 					return nil, nil, errAt(ch, "bad sort select %q: %v", v, err)
 				}
@@ -3762,35 +3867,35 @@ func (c *compiler) compileSortsAndParams(el *xmltree.Node) ([]sortKey, []*VarDef
 			// stylesheet may compute data-type from a variable), so they are
 			// resolved at sort time (transform.go resolveSortAttrs), not here.
 			if v, ok := ch.AttrLocal("data-type"); ok {
-				a, err := parseAVTFor(ch, v)
+				a, err := c.parseAVTFor(ch, v)
 				if err != nil {
 					return nil, nil, errAt(ch, "bad data-type %q: %v", v, err)
 				}
 				sk.dataType = a
 			}
 			if v, ok := ch.AttrLocal("order"); ok {
-				a, err := parseAVTFor(ch, v)
+				a, err := c.parseAVTFor(ch, v)
 				if err != nil {
 					return nil, nil, errAt(ch, "bad order %q: %v", v, err)
 				}
 				sk.order = a
 			}
 			if v, ok := ch.AttrLocal("case-order"); ok {
-				a, err := parseAVTFor(ch, v)
+				a, err := c.parseAVTFor(ch, v)
 				if err != nil {
 					return nil, nil, errAt(ch, "bad case-order %q: %v", v, err)
 				}
 				sk.caseOrder = a
 			}
 			if v, ok := ch.AttrLocal("collation"); ok {
-				a, err := parseAVTFor(ch, v)
+				a, err := c.parseAVTFor(ch, v)
 				if err != nil {
 					return nil, nil, errAt(ch, "bad collation %q: %v", v, err)
 				}
 				sk.collation = a
 			}
 			if v, ok := ch.AttrLocal("lang"); ok {
-				a, err := parseAVTFor(ch, v)
+				a, err := c.parseAVTFor(ch, v)
 				if err != nil {
 					return nil, nil, errAt(ch, "bad lang %q: %v", v, err)
 				}
@@ -3808,7 +3913,7 @@ func (c *compiler) compileSortsAndParams(el *xmltree.Node) ([]sortKey, []*VarDef
 				if len(sorts) > 0 {
 					return nil, nil, errAt(ch, "err:XTSE1017: stable is only allowed on the first xsl:sort")
 				}
-				a, err := parseAVTFor(ch, v)
+				a, err := c.parseAVTFor(ch, v)
 				if err != nil {
 					return nil, nil, errAt(ch, "bad stable %q: %v", v, err)
 				}
@@ -3881,27 +3986,27 @@ func childrenExcept(el *xmltree.Node, skip func(*xmltree.Node) bool) []*xmltree.
 	return kids[:len(kids):len(kids)]
 }
 
-func requireExpr(el *xmltree.Node, attr string) (*xpath.Parsed, error) {
+func (c *compiler) requireExpr(el *xmltree.Node, attr string) (*xpath.Parsed, error) {
 	v, ok := el.AttrLocal(attr)
 	if !ok {
-		return nil, errAt(el, "xsl:%s requires a %s attribute", el.Local(), attr)
+		return nil, errAt(el, "err:XTSE0010: xsl:%s requires a %s attribute", el.Local(), attr)
 	}
 	// Resolves any schema component name against the components the
 	// stylesheet imported and el's own namespace bindings; identical to
 	// xpath.Parse when none were (decl_import_schema.go).
-	p, err := parseXPathFor(el, v)
+	p, err := c.parseXPathFor(el, v)
 	if err != nil {
 		return nil, errAt(el, "bad %s %q: %v", attr, v, err)
 	}
 	return p, nil
 }
 
-func requireAVT(el *xmltree.Node, attr string) (*avt, error) {
+func (c *compiler) requireAVT(el *xmltree.Node, attr string) (*avt, error) {
 	v, ok := el.AttrLocal(attr)
 	if !ok {
-		return nil, errAt(el, "xsl:%s requires a %s attribute", el.Local(), attr)
+		return nil, errAt(el, "err:XTSE0010: xsl:%s requires a %s attribute", el.Local(), attr)
 	}
-	return parseAVTFor(el, v)
+	return c.parseAVTFor(el, v)
 }
 
 // resolveElementName resolves a QName in an "element name list" xsl:output
@@ -3961,50 +4066,6 @@ func bracedEQName(s string) (uri, local string, ok bool) {
 // funcKey is the sheet.functions map key: xsl:function permits several
 // declarations of the same name at DIFFERENT arities (function-1002), each an
 // independent overload, so the name alone is not a unique key.
-// patternReservedFuncNS are the namespaces whose functions are supplied by the
-// processor itself rather than declared by the stylesheet; a call into any of
-// them is left to the normal (runtime) function dispatch.
-var patternReservedFuncNS = map[string]bool{
-	NS:                                 true, // xsl:
-	xpathFunctionsNS:                   true, // fn:
-	"http://www.w3.org/2001/XMLSchema": true, // xs: constructor functions
-	"http://www.w3.org/2005/xpath-functions/math":  true,
-	"http://www.w3.org/2005/xpath-functions/map":   true,
-	"http://www.w3.org/2005/xpath-functions/array": true,
-	"http://www.w3.org/XML/1998/namespace":         true,
-	"http://www.w3.org/2001/XMLSchema-instance":    true,
-}
-
-// checkPatternFunctions reports XPST0017 for a match pattern that calls a
-// function in a stylesheet-defined namespace which no xsl:function actually
-// declares. A pattern's predicates are only evaluated when a node is tested
-// against them — and a failed pattern evaluation is (deliberately) treated as
-// a non-match — so without this check an undeclared function in a pattern
-// would silently make the rule unmatchable instead of being reported
-// (match-040). Unprefixed calls resolve into the fn: namespace and are left to
-// the core catalog; so is any call into a processor-supplied namespace.
-func checkPatternFunctions(ss *Stylesheet) error {
-	for _, t := range ss.templates {
-		if t.pattern == nil || t.el == nil {
-			continue
-		}
-		for _, fc := range t.pattern.FunctionCalls() {
-			if fc.Prefix == "" {
-				continue
-			}
-			uri, bound := t.el.LookupPrefix(fc.Prefix)
-			if !bound || uri == "" || patternReservedFuncNS[uri] {
-				continue
-			}
-			if _, ok := ss.functions[funcKey(uri, fc.Local, fc.Arity)]; !ok {
-				return errAt(t.el, "err:XPST0017: no function %s:%s with %d argument(s) is in scope in the match pattern",
-					fc.Prefix, fc.Local, fc.Arity)
-			}
-		}
-	}
-	return nil
-}
-
 func funcKey(uri, local string, arity int) string {
 	// One concatenation, one allocation: this runs on every call of a
 	// stylesheet function.

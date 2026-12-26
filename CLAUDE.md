@@ -1996,6 +1996,58 @@ Desktop GUI (**run from `desktop/`**):
   `TestBacktrackerMatchesRE2`, `TestClassSetMatchesReference`,
   `TestCaseVariantsMatchDefinition`, `TestTypedValueByContentType`,
   `localtests/xsd/datatypes/pattern.testSet`.
+- **Round 45's rules** (error codes, output definitions; each code from the W3C
+  text). A syntax error of an XPath expression carries XPST0003 (`syntaxError`,
+  parser.go), of a pattern XTSE0340 (`parsePatternFor`), of an attribute value
+  template XTSE0350/0370; inside xsl:evaluate every static error is XTDE3160.
+  `errCode` (internal/engine/run.go) finds a code also inside a message. A new
+  error without a code is a bug. A function's result that does not convert to its
+  @as is always XTTE0780, like a variable's and a template's. *Output definitions*:
+  `rdEffectiveOutput` gives an xsl:result-document its WHOLE definition (unnamed or
+  @format, then the attributes, then @parameter-document, which wins over the
+  attributes, §25.1/§26.1); the principal result takes it over as it is, so a "no"
+  counts too. A parameter document that does not exist is ignored, one that cannot
+  be read or is invalid is a serialization error
+  (`xpath.CheckSerializationParameters`). A conflict between declarations of one
+  import precedence goes into `compiler.conflicts` and is an error only if no
+  declaration of higher precedence settles it (XTSE1560, XTSE0810).
+  `sortAttrValue` is the ONE test of a computed value of an xsl:sort or
+  xsl:merge-key attribute (XTDE0030). In internal/xsd, `xsd11OnlyElements` and
+  `xsd11OnlyAttrs` (schemavalid.go) list what 1.0 refuses (not notNamespace and
+  notQName, which the W3C suite uses in 1.0 schemas), `qnameAttrs` the attributes
+  whose names need a bound prefix. Tests: `TestSpecFixedBugs`,
+  `TestLoaderSpecModules`, `localtests/xsd/documents`.
+  The suites' own error codes can be asked for strictly: `XSLT30_STRICTCODE=1`
+  and `QT3_STRICTCODE=1` fail a case that gives another code than the expected
+  one (what is left there are cases that name several rules, and XQuery
+  modules). An unknown function is reported by `unknownFunction`; `checkAs`
+  reports an @as that is no type when it is compiled; `constructorType` says
+  which atomic types have a constructor function (not xs:NOTATION and
+  xs:anyAtomicType). `focusNode` is THE way a function with an optional node
+  argument reads the context item: XPTY0004 for one that is no node, XPDY0002
+  for none. `abstractBody` stands for the body of an abstract component
+  (XTDE3052). A failed xsl:assert is an error with the code, the namespace and
+  `$err:value` of the assertion; an error in its test is a failure of it.
+- **Round 46's rules** (names; internal/xpath/names.go, internal/xslt/staticnames.go).
+  A variable, function, prefix or type that nothing declares is a static error,
+  also in a branch that is never evaluated (XPath 3.1 §2.3.1: XPST0008, XPST0017,
+  XPST0081, XPST0051). The parser notes what only the host can resolve in the
+  `NameUses` it was given (`ParseNames`, `ParsePatternNames`); a new grammar form
+  that names or BINDS something calls `useVar`/`useFunc`/`usePrefix`/`useType` or
+  `bind`/`unbind`. In the compiler an expression, template or pattern of the
+  stylesheet is parsed by the METHODS `c.parseXPathFor`, `c.parseAVTFor`,
+  `c.parsePatternFor` (the functions of the same names check nothing: xsl:evaluate,
+  use-when). `checkNames` decides what the element and its ancestors answer; the
+  rest waits in `openNames` for `checkOpenNames`, after the last module. Not
+  reported: under a version above 3.0 (forwards compatible), a function in a
+  namespace of its own with 1.0 behavior (an error only when called), and where a
+  schema may have the constructor. `nameMemo` holds answers and must never say
+  more than the look around does: `seesLocal` may miss a variable
+  (`declaredAround` then finds it before an error is reported), never invent one.
+  A `PathExpr` and a `Pattern` come with the room for their one step or
+  alternative; `vSpec` holds what the tables of validate.go say of an element,
+  taken apart once in `init`. Tests: `TestUndeclaredNamesAreStaticErrors`,
+  `TestSeesLocalMatchesWalk`, `TestStandaloneNamesAreChecked`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

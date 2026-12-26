@@ -118,7 +118,7 @@ type FilterExpr struct {
 }
 
 // testKind classifies a node test.
-type testKind int
+type testKind uint8
 
 const (
 	testName          testKind = iota // element/attribute name test (possibly wildcard)
@@ -136,24 +136,10 @@ const (
 
 // NodeTest is the node test of a step (and the node ItemType of a SequenceType).
 type NodeTest struct {
-	Kind     testKind
-	AnyName  bool      // '*' (wildcard, incl. prefix:* / *:local when combined with Prefix/Local)
-	WildNS   bool      // '*:local' (any namespace, specific local)
-	Prefix   string    // namespace prefix (unresolved); "" if none
-	URI      string    // explicit namespace URI (from Q{uri}local); "" if none
-	Braced   bool      // the name was written as Q{uri}local: URI is authoritative even when ""
-	Local    string    // local name for a name test
-	PITarget string    // optional literal target for processing-instruction()
-	Inner    *NodeTest // nested element test for document-node(element(...))
-	TypeName string    // optional element/attribute type name
-	// SchemaType is TypeName RESOLVED against an imported schema — the
-	// declared type of a schema-element()/schema-attribute() test, or the
-	// named type of element(N,T)/attribute(N,T) when T is a user-defined
-	// component rather than a built-in. It is filled in at PARSE time by the
-	// host-supplied SchemaNameLookup (see schema_names.go) and is nil for
-	// every ordinary, schema-unaware parse, so matching falls back to the
-	// built-in-only reading exactly as before.
-	SchemaType *xmltree.SchemaTypeName
+	Kind    testKind
+	AnyName bool // '*' (wildcard, incl. prefix:* / *:local when combined with Prefix/Local)
+	WildNS  bool // '*:local' (any namespace, specific local)
+	Braced  bool // the name was written as Q{uri}local: URI is authoritative even when ""
 	// TypedElem marks a plain element NAME test that xsl:mode/@typed=
 	// "strict"/"lax" has additionally bound to a global element declaration
 	// (see Pattern.TypedModeRewrite): the test then matches like
@@ -166,6 +152,21 @@ type NodeTest struct {
 	// §2.5.5.3 clause 3). It is meaningless without a TypeName, exactly as the
 	// grammar has it.
 	Nillable bool
+
+	Prefix   string    // namespace prefix (unresolved); "" if none
+	URI      string    // explicit namespace URI (from Q{uri}local); "" if none
+	Local    string    // local name for a name test
+	PITarget string    // optional literal target for processing-instruction()
+	Inner    *NodeTest // nested element test for document-node(element(...))
+	TypeName string    // optional element/attribute type name
+	// SchemaType is TypeName RESOLVED against an imported schema — the
+	// declared type of a schema-element()/schema-attribute() test, or the
+	// named type of element(N,T)/attribute(N,T) when T is a user-defined
+	// component rather than a built-in. It is filled in at PARSE time by the
+	// host-supplied SchemaNameLookup (see schema_names.go) and is nil for
+	// every ordinary, schema-unaware parse, so matching falls back to the
+	// built-in-only reading exactly as before.
+	SchemaType *xmltree.SchemaTypeName
 }
 
 // Step is one location step: axis + node test + predicates.
