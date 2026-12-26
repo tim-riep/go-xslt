@@ -490,7 +490,10 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	stamp(doc)
 	if hasDTD {
 		idKinds = idAttrKinds(src)
-		attrDefaults = attlistDefaults(src)
+		var err error
+		if attrDefaults, err = attlistDefaults(src, ents); err != nil {
+			return nil, err
+		}
 		elemOnly = elementOnlyDecls(src, baseDir, files)
 		if u := unparsedEntityDecls(src, baseDir, files); len(u) > 0 {
 			doc.SetUnparsed(u)

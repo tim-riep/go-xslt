@@ -460,11 +460,28 @@ func (s *StreamReader) directive(t xml.Directive) error {
 			return fmt.Errorf("%w: an entity value longer than %d bytes", ErrStreamUnsupported, streamEntityMax)
 		}
 	}
+	// Markup in a value has to be spliced in, like an external entity.
+	if len(ents) > 0 {
+		sub, _ := internalSubset(src)
+		decls, err := expandParamEntities(sub, "", nil, expansionLimit(len(src)))
+		if err != nil {
+			return err
+		}
+		raw := map[string]string{}
+		scanEntityDecls(decls, raw)
+		for name, v := range raw {
+			if strings.Contains(v, "<") {
+				return fmt.Errorf("%w: the entity %s holds markup", ErrStreamUnsupported, name)
+			}
+		}
+	}
 	if len(ents) > 0 {
 		s.tok.tz.entity = ents
 	}
 	s.idKinds = idAttrKinds(src)
-	s.attrDefaults = attlistDefaults(src)
+	if s.attrDefaults, err = attlistDefaults(src, ents); err != nil {
+		return err
+	}
 	s.hasDTD = s.idKinds != nil || s.attrDefaults != nil
 	s.elemOnly = elementOnlyDecls(src, "", nil)
 	if u := unparsedEntityDecls(src, "", nil); len(u) > 0 {
@@ -478,6 +495,7 @@ func (s *StreamReader) directive(t xml.Directive) error {
 // entity's replacement text may be markup, which encoding/xml can never supply
 // — a full parse splices it in textually instead.
 func streamHasExternalEntity(sub string) bool {
+	sub = declText(sub)
 	for i := 0; ; {
 		j := strings.Index(sub[i:], "<!ENTITY")
 		if j < 0 {
@@ -485,7 +503,7 @@ func streamHasExternalEntity(sub string) bool {
 		}
 		p := i + j + len("<!ENTITY")
 		i = p
-		end := strings.IndexByte(sub[p:], '>')
+		end := declEnd(sub[p:])
 		if end < 0 {
 			return true // malformed: refuse rather than guess
 		}
