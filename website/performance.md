@@ -2152,6 +2152,42 @@ kernel time to the wrong system call; measured directly, those calls take a
 few milliseconds. The garbage collector is the largest real share now.
 What remains is mostly the document and result trees themselves.
 
+## Memory against speed
+
+A transformation builds trees that stay alive until it ends. Go's garbage
+collector looks at all of them each time the heap has doubled, which is a
+large part of the processor time for a large document. How often it does so is
+up to your program, so the library never changes it. The command-line tool
+does: it waits with the first collection until the document is in memory.
+
+If a service of yours transforms large documents, set `GOGC` for the process,
+and `GOMEMLIMIT` with it, so that the heap cannot outgrow the machine:
+
+```bash
+GOGC=400 GOMEMLIMIT=3GiB ./your-service
+```
+
+Measured with single runs on Linux (4 cores), document of 37 MB unless noted:
+
+| | `GOGC=100` (Go's default) | `GOGC=200` | `GOGC=400` |
+|---|---|---|---|
+| Identity copy: time | 617 ms | 496 ms | 458 ms |
+| … processor time | 1,326 ms | 744 ms | 624 ms |
+| … peak memory | 826 MB | 834 MB | 838 MB |
+| Template rules: time | 759 ms | 650 ms | 613 ms |
+| … processor time | 1,415 ms | 880 ms | 772 ms |
+| … peak memory | 829 MB | 837 MB | 841 MB |
+| 200 runs on 50 KB in one process: time | 452 ms | 336 ms | 329 ms |
+| … processor time | 685 ms | 402 ms | 365 ms |
+| … peak memory | 20 MB | 24 MB | 32 MB |
+
+One run on a large document makes little more garbage than its trees take,
+so it hardly needs more memory. A process that runs one after the other
+collects less often, and its heap can then grow to three (`200`) or five
+(`400`) times what is alive at one time; `GOMEMLIMIT` is what bounds it.
+Validation without a transformation gains less (validating 37 MB: 473 to
+432 ms).
+
 ## Same results
 
 Both processors produce the same results. In two workloads the text differs
