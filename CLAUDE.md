@@ -859,7 +859,7 @@ Desktop GUI (**run from `desktop/`**):
   nightly (fails on any number differing from the published one). `scripts/bench/main.go` benchmarks it
   against xsltproc/xmllint (`go run scripts/bench/main.go`).
   `go run ./scripts/perfab -a origin/main -b .` is the global A/B check every
-  performance change must pass: 25 workloads (`scripts/perfab/workloads/`,
+  performance change must pass: 26 workloads (`scripts/perfab/workloads/`,
   inputs from `scripts/internal/gendata`) on two builds, alternating, with a
   PASS only if no workload is slower, bigger or different (README there).
   On a noisy machine `-ir` judges instructions executed (cachegrind,
