@@ -33,6 +33,14 @@ func TestSchemaRules(t *testing.T) {
 	aOpt := `<xs:element name="a" type="xs:string" minOccurs="0"/>`
 	lang := ct("L", sc("extension", "xs:language", ""))
 	inline := func(body string) string { return `<xs:simpleType>` + body + `</xs:simpleType>` }
+	alt := func(name, typ, alternative, more string) string {
+		return `<xs:element name="` + name + `" type="` + typ + `" ` + more + `><xs:alternative test="@x" type="` + alternative + `"/></xs:element>`
+	}
+	ag := func(name, body string) string {
+		return `<xs:attributeGroup name="` + name + `">` + body + `</xs:attributeGroup>`
+	}
+	ref := func(name string) string { return `<xs:attributeGroup ref="` + name + `"/>` }
+	at := func(name string) string { return `<xs:attribute name="` + name + `"/>` }
 	cases := []struct {
 		name  string
 		ver   int
@@ -95,6 +103,31 @@ func TestSchemaRules(t *testing.T) {
 		{"final-same-type", ver11, el("h", "xs:dateTimeStamp", `final="#all"`) + el("m", "xs:dateTimeStamp", `substitutionGroup="h"`), true},
 		{"final-restriction", verBoth, el("h", "xs:string", `final="#all"`) + el("m", "xs:token", `substitutionGroup="h"`), false},
 		{"timestamp-restricts-itself", ver11, ct("A", seq(el("a", "xs:dateTimeStamp", ""))) + ct("B", cc("restriction", "A", seq(el("a", "xs:dateTimeStamp", "")))), true},
+
+		// A member of a substitution group has a type derived from the head's
+		// (e-props-correct.4).
+		{"substitution-type", verBoth, el("h", "xs:int", "") + el("m", "xs:short", `substitutionGroup="h"`), true},
+		{"substitution-type-other", verBoth, el("h", "xs:int", "") + el("m", "xs:long", `substitutionGroup="h"`), false},
+		{"substitution-list-1.0", ver10, el("h", "xs:int", "") + el("g", "xs:int", "") + el("m", "xs:int", `substitutionGroup="h g"`), false},
+		{"substitution-list-1.1", ver11, el("h", "xs:int", "") + el("g", "xs:int", "") + el("m", "xs:int", `substitutionGroup="h g"`), true},
+
+		// So have the type alternatives, of a local element too, and not by a
+		// method that the element blocks (e-props-correct.7).
+		{"alternative-global", ver11, alt("r", "xs:int", "xs:date", ""), false},
+		{"alternative-local", ver11, ct("A", seq(alt("r", "xs:int", "xs:date", ""))), false},
+		{"alternative-derived", ver11, ct("A", seq(alt("r", "xs:int", "xs:short", ""))), true},
+		{"alternative-error", ver11, ct("A", seq(alt("r", "xs:int", "xs:error", `block="#all"`))), true},
+		{"alternative-blocked", ver11, ct("A", seq(alt("r", "xs:int", "xs:short", `block="restriction"`))), false},
+
+		// {attribute uses} is a set: a group reached twice is no collision.
+		{"group-twice", verBoth, ag("g", at("p")) + ct("A", ref("g")+ref("g")), true},
+		{"group-by-two-ways", verBoth, ag("g", at("p")) + ag("h", ref("g")) + ct("A", ref("g")+ref("h")), true},
+		{"groups-same-name", verBoth, ag("g", at("p")) + ag("h", at("p")) + ct("A", ref("g")+ref("h")), false},
+		{"group-circle", ver10, ag("g", at("p")+ref("h")) + ag("h", at("q")+ref("g")), false},
+
+		// The values of a NOTATION enumeration are expanded names.
+		{"notation", verBoth, `<xs:notation name="n" public="n"/>` + st("N", rs("xs:NOTATION", `<xs:enumeration value="n"/>`)), true},
+		{"notation-other-namespace", verBoth, `<xs:notation name="n" public="n"/>` + st("N", rs("xs:NOTATION", `<xs:enumeration value="u:n"/>`)), false},
 	}
 	for _, tc := range cases {
 		for _, v := range versionsOf(tc.ver) {
@@ -126,6 +159,16 @@ func TestInstanceRules(t *testing.T) {
 	qnameList := `<xs:element name="r" type="E"/><xs:simpleType name="Q"><xs:list itemType="xs:QName"/></xs:simpleType><xs:simpleType name="E"><xs:restriction base="Q"><xs:enumeration value="u:a u:b"/></xs:restriction></xs:simpleType>`
 	lax := model(`<xs:sequence><xs:any processContents="lax"/></xs:sequence>`)
 	strict := model(`<xs:sequence><xs:any processContents="strict"/></xs:sequence>`)
+	nillable := `<xs:element name="r" type="xs:int" nillable="true"/>`
+	group := func(name, attr, ref string) string {
+		return `<xs:attributeGroup name="` + name + `"><xs:attribute name="` + attr + `"/><xs:attributeGroup ref="` + ref + `"/></xs:attributeGroup>`
+	}
+	circle := group("ga", "p", "gb") + group("gb", "q", "gc") + group("gc", "w", "ga") + model(`<xs:attributeGroup ref="gc"/>`)
+	extends := func(name, base string) string {
+		return `<xs:complexType name="` + name + `"><xs:complexContent><xs:extension base="` + base + `"/></xs:complexContent></xs:complexType>`
+	}
+	selected := `<xs:complexType name="A"><xs:attribute name="k"/></xs:complexType>` + extends("B", "A") + extends("B2", "B") + extends("C", "A") +
+		`<xs:element name="r" type="A"><xs:alternative test="@k" type="B"/></xs:element>`
 	cases := []struct {
 		name, body, xml string
 		ver             int
@@ -161,6 +204,21 @@ func TestInstanceRules(t *testing.T) {
 		{"enum-union-qname-other", qnames, `<t:r xmlns:t="t" xmlns:u="v">u:a</t:r>`, verBoth, false},
 		{"enum-list-qname", qnameList, `<t:r xmlns:t="t" xmlns:p="u">p:a p:b</t:r>`, verBoth, true},
 		{"enum-list-qname-other", qnameList, `<t:r xmlns:t="t" xmlns:u="v">u:a u:b</t:r>`, verBoth, false},
+
+		// xsi:nil has a boolean value, white space around it aside, and on an
+		// element that is not nillable no place at all (cvc-elt.3).
+		{"nil-space", nillable, `<t:r xmlns:t="t" ` + xsi + ` xsi:nil=" true "/>`, verBoth, true},
+		{"nil-content", nillable, `<t:r xmlns:t="t" ` + xsi + ` xsi:nil=" 1 ">1</t:r>`, verBoth, false},
+		{"nil-no-boolean", nillable, `<t:r xmlns:t="t" ` + xsi + ` xsi:nil="yes">1</t:r>`, verBoth, false},
+
+		// Attribute groups in a circle have the attributes of all (1.1 §3.6.2.1).
+		{"group-circle", circle, `<t:r xmlns:t="t" p="1" q="1" w="1"/>`, ver11, true},
+		{"group-circle-other", circle, `<t:r xmlns:t="t" p="1" x="1"/>`, ver11, false},
+
+		// An xsi:type is derived from the type that the alternatives select.
+		{"alternative-xsi-type", selected, `<t:r xmlns:t="t" ` + xsi + ` k="1" xsi:type="t:B2"/>`, ver11, true},
+		{"alternative-xsi-type-declared", selected, `<t:r xmlns:t="t" ` + xsi + ` xsi:type="t:C"/>`, ver11, true},
+		{"alternative-xsi-type-other", selected, `<t:r xmlns:t="t" ` + xsi + ` k="1" xsi:type="t:C"/>`, ver11, false},
 
 		// A choice whose only optional member has maxOccurs="0" is not optional.
 		{"choice-branch-gone", model(`<xs:choice><xs:element name="b" minOccurs="0" maxOccurs="0"/>` + el("a") + `</xs:choice>`), `<t:r xmlns:t="t"/>`, verBoth, false},

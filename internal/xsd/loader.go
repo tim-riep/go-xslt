@@ -120,6 +120,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		}
 	}
 	c := &compiler{
+		notations:  map[string]bool{},
 		keepDocs:   keepDocs,
 		sch:        sch,
 		groups:     map[xname]*modelGroup{},
@@ -132,7 +133,8 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	// back to it is not collected twice.
 	var collected []*schemaDoc
 	entryDir := docs[0].dir(baseDir)
-	visited := map[string]bool{"c:" + docs[0].text: true, followedKey(entryDir, docs[0].text): true}
+	primaryNS, _ := primary.AttrLocal("targetNamespace")
+	visited := map[string]bool{"c:" + docs[0].text: true, contentKey(primaryNS, docs[0].text): true, followedKey(entryDir, docs[0].text): true}
 	if err := c.collect(primary, entryDir, docs[0].path, &collected, visited, ""); err != nil {
 		return nil, err
 	}
@@ -163,6 +165,8 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		if el == nil || el.Space() != xsNS || el.Local() != "schema" {
 			continue
 		}
+		tns, _ := el.AttrLocal("targetNamespace")
+		visited[contentKey(tns, d.text)] = true
 		mark := len(collected)
 		if err := c.collect(el, dir, d.path, &collected, visited, ""); err != nil {
 			return nil, err
@@ -182,7 +186,6 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 
 	// Pass 1: pre-register named top-level components across all documents.
 	var simpleW, complexW, elemW, attrW, groupW, agW []work
-	notationNames := map[xname]bool{}
 	for _, sd := range collected {
 		for _, ch := range sd.el.Children {
 			if ch.Kind != xmltree.KindElement {
@@ -212,14 +215,10 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 					return nil, invalidf("", "xs:notation %q requires public or system", nm)
 				}
 				nk := xname{sd.tns, nm}
-				if notationNames[nk] {
+				if c.notations[nk.String()] {
 					return nil, invalidf("", "duplicate notation %s", nk)
 				}
-				notationNames[nk] = true
-				if c.notationLocals == nil {
-					c.notationLocals = map[string]bool{}
-				}
-				c.notationLocals[nk.Local] = true
+				c.notations[nk.String()] = true
 			case "simpleType", "complexType":
 				k, err := named()
 				if err != nil {
@@ -312,6 +311,24 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			}
 		}
 	}
+	// redefined applies the redefinitions among redefs of the component k, which
+	// has just been built: what is built after it and refers to it, and the
+	// values checked against it, see the redefined one (Structures 1.1 §4.2.4).
+	redefined := func(redefs *[]work, kind string, k xname) error {
+		var of, rest []work
+		for _, w := range *redefs {
+			if w.node.Local() == kind && (xname{w.sd.tns, declName(w.node)}) == k {
+				of = append(of, w)
+			} else {
+				rest = append(rest, w)
+			}
+		}
+		if of == nil {
+			return nil
+		}
+		*redefs = rest
+		return c.applyRedefinitions(of)
+	}
 	c.redefineType = map[xname]Type{}
 	c.redefineGroup = map[xname]*modelGroup{}
 	c.redefineAttrGroup = map[xname]*attrGroupDef{}
@@ -362,7 +379,18 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		simpleVisited[n] = 1
 		stack = append(stack, n)
 		if w, ok := simpleByName[n]; ok {
-			for _, dep := range simpleTypeDeps(w.node) {
+			deps := simpleTypeDeps(w.node)
+			for _, r := range typeRedefs {
+				if r.node.Local() != "simpleType" || (xname{r.sd.tns, declName(r.node)}) != n {
+					continue
+				}
+				for _, dep := range simpleTypeDeps(r.node) {
+					if dep.n != n { // its base, the type it redefines
+						deps = append(deps, dep)
+					}
+				}
+			}
+			for _, dep := range deps {
 				edgeHard = append(edgeHard, dep.hard)
 				visitST(dep.n)
 				edgeHard = edgeHard[:len(edgeHard)-1]
@@ -389,6 +417,9 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		if err := c.parseSimpleTypeInto(st, w.node); err != nil {
 			return nil, err
 		}
+		if err := redefined(&typeRedefs, "simpleType", xname{w.sd.tns, name}); err != nil {
+			return nil, err
+		}
 	}
 	for _, w := range attrW {
 		c.setDoc(w.sd)
@@ -408,7 +439,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	if err := c.checkGroupCycles(); err != nil {
 		return nil, err
 	}
-	if err := checkAttrGroupCycles(collected, sch.version); err != nil {
+	if err := c.checkAttrGroupCycles(collected); err != nil {
 		return nil, err
 	}
 	// Compile attributeGroups in dependency order: a group flattens the uses of
@@ -428,12 +459,20 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			return
 		}
 		agVisited[n] = 1
-		if w, ok := agByName[n]; ok {
-			for _, ch := range w.node.Children {
+		visitRefs := func(node *xmltree.Node) {
+			for _, ch := range node.Children {
 				if isXS(ch, "attributeGroup") {
 					if ref, ok := ch.AttrLocal("ref"); ok {
 						visitAG(resolveQName(ch, ref))
 					}
+				}
+			}
+		}
+		if w, ok := agByName[n]; ok {
+			visitRefs(w.node)
+			for _, r := range groupRedefs {
+				if r.node.Local() == "attributeGroup" && declName(r.node) == declName(w.node) && r.sd.tns == w.sd.tns {
+					visitRefs(r.node)
 				}
 			}
 			agOrder = append(agOrder, w)
@@ -452,6 +491,9 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			return nil, err
 		}
 		*c.attrGroups[xname{w.sd.tns, name}] = *ag
+		if err := redefined(&groupRedefs, "attributeGroup", xname{w.sd.tns, name}); err != nil {
+			return nil, err
+		}
 	}
 	// src-resolve for xs:schema/@defaultAttributes: the group must exist and be
 	// reachable from the DECLARING document (open203/open204) — checked here so
@@ -470,6 +512,9 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	// Apply group/attributeGroup redefinitions now, so complex-type bodies below
 	// pick up the redefined content when they flatten group references.
 	if err := c.applyRedefinitions(groupRedefs); err != nil {
+		return nil, err
+	}
+	if err := c.closeAttrGroups(); err != nil {
 		return nil, err
 	}
 	// Compile complex types in dependency order: a simpleContent/complexContent
@@ -508,7 +553,13 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			return
 		}
 		emitted[i] = true
-		for _, b := range ctBases(complexW[i].node, nil) {
+		bases := ctBases(complexW[i].node, nil)
+		for _, w := range typeRedefs {
+			if w.node.Local() == "complexType" && declName(w.node) == declName(complexW[i].node) && w.sd.tns == complexW[i].sd.tns {
+				bases = ctBases(w.node, bases)
+			}
+		}
+		for _, b := range bases {
 			if j, ok2 := ctIndex[b]; ok2 && j != i {
 				emitCT(j)
 			}
@@ -528,6 +579,9 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		if err := c.parseComplexTypeInto(ct, w.node); err != nil {
 			return nil, err
 		}
+		if err := redefined(&typeRedefs, "complexType", xname{w.sd.tns, name}); err != nil {
+			return nil, err
+		}
 	}
 	for _, w := range elemW {
 		c.setDoc(w.sd)
@@ -535,7 +589,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			return nil, err
 		}
 	}
-	if err := c.applyRedefinitions(typeRedefs); err != nil {
+	if err := c.applyRedefinitions(typeRedefs); err != nil { // those of no type
 		return nil, err
 	}
 	c.buildSubstitutionGroups()
@@ -574,21 +628,20 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	if err := c.checkAllUPA(); err != nil {
 		return nil, err
 	}
-	// e-props-correct cl.5 (1.1): every type alternative's {type definition}
-	// must be validly derived from the declaration's own (cta9008err,
-	// s3_12si03s).
-	if sch.version == Version11 {
-		for _, e := range sch.elements {
-			for _, alt := range e.alternatives {
-				// xs:error is validly substitutable for EVERY type — its whole
-				// point is the always-fail alternative (vc_007, s3_12ii05).
-				if st, ok := alt.typ.(*SimpleType); ok && st == xsErrorType {
-					continue
-				}
-				if alt.typ != nil && e.typ != nil && !derivesFrom(alt.typ, e.typ) {
-					return nil, invalidf("e-props-correct.5",
-						"a type alternative of %s is not derived from its declared type", e.name)
-				}
+	// Element Declaration Properties Correct 7 (1.1): every type alternative's
+	// {type definition} is xs:error or derived from the declaration's own.
+	for _, e := range c.alternated {
+		for _, alt := range e.alternatives {
+			if st, ok := alt.typ.(*SimpleType); ok && st == xsErrorType {
+				continue
+			}
+			if alt.typ != nil && e.typ != nil && !derivesFrom(alt.typ, e.typ) {
+				return nil, invalidf("e-props-correct.7",
+					"a type alternative of %s is not derived from its declared type", e.name)
+			}
+			if m := blockedMethod(alt.typ, e.typ, e.blocked); m != "" {
+				return nil, invalidf("e-props-correct.7",
+					"a type alternative of %s is derived by %s, which is blocked", e.name, m)
 			}
 		}
 	}
@@ -600,7 +653,6 @@ type compiler struct {
 	keepDocs           bool // keep xs:documentation / pattern sources (CompileWithDocs)
 	sch                *Schema
 	tns                string
-	chameleonNS        string // adopted ns when the current doc is a chameleon include ("" otherwise)
 	elementQualified   bool
 	attributeQualified bool
 	finalDefault       string
@@ -615,9 +667,8 @@ type compiler struct {
 	redefineType      map[xname]Type
 	redefineGroup     map[xname]*modelGroup
 	redefineAttrGroup map[xname]*attrGroupDef
-	// notationLocals holds the local names of every declared xs:notation, for
-	// the NOTATION-enumeration-must-name-a-declared-notation rule.
-	notationLocals map[string]bool
+	// notations holds the names of the declared notations, in Clark form.
+	notations map[string]bool
 	// open holds every simpleType whose definition is being parsed, with its
 	// derivation kind ("restriction"/"list"/"union"): a reference to one from
 	// inside its own definition (an inline type naming the enclosing one,
@@ -640,9 +691,14 @@ type compiler struct {
 	// allCTs collects every complex type as it is parsed — named AND anonymous
 	// (inline in element declarations) — so whole-schema checks like the
 	// restriction validator see inline derivations too.
-	allCTs  []*ComplexType
-	valued  []valuedElement // element declarations for checkElementValues
-	inlined []inlinedSimple // for checkInlinedSimpleTypes
+	allCTs []*ComplexType
+	// attrGroupRefs is set (XSD 1.1) where some attribute groups refer to each
+	// other in a circle: which groups each refers to.
+	attrGroupRefs map[xname][]xname
+	// alternated are the element declarations with type alternatives.
+	alternated []*ElementDecl
+	valued     []valuedElement // element declarations for checkElementValues
+	inlined    []inlinedSimple // for checkInlinedSimpleTypes
 }
 
 // work is a pending top-level component to compile: its declaration node plus the
@@ -740,6 +796,7 @@ func (c *compiler) applyRedefinitions(redefs []work) error {
 			case *ComplexType:
 				cp := *o
 				c.redefineType[k], ok = &cp, true
+				c.allCTs = append(c.allCTs, &cp) // the original has to be correct too
 			case *SimpleType:
 				cp := *o
 				c.redefineType[k], ok = &cp, true
@@ -908,9 +965,6 @@ func (c *compiler) redefineSelfDerives(node *xmltree.Node, k xname) bool {
 	if bn == k {
 		return true
 	}
-	if alt, ok := c.chamAlt(bn); ok && alt == k {
-		return true
-	}
 	return false
 }
 
@@ -918,10 +972,6 @@ func (c *compiler) redefineSelfDerives(node *xmltree.Node, k xname) bool {
 func (c *compiler) setDoc(sd *schemaDoc) {
 	c.curDoc = sd
 	c.tns = sd.tns
-	c.chameleonNS = ""
-	if sd.chameleon {
-		c.chameleonNS = sd.tns
-	}
 	c.elementQualified = sd.elemQ
 	c.attributeQualified = sd.attrQ
 	c.finalDefault = sd.finalDefault
@@ -936,22 +986,8 @@ func (c *compiler) reachableNS(ns string) bool {
 	switch {
 	case ns == c.tns || ns == xsNS || ns == xmlNS || ns == xsiNS:
 		return true
-	case c.chameleonNS != "" && ns == c.chameleonNS:
-		return true
 	}
 	return c.imports[ns]
-}
-
-// chamAlt returns the adopted-namespace variant of an unqualified name to try as
-// a fallback when the primary (no-namespace) lookup misses inside a chameleon
-// document. It only ever offers an *additional* candidate — callers try the exact
-// name first — so it can recover false negatives but never turn a resolving
-// reference unresolved. Returns ok=false when no alternative applies.
-func (c *compiler) chamAlt(n xname) (xname, bool) {
-	if n.Space == "" && c.chameleonNS != "" {
-		return xname{c.chameleonNS, n.Local}, true
-	}
-	return xname{}, false
 }
 
 type attrGroupDef struct {
@@ -1094,8 +1130,10 @@ func (c *compiler) parseGlobalElement(node *xmltree.Node) error {
 	}
 	if sg, ok := node.AttrLocal("substitutionGroup"); ok {
 		if c.sch.version == Version10 {
-			// 1.0: the attribute is a single QName; a whitespace-separated list
-			// resolves (garbage-in) exactly as before this field became a list.
+			// 1.0: the attribute is a single QName.
+			if !validQNameLexical(xmltree.TrimSpace(sg)) {
+				return invalidf("", "invalid QName in substitutionGroup %q", sg)
+			}
 			decl.substGroups = []xname{resolveQName(node, sg)}
 		} else {
 			// 1.1: xs:QNameList — the element joins EVERY named group.
@@ -1112,6 +1150,9 @@ func (c *compiler) parseGlobalElement(node *xmltree.Node) error {
 	decl.constraints = cs
 	if decl.alternatives, err = c.parseAlternatives(node); err != nil {
 		return err
+	}
+	if decl.alternatives != nil {
+		c.alternated = append(c.alternated, decl)
 	}
 	return nil
 }
@@ -1393,11 +1434,6 @@ func (c *compiler) resolveType(node *xmltree.Node, qname string) (Type, error) {
 		}
 		return t, nil
 	}
-	if alt, ok := c.chamAlt(n); ok {
-		if t, ok := c.sch.types[alt]; ok {
-			return t, nil
-		}
-	}
 	return nil, invalidf("", "unresolved type %s", n)
 }
 
@@ -1479,20 +1515,34 @@ func simpleTypeDeps(node *xmltree.Node) []stDep {
 			deps = append(deps, stDep{resolveQName(on, q), hard})
 		}
 	}
+	// The anonymous types inside are built with the type, so what they are
+	// derived from has to be there first as well.
+	inline := func(n *xmltree.Node, hard bool) {
+		for _, ch := range n.Children {
+			if isXS(ch, "simpleType") {
+				for _, d := range simpleTypeDeps(ch) {
+					deps = append(deps, stDep{d.n, d.hard || hard})
+				}
+			}
+		}
+	}
 	for _, ch := range node.Children {
 		switch {
 		case isXS(ch, "restriction"):
 			if b, ok := ch.AttrLocal("base"); ok {
 				add(b, ch, true)
 			}
+			inline(ch, true)
 		case isXS(ch, "list"):
 			if it, ok := ch.AttrLocal("itemType"); ok {
 				add(it, ch, true)
 			}
+			inline(ch, true)
 		case isXS(ch, "union"):
 			if mt, ok := ch.AttrLocal("memberTypes"); ok {
 				add(mt, ch, false)
 			}
+			inline(ch, false)
 		}
 	}
 	return deps
@@ -1697,15 +1747,9 @@ func (c *compiler) checkNotationUsable(st *SimpleType) error {
 	}
 	for s := st; s != nil; s = s.base {
 		if s.facets.hasEnum {
-			// Each enumeration value must name a DECLARED notation (compared by
-			// local name — prefixes cannot be resolved this late, and a false
-			// accept is preferable to a false reject across namespaces).
-			for _, v := range s.facets.enumeration {
-				local := v
-				if i := strings.LastIndex(v, ":"); i >= 0 {
-					local = v[i+1:]
-				}
-				if !c.notationLocals[xmltree.TrimSpace(local)] {
+			// Each enumeration value must name a declared notation.
+			for i, v := range s.facets.enumeration {
+				if !c.notations[s.facets.enumQName[i]] {
 					return invalidf("enumeration-valid-notation", "enumeration value %q does not name a declared notation", v)
 				}
 			}

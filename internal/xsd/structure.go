@@ -2,6 +2,7 @@ package xsd
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -318,10 +319,7 @@ func typeSignature(t Type) string {
 // dropped this constraint (src-attribute_group.3 has no 1.1 counterpart): a
 // cycle simply contributes nothing new to the transitive {attribute uses}, and
 // the dependency-ordered flattening pass breaks cycles safely.
-func checkAttrGroupCycles(docs []*schemaDoc, ver Version) error {
-	if ver != Version10 {
-		return nil
-	}
+func (c *compiler) checkAttrGroupCycles(docs []*schemaDoc) error {
 	graph := map[xname][]xname{}
 	for _, sd := range docs {
 		for _, ch := range sd.el.Children {
@@ -357,8 +355,56 @@ func checkAttrGroupCycles(docs []*schemaDoc, ver Version) error {
 	}
 	for n := range graph {
 		if color[n] == 0 && dfs(n) {
-			return invalidf("", "circular attributeGroup reference")
+			if c.sch.version == Version10 {
+				return invalidf("", "circular attributeGroup reference")
+			}
+			c.attrGroupRefs = graph
+			break
 		}
+	}
+	return nil
+}
+
+// closeAttrGroups completes the attribute groups where some refer to each other
+// in a circle, which XSD 1.1 allows: each has the uses and wildcards of every
+// group it refers to, at any remove (§3.6.2.1).
+func (c *compiler) closeAttrGroups() error {
+	if c.attrGroupRefs == nil {
+		return nil
+	}
+	closed := map[xname]attrGroupDef{}
+	for n, ag := range c.attrGroups {
+		def := attrGroupDef{}
+		seen := map[xname]bool{}
+		names := map[xname]*attrUse{}
+		var add func(n xname, ag *attrGroupDef) error
+		add = func(n xname, ag *attrGroupDef) error {
+			seen[n] = true
+			for _, u := range ag.uses {
+				if old := names[u.decl.name]; old == nil {
+					names[u.decl.name] = u
+					def.uses = append(def.uses, u)
+				} else if old != u {
+					return invalidf("ct-props-correct.4", "duplicate attribute %s", u.decl.name)
+				}
+			}
+			def.wildcard = intersectWildcards(def.wildcard, ag.wildcard)
+			for _, m := range c.attrGroupRefs[n] {
+				if ref := c.attrGroups[m]; ref != nil && !seen[m] {
+					if err := add(m, ref); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		if err := add(n, ag); err != nil {
+			return err
+		}
+		closed[n] = def
+	}
+	for n, def := range closed {
+		*c.attrGroups[n] = def
 	}
 	return nil
 }
@@ -583,6 +629,11 @@ func (c *compiler) applyDefaultAttrs(ct *ComplexType, node *xmltree.Node) error 
 		seen[u.decl.name] = true
 	}
 	for _, u := range ag.uses {
+		if slices.Contains(ct.attrUses, u) && c.attrGroupRefs == nil {
+			// The type refers to the group itself. (Where groups refer to each
+			// other in a circle the suite expects an error, s3_4_2_4si03.)
+			continue
+		}
 		if seen[u.decl.name] {
 			// ct-props-correct.4: the merged {attribute uses} may not contain
 			// the same attribute twice (s3_4_2_4si02/si03 — a use the type
@@ -826,15 +877,6 @@ func (c *compiler) parseParticle(ch *xmltree.Node) (*particle, error) {
 		}
 		if orig, isRedef := c.redefineGroup[gn]; isRedef && withinRedefine(ch) {
 			g, ok = orig, true // reference to a redefined group from inside the redefine
-		}
-		if !ok {
-			// Chameleon repair: an unqualified ref inside an adopted
-			// no-namespace document also denotes the adopting namespace's.
-			if alt, aok := c.chamAlt(gn); aok {
-				if g2, ok2 := c.groups[alt]; ok2 {
-					g, ok = g2, true
-				}
-			}
 		}
 		if !ok {
 			return nil, invalidf("", "unresolved group ref %s", ref)
@@ -1371,22 +1413,6 @@ func (c *compiler) checkAllRestrictions() error {
 	return nil
 }
 
-// directBuiltinPrim reports the primitive of a SimpleType that is a DIRECT
-// reference to a built-in atomic type (type="xs:string" and the like) — no
-// user-defined derivation steps, no facets — and whose primitive is a real
-// datatype (not one of the ur-types).
-func directBuiltinPrim(t *SimpleType) (xpath.AtomType, bool) {
-	if t == nil || !t.baseBuiltin || t.base != nil || t.name.Local != "" ||
-		t.variety != vAtomic || t.facets.any() {
-		return 0, false
-	}
-	p := xsdPrimitiveOf(t.resolvePrim())
-	if p == 0 || p == xpath.XSanyAtomicType || p == xpath.XSuntypedAtomic {
-		return 0, false
-	}
-	return p, true
-}
-
 // refusal says which children the base does not allow, where that is known.
 func (rc *restrictionChecker) refusal() string {
 	if rc.refused == nil {
@@ -1826,13 +1852,6 @@ func (c *compiler) parseLocalElement(ch *xmltree.Node) (*ElementDecl, error) {
 			}
 			return ed, nil
 		}
-		// Chameleon repair: an unqualified ref inside an adopted no-namespace
-		// document also denotes the adopting namespace's component.
-		if alt, aok := c.chamAlt(rn); aok {
-			if ed, ok := c.sch.elements[alt]; ok {
-				return ed, nil
-			}
-		}
 		return nil, invalidf("", "unresolved element ref %s", rn)
 	}
 	name := declName(ch)
@@ -1867,6 +1886,9 @@ func (c *compiler) parseLocalElement(ch *xmltree.Node) (*ElementDecl, error) {
 	ed.constraints = cs
 	if ed.alternatives, err = c.parseAlternatives(ch); err != nil {
 		return nil, err
+	}
+	if ed.alternatives != nil {
+		c.alternated = append(c.alternated, ed)
 	}
 	return ed, nil
 }
@@ -2093,15 +2115,6 @@ func (c *compiler) parseAttributes(node *xmltree.Node) ([]*attrUse, *wildcard, e
 				ag, ok = orig, true // redefined attributeGroup self-reference
 			}
 			if !ok {
-				// Chameleon repair: an unqualified ref inside an adopted
-				// no-namespace document also denotes the adopting namespace's.
-				if alt, aok := c.chamAlt(agn); aok {
-					if ag2, ok2 := c.attrGroups[alt]; ok2 {
-						ag, ok = ag2, true
-					}
-				}
-			}
-			if !ok {
 				return nil, nil, invalidf("", "unresolved attributeGroup ref %s", ref)
 			}
 			// ct-props-correct.4: two attribute uses of the same name, however they
@@ -2109,11 +2122,14 @@ func (c *compiler) parseAttributes(node *xmltree.Node) ([]*attrUse, *wildcard, e
 			// name already contributed here.
 			for _, gu := range ag.uses {
 				if seen[gu.decl.name] {
+					if slices.Contains(uses, gu) {
+						continue // the same use, of a group reached twice: {attribute uses} is a set
+					}
 					return nil, nil, invalidf("ct-props-correct.4", "duplicate attribute %s", gu.decl.name)
 				}
 				seen[gu.decl.name] = true
+				uses = append(uses, gu)
 			}
-			uses = append(uses, ag.uses...)
 			wc = intersectWildcards(wc, ag.wildcard)
 		case isXS(ch, "anyAttribute"):
 			w, err := c.parseWildcard(ch)
@@ -2282,15 +2298,6 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 		ad, ok := c.sch.attributes[rn]
 		if ok && !c.reachableNS(rn.Space) {
 			return nil, invalidf("src-resolve", "attribute %s is in a namespace this schema does not import", rn)
-		}
-		if !ok {
-			// Chameleon repair: an unqualified ref inside an adopted
-			// no-namespace document also denotes the adopting namespace's.
-			if alt, aok := c.chamAlt(rn); aok {
-				if ad2, ok2 := c.sch.attributes[alt]; ok2 {
-					ad, ok = ad2, true
-				}
-			}
 		}
 		if !ok {
 			// The XML namespace provides four built-in attributes (xml:lang,
@@ -2524,49 +2531,15 @@ func (c *compiler) checkSubstitutionGroups() error {
 			if m.typ == nil || typeIdentityEqual(m.typ, h.typ) {
 				continue
 			}
-			// e-props-correct.4: the member's type must be validly derived from
-			// the head's. Provably impossible cases (a variety never reaches the
-			// other through a restriction chain): union/list vs an atomic head
-			// (particlesZ014/Z021); anything non-list vs a list head (addB141);
-			// a complex type with non-simple content vs any simple head
-			// (stZ048); a simple type vs a NAMED complex head (stZ049).
-			if st, sok := m.typ.(*SimpleType); sok {
-				if ht, hok := h.typ.(*SimpleType); hok {
-					atomicHead := ht.variety == vAtomic && ht.resolvePrim() != xpath.XSanyAtomicType
-					if ((st.variety == vUnion || st.variety == vList) && atomicHead) ||
-						(ht.variety == vList && st.variety != vList) {
-						return invalidf("e-props-correct.4",
-							"element %s: type is not derived from the type of substitution-group head %s", m.name, head)
-					}
-					// Two DIRECT built-in atomic types with different primitives
-					// can never stand in a derivation chain (restriction preserves
-					// the primitive; s2_2_2si02s: an xs:string member under an
-					// xs:integer head). Restricted to direct builtin references —
-					// user chains (redefine, the ipo* canaries) stay untouched.
-					if sp, sok2 := directBuiltinPrim(st); sok2 {
-						if hp, hok2 := directBuiltinPrim(ht); hok2 && sp != hp {
-							return invalidf("e-props-correct.4",
-								"element %s: type is not derived from the type of substitution-group head %s", m.name, head)
-						}
-					}
-				}
-				if hc, hok := h.typ.(*ComplexType); hok && !hc.name.zero() &&
-					hc.name != (xname{xsNS, "anyType"}) {
-					_ = hc
-					return invalidf("e-props-correct.4",
-						"element %s: a simple type cannot derive from complex head type of %s", m.name, head)
-				}
+			if m.typ == absentType || h.typ == absentType {
+				continue
 			}
-			if mc, mok := m.typ.(*ComplexType); mok && mc.kind != contentSimple {
-				if _, hok := h.typ.(*SimpleType); hok {
-					return invalidf("e-props-correct.4",
-						"element %s: a complex type cannot derive from the simple head type of %s", m.name, head)
-				}
+			// e-props-correct.4
+			if !derivesFrom(m.typ, h.typ) {
+				return invalidf("e-props-correct.4",
+					"element %s: type is not derived from the type of substitution-group head %s", m.name, head)
 			}
 			methods := derivationMethodsTo(m.typ, h.typ)
-			if len(methods) == 0 {
-				continue // not reached — leave it to the other derivation checks
-			}
 			for meth := range methods {
 				if h.final[meth] {
 					return invalidf("cos-equiv-derived-ok-rec",

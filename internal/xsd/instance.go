@@ -774,33 +774,22 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		if err != nil {
 			return err
 		}
-		// cvc-elt.4.3: an xsi:type must be validly derived from the element's
-		// declared type.
-		if decl.typ != nil && !derivesFrom(t, decl.typ) {
+		// cvc-elt.4.3 (1.1: cvc-elt.4): an xsi:type must be validly derived from
+		// the element's declared type, in 1.1 from the one that its type
+		// alternatives select.
+		declared := decl.typ
+		if s.version == Version11 && len(decl.alternatives) > 0 {
+			if alt, err := s.selectAlternativeType(decl, el); err != nil {
+				return err
+			} else if alt != nil {
+				declared = alt
+			}
+		}
+		if declared != nil && !derivesFrom(t, declared) {
 			return invalidf("cvc-elt.4.3", "xsi:type is not derived from the declared type of %s", decl.name)
 		}
-		// @block on the element forbids xsi:type substitution by a blocked
-		// derivation method (restriction/extension).
-		// cvc-elt.4.3 tests the element's {disallowed substitutions} together with
-		// the DECLARED TYPE's {prohibited substitutions} — a complex type's @block
-		// bars substitution by that method just as the element's own @block does.
-		blocked := decl.blocked
-		if dt, ok := decl.typ.(*ComplexType); ok && len(dt.block) > 0 {
-			merged := make(map[string]bool, len(blocked)+len(dt.block))
-			for m := range blocked {
-				merged[m] = true
-			}
-			for m := range dt.block {
-				merged[m] = true
-			}
-			blocked = merged
-		}
-		if len(blocked) > 0 && t != decl.typ {
-			for m := range derivationMethodsTo(t, decl.typ) {
-				if blocked[m] {
-					return invalidf("cvc-elt.4.3", "xsi:type substitution by %s is blocked on %s", m, decl.name)
-				}
-			}
+		if m := blockedMethod(t, declared, decl.blocked); m != "" {
+			return invalidf("cvc-elt.4.3", "xsi:type substitution by %s is blocked on %s", m, decl.name)
 		}
 		typ = t
 	} else if s.version == Version11 && len(decl.alternatives) > 0 {
@@ -832,6 +821,9 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 				return invalidf("cvc-elt.3.2.2", "nilled element %s has a fixed value constraint", decl.name)
 			}
 			nilled = true
+		} else if v, _ := el.Attr(xsiNS, "nil"); checkPrimitiveLexical(xpath.XSboolean, xmltree.TrimSpace(v)) != nil {
+			// cvc-elt.3.2.2: neither false nor true
+			return invalidf("cvc-datatype-valid", "xsi:nil=%q is not a valid xs:boolean", v)
 		}
 	}
 
@@ -1961,6 +1953,22 @@ func parseBlockSet(v string) map[string]bool {
 	return out
 }
 
+// blockedMethod returns a method by which t is derived from base although it is
+// blocked: by the element's {disallowed substitutions}, or by the {prohibited
+// substitutions} of base, a complex type. It is "" if there is none.
+func blockedMethod(t, base Type, blocked map[string]bool) string {
+	bc, _ := base.(*ComplexType)
+	if t == base || len(blocked) == 0 && (bc == nil || len(bc.block) == 0) {
+		return ""
+	}
+	for m := range derivationMethodsTo(t, base) {
+		if blocked[m] || bc != nil && bc.block[m] {
+			return m
+		}
+	}
+	return ""
+}
+
 // derivationMethodsTo returns the derivation methods used walking t's type chain
 // down to base (empty if base is not reached).
 func derivationMethodsTo(t, base Type) map[string]bool {
@@ -2090,11 +2098,9 @@ func derivesFromMode(t, base Type, unionSubst bool) bool {
 		// chain would never find it.
 		if bs.name.zero() && bs.baseBuiltin && bs.base == nil && !bs.facets.any() &&
 			bs.variety == vAtomic && bs.prim == xpath.XSanyAtomicType {
-			// …except xs:anyType, which sits *above* xs:anySimpleType.
-			if tc, ok := t.(*ComplexType); ok && tc.name == (xname{xsNS, "anyType"}) {
-				return false
-			}
-			return true
+			// …but no complex type without simple content.
+			tc, ok := t.(*ComplexType)
+			return !ok || tc.kind == contentSimple
 		}
 		// Simple→simple substitution follows the atomic hierarchy; a complex type
 		// with simple content deriving from a simple base falls through to the
@@ -2196,7 +2202,11 @@ func unionFacets(st *SimpleType) bool {
 
 func isNilled(el *xmltree.Node) bool {
 	v, ok := el.Attr(xsiNS, "nil")
-	return ok && (v == "true" || v == "1")
+	if !ok || v == "true" || v == "1" {
+		return ok
+	}
+	v = xmltree.TrimSpace(v)
+	return v == "true" || v == "1"
 }
 
 // childElements returns el's element children, in order. The result is
