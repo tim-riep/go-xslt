@@ -24,18 +24,6 @@ func fnStaticBaseURI(c *Context, a []Object) (Object, error) {
 	return NewAnyURI(c.BaseURI), nil
 }
 
-// accFirstNode returns the node from the optional first argument, or the
-// context node when the argument is omitted (nil arg). It distinguishes
-// "argument omitted" from "argument is the empty sequence": when an explicit
-// empty argument is supplied the result node is nil.
-func accFirstNode(c *Context, a []Object) *xmltree.Node {
-	if len(a) == 0 {
-		return c.Node
-	}
-	ns, _ := ToNodeSet(a[0])
-	return ns.first()
-}
-
 // accHasName reports whether a node kind carries a usable expanded QName.
 // Elements, attributes, processing instructions and (prefixed) namespace
 // nodes do; document, text, comment nodes and the default-namespace node

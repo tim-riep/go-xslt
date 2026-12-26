@@ -54,11 +54,11 @@ func TestEngineCoerceAsMatchesGeneral(t *testing.T) {
 				for _, v := range values {
 					want, wantOK := coerceAs(as, v, el)
 					got, ok := eng.coerceAs(as, v, el)
-					if ok != wantOK || !reflect.DeepEqual(got, want) {
+					if ok != wantOK || !sameCoerced(got, want) {
 						t.Errorf("coerceAs(%q, %#v) round %d: got (%#v, %v), general (%#v, %v)", as, v, round, got, ok, want, wantOK)
 					}
 					got, ok = eng.coerceSupplied(p, nil, v)
-					if ok != wantOK || !reflect.DeepEqual(got, want) {
+					if ok != wantOK || !sameCoerced(got, want) {
 						t.Errorf("coerceSupplied(%q, %#v) round %d: got (%#v, %v), general (%#v, %v)", as, v, round, got, ok, want, wantOK)
 					}
 				}
@@ -68,7 +68,7 @@ func TestEngineCoerceAsMatchesGeneral(t *testing.T) {
 				for _, v := range values {
 					want, wantOK := coerceAs(other, v, el)
 					got, ok := eng.coerceAs(other, v, el)
-					if ok != wantOK || !reflect.DeepEqual(got, want) {
+					if ok != wantOK || !sameCoerced(got, want) {
 						t.Errorf("coerceAs(%q after %q, %#v): got (%#v, %v), general (%#v, %v)", other, as, v, got, ok, want, wantOK)
 					}
 				}
@@ -80,8 +80,26 @@ func TestEngineCoerceAsMatchesGeneral(t *testing.T) {
 	for _, v := range values {
 		want, wantOK := coerceAs("xs:string", v, nil)
 		got, ok := eng.coerceAs("xs:string", v, nil)
-		if ok != wantOK || !reflect.DeepEqual(got, want) {
+		if ok != wantOK || !sameCoerced(got, want) {
 			t.Errorf("coerceAs(nil el, %#v): got (%#v, %v), general (%#v, %v)", v, got, ok, want, wantOK)
 		}
 	}
+}
+
+// sameCoerced compares two results of a coercion. A map bound to a typed
+// function test comes back wrapped (XPath 3.1 §3.1.5.3): two such functions
+// are the same when their signatures are and both give the same for a call.
+func sameCoerced(a, b xpath.Object) bool {
+	f, isF := a.(*xpath.Function)
+	g, isG := b.(*xpath.Function)
+	if !isF || !isG || f == g {
+		return reflect.DeepEqual(a, b)
+	}
+	if f.Arity != g.Arity || !reflect.DeepEqual(f.Params, g.Params) || !reflect.DeepEqual(f.Ret, g.Ret) {
+		return false
+	}
+	arg := []xpath.Object{xpath.NewString("k")}
+	va, ea := f.Call(arg)
+	vb, eb := g.Call(arg)
+	return reflect.DeepEqual(va, vb) && (ea == nil) == (eb == nil) && (ea == nil || ea.Error() == eb.Error())
 }

@@ -502,10 +502,6 @@ type subPicture struct {
 	minExp           int          // mandatory exponent digits
 }
 
-// isPicDigit reports whether r is a picture digit-sign (any 0-9 is a mandatory
-// digit position; '#' is the optional digit-sign).
-func isPicDigit(r rune) bool { return r >= '0' && r <= '9' }
-
 // parseSubPicture analyses one (validated) sub-picture per F&O §4.7.4.
 func parseSubPicture(p string, df DecimalFormat) subPicture {
 	sp := subPicture{mult: 1}
@@ -1878,38 +1874,6 @@ func (dp digitPattern) render(ascii string) string {
 	return string(out)
 }
 
-// digitFamilyZero reports the zero code point of the decimal-digit family a
-// primary picture is written in, when that family is NOT ASCII '0'. A picture
-// qualifies when every rune is a decimal digit (unicode Nd) of one family
-// plus optional '#'/grouping, and at least one digit is non-ASCII.
-func digitFamilyZero(p string) (rune, bool) {
-	var zero rune
-	haveNonASCII := false
-	sawDigit := false
-	for _, r := range p {
-		if r == '#' || r == ',' {
-			continue
-		}
-		if !unicode.IsDigit(r) {
-			return 0, false
-		}
-		sawDigit = true
-		z := r - rune(digitValue(r)) // the family's zero
-		if zero == 0 {
-			zero = z
-		} else if z != zero {
-			return 0, false // mixed families
-		}
-		if r > 0x7F {
-			haveNonASCII = true
-		}
-	}
-	if !sawDigit || !haveNonASCII {
-		return 0, false
-	}
-	return zero, true
-}
-
 // digitValue returns the 0..9 value of a Unicode decimal digit by descending
 // to its contiguous family zero (Nd families span exactly ten code points).
 func digitValue(r rune) int {
@@ -2239,61 +2203,6 @@ func numToBigInt(o Object) *big.Int {
 		return big.NewInt(0)
 	}
 	return bi
-}
-
-// numIsDigitPicture reports whether the picture is composed only of the
-// decimal-digit-pattern characters we support: 0, #, and the grouping comma.
-func numIsDigitPicture(p string) bool {
-	for _, r := range p {
-		switch {
-		case r >= '0' && r <= '9', r == '#', r == ',':
-		default:
-			return false
-		}
-	}
-	return len(p) > 0
-}
-
-// numParseDigitPicture extracts the count of mandatory ('0') digits, the
-// grouping size, and the grouping separator from a digit picture.
-func numParseDigitPicture(p string) (minDigits, grouping int, sep byte) {
-	sep = ','
-	// Strip grouping separators to count mandatory digits and detect grouping.
-	clean := strings.ReplaceAll(p, ",", "")
-	for _, r := range clean {
-		if r >= '0' && r <= '9' {
-			minDigits++
-		}
-	}
-	// Grouping size = digits after the last comma.
-	if idx := strings.LastIndex(p, ","); idx >= 0 {
-		grouping = 0
-		for _, r := range p[idx+1:] {
-			if r == '0' || r == '#' {
-				grouping++
-			}
-		}
-	}
-	return minDigits, grouping, sep
-}
-
-// numGroup inserts a separator every `size` digits from the right.
-func numGroup(digits string, size int, sep byte) string {
-	if size <= 0 || len(digits) <= size {
-		return digits
-	}
-	var b strings.Builder
-	n := len(digits)
-	first := n % size
-	if first == 0 {
-		first = size
-	}
-	b.WriteString(digits[:first])
-	for i := first; i < n; i += size {
-		b.WriteByte(sep)
-		b.WriteString(digits[i : i+size])
-	}
-	return b.String()
 }
 
 func sortInts(a []int) {

@@ -1122,8 +1122,15 @@ func (p *parser) parseElemAttrTestBody(nt *NodeTest) error {
 	}
 	if p.cur().kind == tComma {
 		p.next()
-		if p.cur().kind == tName {
+		if p.cur().kind != tName {
+			return fmt.Errorf("err:XPST0003: expected a type name, got %q", p.cur().text)
+		} else {
 			nt.TypeName = p.next().text
+			if isXSDName(nt.TypeName) && !kindTestTypeKnown(localOfEQName(nt.TypeName)) {
+				// The type must be one of the in-scope schema types (XPath
+				// 3.1 §2.5.5.3, §2.5.5.5).
+				return fmt.Errorf("err:XPST0008: there is no type %s", nt.TypeName)
+			}
 			// A user-defined type is resolved to its identity HERE, once —
 			// see schema_names.go. A name the lookup does not know (every
 			// name at all when no schema is imported) leaves SchemaType nil
@@ -1144,6 +1151,20 @@ func (p *parser) parseElemAttrTestBody(nt *NodeTest) error {
 		}
 	}
 	return nil
+}
+
+// kindTestTypeKnown reports whether local names a type of the XML Schema
+// namespace: the abstract ones, xs:untyped, the list types and the atomic ones.
+func kindTestTypeKnown(local string) bool {
+	switch local {
+	case "anyType", "anySimpleType", "untyped":
+		return true
+	}
+	if _, ok := xsListItemType(local); ok {
+		return true
+	}
+	_, ok := AtomTypeByName(local)
+	return ok
 }
 
 // parseSchemaCompTest parses the argument of schema-element(N) /
@@ -1539,6 +1560,9 @@ func (p *parser) parsePrimary() (Expr, error) {
 			arity, err := p.expect(tNumber)
 			if err != nil {
 				return nil, err
+			}
+			if strings.ContainsAny(arity.text, ".eE") {
+				return nil, fmt.Errorf("err:XPST0003: the arity %s of a function reference is no integer literal", arity.text)
 			}
 			n, err := strconv.Atoi(arity.text)
 			if err != nil {

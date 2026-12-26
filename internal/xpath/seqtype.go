@@ -853,12 +853,6 @@ func matchesItemType(it ItemType, item Item, ctx *Context) bool {
 	return false
 }
 
-// seqTypeIsItemStar reports whether st is exactly item()* — the only return
-// type as permissive as the intrinsic map/array function signatures.
-func seqTypeIsItemStar(st *SeqType) bool {
-	return st != nil && !st.Empty && st.Occur == '*' && st.Item.Kind == itItem
-}
-
 // The intrinsic parameter types of maps (xs:anyAtomicType) and arrays
 // (xs:integer) as function items, and item()* for an undeclared type.
 var (
@@ -979,6 +973,9 @@ func subtypeItem(a, b ItemType) bool {
 		if b.Node.TypeName != "" && a.Node.TypeName == "" {
 			return false
 		}
+		if b.Node.Kind == testPI { // processing-instruction(N): the name is the target
+			return b.Node.PITarget == "" || a.Node.PITarget == b.Node.PITarget
+		}
 		if b.Node.AnyName || b.Node.Local == "" {
 			return true
 		}
@@ -1031,14 +1028,14 @@ func subtypeItem(a, b ItemType) bool {
 	return false
 }
 
-// convertForParam applies the XPath function conversion rules to coerce an
+// convertForParamCtx applies the XPath function conversion rules to coerce an
 // argument to a declared parameter SeqType: atomize a node/array to atomics,
 // promote a numeric to a wider numeric target, and cast untypedAtomic to the
 // target atomic type. It returns the converted value and whether it now
 // matches the type (inline-function-5: integer -> xs:double).
 // CoerceToDeclaredType applies the function-conversion rules to coerce value
 // to the sequence type written as `asType` (e.g. "xs:integer", "xs:double*").
-// It reuses the parser + convertForParam; on an unparsable type or a value
+// It reuses the parser + convertForParamCtx; on an unparsable type or a value
 // that cannot be coerced it returns the value unchanged (best-effort — the
 // XSLT host is lenient where a strict engine would raise XPTY0004). ok
 // reports whether the coercion produced a value MATCHING the type.
@@ -1196,10 +1193,6 @@ func (st *SeqType) MatchesNoContext(value Object) bool {
 	return matchesSeqType(st, value, nil)
 }
 
-func convertForParam(st *SeqType, av Object) (Object, bool) {
-	return convertForParamCtx(st, av, nil)
-}
-
 func convertForParamCtx(st *SeqType, av Object, ctx *Context) (Object, bool) {
 	if MatchesSeqTypeCtx(st, av, ctx) {
 		return av, true
@@ -1258,6 +1251,15 @@ func convertForParamCtx(st *SeqType, av Object, ctx *Context) (Object, bool) {
 			if fn, isFn := it.(*Function); isFn && !st.Item.Wild && st.Item.FuncReturn != nil &&
 				!subtypeItem(actual, st.Item) {
 				out = append(out, coerceFunctionItem(fn, st.Item, ctx))
+				continue
+			}
+			// A map or an array is a function too: one that is no instance of
+			// the expected function type (matchesItemType) is wrapped the same
+			// way, so that $m('x') of a missing key is XPTY0004 where one item
+			// is expected (the last example of §3.1.5.3).
+			if _, isFn := it.(*Function); !isFn && !st.Item.Wild && st.Item.FuncReturn != nil &&
+				!matchesItemType(st.Item, it, ctx) {
+				out = append(out, coerceFunctionItem(itemAsFunction(it), st.Item, ctx))
 				continue
 			}
 			out = append(out, it)
@@ -1595,6 +1597,52 @@ func parseSeqTypeStringWithSchema(s string, sn SchemaNameLookup) (*SeqType, erro
 	return st, nil
 }
 
+// itemAsFunction is the function a map or an array is when it is called.
+func itemAsFunction(it Item) *Function {
+	return &Function{Arity: 1, Call: func(args []Object) (Object, error) {
+		if m, ok := it.(*Map); ok {
+			return mapCallGet(m, args[0])
+		}
+		return arrayCallGet(it.(*Array), args[0])
+	}}
+}
+
+// conversionError says why the function conversion rules (XPath 3.1 §3.1.5.2)
+// did not bring av to the type st: the error of its atomization, XPTY0117 for
+// an xs:untypedAtomic where a namespace-sensitive type is expected, the error
+// of its cast, and otherwise XPTY0004 with what as the message.
+func conversionError(st *SeqType, av Object, ctx *Context, what string) error {
+	mismatch := fmt.Errorf("err:XPTY0004: %s", what)
+	if st.Empty || st.Item.Kind != itAtomic {
+		return mismatch
+	}
+	atoms, err := Atomize(av)
+	if err != nil {
+		return err
+	}
+	if n := len(atoms); n > 1 && st.Occur != '*' && st.Occur != '+' {
+		return mismatch
+	}
+	for _, it := range atoms {
+		a, ok := it.(*Atomic)
+		if !ok || a.T != XSuntypedAtomic {
+			continue
+		}
+		switch t := st.Item.Atom; {
+		case st.Item.SchemaType != nil:
+			_, err = castToNamedSchemaType(a, *st.Item.SchemaType, ctx)
+		case t == XSqname || t == XSnotation:
+			return fmt.Errorf("err:XPTY0117: %s: an xs:untypedAtomic cannot be cast to the namespace-sensitive %s", what, t)
+		default:
+			_, err = CastTo(a, t)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return mismatch
+}
+
 // coerceFunctionItem builds the coerced function CF of XPath 3.1 §3.1.5.3
 // rule 3: calling it converts each argument to the corresponding parameter type
 // of the EXPECTED function type and the result to the expected return type,
@@ -1615,7 +1663,7 @@ func coerceFunctionItem(fn *Function, want ItemType, ctx *Context) *Function {
 				if i < len(want.FuncParams) && want.FuncParams[i] != nil {
 					cv, ok := convertForParamCtx(want.FuncParams[i], a, ctx)
 					if !ok {
-						return nil, fmt.Errorf("err:XPTY0004: argument %d does not match the required parameter type", i+1)
+						return nil, conversionError(want.FuncParams[i], a, ctx, fmt.Sprintf("argument %d does not match the required parameter type", i+1))
 					}
 					conv[i] = cv
 				}
@@ -1627,7 +1675,7 @@ func coerceFunctionItem(fn *Function, want ItemType, ctx *Context) *Function {
 			if want.FuncReturn != nil {
 				cv, ok := convertForParamCtx(want.FuncReturn, res, ctx)
 				if !ok {
-					return nil, fmt.Errorf("err:XPTY0004: the function result does not match the required return type")
+					return nil, conversionError(want.FuncReturn, res, ctx, "the function result does not match the required return type")
 				}
 				return cv, nil
 			}

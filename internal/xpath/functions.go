@@ -151,9 +151,9 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		// is not tested again. (A fused argument's converted value would
 		// pass too, but reporting that from evalFusedArg — a result more,
 		// a word carried across the loop — cost every call more than the
-		// test it saved: sort read 0.25 % more, with the check skipped
-		// under 1.0 compatibility.)
-		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || bc || f.argsPass(args, n.pass.Load())) {
+		// test it saved: sort read 0.25 % more.) Under 1.0 compatibility
+		// checkSig has rules of its own (compat10).
+		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || !bc && f.argsPass(args, n.pass.Load())) {
 			args, err = checkSig(sig, nsFn, n.Local, args, ctx)
 		}
 		if err == nil {
@@ -638,6 +638,9 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 		if len(args) == 1 {
 			if n := itemCount(args[0]); n > 1 {
 				if _, isType := constructorType(local); isType || local == "QName" {
+					if ctx != nil && ctx.BC10 { // the first item, as compat10 takes it
+						return dispatchFunc(prefix, local, []Object{FromItems([]Item{itemAt(args[0], 0)})}, ctx)
+					}
 					return nil, fmt.Errorf("err:XPTY0004: %s() requires a single atomic value, got %d items", local, n)
 				}
 			}

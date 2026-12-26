@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -25,7 +26,7 @@ func TestCheckCallMatchesHasAndCheck(t *testing.T) {
 				wantKnown, wantArity := cat.Has(name, len(args))
 				wantArgs, wantErr := cat.Check(name, args, ctx)
 				gotArgs, known, arity, gotErr := cat.CheckCall(name, args, ctx)
-				if known != wantKnown || arity != wantArity || (gotErr == nil) != (wantErr == nil) || !reflect.DeepEqual(gotArgs, wantArgs) {
+				if known != wantKnown || arity != wantArity || (gotErr == nil) != (wantErr == nil) || !slices.EqualFunc(gotArgs, wantArgs, func(a, b Object) bool { return formText(a) == formText(b) }) { // (as written: NaN is NaN)
 					t.Errorf("CheckCall(%s, %#v, bc=%v) = (%#v, %v, %v, %v); Has/Check = (%#v, %v, %v, %v)", name, args, bc, gotArgs, known, arity, gotErr, wantArgs, wantKnown, wantArity, wantErr)
 				}
 				if gotErr != nil && wantErr != nil && gotErr.Error() != wantErr.Error() {

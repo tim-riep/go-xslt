@@ -938,7 +938,7 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	// reaches only attribute nodes, namespace:: only namespace nodes, and
 	// child:: (i.e. child-or-top — the children, or the context node itself
 	// when that is a parentless element/text/comment/PI) reaches neither of
-	// those nor a document node. matchNameTest already enforces the principal
+	// those nor a document node. matchNameTestC already enforces the principal
 	// node kind for NAME tests; kind tests need it too, so that e.g.
 	// "attribute::element()" or "attribute::text()" match nothing at all
 	// rather than matching every element/text node in the tree

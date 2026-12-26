@@ -391,7 +391,8 @@ Desktop GUI (**run from `desktop/`**):
   with `BenchmarkBuiltinCall`). A new function without a catalogue line fails
   `TestBuiltinCatalogComplete`; do not add ad-hoc argument-type checks to an
   implementation. Function-typed parameters are checked as `function(*)`;
-  `Context.BC10` skips the check (the old lenient behaviour).
+  under `Context.BC10` the rules of 1.0 compatibility mode apply in its place
+  (`sigForm.compat10`: the first item, fn:string, fn:number; §3.1.5.2).
 - **`Stylesheet.NoNextMatch`** (compile.go) is set when no module of the
   stylesheet — used packages and overrides included, one compiler compiles
   them all — holds an `xsl:next-match` or `xsl:apply-imports` instruction

@@ -349,7 +349,7 @@ func (o *operand) nodeSet() (NodeSet, bool) {
 func rangeComparison(n *CompareExpr, ctx *Context) (Object, bool, error) {
 	if ctx != nil && ctx.BC10 {
 		// This fast path's existential semantics assume XPath 2.0+ typing
-		// throughout; BC10's own general-comparison rules (generalComparisonBC10)
+		// throughout; BC10's own general-comparison rules (generalComparisonBC10Op)
 		// and its first-item range-operand relaxation (rangeOperand) are
 		// enough of a behavioral difference that it is simplest, and safe —
 		// a BC10-scoped stylesheet's ranges are never the huge ones this
@@ -557,20 +557,7 @@ func nodeComparison(op string, l, r Object) (Object, error) {
 	return false, fmt.Errorf("bad node comparison %q", op)
 }
 
-// valueComparison implements eq, ne, lt, le, gt, ge on single atomized values.
-func valueComparison(op string, l, r Object, ctx *Context) (Object, error) {
-	la, ln, err := atomizeOperand(l)
-	if err != nil {
-		return nil, err
-	}
-	ra, rn, err := atomizeOperand(r)
-	if err != nil {
-		return nil, err
-	}
-	return valueComparisonAtoms(op, la, ln, ra, rn, ctx)
-}
-
-// valueComparisonAtoms is valueComparison on the atomized operands: la with
+// valueComparisonAtoms implements eq, ne, lt, le, gt, ge on the atomized operands: la with
 // ln items (0, 1, or more than one), ra with rn.
 func valueComparisonAtoms(op string, la Item, ln int, ra Item, rn int, ctx *Context) (Object, error) {
 	if ln == 0 || rn == 0 {
@@ -695,24 +682,8 @@ func valueOpToSym(op string) string {
 	return op
 }
 
-// generalComparison implements =, !=, <, <=, >, >= with existential semantics
-// and untypedAtomic coercion.
-func generalComparison(op string, l, r Object, ctx *Context) (Object, error) {
-	if ctx != nil && ctx.BC10 {
-		return generalComparisonBC10(op, l, r)
-	}
-	la, err := Atomize(l)
-	if err != nil {
-		return nil, err
-	}
-	ra, err := Atomize(r)
-	if err != nil {
-		return nil, err
-	}
-	return generalComparisonItems(op, la, ra, ctx)
-}
-
-// generalComparisonItems is generalComparison on the atomized operands.
+// generalComparisonItems implements =, !=, <, <=, >, >= with existential semantics
+// and untypedAtomic coercion, on the atomized operands.
 func generalComparisonItems(op string, la, ra []Item, ctx *Context) (Object, error) {
 	coll := ctxCollation(ctx)
 	for _, ai := range la {
@@ -741,14 +712,6 @@ func generalComparisonItems(op string, la, ra []Item, ctx *Context) (Object, err
 		}
 	}
 	return false, nil
-}
-
-// coerceGeneral applies untypedAtomic coercion for general comparison: an
-// untypedAtomic operand is cast to the type of the other operand (or string if
-// both untyped / the other is also untyped).
-func coerceGeneral(a, b *Atomic) (*Atomic, *Atomic) {
-	c, _ := coerceGeneralErr(a, b, nil)
-	return c[0], c[1]
 }
 
 // coerceGeneralErr applies general-comparison untypedAtomic coercion
@@ -1045,15 +1008,10 @@ var _ = xmltree.KindElement
 // semantics over a multi-item operand (backwards-033: a 5-item integer
 // sequence general-compared against a 5-item string sequence still checks
 // every pair, not just the first of each) — so the top level is the same
-// nested loop generalComparison itself uses, over the two operands'
+// nested loop generalComparisonItems uses, over the two operands'
 // unatomized items (a bare item may still be a node — an RTF/copied
 // fragment — which is why the PER-PAIR rule below is what actually branches
 // on kind, not a whole-operand classification).
-func generalComparisonBC10(op string, l, r Object) (Object, error) {
-	return generalComparisonBC10Op(op, &operand{v: l}, &operand{v: r})
-}
-
-// generalComparisonBC10Op is generalComparisonBC10 on evaluated operands.
 func generalComparisonBC10Op(op string, l, r *operand) (Object, error) {
 	// A node-set — EMPTY included — compared against a boolean is
 	// boolean(node-set) op otherBoolean, checked before the existential loop

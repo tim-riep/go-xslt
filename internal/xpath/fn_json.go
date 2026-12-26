@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -84,13 +85,6 @@ type jsPreEscaped string
 // applied it (serNodeString), and mapping twice would corrupt the text.
 type jsNodeText string
 
-// jsMarshal renders a Go value graph (jsObj, []any, json.RawMessage, a decimal
-// or integer *Atomic, string,
-// bool, float64, nil) as JSON. It is a self-contained serializer so we control
-// key order and string escaping exactly (no HTML escaping of <, >, &; no key
-// sorting), matching the XPath 3.1 JSON output rules.
-func jsMarshal(v any) (string, error) { return jsMarshalEnc(v, 0) }
-
 // jsEmitOpts carries the per-serialization knobs the JSON writer honours: the
 // largest code point the output encoding can carry directly (0 = unrestricted)
 // and the use-character-maps mapping, which replaces individual characters
@@ -109,13 +103,11 @@ type jsEmitOpts struct {
 	depth  int
 }
 
-// jsMarshalEnc is jsMarshal for an output encoding that can carry code points
-// only up to maxRune (0 = unrestricted): higher ones are \u-escaped.
-func jsMarshalEnc(v any, maxRune rune) (string, error) {
-	return jsMarshalOpts(v, jsEmitOpts{maxRune: maxRune})
-}
-
-// jsMarshalOpts is jsMarshalEnc with the full option set.
+// jsMarshalOpts renders a Go value graph (jsObj, []any, json.RawMessage, a
+// decimal or integer *Atomic, string, bool, float64, nil) as JSON. It is a
+// self-contained serializer so we control key order and string escaping exactly
+// (no HTML escaping of <, >, &; no key sorting), matching the XPath 3.1 JSON
+// output rules.
 func jsMarshalOpts(v any, o jsEmitOpts) (string, error) {
 	var b strings.Builder
 	if err := jsEmit(&b, v, o); err != nil {
@@ -219,20 +211,11 @@ func jsEmit(b *strings.Builder, v any, o jsEmitOpts) error {
 	return nil
 }
 
-// jsEmitString writes a JSON string literal, escaping what JSON requires (",
+// jsEmitStringOpts writes a JSON string literal, escaping what JSON requires (",
 // \, control characters) plus the solidus, which the JSON output method and
 // fn:xml-to-json both render as \/ (xml-to-json-017, serialize-json-127/128)
-// — never <, > or &.
-func jsEmitString(b *strings.Builder, s string) { jsEmitStringEnc(b, s, 0) }
-
-// jsEmitStringEnc is jsEmitString for an encoding limited to maxRune (0 =
-// unrestricted): higher code points are written as \uXXXX, non-BMP ones as a
-// surrogate pair.
-func jsEmitStringEnc(b *strings.Builder, s string, maxRune rune) {
-	jsEmitStringOpts(b, s, jsEmitOpts{maxRune: maxRune})
-}
-
-// jsEmitStringOpts is jsEmitStringEnc plus use-character-maps: a character the
+// — never <, > or &. A code point above o.maxRune (0 = unrestricted) is written
+// as \uXXXX, a non-BMP one as a surrogate pair. With use-character-maps a character the
 // map covers is replaced by its mapped string VERBATIM, bypassing every escape
 // rule below (Serialization 3.1 §9: the character map is consulted first, and
 // only unmapped characters go through JSON escaping).
@@ -719,64 +702,6 @@ func jsIsEmpty(o Object) bool {
 	return len(Items(o)) == 0
 }
 
-// jsConvert converts a value decoded from JSON (via encoding/json with
-// UseNumber) into the corresponding XDM Object representation.
-//
-//	JSON object  -> *Map (keys are xs:string atomics)
-//	JSON array   -> *Array (one member per element)
-//	number       -> xs:double
-//	string       -> xs:string
-//	true/false   -> xs:boolean
-//	null         -> empty sequence
-func jsConvert(v any) Object {
-	switch t := v.(type) {
-	case nil:
-		return emptySeq
-	case bool:
-		return NewBool(t)
-	case string:
-		return NewString(t)
-	case json.Number:
-		f, err := strconv.ParseFloat(string(t), 64)
-		if err != nil {
-			return NewDouble(0)
-		}
-		return NewDouble(f)
-	case float64:
-		return NewDouble(t)
-	case map[string]any:
-		m := NewMap()
-		for k, mv := range t {
-			m.Put(NewString(k), jsConvert(mv))
-		}
-		return m
-	case []any:
-		members := make([]Object, len(t))
-		for i, mv := range t {
-			members[i] = jsConvert(mv)
-		}
-		return NewArray(members)
-	default:
-		return emptySeq
-	}
-}
-
-// jsParse decodes a JSON string into an XDM Object. It returns an err:FOJS0001
-// error when the input is not well-formed JSON.
-func jsParse(s string) (Object, error) {
-	dec := json.NewDecoder(strings.NewReader(s))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, fmt.Errorf("err:FOJS0001: invalid JSON: %v", err)
-	}
-	// Reject trailing content after the first JSON value.
-	if err := jsCheckTrailing(s, dec); err != nil {
-		return nil, err
-	}
-	return jsConvert(v), nil
-}
-
 // jsCheckTrailing reports FOJS0001 when anything but JSON whitespace follows
 // the value the decoder has just consumed. (Decoder.More is not the right
 // test: it answers false for a stray '}' — fn-parse-json-914 — and a token
@@ -807,6 +732,9 @@ func jsReadOptions(o Object) (jsOptions, error) {
 		return opts, nil
 	}
 	if dv := m.Get(NewString("duplicates")); !jsIsEmpty(dv) {
+		if a, ok := firstItem(dv).(*Atomic); ok && !isStringType(a.T) && a.T != XSuntypedAtomic && a.T != XSanyURI {
+			return opts, fmt.Errorf("err:XPTY0004: the option 'duplicates' is a string, not %s", a.T)
+		}
 		d := itemString(firstItem(dv))
 		switch d {
 		case "reject", "use-first", "use-last", "use-any":
@@ -868,6 +796,13 @@ func jsBoolOption(m *Map, key string) (val, present bool, err error) {
 	case *Atomic:
 		if b.T == XSboolean {
 			return b.Bool(), true, nil
+		}
+		if b.T == XSuntypedAtomic { // F&O 3.1 §1.5: the function conversion rules
+			bv, err := CastTo(b, XSboolean)
+			if err != nil {
+				return false, true, err
+			}
+			return bv.Bool(), true, nil
 		}
 	}
 	return false, true, fmt.Errorf("err:XPTY0004: option %q must be an xs:boolean", key)
@@ -1003,7 +938,20 @@ func jsDecodeString(raw, decoded string, opts jsOptions) (string, error) {
 			if err != nil {
 				return err
 			}
-			b.WriteString(ToString(res))
+			// The option is a function(xs:string) as xs:string (F&O 3.1 §17.5.1),
+			// which holds for what a coerced function returns, too.
+			items, err := Atomize(res)
+			if err != nil {
+				return err
+			}
+			if len(items) == 1 {
+				if a, ok := items[0].(*Atomic); ok &&
+					(isStringType(a.T) || a.T == XSuntypedAtomic || a.T == XSanyURI) {
+					b.WriteString(a.Lexical())
+					return nil
+				}
+			}
+			return fmt.Errorf("err:XPTY0004: the fallback function must return one xs:string")
 		}
 		return nil
 	}
@@ -1519,6 +1467,18 @@ func serSetMapValue(p *serParams, name string, v Object) error {
 			return fmt.Errorf("err:XPTY0004: serialize: html-version must be numeric")
 		}
 	}
+	if name == "method" || name == "json-node-output-method" {
+		// The methods without a namespace are those of the specification (F&O
+		// 3.1 §14.1.3, note 2; Serialization 3.1 §3); json and adaptive write no node.
+		a, _ := it.(*Atomic)
+		switch m := itemString(it); {
+		case a != nil && a.T == XSqname && a.qnv().Space != "":
+		case a != nil && a.T == XSqname,
+			!slices.Contains([]string{"xml", "xhtml", "html", "text", "json", "adaptive"}, m),
+			name != "method" && (m == "json" || m == "adaptive"):
+			return fmt.Errorf("err:SEPM0016: serialize: invalid %s %q", name, m)
+		}
+	}
 	return serApply(p, name, itemString(it))
 }
 
@@ -1773,6 +1733,9 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		return nil, err
 	}
 	xmlLike := p.method == "" || p.method == "xml" || p.method == "xhtml"
+	if xmlLike && p.undeclarePfx && (p.version == "" || p.version == "1.0") { // Serialization 3.1 §5.1.8
+		return nil, fmt.Errorf("err:SEPM0010: undeclare-prefixes=yes requires version 1.1")
+	}
 	if xmlLike && p.omitXMLDecl { // Serialization 3.1 §5.1.7
 		if p.standalone != "" {
 			return nil, fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with standalone=%q", p.standalone)
@@ -2449,14 +2412,6 @@ func fnJSXMLToJSON(ctx *Context, args []Object) (Object, error) {
 	return NewString(b), nil
 }
 
-// jsBuildXMLNode builds a json-to-xml style element node for the given Go value
-// graph (as produced by encoding/json with UseNumber). A map entry's element
-// carries its key — possibly the empty string (json-to-xml-034) — in a "key"
-// attribute; key is nil for every other value.
-func jsBuildXMLNode(v any, key *string) *xmltree.Node {
-	return newJSTreeBuilder(v, key, false).build(v, key)
-}
-
 // jsNodeCount is the number of nodes jsTreeBuilder.build makes for v: an
 // element per value, a text node per scalar, an attribute per key and per
 // escaped value or key (the latter only under escape).
@@ -2536,8 +2491,10 @@ func (b *jsTreeBuilder) list(k int) []*xmltree.Node {
 	return l
 }
 
-// build is jsBuildXMLNode for the escape=true option, where the string
-// values already carry JSON escape sequences instead of the characters they
+// build makes the json-to-xml element of v. A map entry's element carries its
+// key, possibly the empty string (json-to-xml-034), in a "key" attribute; key
+// is nil for every other value. Under the escape=true option the string values
+// already carry JSON escape sequences instead of the characters they
 // stand for. Such a value is marked escaped="true" (a key, escaped-key=
 // "true") so fn:xml-to-json can read it back — but only when it actually
 // CONTAINS a backslash escape; a string that needed none is indistinguishable

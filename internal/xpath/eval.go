@@ -1195,15 +1195,7 @@ func callItemAsFunction(base Item, args []Object) (Object, error) {
 		if len(args) != 1 {
 			return nil, fmt.Errorf("err:XPTY0004: array invocation requires exactly one argument")
 		}
-		// The position is exactly one xs:integer (Lookup-211: [1,2,3](1.1)).
-		i, err := sqIntegerArg("array", args[0])
-		if err != nil {
-			return nil, err
-		}
-		if i < 1 || i > b.Size() {
-			return nil, fmt.Errorf("err:FOAY0001: array index %d out of bounds (1..%d)", i, b.Size())
-		}
-		return b.Get(i), nil
+		return arrayCallGet(b, args[0])
 	case *Map:
 		if len(args) != 1 {
 			return nil, fmt.Errorf("err:XPTY0004: map invocation requires exactly one argument")
@@ -1211,6 +1203,19 @@ func callItemAsFunction(base Item, args []Object) (Object, error) {
 		return mapCallGet(b, args[0])
 	}
 	return nil, fmt.Errorf("err:XPTY0004: value is not a function")
+}
+
+// arrayCallGet is an array called as a function, $a($i): the position is
+// exactly one xs:integer (Lookup-211: [1,2,3](1.1)).
+func arrayCallGet(b *Array, pos Object) (Object, error) {
+	i, err := sqIntegerArg("array", pos)
+	if err != nil {
+		return nil, err
+	}
+	if i < 1 || i > b.Size() {
+		return nil, fmt.Errorf("err:FOAY0001: array index %d out of bounds (1..%d)", i, b.Size())
+	}
+	return b.Get(i), nil
 }
 
 // mapCallGet is a map called as a function, $m($k): the key argument is
@@ -1670,7 +1675,7 @@ func (f *inlineFunc) eval(fr *inlineFrame, args []Object) (Object, error) {
 			// Context.SchemaTypes).
 			cv, ok := convertForParamCtx(n.ParamTypes[i], av, captured)
 			if !ok {
-				return nil, fmt.Errorf("err:XPTY0004: argument %d does not match the declared parameter type", i+1)
+				return nil, conversionError(n.ParamTypes[i], av, captured, fmt.Sprintf("argument %d does not match the declared parameter type", i+1))
 			}
 			av = cv
 		}
@@ -1694,7 +1699,7 @@ func (f *inlineFunc) eval(fr *inlineFrame, args []Object) (Object, error) {
 	if n.RetType != nil {
 		cv, ok := convertForParamCtx(n.RetType, r, captured)
 		if !ok {
-			return nil, fmt.Errorf("err:XPTY0004: result does not match the declared return type")
+			return nil, conversionError(n.RetType, r, captured, "the result does not match the declared return type")
 		}
 		r = cv
 	}
@@ -1726,7 +1731,11 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		keys = Items(kv)
+		if _, lit := n.Key.(*LiteralExpr); lit { // ?name, ?N: a plain string or number
+			keys = Items(kv)
+		} else if keys, err = Atomize(kv); err != nil { // XPath 3.1 §3.11.3.2: fn:data(KS)
+			return nil, err
+		}
 	}
 	// $list?*?name again, of the same maps.
 	var m *callMemo
