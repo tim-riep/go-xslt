@@ -1071,7 +1071,8 @@ func CallConstructor(local string, arg Object) (Object, bool, error) {
 		return emptySeq, true, nil
 	}
 	it := itemAt(arg, 0)
-	if nd, ok := it.(*xmltree.Node); ok && (nd.ListTyped() || nd.Nilled()) {
+	if nd, ok := it.(*xmltree.Node); ok && (nd.ListTyped() || nd.Nilled() ||
+		complexContent(nd) == xmltree.ContentEmpty || complexContent(nd) == xmltree.ContentElementOnly) {
 		return constructorOfMany(local, t, arg)
 	}
 	res, err := CastTo(it, t)

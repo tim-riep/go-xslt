@@ -1726,7 +1726,11 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		keys = Items(kv)
+		if _, lit := n.Key.(*LiteralExpr); lit { // ?name, ?N: a plain string or number
+			keys = Items(kv)
+		} else if keys, err = Atomize(kv); err != nil { // XPath 3.1 §3.11.3.2: fn:data(KS)
+			return nil, err
+		}
 	}
 	// $list?*?name again, of the same maps.
 	var m *callMemo
