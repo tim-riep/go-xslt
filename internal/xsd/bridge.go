@@ -848,12 +848,16 @@ func nsFixupPrefix(el *xmltree.Node, space string) string {
 		return "xml"
 	}
 	inScope := el.InScopeNamespaces()
+	best := ""
 	for pfx, uri := range inScope {
 		// The default namespace (empty prefix) never governs an attribute
 		// name, so a binding of it cannot serve as this attribute's prefix.
-		if pfx != "" && uri == space {
-			return pfx
+		if pfx != "" && uri == space && (best == "" || pfx < best) {
+			best = pfx // the first in order: a map has none of its own
 		}
+	}
+	if best != "" {
+		return best
 	}
 	pfx := ""
 	for i := 1; ; i++ {
@@ -1139,7 +1143,7 @@ func xpathDerivesFrom(at, et Type, depth int) bool {
 // simpleDerivesFrom excludes it — a member type escapes those facets, so
 // treating it as an instance of the restricted union would be unsound.
 func isPureUnionType(st *SimpleType, depth int) bool {
-	if st == nil || st.variety != vUnion || st.facets.any() || depth > 16 {
+	if st == nil || st.variety != vUnion || unionFacets(st) || depth > 16 {
 		return false
 	}
 	for _, m := range st.members {
