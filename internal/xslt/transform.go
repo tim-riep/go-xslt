@@ -623,6 +623,15 @@ type Entry struct {
 	// A name present here wins over the same name in Params; an expression
 	// that fails to parse or evaluate falls back to the Params text.
 	ParamSelects map[string]string
+	// ParamDocuments supplies stylesheet parameters as documents (by local
+	// name; a name here wins over ParamSelects and Params).
+	ParamDocuments map[string]*xmltree.Document
+	// Document is the source document, in place of its text; its URI is the
+	// SourceURI. The run only reads it.
+	Document *xmltree.Document
+	// ResultDocument asks for the principal result as RunResult.Document in
+	// place of the Output (TransformEntry only).
+	ResultDocument bool
 	// GlobalContextItem overrides the item global variables are evaluated
 	// against — fn:transform's own "global-context-item" option (XSLT 3.0
 	// §21.2). By default this is the SAME node the initial match selection
@@ -670,6 +679,9 @@ func (ss *Stylesheet) TransformEntry(srcXML string, e Entry, baseDir string) (*R
 	if err != nil {
 		return nil, err
 	}
+	if e.ResultDocument {
+		return ss.finishDocument(eng, root)
+	}
 	return ss.finishRun(eng, root)
 }
 
@@ -716,7 +728,12 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 		}
 	}()
 	var doc *xmltree.Node
-	if xmltree.TrimSpace(srcXML) != "" {
+	if e.Document != nil {
+		e.SourceURI = e.Document.URI()
+		if doc, retErr = ss.documentSource(&e); retErr != nil {
+			return nil, nil, retErr
+		}
+	} else if xmltree.TrimSpace(srcXML) != "" {
 		d, err := xmltree.ParseLenient11WithBaseStripSpaceFS(srcXML, baseDir, e.filesOr(ss), ss.space.hook(ss.feat.SchemaAware))
 		if err != nil {
 			if pe, ok := err.(*xmltree.ParseError); ok {
@@ -754,14 +771,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	}
 	res.setCollections(e.Collections)
 	res.setDocValidation(e.DocValidation, e.SourceSchemas)
-	// paramSelects: e.ParamSelects was already being read by evalGlobal (see
-	// its own doc comment there), but nothing ever copied it from Entry onto
-	// the engine — every caller-supplied param with a non-trivial @select
-	// (anything beyond a bare string literal, e.g. static-009a's
-	// "xs:untypedAtomic(23)") silently fell all the way through to the
-	// plain-string paramOverrides path instead, arriving as its own LITERAL
-	// EXPRESSION TEXT rather than that text's evaluated value.
-	eng := &engine{sheet: ss, doc: doc, globals: map[string]xpath.Object{}, baseDir: baseDir, resolver: res, now: time.Now().UTC(), principalSealedAt: -1, paramSelects: e.ParamSelects, outURI: e.BaseOutputURI, srcSchemas: e.SourceSchemas}
+	eng := &engine{sheet: ss, doc: doc, globals: map[string]xpath.Object{}, baseDir: baseDir, resolver: res, now: time.Now().UTC(), principalSealedAt: -1, outURI: e.BaseOutputURI, srcSchemas: e.SourceSchemas}
 	eng.budget, eng.depth = e.budget, e.startDepth
 	if eng.budget == nil {
 		eng.budget = newBudget(e.Limits, e.Context)
@@ -790,7 +800,9 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	// place BEFORE the globals are resolved — evalGlobal consults it first,
 	// falling back to the untypedAtomic Params text. Without this assignment
 	// the typed form was silently never used (assert-010, key-085a/b).
-	eng.paramSelects = e.ParamSelects
+	if len(e.ParamSelects) > 0 || len(e.ParamDocuments) > 0 {
+		eng.params = &suppliedParams{selects: e.ParamSelects, docs: e.ParamDocuments}
+	}
 
 	ctxNode := doc
 	// InitialItems: the host handed over the initial context item / match
@@ -1378,7 +1390,7 @@ type engine struct {
 	// have no context item (streamable-116).
 	streamedVarsNoFocus bool
 	origGlobals         map[*VarDef]xpath.Object // cached values of overridden globals read as $xsl:original
-	paramSelects        map[string]string        // externally-supplied top-level param values as XPath expressions (Entry.ParamSelects)
+	params              *suppliedParams          // top-level params supplied as expressions or documents (nil: none)
 	evaluateDepth       int                      // >0 while evaluating an xsl:evaluate @xpath expression
 	pendingErr          error                    // error raised in a context without an error channel
 	regexGroups         [][]string               // xsl:analyze-string group stack
@@ -1666,7 +1678,8 @@ type SecondaryDoc struct {
 
 // RunResult is the full outcome of a transformation.
 type RunResult struct {
-	Output string
+	Document *xmltree.Document // see Entry.ResultDocument
+	Output   string
 	// Encoding is the output encoding (UTF-8 where the declared one is
 	// unknown); Output is a Go string all the same.
 	Encoding  string
@@ -1772,7 +1785,10 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 		return vd.staticVal, nil
 	}
 	if vd.isParam {
-		if sel, ok := eng.paramSelects[vd.name.Local]; ok {
+		if v, ok, err := eng.documentParam(vd); ok {
+			return v, err
+		}
+		if sel, ok := eng.paramSelect(vd.name.Local); ok {
 			if p, perr := xpath.Parse(sel); perr == nil {
 				if v, verr := p.Eval(&xpath.Context{NoFocus: true}); verr == nil {
 					if vd.as != "" {
@@ -3534,14 +3550,11 @@ func rejectValueOfItems(el *xmltree.Node, v xpath.Object) error {
 
 func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error {
 	el := xmltree.NewElementRef(&n.name)
-	// n.ns is the compiled TEMPLATE of namespace bindings (this element's own
-	// literal xmlns:* plus any in-scope stylesheet namespaces copied per
-	// XSLT's literal-result-element rule) — fresh Node instances are built
-	// per invocation since the compiled list is shared across every
-	// invocation of this instruction, but each output element needs its own
-	// namespace nodes (correct Parent linkage, no cross-invocation aliasing).
-	// (An element inside another with the same namespaces has them from it.)
-	if len(n.ns) > 0 {
+	// n.ns is this element's own literal xmlns:* plus any in-scope stylesheet
+	// namespaces copied per XSLT's literal-result-element rule. Every result
+	// of this instruction shares the list (xmltree.NSList); an element inside
+	// another with the same namespaces has them from it.
+	if len(n.ns.binds) > 0 {
 		shareScope(el, out, n.ns, n.shareNS)
 	}
 	if err := eng.applyAttrSets(n.useSets, n.el, r, el); err != nil {
@@ -4918,8 +4931,8 @@ func (eng *engine) copyScope(el, node, out *xmltree.Node, share bool) {
 	// stop), is found out by a walk that reads nothing else.
 	for from := node; from != nil; from = from.Parent {
 		if len(from.NSDecls()) > 0 {
-			if binds := eng.copiedScope(node, from); len(binds) > 0 {
-				shareScope(el, out, binds, share)
+			if ns := eng.copiedScope(node, from); len(ns.binds) > 0 {
+				shareScope(el, out, ns, share)
 			}
 			return
 		}
@@ -4929,45 +4942,30 @@ func (eng *engine) copyScope(el, node, out *xmltree.Node, share bool) {
 	}
 }
 
-// shareScope is copyScope for the namespaces binds.
-func shareScope(el, out *xmltree.Node, binds []nsBinding, share bool) {
+// shareScope is copyScope for the namespaces ns.
+func shareScope(el, out *xmltree.Node, ns *scopeNS, share bool) {
+	list := ns.list()
 	if share && !disableNSShare && !el.NSBarrier() {
-		if cover := out.NSCover(); cover != nil && declaresExactly(cover, binds) {
+		if cover := out.NSCover(); cover != nil && cover.Declares(list) {
 			el.SetNSDecls(nil)
 			el.MarkNSAbove(out)
 			return
 		}
 		el.MarkNSCover()
 	}
-	nodes := make([]xmltree.Node, len(binds))
-	list := make([]*xmltree.Node, len(binds))
-	for i, b := range binds {
-		n := &nodes[i]
-		n.Kind, n.NameRef, n.Value, n.Parent = xmltree.KindNamespace, &xmltree.Name{Local: b.pfx}, b.uri, el
-		list[i] = n
+	el.DeclareNS(list)
+	if disableNSList {
+		el.OwnNSDecls()
 	}
-	el.SetNSDecls(list)
 }
 
-// disableNSShare gives every copied element its own list; tests compare.
-var disableNSShare bool
-
-func declaresExactly(el *xmltree.Node, binds []nsBinding) bool {
-	decls := el.NSDecls()
-	if len(decls) != len(binds) {
-		return false
-	}
-	for i, b := range binds {
-		if d := decls[i]; d.Local() != b.pfx || d.Value != b.uri {
-			return false
-		}
-	}
-	return true
-}
+// disableNSShare gives every copied element a list, disableNSList nodes of its
+// own; tests compare.
+var disableNSShare, disableNSList bool
 
 // copiedScope returns the namespaces in scope for node, of which from, itself
 // or the next ancestor that has any, holds declarations.
-func (eng *engine) copiedScope(node, from *xmltree.Node) []nsBinding {
+func (eng *engine) copiedScope(node, from *xmltree.Node) *scopeNS {
 	// Every element below from without a declaration of its own has its
 	// bindings: they are gathered once for all of them.
 	c := &eng.patState().copied
@@ -4977,20 +4975,24 @@ func (eng *engine) copiedScope(node, from *xmltree.Node) []nsBinding {
 		for c.top.Parent != nil && !c.top.NSBarrier() {
 			c.top = c.top.Parent
 		}
-		c.from, c.binds = from, make([]nsBinding, 0, len(ambient))
+		binds := make([]nsBinding, 0, len(ambient))
 		for pfx, uri := range ambient {
 			if uri != "" {
-				c.binds = append(c.binds, nsBinding{pfx, uri})
+				binds = append(binds, nsBinding{pfx, uri})
 			}
 		}
-		slices.SortFunc(c.binds, func(a, b nsBinding) int { return strings.Compare(a.pfx, b.pfx) })
+		slices.SortFunc(binds, func(a, b nsBinding) int { return strings.Compare(a.pfx, b.pfx) })
+		c.from, c.all, c.prefixed = from, &scopeNS{binds: binds}, nil
 	}
-	if node.Prefix() == "" && len(c.binds) > 0 && c.binds[0].pfx == "" && c.binds[0].uri != node.Space() {
+	if b := c.all.binds; node.Prefix() == "" && len(b) > 0 && b[0].pfx == "" && b[0].uri != node.Space() {
 		// An element with an unprefixed name has the default namespace that
 		// name says, or none, whatever a constructed tree's ancestors declare.
-		return c.binds[1:]
+		if c.prefixed == nil {
+			c.prefixed = &scopeNS{binds: b[1:]}
+		}
+		return c.prefixed
 	}
-	return c.binds
+	return c.all
 }
 
 // copiedNS holds the in-scope namespaces of the element that declares the
@@ -4999,8 +5001,9 @@ type copiedNS struct {
 	from *xmltree.Node
 	// top is where the scope ends: a root (a new element may be put into
 	// another tree later, which ends the memo) or an inheritance barrier.
-	top   *xmltree.Node
-	binds []nsBinding
+	top *xmltree.Node
+	// prefixed is all without the default namespace, once asked for.
+	all, prefixed *scopeNS
 }
 
 func (eng *engine) execCopy(n *copyInstr, r rt, out *xmltree.Node) error {
@@ -5403,8 +5406,10 @@ func cloneTree(n *xmltree.Node) *xmltree.Node {
 		el.SetNSBarrier(n.NSBarrier()) // see deepCopyInto's note on this field
 		el.CopyNSMarks(n)
 		xmltree.CopyTypeInfo(el, n)
-		for _, ns := range n.NSDecls() {
-			el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: el})
+		if !el.ShareNSOf(n) {
+			for _, ns := range n.NSDecls() {
+				el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: el})
+			}
 		}
 		for _, a := range n.Attrs {
 			xmltree.CopyTypeInfo(el.SetAttrRef(a.NameRef, a.Value), a)
@@ -5786,6 +5791,9 @@ func deepCopyInto(node *xmltree.Node, out *xmltree.Node) {
 // stopping once the count reaches limit.
 func copySizeHint(node *xmltree.Node, limit int) int {
 	n := 1 + len(node.Attrs) + len(node.NSDecls())
+	if node.SharesNS() {
+		n = 1 + len(node.Attrs)
+	}
 	for _, c := range node.Children {
 		if n >= limit {
 			return n
@@ -5838,10 +5846,14 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		el.SetNSBarrier(node.NSBarrier())
 		el.CopyNSMarks(node)
 		xmltree.CopyTypeInfo(el, node)
-		for _, ns := range node.NSDecls() {
-			nn := alloc.New()
-			nn.Kind, nn.NameRef, nn.Value, nn.Parent = xmltree.KindNamespace, ns.NameRef, ns.Value, el
-			el.AddNS(nn)
+		if node.SharesNS() {
+			el.ShareNSOf(node)
+		} else {
+			for _, ns := range node.NSDecls() {
+				nn := alloc.New()
+				nn.Kind, nn.NameRef, nn.Value, nn.Parent = xmltree.KindNamespace, ns.NameRef, ns.Value, el
+				el.AddNS(nn)
+			}
 		}
 		// The copy gets exactly the original's attributes and (an adjacent
 		// atomic text merging aside) one child per original child: size both

@@ -410,6 +410,7 @@ func (a *TreeAlloc) Ext(n *Node) {
 	a.exts = a.exts[1:]
 	if n.extPtr != nil {
 		*e = *n.extPtr
+		e.shared = false
 	}
 	n.extPtr = e
 }
@@ -525,8 +526,8 @@ func copyTypeInfoExt(dst, src *Node) {
 	// dst's ext (the exact per-copy allocation this Node layout exists to
 	// avoid) — per field, not by clearing dst.extPtr wholesale, which keeps
 	// this function's effect scoped to its own fields, exactly as before.
-	if src.extPtr == nil {
-		if dst.extPtr != nil {
+	if src.extPtr == nil || src.extPtr.shared { // (an NSList's has no type)
+		if dst.extPtr != nil && !dst.extPtr.shared {
 			dst.extPtr.TypeAnno = 0
 			dst.extPtr.IDKind = 0
 			dst.extPtr.SchemaType = nil

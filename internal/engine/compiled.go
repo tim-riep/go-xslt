@@ -41,6 +41,23 @@ type TransformRequest struct {
 	// EncodeOutput makes TransformTo write the octets of the output encoding;
 	// see Request.EncodeOutput.
 	EncodeOutput bool `json:"encodeOutput,omitempty"`
+	// Document is the source as a parsed document; it wins over Source, and
+	// its own SourceURI and BaseDir (DocumentRequest) over those of the run.
+	Document *Document `json:"-"`
+	// ParamDocuments sets global parameters to the document node of a parsed
+	// document, as ParamExprs does with "parse-xml('...')". A name here wins
+	// over the same name in ParamExprs and Params. A document that does not
+	// match the parameter's declared type is the error XTTE0590.
+	ParamDocuments map[string]*Document `json:"-"`
+	// ResultDocument asks for the principal result as Result.Document; Output
+	// stays empty. It is the tree that parsing the result written as XML would
+	// give: nothing of xsl:output (indentation, character maps, a DOCTYPE)
+	// applies, and its nodes have no line and column. A result with text or
+	// several elements at the top is a document too, though not one to
+	// validate. The json and adaptive
+	// output methods have no such tree, which is an error. TransformTo ignores
+	// it.
+	ResultDocument bool `json:"-"`
 	// Security limits which files (under the Stylesheet's BaseDir) and
 	// network resources this run may read; the zero value allows files under
 	// BaseDir only, and no network. The compile itself was limited by the
@@ -89,12 +106,16 @@ func (s *Stylesheet) TransformContext(ctx context.Context, tr TransformRequest) 
 	if d := checkParamExprs(tr.ParamExprs); len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: tr.Security.fetcher(), Files: FileGuard(tr.Security, s.baseDir), Limits: tr.Limits.internal(), Context: ctx}
+	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: tr.Security.fetcher(), Files: FileGuard(tr.Security, s.baseDir), Limits: tr.Limits.internal(), Context: ctx, ResultDocument: tr.ResultDocument}
+	tr.documents(&entry)
 	rr, err := s.ss.TransformEntry(tr.Source, entry, s.baseDir)
 	if err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
 	res = Result{Output: rr.Output, Encoding: rr.Encoding, Method: rr.Method, Messages: rr.Messages}
+	if rr.Document != nil {
+		res.Document = &Document{rr.Document}
+	}
 	for _, sec := range rr.Secondary {
 		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: sec.Href, Content: sec.Content, Method: sec.Method, Encoding: sec.Encoding})
 	}
@@ -118,6 +139,7 @@ func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr Tra
 		return Result{Diagnostics: d}
 	}
 	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: tr.Security.fetcher(), Files: FileGuard(tr.Security, s.baseDir), Limits: tr.Limits.internal(), Context: ctx, EncodeOutput: tr.EncodeOutput}
+	tr.documents(&entry)
 	lw := &limitWriter{w: w, max: math.MaxInt64}
 	if tr.Limits.MaxOutputBytes > 0 {
 		lw.max = tr.Limits.MaxOutputBytes
@@ -144,7 +166,7 @@ func (s *Stylesheet) TransformFromReader(src io.Reader, tr TransformRequest) (re
 		return Result{Diagnostics: []Diagnostic{{Severity: SeverityError, Code: "IO", Phase: "read",
 			Message: "reading source: " + err.Error()}}}
 	}
-	tr.Source = sb.String()
+	tr.Source, tr.Document = sb.String(), nil
 	return s.Transform(tr)
 }
 

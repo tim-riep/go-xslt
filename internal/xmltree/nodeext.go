@@ -169,6 +169,12 @@ type nodeExt struct {
 	// frag.StringValue(), which depends on that merge already having run).
 	KeepDocItems bool
 
+	// shared marks the extension of an NSList: it belongs to every element
+	// that declares the list and is never written (ext makes a copy). nsShared
+	// says so of the namespace nodes in NS alone: they have no parent and no
+	// place in a tree (OwnNSDecls).
+	shared, nsShared bool
+
 	// NSBarrier marks an ELEMENT that does not inherit namespace declarations
 	// from its ancestors: every in-scope-namespace walk (LookupPrefix,
 	// InScopeNamespaces, the XPath namespace axis, the serializer) stops after
@@ -256,6 +262,8 @@ type textBuf struct {
 func (n *Node) ext() *nodeExt {
 	if n.extPtr == nil {
 		n.extPtr = &nodeExt{}
+	} else if n.extPtr.shared {
+		n.CloneExt()
 	}
 	return n.extPtr
 }
@@ -491,7 +499,7 @@ func (n *Node) NSBarrier() bool {
 	return n.extPtr.NSBarrier
 }
 func (n *Node) SetNSBarrier(v bool) {
-	if !v && n.extPtr == nil {
+	if !v && !n.NSBarrier() {
 		return // the zero value needs no ext (every copied element passed here)
 	}
 	n.ext().NSBarrier = v
@@ -546,8 +554,10 @@ func (n *Node) NoDocURI() bool {
 func (n *Node) SetNoDocURI(v bool) { n.ext().NoDocURI = v }
 
 // NSDecls returns the namespace nodes declared on this element (nil for the
-// overwhelmingly common element that declares none). The returned slice is the
-// node's own storage: read it, don't append to it — use AddNS.
+// overwhelmingly common element that declares none). The returned slice and its
+// nodes are to be read for the prefixes and URIs only: they may be those of an
+// NSList. Whoever wants the nodes themselves, or writes to them, takes
+// OwnNSDecls; whoever adds one, AddNS.
 func (n *Node) NSDecls() []*Node {
 	if n.extPtr == nil {
 		return nil
@@ -565,6 +575,7 @@ func (n *Node) AddNS(ns ...*Node) {
 	if n.flags&nodeFlagNSAbove != 0 {
 		n.OwnScope(n)
 	}
+	n.OwnNSDecls()
 	e := n.ext()
 	e.NS = append(e.NS, ns...)
 }
@@ -574,7 +585,8 @@ func (n *Node) SetNSDecls(v []*Node) {
 	if v == nil && n.extPtr == nil {
 		return
 	}
-	n.ext().NS = v
+	e := n.ext()
+	e.NS, e.nsShared = v, false
 }
 
 // CloneExt gives n its own copy of its rarely-used side struct. It exists for
@@ -585,5 +597,6 @@ func (n *Node) CloneExt() {
 		return
 	}
 	c := *n.extPtr
+	c.shared = false
 	n.extPtr = &c
 }

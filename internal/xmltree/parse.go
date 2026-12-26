@@ -196,7 +196,7 @@ func parseRepairing(src, baseDir string, files *fsaccess.Guard, strip StripSpace
 		// it is an ASCII token, not a PUA rune.
 		bad, ok := invalidNameIn(err)
 		if !ok {
-			return doc, err
+			return doc, restoreError(err, prepped, tokens)
 		}
 		added := false
 		for _, r := range bad {
@@ -224,6 +224,30 @@ func parseRepairing(src, baseDir string, files *fsaccess.Guard, strip StripSpace
 			return doc, first
 		}
 	}
+}
+
+// restoreError puts the characters the tokens stand for back into the message
+// of err and into the part of prepped's line its column counts.
+func restoreError(err error, prepped string, tokens map[string]rune) error {
+	pe, ok := err.(*ParseError)
+	if !ok || len(tokens) == 0 {
+		return err
+	}
+	fix := func(s string) string {
+		for tok, r := range tokens {
+			s = strings.ReplaceAll(s, tok, string(r))
+		}
+		return s
+	}
+	out := *pe
+	out.Msg = fix(pe.Msg)
+	for n := pe.Line; n > 1; n-- {
+		_, prepped, _ = strings.Cut(prepped, "\n")
+	}
+	if c := pe.Col - 1; c > 0 && c <= len(prepped) {
+		out.Col = len(fix(prepped[:c])) + 1
+	}
+	return &out
 }
 
 // restoredNamesValid reports whether every element and attribute name of the
@@ -761,6 +785,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// have supplied one to: nearly every tag has neither, and the
 			// pass copied every attribute into its variable.
 			for i := 0; (tz.attrNS || hasDTD) && i < len(attrs); i++ {
+				if tz.twice != nil {
+					return nil, &ParseError{Line: line, Col: col, Msg: twiceMsg(tz.twice.raw)}
+				}
 				a := attrs[i]
 				local, isNS := "", false
 				switch {
@@ -772,8 +799,8 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				if !isNS {
 					continue
 				}
-				if xml10 && local != "" && a.Value == "" {
-					return nil, fmt.Errorf("namespace constraint No Prefix Undeclaring: xmlns:%s may not be empty in an XML 1.0 document", local)
+				if msg := checkDecl(decls, local, a.Value, xml10); msg != "" {
+					return nil, &ParseError{Line: line, Col: col, Msg: msg}
 				}
 				if !cloned {
 					frame = cloneNS(frame)
@@ -782,6 +809,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 					scope = scopes
 				}
 				uri := wellKnownURI(a.Value)
+				tz.names.noteDecl(local, uri)
 				frame[local] = uri
 				if local == "" {
 					def = uri
@@ -798,6 +826,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				el.NameRef = k.elem
 			} else {
 				el.NameRef = tz.names.element(k, frame, def, scope)
+				if tz.names.bad != "" {
+					return nil, &ParseError{Line: line, Col: col, Msg: tz.names.bad}
+				}
 			}
 			el.SetNSDecls(decls)
 			stamp(el)
@@ -831,7 +862,10 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				if k.attrScope == scope {
 					an.NameRef = k.attr
 				} else {
-					an.NameRef = tz.names.attribute(k, frame, scope)
+					an.NameRef = tz.names.attribute(k, frame, scope, el.order)
+					if tz.names.bad != "" {
+						return nil, &ParseError{Line: line, Col: col, Msg: tz.names.bad}
+					}
 				}
 				an.Line, an.Col = int32(line), int32(col)
 				if k.inXML && !hasSpace && k.name.Local == "space" {
@@ -988,6 +1022,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				continue // XML declaration, not a PI node
 			}
 			line, col := 1+nl, startOff-ls+1
+			if msg := checkTarget(tz.target); msg != "" {
+				return nil, &ParseError{Line: line, Col: col, Msg: msg}
+			}
 			pi := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: tz.str, Line: int32(line), Col: int32(col)}
 			stamp(pi)
 			addChild(open[len(open)-1].node, pi)
@@ -1227,10 +1264,14 @@ func assignOrder(root *Node) {
 		n.order = counter
 		n.tree = tree
 		counter++
-		for _, ns := range n.NSDecls() {
-			ns.order = counter
-			ns.tree = tree
-			counter++
+		if n.SharesNS() {
+			counter += int32(len(n.extPtr.NS)) // their places (OwnNSDecls)
+		} else {
+			for _, ns := range n.NSDecls() {
+				ns.order = counter
+				ns.tree = tree
+				counter++
+			}
 		}
 		for _, a := range n.Attrs {
 			a.order = counter

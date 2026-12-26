@@ -479,7 +479,7 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 	if mk.all {
 		return mk.cands[xpath.MatchKind(node)]
 	}
-	return eng.matchingTemplatesWalk(node, mk.rulesFor(eng, node, mode))
+	return eng.matchingTemplatesWalk(node, mk.rulesFor(node))
 }
 
 // patState is the engine's per-run pattern-matching state (engine.pat): the
@@ -515,18 +515,20 @@ func (eng *engine) patArgs() *xpath.ArgStack {
 // whose template rules every one match by a node's kind alone
 // (Template.ctxFree with Pattern.KindMask): the walk reads nothing of such
 // a node but its kind, and the rules of a compiled stylesheet never change,
-// so it is made once per run, for a node of each kind
-// (TestModeKindsMatchWalk). all is false for a mode with any other rule,
-// which keeps the walk.
+// so it is made once per stylesheet (modeRules), for a node of each kind
+// (TestModeKindsMatchWalk), and a run keeps a copy. all is false for a mode
+// with any other rule, which keeps the walk.
 type modeKinds struct {
 	decided bool
 	all     bool
 	cands   [8][]*Template // by xpath.MatchKind
-	// rules are the mode's rules and index files them, once the mode has
-	// been asked for calls times (ruleIndex).
-	rules []*Template
-	index *ruleIndex
-	calls int
+	// shared holds the mode's rules and index files them, in the
+	// stylesheet's first run once the mode has been asked for calls times
+	// (rulesFor); picks is what the run has picked from its lists.
+	shared *modeRules
+	index  *ruleIndex
+	picks  []rulePicks
+	calls  int
 }
 
 // patState returns eng.pat, made on first use.
@@ -566,31 +568,45 @@ func (eng *engine) modeKinds(mode string) *modeKinds {
 	return mk
 }
 
-// decide fills mk for mode: the walk's answer for a node of each kind when
-// every rule of the mode is kind-only. The lists are the walk's own, their
-// capacity cut (a caller only reads them; an append would copy).
+// decide fills mk for mode, from what the stylesheet has of it.
 func (mk *modeKinds) decide(eng *engine, mode string) {
 	mk.decided = true
+	mr := eng.sheet.modeRules.of(mode)
+	mr.once.Do(func() { mr.make(eng, mode) })
+	mk.shared = mr
+	if mk.all = mr.all; mk.all {
+		mk.cands = mr.cands
+	} else if mr.runs.Add(1) > 1 {
+		mk.index = mr.ruleIndex()
+	}
+}
+
+// make gathers the rules of mode and, when every one of them is kind-only, the
+// walk's answer for a node of each kind. The lists are the walk's own, their
+// capacity cut (a caller only reads them; an append would copy).
+func (mr *modeRules) make(eng *engine, mode string) {
+	all := true
 	for _, t := range eng.sheet.templates {
 		if t.pattern == nil || !t.matchesMode(mode) {
 			continue
 		}
-		if !t.ctxFree {
-			return
-		}
-		if _, kindOnly := t.pattern.KindMask(); !kindOnly {
-			return
+		mr.rules = append(mr.rules, t)
+		if _, kindOnly := t.pattern.KindMask(); !t.ctxFree || !kindOnly {
+			all = false
 		}
 	}
-	mk.all = true
-	for k := range mk.cands {
+	if !all {
+		return
+	}
+	for k := range mr.cands {
 		n := &xmltree.Node{Kind: xmltree.Kind(k)}
 		if n.Kind == xpath.KindItem {
 			n = itemText("", true)
 		}
-		c := eng.matchingTemplatesWalk(n, mk.rulesFor(eng, n, mode))
-		mk.cands[k] = c[:len(c):len(c)]
+		c := eng.matchingTemplatesWalk(n, mr.rules)
+		mr.cands[k] = c[:len(c):len(c)]
 	}
+	mr.all = true
 }
 
 // matchingTemplatesWalk is matchingTemplates over the rules themselves.

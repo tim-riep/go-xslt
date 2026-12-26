@@ -1896,8 +1896,10 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 		case xmltree.KindElement:
 			c = xmltree.NewElementRef(a.NameRef)
 			xmltree.CopyTypeInfo(c, a)
-			for _, ns := range a.NSDecls() {
-				c.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: c})
+			if !c.ShareNSOf(a) {
+				for _, ns := range a.NSDecls() {
+					c.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: c})
+				}
 			}
 			for _, at := range a.Attrs {
 				xmltree.CopyTypeInfo(c.SetAttrRef(at.NameRef, at.Value), at)
@@ -1937,7 +1939,7 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 		// a prefix among them is that node, not a second declaration
 		// (snapshot-0102a deep-equals the snapshot's root against the spec's
 		// own graft-based implementation, which declares each prefix once).
-		for _, ns := range parent.NSDecls() {
+		for _, ns := range parent.OwnNSDecls() {
 			if ns.Local() == copyN.Local() {
 				return ns
 			}

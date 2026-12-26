@@ -59,7 +59,8 @@ type tokenizer struct {
 	rawName string
 	attrs   []xml.Attr // tokStart
 	// tag and tagAttrs are the known names of a start tag and of its
-	// attributes, one for each of attrs (see nameTable).
+	// attributes, one for each of attrs (see nameTable); behind them are those
+	// of earlier tags.
 	tag      *knownName
 	tagAttrs []*knownName
 	names    nameTable
@@ -90,6 +91,12 @@ type tokenizer struct {
 	// their pass over the attributes that looks for declarations (a tag
 	// supplied declarations by a DTD default is their own concern).
 	attrNS bool
+	// twice is the name two attributes of the tag are written with: attrNS is
+	// set too, so the readers look for it in their pass over the declarations
+	// only. (encoding/xml has nothing against it.) tags counts the tags that
+	// checkTwice compared.
+	twice *knownName
+	tags  uint32
 
 	// nl is the number of line feeds in s[:pos] and ls the offset just
 	// after the last of them (0 while there is none): the parser reads a
@@ -385,7 +392,7 @@ func (t *tokenizer) next() (tokKind, error) {
 		}
 		tag = t.learn(name)
 	}
-	t.attrs, t.tagAttrs = t.attrs[:0], t.tagAttrs[:0]
+	t.attrs = t.attrs[:0]
 	t.attrWS, t.attrNS = false, false
 	empty := false
 	for {
@@ -485,14 +492,22 @@ func (t *tokenizer) next() (tokKind, error) {
 		// The attribute is stored in place when the slice has room (it is
 		// reused from tag to tag, so nearly always): append of the literal
 		// built the 48-byte record and copied it into the slot.
-		if n := len(t.attrs); n < cap(t.attrs) {
+		n := len(t.attrs)
+		if n > 0 && (n > 1 || t.tagAttrs[0] == an) {
+			t.checkTwice(an, n)
+		}
+		if n < cap(t.attrs) {
 			t.attrs = t.attrs[:n+1]
 			at := &t.attrs[n]
 			at.Name, at.Value = an.name, v
 		} else {
 			t.attrs = append(t.attrs, xml.Attr{Name: an.name, Value: v})
 		}
-		t.tagAttrs = append(t.tagAttrs, an)
+		if n < len(t.tagAttrs) {
+			t.tagAttrs[n] = an
+		} else {
+			t.tagAttrs = append(t.tagAttrs, an)
+		}
 	}
 	if empty {
 		t.needClose = true

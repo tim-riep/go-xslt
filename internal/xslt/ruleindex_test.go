@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -112,4 +113,54 @@ func TestRuleIndexMatchesWalk(t *testing.T) {
 		t.Errorf("only %d modes were indexed", indexed)
 	}
 	t.Log(indexed, "modes indexed,", matches, "nodes matched")
+}
+
+// Runs of one stylesheet at once share its rules and their index, and each
+// finds what a run of a stylesheet of its own finds.
+func TestSharedRuleIndex(t *testing.T) {
+	var s, src strings.Builder
+	s.WriteString(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/>
+<xsl:template match="/"><xsl:apply-templates select="//*"/>;<xsl:apply-templates select="//*" mode="m"/>;<xsl:apply-templates select="//*" mode="k"/></xsl:template>
+<xsl:template match="*" mode="k">k</xsl:template>`)
+	src.WriteString("<r>")
+	for i := range 20 {
+		fmt.Fprintf(&s, `<xsl:template match="*[@x='%d']" mode="#default m">x%[1]d </xsl:template><xsl:template match="e%[1]d" mode="m">e%[1]d </xsl:template>`, i)
+		for j := range 5 {
+			fmt.Fprintf(&src, "<e%d x='%d'/><e%[1]d/>", i, i*j%25)
+		}
+	}
+	s.WriteString("</xsl:stylesheet>")
+	src.WriteString("</r>")
+	run := func(ss *Stylesheet) string {
+		out, _, err := ss.Transform(src.String(), nil)
+		if err != nil {
+			t.Error(err)
+		}
+		return out
+	}
+	compile := func() *Stylesheet {
+		ss, err := Compile(s.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ss
+	}
+	disableRuleIndex = true
+	want := run(compile())
+	disableRuleIndex = false
+	ss := compile()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 10 {
+				if got := run(ss); got != want {
+					t.Errorf("got %s, want %s", got, want)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if ss.modeRules.of("").index == nil || ss.modeRules.of("m").index == nil || !ss.modeRules.of("k").all {
+		t.Error("the rules were not indexed")
+	}
 }
