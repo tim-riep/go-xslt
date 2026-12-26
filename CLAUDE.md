@@ -2128,7 +2128,8 @@ Desktop GUI (**run from `desktop/`**):
   xs:anyAtomicType it must, since the mode leaves those to it.
   The mode is for STATIC calls only: a function item, a partial application or a
   call made by fn:for-each has a context without it (`Context.forItem`), and
-  whoever makes a new kind of function item takes that context too. `pass10` says
+  whoever makes a new kind of function item takes that context too. The arguments
+  of a stylesheet function never follow it (XSLT 3.0 §10.3.2). `pass10` says
   that compat10 has nothing to do, so a change to one is made in the other;
   `sigForm.self10` (fn:concat) skips both, for an implementation that answers
   every argument exactly as compat10 would. `TestCompat10StaticCallsOnly`,

@@ -99,3 +99,25 @@ func TestCompatArgumentsOfXSLTFunctions(t *testing.T) {
 		{name: "built-in, reference", src: src, code: "XPTY0004", sheet: val(`upper-case#1(12)`)},
 	})
 }
+
+// TestCompatModeSparesStylesheetFunctions: the arguments of a stylesheet
+// function are converted by the rules without 1.0 compatibility mode, also in
+// a call written where the mode is on (XSLT 3.0 §10.3.2).
+func TestCompatModeSparesStylesheetFunctions(t *testing.T) {
+	val := func(as, sel string) string {
+		return `<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:f="urn:f">
+<xsl:output method="text"/>
+<xsl:function name="f:x" version="3.0"><xsl:param name="a" as="` + as + `"/><xsl:sequence select="count($a), string($a)"/></xsl:function>
+<xsl:template match="/">[<xsl:value-of select="` + sel + `" separator=" "/>]</xsl:template></xsl:stylesheet>`
+	}
+	const src = `<doc><n>1</n><n>2</n></doc>`
+	insEnv{feat: Features{BackwardsCompatible: true}}.check(t, []insCase{
+		{name: "number for a string", src: src, code: "XPTY0004", sheet: val("xs:string", `f:x(12)`)},
+		{name: "two nodes for a string", src: src, code: "XPTY0004", sheet: val("xs:string", `f:x(doc/n)`)},
+		{name: "two nodes for a node", src: src, code: "XPTY0004", sheet: val("node()", `f:x(doc/n)`)},
+		{name: "string for a double", src: src, code: "XPTY0004", sheet: val("xs:double", `f:x('12')`)},
+		{name: "empty for an optional string", src: src, want: "[0 ]", sheet: val("xs:string?", `f:x(())`)},
+		{name: "untyped node for a double", src: src, want: "[1 2]", sheet: val("xs:double", `f:x(doc/n[2])`)},
+		{name: "built-in, for comparison", src: src, want: "[1]", sheet: val("item()*", `upper-case(doc/n)`)},
+	})
+}

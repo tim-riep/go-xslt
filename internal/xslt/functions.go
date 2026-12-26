@@ -908,8 +908,10 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 		// function-conversion rules (e.g. xs:anyURI → xs:string, numeric
 		// promotion) — function-1015. A supplied value the conversion
 		// rules cannot reconcile with the declared type is XPTY0004, as for
-		// any function call (XSLT 3.0 §10.3.1 refers to XPath)
+		// any function call (XSLT 3.0 §10.3.2 refers to XPath)
 		// (function-1019: 'banana' passed where xs:integer is declared).
+		// The rules are those without XPath 1.0 compatibility mode, also
+		// for a call written where that mode is on (§10.3.2).
 		if p.as != "" {
 			cv, ok := eng.coerceAs(p.as, v, p.el)
 			if !ok {
