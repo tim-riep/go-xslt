@@ -5,11 +5,10 @@ import (
 	"testing"
 )
 
-// TestMapInstruction exercises xsl:map / xsl:map-entry. Because the node-tree
-// exec model cannot return a non-node map value, the constructed map is read
-// back through the registered context functions last-map() / current-map()
-// (see instr_map.go for the rationale). map:get/map:size/map:keys/map:contains
-// then query that map exactly as they would any XPath 3.1 map.
+// TestMapInstruction exercises xsl:map / xsl:map-entry. The map is the value of
+// $m: in the result tree itself it would be an error. The extension functions
+// last-map() and current-map() read a map that was, or is being, built (see
+// instr_map.go).
 func TestMapInstruction(t *testing.T) {
 	const header = `<?xml version="1.0"?>
 <xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
@@ -25,55 +24,55 @@ func TestMapInstruction(t *testing.T) {
 	}{
 		{
 			name: "string-key select-value",
-			body: `<xsl:map>
+			body: `<xsl:variable name="m" as="map(*)"><xsl:map>
 			          <xsl:map-entry key="'a'" select="1"/>
 			          <xsl:map-entry key="'b'" select="2"/>
-			        </xsl:map>
-			        <xsl:value-of select="map:get(last-map(),'a')"/>|<xsl:value-of select="map:get(last-map(),'b')"/>`,
+			        </xsl:map></xsl:variable>
+			        <xsl:value-of select="map:get($m,'a')"/>|<xsl:value-of select="map:get($m,'b')"/>`,
 			want: "1|2",
 		},
 		{
 			name: "map size",
-			body: `<xsl:map>
+			body: `<xsl:variable name="m" as="map(*)"><xsl:map>
 			          <xsl:map-entry key="'a'" select="10"/>
 			          <xsl:map-entry key="'b'" select="20"/>
 			          <xsl:map-entry key="'c'" select="30"/>
-			        </xsl:map>
-			        <xsl:value-of select="map:size(last-map())"/>`,
+			        </xsl:map></xsl:variable>
+			        <xsl:value-of select="map:size($m)"/>`,
 			want: "3",
 		},
 		{
 			name: "integer key lookup",
-			body: `<xsl:map>
+			body: `<xsl:variable name="m" as="map(*)"><xsl:map>
 			          <xsl:map-entry key="1" select="'one'"/>
 			          <xsl:map-entry key="2" select="'two'"/>
-			        </xsl:map>
-			        <xsl:value-of select="map:get(last-map(),2)"/>`,
+			        </xsl:map></xsl:variable>
+			        <xsl:value-of select="map:get($m,2)"/>`,
 			want: "two",
 		},
 		{
 			name: "contains and keys",
-			body: `<xsl:map>
+			body: `<xsl:variable name="m" as="map(*)"><xsl:map>
 			          <xsl:map-entry key="'x'" select="'X'"/>
 			          <xsl:map-entry key="'y'" select="'Y'"/>
-			        </xsl:map>
-			        <xsl:value-of select="map:contains(last-map(),'x')"/>|<xsl:value-of select="map:contains(last-map(),'z')"/>|<xsl:value-of select="string-join(map:keys(last-map()),',')"/>`,
+			        </xsl:map></xsl:variable>
+			        <xsl:value-of select="map:contains($m,'x')"/>|<xsl:value-of select="map:contains($m,'z')"/>|<xsl:value-of select="string-join(map:keys($m),',')"/>`,
 			want: "true|false|x,y",
 		},
 		{
 			name: "sequence-constructor body value",
-			body: `<xsl:map>
+			body: `<xsl:variable name="m" as="map(*)"><xsl:map>
 			          <xsl:map-entry key="'greeting'">Hello</xsl:map-entry>
-			        </xsl:map>
-			        <xsl:value-of select="map:get(last-map(),'greeting')"/>`,
+			        </xsl:map></xsl:variable>
+			        <xsl:value-of select="map:get($m,'greeting')"/>`,
 			want: "Hello",
 		},
 		{
 			name: "computed key and value",
-			body: `<xsl:map>
+			body: `<xsl:variable name="m" as="map(*)"><xsl:map>
 			          <xsl:map-entry key="concat('k', 1)" select="1 + 2"/>
-			        </xsl:map>
-			        <xsl:value-of select="map:get(last-map(),'k1')"/>`,
+			        </xsl:map></xsl:variable>
+			        <xsl:value-of select="map:get($m,'k1')"/>`,
 			want: "3",
 		},
 		{
@@ -94,23 +93,23 @@ func TestMapInstruction(t *testing.T) {
 		},
 		{
 			name: "empty map",
-			body: `<xsl:map/>
-			        <xsl:value-of select="map:size(last-map())"/>`,
+			body: `<xsl:variable name="m" as="map(*)"><xsl:map/></xsl:variable>
+			        <xsl:value-of select="map:size($m)"/>`,
 			want: "0",
 		},
 		{
 			name: "standalone map-entry observable via last-map",
-			body: `<xsl:map-entry key="'solo'" select="'v'"/>
-			        <xsl:value-of select="map:get(last-map(),'solo')"/>`,
-			want: "v",
+			body: `<xsl:variable name="m" as="map(*)"><xsl:map-entry key="'solo'" select="'v'"/></xsl:variable>
+			        <xsl:value-of select="map:get($m,'solo'), map:get(last-map(),'solo')"/>`,
+			want: "v v",
 		},
 		{
 			name: "current-map reads siblings during build",
-			body: `<xsl:map>
+			body: `<xsl:variable name="m" as="map(*)"><xsl:map>
 			          <xsl:map-entry key="'a'" select="'A'"/>
 			          <xsl:map-entry key="'count'" select="map:size(current-map())"/>
-			        </xsl:map>
-			        <xsl:value-of select="map:get(last-map(),'count')"/>`,
+			        </xsl:map></xsl:variable>
+			        <xsl:value-of select="map:get($m,'count')"/>`,
 			want: "1",
 		},
 	}

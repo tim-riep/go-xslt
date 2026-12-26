@@ -5556,19 +5556,17 @@ func appendLiteralText(out *xmltree.Node, s string, doe bool) {
 }
 
 // checkSerializableItems reports SENR0001 when a map or array item would be
-// written straight into a RESULT TREE that is going to be serialized by a
-// method that has no representation for one (everything except json/adaptive).
-// out is the principal result root (or an xsl:result-document root) exactly
-// when it is a plain document node — an @as-typed value collector carries
-// NoAtomicMerge/KeepDocItems and legitimately holds maps and arrays, and
-// element content is already covered by XTDE0450 in emitSequenceValue.
+// written straight into a RESULT TREE. out is one exactly when it is a plain
+// document node: a result that is not built as a tree (method json or adaptive
+// without build-tree="yes", prepareRawRoot) and an @as-typed value collector
+// carry NoAtomicMerge/KeepDocItems and legitimately hold maps and arrays, and
+// other content is covered by XTDE0450 in appendAtomicItem.
 func (eng *engine) checkSerializableItems(v xpath.Object, out *xmltree.Node) error {
 	if out == nil || out.Kind != xmltree.KindDocument || out.NoAtomicMerge() || out.KeepDocItems() {
 		return nil
 	}
-	switch eng.sheet.output.Method {
-	case "json", "adaptive":
-		return nil
+	if out != eng.principalRoot && (eng.secondaryDocDepth == 0 || eng.tempOutputDepth > 0) {
+		return nil // a document being constructed (XTDE0450, appendAtomicItem)
 	}
 	if ns, ok := v.(xpath.NodeSet); ok && !hasCarrier(ns) {
 		return nil // nodes only, and no carrier standing in for a map or array
@@ -5576,7 +5574,7 @@ func (eng *engine) checkSerializableItems(v xpath.Object, out *xmltree.Node) err
 	for _, it := range xpath.Items(v) {
 		switch it.(type) {
 		case *xpath.Map, *xpath.Array:
-			return errAt(nil, "err:SENR0001: a map or array cannot be serialized by the %q output method", eng.sheet.output.Method)
+			return errAt(nil, "err:SENR0001: a map or array cannot be part of a result tree")
 		}
 	}
 	return nil
@@ -5637,8 +5635,7 @@ func emitSequenceValueOpts(v xpath.Object, out *xmltree.Node, keepRaw, byRef boo
 		// A function item (which includes maps and arrays in the XDM
 		// model — maps-006) directly inside the CONTENT OF AN ELEMENT NODE is
 		// XTDE0450 (error-0450a); at the top level of the overall result
-		// sequence (out.Kind == KindDocument: the principal result, an
-		// xsl:result-document body, or an @as-typed value collector) it is
+		// sequence (a raw result or an @as-typed value collector) it is
 		// fine, notably under the adaptive/json output methods
 		// (output-0707, result-document-1407) — appendAtomicItem enforces
 		// exactly this distinction (out.Kind == KindElement) uniformly for
@@ -5720,8 +5717,9 @@ func appendAtomicItem(out *xmltree.Node, it xpath.Item) error {
 		// XTDE0450 (maps-006), exactly like the pre-existing Function-only
 		// check this folds in — maps/arrays are function items too (a
 		// distinct Go type here, but the same XDM function-item category).
-		if out.Kind == xmltree.KindElement {
-			return errAt(nil, "err:XTDE0450: a function item cannot appear in the constructed content of an element")
+		// The same holds for the content of a document node.
+		if out.Kind == xmltree.KindElement || out.Kind == xmltree.KindDocument && !out.NoAtomicMerge() && !out.KeepDocItems() {
+			return errAt(nil, "err:XTDE0450: a function item cannot appear in constructed content")
 		}
 		out.Append(xmltree.NewCarrier(it))
 		return nil
