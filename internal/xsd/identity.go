@@ -446,7 +446,7 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 					continue
 				}
 			}
-			return nil, tupleMissing, nil
+			return nil, tupleMissing, s.checkFieldNodes(ic, target, fi+1)
 		}
 		if len(nodes) > 1 {
 			return nil, tupleMissing, invalidf("cvc-identity-constraint.3", "field selects more than one node")
@@ -483,6 +483,31 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 		return nil, tupleMissing, invalidf("cvc-identity-constraint.4.2.3", "key %s: a field selects element %s, which is declared nillable", ic.name, nameOf(nillable))
 	}
 	return buf, state, nil
+}
+
+// checkFieldNodes applies clause 3 to the fields from number from on, which are
+// not needed for a key any more: each still selects at most one node, of simple
+// type. What breaks the clause is an element (fieldKeyType), so a field that can
+// only select an attribute of the target is left out.
+func (s *Schema) checkFieldNodes(ic *identityConstraint, target *xmltree.Node, from int) error {
+	for fi := from; fi < len(ic.fields); fi++ {
+		if fi < len(ic.fieldRaw) && strings.HasPrefix(ic.fieldRaw[fi], "@") && !strings.ContainsAny(ic.fieldRaw[fi], "|*") {
+			continue
+		}
+		nodes, err := s.evalNodes(ic, ic.fields[fi], target, ic.fieldNS[fi], true)
+		if err != nil {
+			return ErrUnsupported
+		}
+		if len(nodes) > 1 {
+			return invalidf("cvc-identity-constraint.3", "field selects more than one node")
+		}
+		if len(nodes) == 1 {
+			if _, err := s.fieldKeyType(nodes[0]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // fieldNilled reports whether a field's node is a nilled element: xsi:nil is

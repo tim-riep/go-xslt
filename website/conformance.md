@@ -13,7 +13,7 @@ Measured on 2026-10-23 against the suite commits `fddf1cf9` (xslt30-test), `201a
 | XSLT 3.0 with streaming, schema-awareness and backwards compatibility | same | **99.8%** (12,287 of 12,317) |
 | XPath 3.1 and F&O 3.1 (QT3) | [w3c/qt3tests](https://github.com/w3c/qt3tests) | **99.7%** (22,419 of 22,478) |
 | XSD 1.0 | [w3c/xsdtests](https://github.com/w3c/xsdtests) | **99.99%** (39,396 of 39,401) |
-| XSD 1.1 | same | **99.99%** (41,549 of 41,553) |
+| XSD 1.1 | same | **99.99%** (41,550 of 41,553) |
 
 Of the basic XSLT cases, 100% of those written for XSLT 1.0 pass, 99.8% of
 those for 2.0 and 99.8% of those for 3.0.

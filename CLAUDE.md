@@ -194,8 +194,7 @@ dragging in the GUI's Wails/CGo dependencies:
   through a `collector` on the per-call Schema copy — nil on the `ValidateNode`
   path, which still stops at the first. Recording points are `soft()` calls
   (child errors, attributes, each assertion, content-model mismatch →
-  `errModelMismatch`); the skip-wildcard excuse withdraws what a child already
-  recorded (`uncollect`). After a first error an `ErrUnsupported`/panic ends
+  `errModelMismatch`). After a first error an `ErrUnsupported`/panic ends
   the list instead of replacing the invalid verdict.
   `explain.go`: when the matcher says "no" and a collecting `Validate` is
   running, a small position automaton (unrolled occurrence bounds, shortest
@@ -1788,9 +1787,10 @@ Desktop GUI (**run from `desktop/`**):
   decides every content model: a `cont` is what a model still wants after the
   children read so far, hash-consed per `modelAuto` (one per particle and
   validation, `Schema.autos`), and the set of conts after each child is all a
-  match needs. `parses` answers which children a wildcard or open content can
-  take, from one pass forward and one back; a new question about "the ways of
-  matching" goes there, never into a match per child. `ErrUnsupported` remains
+  match needs. `takers` answers what
+  takes each child, an `*ElementDecl` or a `*wildcard` (open content's too); a
+  new question about "the ways of matching" goes there, never into a match per
+  child. `ErrUnsupported` remains
   for more than `autoWork` steps only. `modelref_test.go` keeps the matcher it
   replaced as the reference (`TestModelAutomatonMatchesReference`,
   `MODEL_GEN=60000 MODEL_SEED=n`). `lexcompare.go` works on lexical forms: what
@@ -1899,6 +1899,37 @@ Desktop GUI (**run from `desktop/`**):
   whether any item or member can carry an ID. `validateScratch.nfas`, `effAttrs`,
   `ctaEl`/`ctaCtx` and `nsNames` belong to ONE call of Validate: a ComplexType is
   copied by value in loader.go, so it can hold no atomic field for a cache.
+- **Round 41's rules** (maps in one allocation, places in constructed content,
+  XSD rules compared with a second validator on random schemas).
+  `newMapBlock` (map.go) makes a small map with its log, its trie node and the
+  room for its entries in ONE allocation; `fill` puts entries in and only for
+  the maker (`MapBuilder` for the host). An xsl:map-entry goes to the xsl:map
+  whose content it is written in (`mpState`), never to one that is being built
+  further out. In content being constructed, `afterChild` is the ONE test for
+  XTDE0410/0420 (a zero-length text node is no child), `addNSItem` keeps the
+  place of a namespace node in a sequence, `apart` keeps the items of a typed
+  template from being joined. `Pattern.MatchKind`: no pattern of a node kind
+  matches a carrier of an atomic value.
+  In internal/xsd: *the validation-path* (Structures 1.1 §3.8.4.1). Where an
+  element particle and a wildcard compete, the element takes the child whatever
+  comes after, so `(any?, a)` does not take `a a`; open content takes only what
+  the model has no path for. `modelAuto.anyPath` is the old "any way of matching"
+  and exists for the reference test only. *Restriction of content*
+  (modelsubset.go): in 1.1 `contentSubset` reads the automata of both models side
+  by side and answers what §3.4.6.4 asks; `subsetUnknown` (too much work, or
+  clause 2 not plain) leaves it to the particles, which 1.0 always compares.
+  `subsetNames` must have a representative for every class of names that a term
+  can tell apart: a new property of `wildcard` goes in there.
+  `TestContentSubsetMatchesWords` checks both answers. particlesK006 is the one
+  case where the suite contradicts the text (`contentRestricts`).
+  A particle with maxOccurs="0" is no component: `parseModelGroup` drops it.
+  `SimpleType.builtinRef` is THE test for "a reference to a built-in type"; a
+  type a schema declares has `declared`, also an anonymous one without facets.
+  `contextType`/`contextTypeOK` are 1.1's locally declared type (dynamic EDC,
+  lax wildcards); `ElementDecl.undeclared` marks the declaration made up for an
+  element that only xsi:type governs. Checks of a schema that need complete
+  types run as post-passes (`checkElementValues`, `checkInlinedSimpleTypes`).
+  Tests: schema_rules_test.go, `localtests/xsd/content`, `…/datatypes`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change
@@ -2223,8 +2254,8 @@ Desktop GUI (**run from `desktop/`**):
     that opt-in feature.
 - 🟡 **XSD 1.0 / 1.1 validation** (`internal/xsd`, `test/conformance/xsd_test.go`
   `TestXSD` vs the W3C `xsdtests` suite). **1.0: 99.99% (39,396/39,401). 1.1:
-  99.99% (41,549/41,553)** — `unsupported` is zero in both versions, so
-  of-ran and of-applicable coincide; the 9 remaining fails across both
+  99.99% (41,550/41,553)** — `unsupported` is zero in both versions, so
+  of-ran and of-applicable coincide; the 8 remaining fails across both
   versions are documented suite self-contradictions (disputed/`queried`
   status, TSTF-implementation-determined cases), not engine gaps.
   An EMPTY schema set compiles (built-ins only; `internal/xsd` `Compile(nil,

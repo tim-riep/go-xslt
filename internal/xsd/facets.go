@@ -37,13 +37,17 @@ func validateFacetValues(st *SimpleType, ver Version) error {
 			return invalidf("", "bound/digit facets are not applicable to a list type")
 		}
 	case vUnion:
-		if hasLen || hasBound || hasDigits {
-			return invalidf("", "length/bound/digit facets are not applicable to a union type")
+		if hasLen || hasBound || hasDigits || f.whiteSpace != "" {
+			return invalidf("", "length/bound/digit/whiteSpace facets are not applicable to a union type")
 		}
 	default: // atomic
 		prim := st.resolvePrim()
 		if hasLen && !lengthFacetAllowed(prim) {
 			return invalidf("", "length facets are not applicable to %s", prim)
+		}
+		if f.hasEnum && prim == xpath.XSboolean {
+			// Datatypes 1.0 §3.2.2.3, 1.1 §3.3.2.3: pattern (and assertions).
+			return invalidf("", "the enumeration facet is not applicable to %s", prim)
 		}
 		if hasBound && !boundsApplicable(prim) {
 			return invalidf("", "bound facets are not applicable to %s", prim)
@@ -131,7 +135,8 @@ func checkBoundOrder(f *facetSet, prim xpath.AtomType) error {
 	if !ok {
 		return nil
 	}
-	if c > 0 || (c == 0 && (loExcl || hiExcl)) {
+	// (minExclusive may equal maxExclusive, Datatypes §4.3.8.4.)
+	if c > 0 || (c == 0 && loExcl != hiExcl) {
 		return invalidf("", "lower bound %q exceeds upper bound %q", loVal, hiVal)
 	}
 	return nil
@@ -434,6 +439,14 @@ func (f *facetSet) plainBounds(v string, prim xpath.AtomType) (in, ok bool) {
 	return true, true
 }
 
+// zoneDiffers reports whether one of two date/time values has a timezone and
+// the other none: the two are never equal (Datatypes §3.2.7.4: they are
+// incomparable, or one is less), while XPath gives the one without a timezone
+// an implicit one.
+func zoneDiffers(a, b string, prim xpath.AtomType) bool {
+	return isDateLike(prim) && lexicalHasTZ(a) != lexicalHasTZ(b)
+}
+
 // compareLexicals casts two lexicals to prim and compares them.
 func compareLexicals(a, b string, prim xpath.AtomType) (int, bool) {
 	x, err := xpath.CastTo(xpath.NewString(xmltree.TrimSpace(a)), prim)
@@ -463,7 +476,8 @@ func (f *facetSet) checkDigits(v string) error {
 
 // comparesByValue reports whether valueEqual casts values of prim.
 func comparesByValue(prim xpath.AtomType) bool {
-	return isNumericLike(prim) || isDateLike(prim) || isDurationLike(prim) || prim == xpath.XSboolean
+	return isNumericLike(prim) || isDateLike(prim) || isDurationLike(prim) || prim == xpath.XSboolean ||
+		prim == xpath.XShexBinary || prim == xpath.XSbase64Binary
 }
 
 // valueEqual compares two lexicals by *value* for value-based enumeration; for
@@ -473,6 +487,9 @@ func valueEqual(v, e string, prim xpath.AtomType) bool {
 		return true
 	}
 	if comparesByValue(prim) {
+		if zoneDiffers(v, e, prim) {
+			return false
+		}
 		if c, ok := lexicalCompare(v, e, prim); ok {
 			return c == 0
 		}

@@ -702,6 +702,15 @@ func stampLoc(err *error, el *xmltree.Node, c *collector) {
 	}
 }
 
+// errAbstractElement enforces cvc-elt.2, for an element governed by a global
+// declaration: the document element, or one that a wildcard admitted.
+func errAbstractElement(decl *ElementDecl) error {
+	if !decl.abstract {
+		return nil
+	}
+	return invalidf("cvc-elt.2", "abstract element %s cannot appear directly", decl.name)
+}
+
 func (s *Schema) validateElement(el *xmltree.Node) (err error) {
 	defer stampLoc(&err, el, s.coll)
 	name := nameOf(el)
@@ -718,8 +727,8 @@ func (s *Schema) validateElement(el *xmltree.Node) (err error) {
 		}
 		return invalidf("cvc-elt.1", "element %s is not declared", name)
 	}
-	if decl.abstract {
-		return invalidf("cvc-elt.2", "abstract element %s cannot appear directly", name)
+	if err := errAbstractElement(decl); err != nil {
+		return err
 	}
 	return s.validateElementAgainst(decl, el, map[xname]*keyTable{})
 }
@@ -804,7 +813,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		}
 	}
 	nilled := false
-	if hasNil {
+	if hasNil && !decl.undeclared { // cvc-elt.3 is about a declaration (elemZ033b)
 		// cvc-elt.3.1: xsi:nil may APPEAR only on a nillable element — its
 		// value does not matter (elemO011, nillable00201m2).
 		if !decl.nillable {
@@ -898,7 +907,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		st := simpleContentType(typ)
 		match := func(fixed string) bool {
 			if st != nil {
-				return st.fixedEqual(content, fixed)
+				return st.fixedEqual(content, fixed, el, decl.vcScope)
 			}
 			return content == fixed
 		}
@@ -1261,41 +1270,6 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 	return s.checkAssertsIn(ct, el, cm, false)
 }
 
-// skipWildcardParseExcuses reports whether some parse of the content model
-// attributes child i to a processContents="skip" wildcard (in which case that
-// child is not assessed under that parse). The probe replaces the child with a
-// name no declaration can match: if the model still matches structurally, a
-// wildcard can absorb that position. The name must match only SKIP wildcards —
-// a lax/strict wildcard would still assess it against its global declaration.
-func (s *Schema) skipWildcardParseExcuses(p *particle, oc *openContent, ways *parses, i int, nn xname, skipWc []*wildcard) bool {
-	if !matchesAnyWildcard(skipWc, nn) {
-		return false
-	}
-	if oc != nil && oc.wc != nil && oc.mode == "interleave" {
-		if p != nil && !ways.openTaken(i) {
-			return false // the model takes this child greedily (open025 vs open047)
-		}
-	}
-	var laxWc, strictWc []*wildcard
-	collectWildcards(p, "lax", &laxWc)
-	collectWildcards(p, "strict", &strictWc)
-	if oc != nil && oc.wc != nil && oc.wc.process != "skip" {
-		if oc.wc.process == "lax" {
-			laxWc = append(laxWc, oc.wc)
-		} else {
-			strictWc = append(strictWc, oc.wc)
-		}
-	}
-	if matchesAnyWildcard(laxWc, nn) || matchesAnyWildcard(strictWc, nn) {
-		return false
-	}
-	// The probe name must stay admissible by the SKIP open wildcard for the
-	// open parse to exist (open047: a model-named child re-attributed to the
-	// skip open content). A namespace-constrained wildcard keeps the child's
-	// namespace admissible; only the local name becomes undeclarable.
-	return ways.byWildcard(i)
-}
-
 // yearZeroOK rejects the year 0000 in the date family under XSD 1.0 (1.1
 // adopts the proleptic calendar where it is valid).
 func (s *Schema) yearZeroOK(t Type, raw string) error {
@@ -1310,7 +1284,7 @@ func (s *Schema) yearZeroOK(t Type, raw string) error {
 }
 
 // yearZeroPrim reports whether yearZeroOK has anything to check for a value
-// of primitive prim.
+// of primitive prim (for a list or a union: of its item or a member).
 func yearZeroPrim(prim xpath.AtomType) bool {
 	switch prim {
 	case xpath.XSdate, xpath.XSdateTime, xpath.XSgYear, xpath.XSgYearMonth, xpath.XSfloat, xpath.XSdouble:
@@ -1329,6 +1303,36 @@ func (s *Schema) yearZeroOKSimple(st *SimpleType, raw string) error {
 }
 
 func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
+	if st.variety != vAtomic {
+		if !strings.Contains(raw, "0000") && !strings.Contains(raw, "+INF") {
+			return nil
+		}
+		if st.variety == vList {
+			if st.item != nil {
+				for _, it := range xmlFields(raw) {
+					if err := s.yearZeroOKSimple(st.item, it); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		// A union: a value of a member counts only if the member has it in 1.0.
+		var first error
+		for _, m := range st.members {
+			if !m.accepts(raw, nil) {
+				continue
+			}
+			err := s.yearZeroOKSimple(m, raw)
+			if err == nil {
+				return nil
+			}
+			if first == nil {
+				first = err
+			}
+		}
+		return first // nil when no member takes the value: validateIn reports that
+	}
 	switch st.resolvePrim() {
 	case xpath.XSdate, xpath.XSdateTime, xpath.XSgYear, xpath.XSgYearMonth:
 		v := xmltree.TrimSpace(raw)
@@ -1346,60 +1350,12 @@ func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
 	return nil
 }
 
-// validateChildren checks the child element sequence against the content model
-// and recursively validates each child against its governing declaration.
-// elementCapacityFor returns the total number of children the like-named
-// element particles of model p can consume, or -1 when that is unbounded.
-func elementCapacityFor(p *particle, nn xname) int {
-	total, unb := 0, false
-	seen := map[*modelGroup]bool{}
-	var walk func(pp *particle, mult int)
-	walk = func(pp *particle, mult int) {
-		if pp == nil || pp.max == 0 || unb {
-			return
-		}
-		switch t := pp.term.(type) {
-		case *ElementDecl:
-			if t.name != nn {
-				return
-			}
-			if pp.max == unbounded || mult < 0 {
-				unb = true
-				return
-			}
-			total += pp.max * mult
-		case *modelGroup:
-			if seen[t] {
-				unb = true // cyclic model group: never exhausted
-				return
-			}
-			seen[t] = true
-			m2 := -1
-			if pp.max != unbounded && mult > 0 {
-				m2 = mult * pp.max
-			}
-			for _, sub := range t.particles {
-				walk(sub, m2)
-			}
-			delete(seen, t)
-		}
-	}
-	walk(p, 1)
-	if unb {
-		return -1
-	}
-	return total
-}
-
-// assessWildcardChild handles a child attributed to a non-skip wildcard whose
-// name ALSO has a like-named model particle (dynamic EDC, 1.1): the governing
-// type must be validly derived from the context-determined type tc, then the
-// child is assessed against its global declaration (or its xsi:type when no
-// declaration exists; a lax match with neither is accepted as-is).
-func (s *Schema) assessWildcardChild(tc Type, kid *xmltree.Node, nn xname, scopes map[xname]*keyTable, laxWc, strictWc []*wildcard) error {
+// contextTypeOK reports a child taken by a strict or lax wildcard whose type,
+// given by xsi:type or its global declaration, is not derived from tc, the type
+// the content model declares for its name.
+func (s *Schema) contextTypeOK(tc Type, kid *xmltree.Node, nn xname) error {
 	var tg Type
-	xt, hasXsiType := kid.Attr(xsiNS, "type")
-	if hasXsiType {
+	if xt, ok := kid.Attr(xsiNS, "type"); ok {
 		t, err := s.resolveInstanceType(kid, xt)
 		if err != nil {
 			return err
@@ -1412,54 +1368,49 @@ func (s *Schema) assessWildcardChild(tc Type, kid *xmltree.Node, nn xname, scope
 		return invalidf("cvc-assess-elt",
 			"element %s: governing type is not validly derived from its context-determined type", nn)
 	}
-	if g, ok := s.elements[nn]; ok {
-		return s.validateElementAgainst(g, kid, scopes)
-	}
-	if hasXsiType {
-		return s.validateElementAgainst(&ElementDecl{name: nn}, kid, scopes)
-	}
-	if matchesAnyWildcard(strictWc, nn) && !matchesAnyWildcard(laxWc, nn) {
-		return invalidf("cvc-assess-elt", "element %s has no declaration to assess it against", nn)
-	}
 	return nil
 }
 
-// substMatchesAnyDecl reports whether nn can reach some model declaration as a
-// substitution-group member.
-func substMatchesAnyDecl(s *Schema, decls map[xname]*ElementDecl, nn xname) bool {
-	for _, d := range decls {
-		if s.matchesElementName(d, nn) {
-			return true
+// contextType is the ·locally declared type· of an element named nn in ct, whose
+// child model is cm (Structures 1.1 §3.4.4.1): that of the like-named particle
+// of its content model or, a restriction having dropped it, of the nearest base
+// that has one. nil: none.
+func (s *Schema) contextType(ct *ComplexType, cm *childModel, nn xname) Type {
+	if d, ok := cm.decl(nn); ok {
+		return d.typ
+	}
+	if !cm.baseTypesDone {
+		cm.baseTypesDone = true
+		for c, n := ct, 0; n < 64; n++ {
+			base, ok := c.baseType.(*ComplexType)
+			if !ok || base == nil || base == c {
+				break
+			}
+			decls := map[xname]*ElementDecl{}
+			s.contentDecls(s.effectiveParticle(base), decls)
+			for name, d := range decls {
+				if _, have := cm.baseTypes[name]; !have {
+					if cm.baseTypes == nil {
+						cm.baseTypes = map[xname]Type{}
+					}
+					cm.baseTypes[name] = d.typ
+				}
+			}
+			c = base
 		}
 	}
-	return false
-}
-
-// baseChainContextType finds the type of a like-named element particle in ct's
-// base chain (the context-determined type a restriction removed from the model).
-func (s *Schema) baseChainContextType(ct *ComplexType, nn xname) Type {
-	for c, n := ct, 0; n < 64; n++ {
-		base, ok := c.baseType.(*ComplexType)
-		if !ok || base == nil || base == c {
-			return nil
-		}
-		decls := map[xname]*ElementDecl{}
-		s.contentDecls(s.effectiveParticle(base), decls)
-		if d, ok := decls[nn]; ok {
-			return d.typ
-		}
-		c = base
-	}
-	return nil
+	return cm.baseTypes[nn]
 }
 
 // childModel is the static, per-complex-type part of validateChildren: what
 // it used to recompute (five maps and three walks of the particle tree) for
 // every element of the instance.
 type childModel struct {
-	p     *particle
-	oc    *openContent
-	decls map[xname]*ElementDecl
+	baseTypes     map[xname]Type // contextType's, of the base types
+	baseTypesDone bool
+	p             *particle
+	oc            *openContent
+	decls         map[xname]*ElementDecl
 	// declList holds decls as a list when it is small (smallDeclList): most
 	// content models declare a handful of names, which a comparison per
 	// entry finds faster than hashing the two strings of every child's name.
@@ -1632,6 +1583,8 @@ func (s *Schema) childModelOf(ct *ComplexType) *childModel {
 	return cm
 }
 
+// validateChildren checks the child element sequence against the content model
+// and recursively validates each child against its governing declaration.
 func (s *Schema) validateChildren(ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, scopes map[xname]*keyTable) error {
 	return s.validateChildrenIn(ct, el, kids, scopes, nil)
 }
@@ -1710,21 +1663,9 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 	}
 	fixedsByName := cm.fixedsByName
 	skipWc, laxWc, strictWc := cm.skipWc, cm.laxWc, cm.strictWc
-	// elemUsed counts the children attributed to each declared name, for the
-	// 1.1 dynamic EDC check below — which can only arise where the model
-	// has a lax or strict wildcard, so a model without one keeps no count
-	// (allocated on first use).
-	var elemUsed map[xname]int
-	edc := s.version == Version11 && (len(laxWc) > 0 || len(strictWc) > 0)
-	// The ways the children can be matched, made when a child asks how else it
-	// could have been taken.
-	var ways *parses
-	waysOf := func() *parses {
-		if ways == nil {
-			ways = s.parsesOf(p, oc, kids)
-		}
-		return ways
-	}
+	wilds := len(skipWc) > 0 || len(laxWc) > 0 || len(strictWc) > 0
+	// What takes each child, asked for when its name leaves that open.
+	var takers []term
 	for i, kid := range kids {
 		nn := nameOf(kid)
 		d, ok := (*ElementDecl)(nil), false
@@ -1736,31 +1677,30 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 		} else {
 			d, ok = cm.decl(nn)
 		}
-		if ok {
-			// XSD 1.1 dynamic Element Declarations Consistent: once the
-			// like-named element particles are EXHAUSTED, a further same-named
-			// child is attributed to a non-skip wildcard — its governing type
-			// (xsi:type, else the global declaration's) must then be validly
-			// derived from the like-named particle's type, and assessment runs
-			// against the GLOBAL declaration, not the local one
-			// (wild062.n1-n3, wild063.n1/v1/v2, s3_8_6v01i/ii01i).
-			if s.version == Version11 &&
-				(matchesAnyWildcard(laxWc, nn) || matchesAnyWildcard(strictWc, nn)) {
-				if cap := elementCapacityFor(p, nn); cap >= 0 && elemUsed[nn] >= cap &&
-					waysOf().pinnable(i) {
-					if err := s.assessWildcardChild(d.typ, kid, nn, scopes, laxWc, strictWc); err != nil {
-						return err
+		skip, lax, strict := false, false, false
+		if wilds && (rec == nil || rec[i] == nil) {
+			skip, lax, strict = matchesAnyWildcard(skipWc, nn), matchesAnyWildcard(laxWc, nn), matchesAnyWildcard(strictWc, nn)
+			// The name leaves it open which particle takes the child if it is an
+			// element's (its own, or by substitution) and a wildcard's, or that of
+			// wildcards of several kinds; the model and the children before it say
+			// (modelauto.go).
+			if (skip || lax || strict) && (ok || len(s.substMembers) > 0 || skip && lax || skip && strict || lax && strict) {
+				if takers == nil {
+					takers = s.takers(p, oc, kids)
+				}
+				switch t := takers[i].(type) {
+				case *ElementDecl:
+					skip, lax, strict = false, false, false
+					if t.name != nn {
+						d, ok = nil, false // a member of t's substitution group
 					}
-					ways.pinTo(i)
-					continue
+				case *wildcard:
+					skip, lax, strict = t.process == "skip", t.process == "lax", t.process != "skip" && t.process != "lax"
+					ok = false
 				}
 			}
-			if edc {
-				if elemUsed == nil {
-					elemUsed = map[xname]int{}
-				}
-				elemUsed[nn]++
-			}
+		}
+		if ok {
 			snap := s.collected()
 			// The fixed values by name are an empty map for most models:
 			// looked up only when there are any (a lookup in an empty map
@@ -1776,17 +1716,6 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 				stampLoc(&err, kid, s.coll)
 			}
 			if err != nil || s.collected() > snap {
-				// Attribution is by name, but the model may also offer a
-				// processContents="skip" wildcard absorbing this child at this
-				// position — under that parse the child is not assessed at all
-				// (QFE1700c2: <any skip/> before <ref e2/> takes the first e2).
-				// A child for which SOME parse validates is not an error; the
-				// errors it already recorded while collecting are withdrawn.
-				if matchesAnyWildcard(skipWc, nn) && s.skipWildcardParseExcuses(p, oc, waysOf(), i, nn, skipWc) {
-					s.uncollect(snap)
-					s.markUnassessed(kid)
-					continue
-				}
 				if err == errStopped {
 					return err
 				}
@@ -1799,72 +1728,70 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 			continue
 		}
 		// A child matched by a processContents="skip" wildcard is not assessed.
-		if matchesAnyWildcard(skipWc, nn) {
+		if skip {
 			s.markUnassessed(kid)
 			continue
+		}
+		var tc Type
+		if s.version == Version11 && (lax || strict) {
+			// Element Declarations Consistent for what a wildcard takes, a rule of
+			// 1.1 (cvc-complex-type 5; wild062.n1-n3, wild063, wild068.n1,
+			// s3_8_6v01i/ii01i): the child's type must be derived from the one
+			// declared here for its name.
+			if tc = s.contextType(ct, cm, nn); tc != nil {
+				if err := s.contextTypeOK(tc, kid, nn); err != nil {
+					if cont, ret := s.soft(err, kid); !cont {
+						return ret
+					}
+					continue
+				}
+			}
 		}
 		// Substitution-group member or a strict/lax wildcard match: its own global
 		// declaration governs, if one exists.
 		if g, ok := s.elements[nn]; ok {
-			// Dynamic EDC also reaches a wildcard-attributed child whose
-			// like-named particle lives only in the BASE chain — a restriction
-			// dropped it, but the context-determined type survives (wild068.n1:
-			// global e:duration vs the base's union(date,time)). A child that
-			// can arrive as a substitution-group member is exempt: that
-			// attribution is not a wildcard match.
-			if s.version == Version11 &&
-				(matchesAnyWildcard(laxWc, nn) || matchesAnyWildcard(strictWc, nn)) &&
-				!substMatchesAnyDecl(s, cm.decls, nn) {
-				if tc := s.baseChainContextType(ct, nn); tc != nil {
-					tg := g.typ
-					if xt, ok := kid.Attr(xsiNS, "type"); ok {
-						if t, err := s.resolveInstanceType(kid, xt); err == nil {
-							tg = t
-						}
-					}
-					if tg != nil && !derivesFrom(tg, tc) {
-						return invalidf("cvc-assess-elt",
-							"element %s: governing type is not validly derived from its context-determined type", nn)
-					}
-				}
+			err := errAbstractElement(g)
+			if err == nil {
+				err = s.validateElementAgainst(g, kid, scopes)
 			}
-			if err := s.validateElementAgainst(g, kid, scopes); err != nil {
+			if err != nil {
 				if cont, ret := s.soft(err, kid); !cont {
 					return ret
 				}
 			}
 			continue
 		}
-		// A strict wildcard demands that the match be assessed, so a name with no
-		// declaration (and no xsi:type to supply one) is invalid.
-		// In 1.1 an entirely unknown namespace keeps the lenient reading
-		// (tns5); in 1.0 a strict wildcard match without a declaration is an
-		// error outright (addB013, addB087) — hints, if any, were loaded above.
-		// Attribution is positional: if a lax or skip wildcard in the model
-		// also admits the name, some parse assigns the child there and no
-		// strict assessment is demanded (wildI005).
-		if _, hasXsiType := kid.Attr(xsiNS, "type"); !hasXsiType &&
-			matchesAnyWildcard(strictWc, nn) &&
-			!matchesAnyWildcard(laxWc, nn) && !matchesAnyWildcard(skipWc, nn) {
-			return invalidf("cvc-assess-elt", "element %s has no declaration to assess it against", nn)
-		}
-		// Otherwise (skip/lax wildcard, or strict with xsi:type) accept as-is —
-		// enforcing strict-with-no-declaration here caused false positives.
-		//
-		// Accepting the ELEMENT as-is is not the same as ignoring its
-		// contents: XSD 1.0 §3.3.4 clause 2 says an element a LAX wildcard
-		// admits but for which no declaration can be found is ·laxly
-		// assessed·, and lax assessment recurses — the element's own [type
-		// definition] stays absent, but its children are each assessed in
-		// turn against their own global declaration where one can be found.
-		// Only a processContents="skip" wildcard makes a subtree opaque.
-		if matchesAnyWildcard(laxWc, nn) && !matchesAnyWildcard(skipWc, nn) {
-			if err := s.laxAssessSubtree(kid, scopes); err != nil {
-				return err
+		if err := s.assessUndeclared(kid, nn, tc, scopes, strict); err != nil {
+			if cont, ret := s.soft(err, kid); !cont {
+				return ret
 			}
 		}
 	}
 	return nil
+}
+
+// assessUndeclared assesses an element a strict or lax wildcard admits and for
+// which there is no declaration. An xsi:type that names a type governs it all
+// the same (cvc-assess-elt, 1.0 §3.3.4 clause 1.2). Else a strict wildcard has
+// asked for something that cannot be done, and under a lax one the element is
+// governed by tc, the type its parent declares for its name (1.1, governing type
+// definition 7), and without one ·laxly assessed· (clause 2): it has no type of its own, but its children are
+// each assessed against their own global declaration where one can be found.
+func (s *Schema) assessUndeclared(el *xmltree.Node, nn xname, tc Type, scopes map[xname]*keyTable, strict bool) error {
+	if xt, ok := el.Attr(xsiNS, "type"); ok {
+		if _, err := s.resolveInstanceType(el, xt); err == nil {
+			return s.validateElementAgainst(&ElementDecl{name: nn, typ: tc, undeclared: true}, el, scopes)
+		} else if strict {
+			return err
+		}
+	}
+	if strict {
+		return invalidf("cvc-assess-elt", "element %s has no declaration to assess it against", nn)
+	}
+	if tc != nil {
+		return s.validateElementAgainst(&ElementDecl{name: nn, typ: tc, undeclared: true}, el, scopes)
+	}
+	return s.laxAssessSubtree(el, scopes)
 }
 
 // laxAssessSubtree carries out ·lax assessment· (XSD 1.0 §3.3.4 clause 2)
@@ -1887,12 +1814,15 @@ func (s *Schema) laxAssessSubtree(n *xmltree.Node, scopes map[xname]*keyTable) e
 		}
 		nn := nameOf(kid)
 		if g, ok := s.elements[nn]; ok {
+			if err := errAbstractElement(g); err != nil {
+				return err
+			}
 			if err := s.validateElementAgainst(g, kid, scopes); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := s.laxAssessSubtree(kid, scopes); err != nil {
+		if err := s.assessUndeclared(kid, nn, nil, scopes, false); err != nil {
 			return err
 		}
 	}
@@ -2077,8 +2007,7 @@ func derivationMethodsTo(t, base Type) map[string]bool {
 				// builtin restriction ladder — reached iff c's builtin derives
 				// from it (disallowedSubst00501m2: a facet-less restriction of
 				// xs:string IS derived-by-restriction from xs:string).
-				if bs, ok := base.(*SimpleType); ok && bs != nil &&
-					bs.base == nil && bs.baseBuiltin && bs.name.zero() &&
+				if bs, ok := base.(*SimpleType); ok && bs != nil && bs.builtinRef() &&
 					c.baseBuiltin && xpath.AtomDerivesFrom(c.prim, bs.prim) {
 					return methods
 				}
@@ -2122,12 +2051,17 @@ func typeIdentityEqual(a, b Type) bool {
 			}
 			// Two direct references to the same built-in denote the same type
 			// (each reference materializes its own sentinel struct).
-			return av.name.zero() && bv.name.zero() &&
-				av.baseBuiltin && bv.baseBuiltin && av.base == nil && bv.base == nil &&
-				!av.facets.any() && !bv.facets.any() && av.prim == bv.prim
+			return av.builtinRef() && bv.builtinRef() && av.prim == bv.prim
 		}
 	}
 	return false
+}
+
+// builtinRef reports whether st stands for a reference to a built-in atomic type,
+// not for a type that a schema declares, be it anonymous and without facets.
+// xs:dateTimeStamp has a facet all the same.
+func (st *SimpleType) builtinRef() bool {
+	return st.baseBuiltin && st.base == nil && st.name.zero() && !st.declared
 }
 
 // derivesFrom reports whether type t is base, or is derived from base through a
@@ -2177,6 +2111,13 @@ func derivesFromMode(t, base Type, unionSubst bool) bool {
 		switch c := cur.(type) {
 		case *ComplexType:
 			cur = c.baseType
+			// Type Derivation OK (Complex) 2.3.2: from a simple type on, the
+			// relation is the one of simple types.
+			if cs, ok := cur.(*SimpleType); ok && cs != nil {
+				if bs, ok := base.(*SimpleType); ok && simpleDerivesFromMode(cs, bs, unionSubst) {
+					return true
+				}
+			}
 		case *SimpleType:
 			cur = c.base
 		default:
@@ -2217,7 +2158,7 @@ func simpleDerivesFromMode(t, base *SimpleType, unionSubst bool) bool {
 	// while the union carries NO facets of its own: a restriction of the union
 	// constrains the value space, and a member type escapes those facets
 	// (cos-st-derived-ok 2.2.4; stZ073b).
-	if base.variety == vUnion && !base.facets.any() {
+	if base.variety == vUnion && !unionFacets(base) {
 		if !unionSubst {
 			return false
 		}
@@ -2231,7 +2172,7 @@ func simpleDerivesFromMode(t, base *SimpleType, unionSubst bool) bool {
 	// The atomic-hierarchy fallback applies only when the base is a built-in
 	// primitive (unnamed wrapper). For a named user simple type, the name walk
 	// above is authoritative — sharing a primitive does NOT imply derivation.
-	if base.baseBuiltin && base.name.zero() {
+	if base.builtinRef() {
 		bp := base.resolvePrim()
 		if bp == xpath.XSanyAtomicType {
 			return true // everything derives from xs:anySimpleType/anyAtomicType
@@ -2239,6 +2180,17 @@ func simpleDerivesFromMode(t, base *SimpleType, unionSubst bool) bool {
 		return t.variety == vAtomic && xpath.AtomDerivesFrom(t.resolvePrim(), bp)
 	}
 	// A named user base the name walk did not connect is not a valid derivation.
+	return false
+}
+
+// unionFacets reports whether the union st has a facet of its own or of a type
+// it is a restriction of.
+func unionFacets(st *SimpleType) bool {
+	for s := st; s != nil && s.variety == vUnion; s = s.base {
+		if s.facets.any() || len(s.assertions) > 0 {
+			return true
+		}
+	}
 	return false
 }
 

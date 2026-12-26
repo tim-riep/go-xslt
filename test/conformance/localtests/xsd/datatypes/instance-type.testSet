@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="instance-type">
+  <annotation><documentation>xsi:type names a type derived from the declared one: for a union from one of its members (Type
+    Derivation OK (Simple) 2.2.4). It also governs an element without a declaration.</documentation></annotation>
+  <testGroup name="local-instance-type-union-member">
+    <annotation><documentation>xs:int is derived from no member: that of xs:decimal has a facet.</documentation></annotation>
+    <schemaTest name="local-instance-type-union-member.s">
+      <schemaDocument xlink:href="instance-type-union-member.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-instance-type-union-member.v1">
+      <instanceDocument xlink:href="instance-type-union-member.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-instance-type-union-member.i1">
+      <instanceDocument xlink:href="instance-type-union-member.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-instance-type-undeclared">
+    <annotation><documentation>x is not declared, its xsi:type says what it is.</documentation></annotation>
+    <schemaTest name="local-instance-type-undeclared.s">
+      <schemaDocument xlink:href="instance-type-undeclared.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-instance-type-undeclared.v1">
+      <instanceDocument xlink:href="instance-type-undeclared.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-instance-type-undeclared.i1">
+      <instanceDocument xlink:href="instance-type-undeclared.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-instance-type-undeclared.i2">
+      <instanceDocument xlink:href="instance-type-undeclared.i2.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+</testSet>

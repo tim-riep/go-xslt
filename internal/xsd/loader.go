@@ -481,19 +481,24 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	for i, w := range complexW {
 		ctIndex[xname{w.sd.tns, declName(w.node)}] = i
 	}
-	ctBase := func(n *xmltree.Node) (xname, bool) {
-		for _, kind := range []string{"simpleContent", "complexContent"} {
-			if sc := firstXSChild(n, kind); sc != nil {
-				for _, deriv := range []string{"restriction", "extension"} {
-					if d := firstXSChild(sc, deriv); d != nil {
-						if b, ok := d.AttrLocal("base"); ok {
-							return resolveQName(d, b), true
-						}
-					}
-				}
+	// The bases of the type itself, then those of the anonymous types inside.
+	var ctBases func(n *xmltree.Node, out []xname) []xname
+	ctBases = func(n *xmltree.Node, out []xname) []xname {
+		for _, ch := range n.Children {
+			if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
+				continue
 			}
+			switch ch.Local() {
+			case "restriction", "extension":
+				if b, ok := ch.AttrLocal("base"); ok {
+					out = append(out, resolveQName(ch, b))
+				}
+			case "annotation":
+				continue
+			}
+			out = ctBases(ch, out)
 		}
-		return xname{}, false
+		return out
 	}
 	ctOrder := make([]work, 0, len(complexW))
 	emitted := make([]bool, len(complexW))
@@ -503,7 +508,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			return
 		}
 		emitted[i] = true
-		if b, ok := ctBase(complexW[i].node); ok {
+		for _, b := range ctBases(complexW[i].node, nil) {
 			if j, ok2 := ctIndex[b]; ok2 && j != i {
 				emitCT(j)
 			}
@@ -540,6 +545,9 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	c.inheritSubstGroupTypes()
 	c.fillAllWildcardSiblings()
 	if err := c.checkTypeCycles(); err != nil {
+		return nil, err
+	}
+	if err := c.checkElementValues(); err != nil {
 		return nil, err
 	}
 	if err := c.checkIDAttributeUses(); err != nil {
@@ -632,7 +640,9 @@ type compiler struct {
 	// allCTs collects every complex type as it is parsed — named AND anonymous
 	// (inline in element declarations) — so whole-schema checks like the
 	// restriction validator see inline derivations too.
-	allCTs []*ComplexType
+	allCTs  []*ComplexType
+	valued  []valuedElement // element declarations for checkElementValues
+	inlined []inlinedSimple // for checkInlinedSimpleTypes
 }
 
 // work is a pending top-level component to compile: its declaration node plus the
@@ -1079,7 +1089,7 @@ func (c *compiler) parseGlobalElement(node *xmltree.Node) error {
 	if err := c.fillElementCommon(decl, node); err != nil {
 		return err
 	}
-	if err := checkValueConstraint(decl.typ, node, c.sch.version); err != nil {
+	if err := c.checkElementValue(decl, node); err != nil {
 		return err
 	}
 	if sg, ok := node.AttrLocal("substitutionGroup"); ok {
@@ -1190,10 +1200,68 @@ func (c *compiler) parseGlobalAttribute(node *xmltree.Node) error {
 		ad.def, ad.hasDefault = d, true
 	}
 	if f, ok := node.AttrLocal("fixed"); ok {
-		ad.fixed, ad.hasFixed = f, true
+		ad.fixed, ad.hasFixed, ad.vcScope = f, true, nsScope(node)
 	}
 	if err := checkValueConstraint(st, node, c.sch.version); err != nil {
 		return err
+	}
+	return nil
+}
+
+// inlinedSimple is the xs:simpleType written in a restriction of the simple
+// content of base.
+type inlinedSimple struct {
+	st   *SimpleType
+	base Type
+}
+
+// checkInlinedSimpleTypes checks that they are derived from the content type
+// they restrict (derivation-ok-restriction 5.1.1, 1.1 5.2.2.1; particlesZ018: a
+// list of xs:int restricting xs:decimal content), once every type is complete.
+// Mixed content has no type to derive from.
+func (c *compiler) checkInlinedSimpleTypes() error {
+	for _, in := range c.inlined {
+		if ct, ok := in.base.(*ComplexType); !ok || ct.kind != contentSimple {
+			continue
+		}
+		if bst := simpleContentType(in.base); bst != nil && !isURTypeSimple(bst) && !typeRestrictsFrom(in.st, bst) {
+			return invalidf("derivation-ok-restriction.5.1.1",
+				"the inline simple type is not derived from the base's content type")
+		}
+	}
+	return nil
+}
+
+// valuedElement is an element declaration with a default or fixed value.
+type valuedElement struct {
+	decl *ElementDecl
+	node *xmltree.Node
+}
+
+// checkElementValue checks the value constraint of decl, declared by node: at
+// once for a simple type, and once every type is complete for any other
+// (checkElementValues), which may be declared further down.
+func (c *compiler) checkElementValue(decl *ElementDecl, node *xmltree.Node) error {
+	if _, ok := decl.typ.(*SimpleType); ok || !decl.hasDefault && !decl.hasFixed {
+		return checkValueConstraint(decl.typ, node, c.sch.version)
+	}
+	c.valued = append(c.valued, valuedElement{decl, node})
+	return nil
+}
+
+func (c *compiler) checkElementValues() error {
+	if err := c.checkInlinedSimpleTypes(); err != nil {
+		return err
+	}
+	for _, v := range c.valued {
+		if err := checkValueConstraint(v.decl.typ, v.node, c.sch.version); err != nil {
+			return err
+		}
+		// cos-valid-default 2.2.2: the content that the value stands for has no
+		// elements, so the mixed content model must admit that.
+		if ct, ok := v.decl.typ.(*ComplexType); ok && ct.kind == contentMixed && !particleEmptiable(c.sch.effectiveParticle(ct), 0) {
+			return invalidf("cos-valid-default.2.2.2", "element %s has a value constraint, but its type requires child elements", v.decl.name.Local)
+		}
 	}
 	return nil
 }
@@ -1215,7 +1283,7 @@ func checkValueConstraint(t Type, node *xmltree.Node, ver Version) error {
 	case *ComplexType:
 		if tt.kind == contentSimple {
 			st = tt.simpleType
-		} else if tt.kind == contentElementOnly {
+		} else if tt.kind == contentElementOnly || tt.kind == contentEmpty {
 			// A value constraint supplies character content, which element-only
 			// content has nowhere to put — in BOTH versions (1.1 only relaxed
 			// the ID rule below, not this one; elemD004/elemG003/elemG004).
@@ -1231,8 +1299,11 @@ func checkValueConstraint(t Type, node *xmltree.Node, ver Version) error {
 	if ver == Version10 && st.resolvePrim() == xpath.XSid {
 		return invalidf("a-props-correct.3", "an ID-typed declaration must not have a value constraint")
 	}
-	if err := st.validate(v); err != nil {
+	if err := st.validateIn(v, node); err != nil {
 		return invalidf("", "value constraint %q is not valid for the type: %v", v, err)
+	}
+	if ver == Version10 {
+		return (&Schema{version: ver}).yearZeroOKSimple(st, v)
 	}
 	return nil
 }
@@ -1543,6 +1614,13 @@ func (c *compiler) parseRestriction(st *SimpleType, r *xmltree.Node) error {
 	} else {
 		return invalidf("", "restriction without a base")
 	}
+	return c.restrictSimple(st, r)
+}
+
+// restrictSimple makes st, linked to its base, the restriction of it by the
+// facets in r: an xs:restriction of a simple type or of simple content.
+func (c *compiler) restrictSimple(st *SimpleType, r *xmltree.Node) error {
+	st.variety = vAtomic
 	if !st.baseBuiltin && st.base != nil {
 		switch st.base.variety {
 		case vList:
@@ -1561,7 +1639,21 @@ func (c *compiler) parseRestriction(st *SimpleType, r *xmltree.Node) error {
 	if err := c.parseFacets(st, r); err != nil {
 		return err
 	}
-	if err := checkFacetConsistency(st); err != nil {
+	if st.variety != vUnion && st.facets.hasEnum {
+		// The values are those of the base type, white space normalized as it
+		// says (Datatypes §4.3.5.2): "a  b" of an xs:token is "a b".
+		ws := primitiveWhiteSpace(st.prim, st.variety)
+		if st.base != nil {
+			ws = st.base.effectiveWhiteSpace()
+		}
+		for i, e := range st.facets.enumeration {
+			st.facets.enumeration[i] = applyWhiteSpace(ws, e)
+		}
+	}
+	if err := checkFacetConsistency(st, c.sch.version); err != nil {
+		return err
+	}
+	if err := c.checkFacetLiterals(st, r); err != nil {
 		return err
 	}
 	if err := c.checkNotationUsable(st); err != nil {
@@ -1626,7 +1718,7 @@ func (c *compiler) checkNotationUsable(st *SimpleType) error {
 // checkFacetConsistency enforces that a restriction step's facets narrow (never
 // loosen) the corresponding facets of its base: length/digit bounds move inward
 // and whiteSpace may only strengthen (preserve → replace → collapse).
-func checkFacetConsistency(st *SimpleType) error {
+func checkFacetConsistency(st *SimpleType, ver Version) error {
 	if st.base == nil && !st.baseBuiltin {
 		return nil
 	}
@@ -1671,14 +1763,8 @@ func checkFacetConsistency(st *SimpleType) error {
 	if f.hasLength && f.hasMaxLength && baseMaxLen < 0 {
 		return invalidf("length-minLength-maxLength", "length cannot appear with maxLength unless maxLength is inherited")
 	}
-	// Enumeration literals of a LIST restriction must themselves be valid
-	// against the base (NMTOKENS_enumeration001: value="" vs minLength 1).
-	if st.variety == vList && f.hasEnum && st.base != nil {
-		for _, e := range f.enumeration {
-			if st.base.validate(e) != nil {
-				return invalidf("enumeration-valid-restriction", "enumeration value %q is not valid against the base type", e)
-			}
-		}
+	if err := checkLengthFacets(st); err != nil {
+		return err
 	}
 	if f.hasTotalDigits && baseTotal >= 0 && f.totalDigits > baseTotal {
 		return invalidf("", "totalDigits exceeds the base totalDigits")
@@ -1771,7 +1857,10 @@ func checkFacetConsistency(st *SimpleType) error {
 	}
 	if dHasLo && bHi != "" {
 		if c, ok := cmp(dLo, bHi); ok {
-			if c > 0 || (c == 0 && (dLoExcl || bHiExcl)) {
+			// (An exclusive one equal to an inclusive base bound is an error since
+			// 1.1 only: Datatypes 1.0 §4.3.9.4 has "greater", 1.1 "greater
+			// than or equal to".)
+			if c > 0 || (c == 0 && (dLoExcl && ver != Version10 || bHiExcl)) {
 				return invalidf("", "lower bound %q is above the base upper bound %q", dLo, bHi)
 			}
 		}
@@ -1796,7 +1885,7 @@ func checkFacetConsistency(st *SimpleType) error {
 			}
 		}
 		if dHasLo && iHi != "" {
-			if c, ok := icmp(dLo, iHi); ok && (c > 0 || (c == 0 && dLoExcl)) {
+			if c, ok := icmp(dLo, iHi); ok && (c > 0 || (c == 0 && dLoExcl && ver != Version10)) {
 				return invalidf("", "lower bound %q empties the %s value space", dLo, prim)
 			}
 		}
@@ -1825,6 +1914,113 @@ func checkFacetConsistency(st *SimpleType) error {
 			if bok && dok && dv != bv {
 				return invalidf("", "facet %s is fixed to %q in the base type", name, bv)
 			}
+		}
+	}
+	return nil
+}
+
+// holdsList reports whether st is a list or a union with a list among its
+// members, at any depth: no item type for a list (Datatypes §2.5.1.2).
+func holdsList(st *SimpleType) bool {
+	switch st.variety {
+	case vList:
+		return true
+	case vUnion:
+		return slices.ContainsFunc(st.members, holdsList)
+	}
+	return false
+}
+
+// lengthFacets are the facets length, minLength and maxLength of a type, its
+// own or its base's; -1 for none.
+type lengthFacets struct{ length, min, max int }
+
+func lengthFacetsOf(st *SimpleType) lengthFacets {
+	l := lengthFacets{-1, -1, -1}
+	for b, n := st, 0; b != nil && n < 64; b, n = b.base, n+1 {
+		f := &b.facets
+		if f.hasLength && l.length < 0 {
+			l.length = f.length
+		}
+		if f.hasMinLength && l.min < 0 {
+			l.min = f.minLength
+		}
+		if f.hasMaxLength && l.max < 0 {
+			l.max = f.maxLength
+		}
+		if b.baseBuiltin {
+			break
+		}
+	}
+	return l
+}
+
+// checkLengthFacets enforces "length and minLength or maxLength" (Datatypes
+// §4.3.1.4, the same in 1.0 and 1.1): beside a length, a minLength may not be
+// greater nor a maxLength less, whichever of them is inherited. The other half
+// of the rule, that a minLength or maxLength beside a length has to come from
+// a type without the length, is enforced within one restriction only: the
+// conformance suite holds a maxLength added to an inherited length of the same
+// value valid (errF001, W3C bug 4681), and no value can tell the difference.
+func checkLengthFacets(st *SimpleType) error {
+	l := lengthFacetsOf(st)
+	if !st.facets.hasLength && !st.facets.hasMinLength && !st.facets.hasMaxLength {
+		return nil
+	}
+	if st.facets.hasLength {
+		for b, n := st.base, 0; b != nil && n < 64; b, n = b.base, n+1 {
+			if b.facets.hasLength && b.facets.length != l.length { // length valid restriction
+				return invalidf("length-valid-restriction", "length %d is not the length %d of the base type", l.length, b.facets.length)
+			}
+		}
+	}
+	if l.min >= 0 && l.max >= 0 && l.min > l.max { // §4.3.2.4
+		return invalidf("minLength-less-than-equal-to-maxLength", "minLength %d is greater than maxLength %d", l.min, l.max)
+	}
+	if l.length < 0 {
+		return nil
+	}
+	if l.min > l.length {
+		return invalidf("length-minLength-maxLength", "minLength %d is greater than length %d", l.min, l.length)
+	}
+	if l.max >= 0 && l.max < l.length {
+		return invalidf("length-minLength-maxLength", "maxLength %d is less than length %d", l.max, l.length)
+	}
+	return nil
+}
+
+// checkFacetLiterals checks the values written in the enumeration and bounding
+// facets of the restriction r of st: each is read as a value of the base type
+// (Datatypes §4.3.5.2, §4.3.7.2), so it has to be one of its literals.
+func (c *compiler) checkFacetLiterals(st *SimpleType, r *xmltree.Node) error {
+	for _, f := range r.Children {
+		if f.Kind != xmltree.KindElement || f.Space() != xsNS {
+			continue
+		}
+		enum := false
+		switch f.Local() {
+		case "enumeration":
+			enum = true
+		case "minInclusive", "maxInclusive", "minExclusive", "maxExclusive":
+		default:
+			continue
+		}
+		val, _ := f.AttrLocal("value")
+		var err error
+		if st.base != nil {
+			err = st.base.validateIn(val, f)
+			switch errCode(err) {
+			case "cvc-minInclusive-valid", "cvc-maxInclusive-valid", "cvc-minExclusive-valid", "cvc-maxExclusive-valid":
+				if !enum {
+					err = nil // the bounds are compared in checkFacetConsistency
+				}
+			}
+		}
+		if err == nil {
+			err = c.sch.yearZeroOKSimple(st, val)
+		}
+		if err != nil {
+			return invalidf(f.Local()+"-valid-restriction", "%s value %q is not a value of the base type: %v", f.Local(), val, err)
 		}
 	}
 	return nil
@@ -1925,7 +2121,7 @@ func (c *compiler) parseList(st *SimpleType, l *xmltree.Node) error {
 			if err := checkSimpleFinal(it, "list"); err != nil {
 				return err
 			}
-			if it.variety == vList {
+			if holdsList(it) {
 				return invalidf("cos-list-of-atomic", "a list's item type must be atomic or a union (not a list)")
 			}
 			// Nor is an ur-type a legal item type (simple052: a list of
@@ -1940,7 +2136,7 @@ func (c *compiler) parseList(st *SimpleType, l *xmltree.Node) error {
 		if err := c.parseSimpleTypeInto(it, inline); err != nil {
 			return err
 		}
-		if it.variety == vList {
+		if holdsList(it) {
 			return invalidf("cos-list-of-atomic", "a list's item type must be atomic or a union (not a list)")
 		}
 		if c.sch.version == Version11 && isURTypeSimple(it) {

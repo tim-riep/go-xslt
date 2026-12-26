@@ -169,18 +169,10 @@ func (s *Schema) failAssert(a *assertion, el *xmltree.Node) (bool, error) {
 	return s.soft(s.assertionFailed(a, el), el)
 }
 
-// collected is the number of errors recorded so far; uncollect withdraws
-// those recorded after a collected() reading (see validateChildren's skip-
-// wildcard excuse).
+// collected is the number of errors recorded so far.
 func (s *Schema) collected() int {
 	if s.coll == nil {
 		return 0
 	}
 	return len(s.coll.errs)
-}
-
-func (s *Schema) uncollect(n int) {
-	if s.coll != nil && len(s.coll.errs) > n {
-		s.coll.errs = s.coll.errs[:n]
-	}
 }

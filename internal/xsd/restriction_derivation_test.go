@@ -176,7 +176,8 @@ func TestParticleRestriction(t *testing.T) {
 		{"elt-restricts-seq-missing-required", verBoth, seq(seq(elA, elB), elC), seq(elA, elC), "", false},
 		{"elt-restricts-choice", verBoth, seq(choice(elA, elB), elC), seq(elA, elC), "", true},
 		{"elt-restricts-choice-not-a-branch", verBoth, seq(choice(elA, elB), elC), seq(elC, elC), "", false},
-		{"elt-restricts-repeating-choice", verBoth, seq(`<xs:choice maxOccurs="unbounded">` + elA + elB + `</xs:choice>`), seq(`<xs:element name="a" maxOccurs="3"/>`), "", true},
+		{"elt-restricts-repeating-choice", verBoth, seq(`<xs:choice maxOccurs="unbounded">` + elA + elB + `</xs:choice>`), seq(`<xs:element name="a" type="xs:string" maxOccurs="3"/>`), "", true},
+		{"no-type-is-anyType", verBoth, seq(elA), seq(`<xs:element name="a"/>`), "", false},
 		// A bare element is not allowed as the content of xs:restriction
 		// (schema for schemas: its content model is a group particle).
 		{"bare-element-in-restriction", verBoth, seq(elA), elA, "", false},

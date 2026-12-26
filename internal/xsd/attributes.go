@@ -108,7 +108,7 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 			// spacing significant (attO008 vs attO007).
 			var eq bool
 			if u.decl.typ != nil {
-				eq = u.decl.typ.fixedEqual(a.Value, u.fixed)
+				eq = u.decl.typ.fixedEqual(a.Value, u.fixed, el, u.vcScope)
 			} else {
 				eq = lexEqualCollapsed(a.Value, u.fixed)
 			}

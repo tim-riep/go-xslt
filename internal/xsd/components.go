@@ -281,6 +281,7 @@ type ElementDecl struct {
 	// typeDefaulted marks a declaration with neither @type nor an inline type:
 	// its anyType default may be replaced by a substitution-group head's type.
 	typeDefaulted bool
+	undeclared    bool // made for an element without a declaration that xsi:type governs
 	def, fixed    string
 	hasDefault    bool
 	hasFixed      bool
@@ -324,6 +325,7 @@ type AttributeDecl struct {
 	def, fixed string
 	hasDefault bool
 	hasFixed   bool
+	vcScope    *xmltree.Node // the namespaces of a QName value, as ElementDecl's
 }
 
 type attrUse struct {
@@ -335,6 +337,7 @@ type attrUse struct {
 	def, fixed string
 	hasDefault bool
 	hasFixed   bool
+	vcScope    *xmltree.Node // as AttributeDecl's
 	// inheritable: the USE-level {inheritable}, which overrides the referenced
 	// declaration's (cta0012: ref="lang" inheritable="false" wins).
 	inheritable bool

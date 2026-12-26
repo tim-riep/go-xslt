@@ -368,16 +368,28 @@ func checkAttrGroupCycles(docs []*schemaDoc, ver Version) error {
 // base's fixed value, and a required base attribute may not be made optional or
 // removed.
 func (c *compiler) checkAttrDerivation() error {
-	for _, t := range c.sch.types {
-		ct, ok := t.(*ComplexType)
-		if !ok || ct.derivation != "restriction" {
-			continue
-		}
+	for _, ct := range c.allCTs { // named AND anonymous complex types
 		base, ok := ct.baseType.(*ComplexType)
-		if !ok {
+		if !ok || len(ct.attrUses) == 0 {
 			continue
 		}
 		baseUses, _ := c.sch.effectiveAttrs(base)
+		if ct.derivation == "extension" {
+			// ct-props-correct.4: an extension has the attribute uses of its
+			// base as well as its own (§3.4.2), and no two of them the same
+			// name. (One use that both have from one attribute group is one.)
+			for _, bu := range baseUses {
+				for _, du := range ct.attrUses {
+					if du != bu && !du.prohibited && !bu.prohibited && du.decl != bu.decl && du.decl.name == bu.decl.name {
+						return invalidf("ct-props-correct.4", "attribute %s is declared by the base type already", du.decl.name)
+					}
+				}
+			}
+			continue
+		}
+		if ct.derivation != "restriction" {
+			continue
+		}
 		byName := make(map[xname]*attrUse, len(baseUses))
 		for _, u := range baseUses {
 			byName[u.decl.name] = u
@@ -403,9 +415,8 @@ func (c *compiler) checkAttrDerivation() error {
 // extension or restriction) from a base whose {final} forbids that method
 // (cos-ct-derived-ok / the @final and finalDefault control).
 func (c *compiler) checkFinalDerivation() error {
-	for _, t := range c.sch.types {
-		ct, ok := t.(*ComplexType)
-		if !ok || ct.derivation == "" {
+	for _, ct := range c.allCTs { // named AND anonymous complex types
+		if ct.derivation == "" {
 			continue
 		}
 		if base, ok := ct.baseType.(*ComplexType); ok && base.final[ct.derivation] {
@@ -635,32 +646,28 @@ func (c *compiler) parseSimpleContent(ct *ComplexType, sc *xmltree.Node) error {
 	}
 	ct.baseType = base
 	// Effective simple type: an inline restriction simpleType, else the base's.
+	simple := simpleContentType(base)
 	if inline := firstXSChild(body, "simpleType"); inline != nil {
 		st := &SimpleType{}
 		if err := c.parseSimpleTypeInto(st, inline); err != nil {
 			return err
 		}
-		// derivation-ok-restriction 5.1.1: the inline type must be validly
-		// derived from the base's content type. Provably impossible: a list or
-		// union standing where an atomic content type is required
-		// (particlesZ018: a list of xs:int restricting xs:decimal content).
-		if bst := simpleContentType(base); bst != nil && ct.derivation == "restriction" &&
-			(st.variety == vList || st.variety == vUnion) &&
-			bst.variety == vAtomic && bst.resolvePrim() != xpath.XSanyAtomicType {
-			return invalidf("derivation-ok-restriction.5.1.1",
-				"the inline simple type is not derived from the base's content type")
+		if ct.derivation == "restriction" {
+			c.inlined = append(c.inlined, inlinedSimple{st, base})
 		}
-		ct.simpleType = st
-	} else if st := simpleContentType(base); st != nil {
-		// A restriction may narrow the base's simple type with facets.
+		simple = st
+	}
+	if simple != nil {
+		// A restriction may narrow the simple type with facets: the inline one,
+		// or else the base's (§3.4.2).
+		ct.simpleType = simple
 		if res != nil && hasFacetChildren(body) {
-			nst := &SimpleType{base: st}
-			if err := c.parseFacets(nst, body); err != nil {
+			nst := &SimpleType{}
+			linkBase(nst, simple)
+			if err := c.restrictSimple(nst, body); err != nil {
 				return err
 			}
 			ct.simpleType = nst
-		} else {
-			ct.simpleType = st
 		}
 	} else {
 		ct.simpleType = anySimpleType()
@@ -873,7 +880,9 @@ func (c *compiler) parseModelGroup(node *xmltree.Node) (*modelGroup, error) {
 			if err != nil {
 				return nil, err
 			}
-			mg.particles = append(mg.particles, p)
+			if p.max != 0 {
+				mg.particles = append(mg.particles, p)
+			}
 		case "annotation":
 		}
 	}
@@ -985,7 +994,7 @@ func (c *compiler) checkContentBaseKind(ct *ComplexType) error {
 		// only attributes and stays valid).
 		if b, ok := ct.baseType.(*ComplexType); ok && ct.derivation == "extension" &&
 			b.kind == contentSimple &&
-			(!isEmptyParticle(ct.particle) || c.sch.version == Version11) {
+			(!emptyAsWritten(ct.particle) || c.sch.version == Version11) {
 			// 1.1 cos-ct-extends 1.4.2: the derived {content type} must stay the
 			// base's simple one, which a complexContent extension cannot express
 			// even with an empty particle (particlesZ031); 1.0 tolerates the
@@ -999,7 +1008,7 @@ func (c *compiler) checkContentBaseKind(ct *ComplexType) error {
 		// checked when both sides actually carry a particle.
 		if b, ok := ct.baseType.(*ComplexType); ok && ct.derivation == "extension" &&
 			b.name != (xname{xsNS, "anyType"}) &&
-			!isEmptyParticle(c.sch.effectiveParticle(b)) {
+			(b.kind == contentMixed || !isEmptyParticle(c.sch.effectiveParticle(b))) {
 			derivedMixed, baseMixed := ct.kind == contentMixed, b.kind == contentMixed
 			if !isEmptyParticle(ct.particle) && derivedMixed != baseMixed {
 				return invalidf("cos-ct-extends.1.4.3.2.2.1", "an extension may not change the mixedness of %s", b.name)
@@ -1150,7 +1159,7 @@ func (c *compiler) checkAllLimited(ct *ComplexType) error {
 		return nil
 	}
 	baseP := c.sch.effectiveParticle(base)
-	if isEmptyParticle(baseP) || isEmptyParticle(ct.particle) {
+	if emptyAsWritten(baseP) || emptyAsWritten(ct.particle) {
 		return nil
 	}
 	baseAll, derAll := isAllParticle(baseP), isAllParticle(ct.particle)
@@ -1196,11 +1205,8 @@ func (s *Schema) emptyContentType(ct *ComplexType) bool {
 		if ct.kind != contentEmpty && ct.kind != contentElementOnly {
 			return false
 		}
-		if p := ct.particle; p != nil && p.max != 0 {
-			mg, ok := p.term.(*modelGroup)
-			if !ok || p.ref || len(mg.particles) > 0 || mg.compositor == cChoice && p.min > 0 {
-				return false
-			}
+		if !emptyAsWritten(ct.particle) {
+			return false
 		}
 		if ct.derivation != "extension" {
 			return true
@@ -1212,6 +1218,16 @@ func (s *Schema) emptyContentType(ct *ComplexType) bool {
 		ct = base
 	}
 	return false // circular: no answer, so nothing is forbidden
+}
+
+// emptyAsWritten reports whether the model p of a complex type counts as none by
+// the mapping rules (see emptyContentType).
+func emptyAsWritten(p *particle) bool {
+	if p == nil || p.max == 0 {
+		return true
+	}
+	mg, ok := p.term.(*modelGroup)
+	return ok && !p.ref && len(mg.particles) == 0 && (mg.compositor != cChoice || p.min == 0)
 }
 
 // isMixed reports whether t is a complex type with mixed content.
@@ -1288,8 +1304,10 @@ func (c *compiler) checkAllRestrictions() error {
 		}
 		baseP := c.sch.effectiveParticle(base)
 		rc := &restrictionChecker{sch: c.sch}
-		if !rc.particleRestrictsOK(ct.particle, baseP) {
-			return invalidf("", "content model is not a valid restriction of base type %s", base.name)
+		// An empty {content type} restricts one that is empty or can be
+		// (derivation-ok-restriction 5.3), however the emptiness is written.
+		if !c.contentRestricts(rc, ct, base, baseP) {
+			return invalidf("", "content model is not a valid restriction of base type %s%s", base.name, rc.refusal())
 		}
 		// derivation-ok-restriction 2.1.2: an attribute use redeclared in the
 		// restriction must have a type validly derived from the base use's
@@ -1369,6 +1387,57 @@ func directBuiltinPrim(t *SimpleType) (xpath.AtomType, bool) {
 	return p, true
 }
 
+// refusal says which children the base does not allow, where that is known.
+func (rc *restrictionChecker) refusal() string {
+	if rc.refused == nil {
+		return ""
+	}
+	if len(rc.refused) == 0 {
+		return ", which does not allow empty content"
+	}
+	var b strings.Builder
+	for i, n := range rc.refused {
+		if i == 12 {
+			b.WriteString(", …")
+			break
+		}
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		switch {
+		case n.Local != unmentioned:
+			b.WriteString(n.String())
+		case n.Space == unmentioned:
+			b.WriteString("an element of another namespace")
+		default:
+			fmt.Fprintf(&b, "another element of namespace %q", n.Space)
+		}
+	}
+	return ", which does not allow the children " + b.String()
+}
+
+// contentRestricts checks the content model of ct against baseP, that of the
+// base it restricts.
+func (c *compiler) contentRestricts(rc *restrictionChecker, ct, base *ComplexType, baseP *particle) bool {
+	if c.sch.version == Version11 && base.name != (xname{xsNS, "anyType"}) {
+		// 1.1 compares what the two models match. Where that is too much work,
+		// or leaves a question open, the particles are compared.
+		switch rc.contentSubset(ct.particle, c.sch.effectiveOpenContent(ct), baseP, c.sch.effectiveOpenContent(base)) {
+		case subsetNo:
+			return false
+		case subsetYes:
+			// The suite has particlesK006 (a sequence that restricts an optional
+			// xs:all by making its required member optional) invalid in 1.1 too.
+			if baseP == nil || baseP.min > 0 || baseP.max == 0 || !isAllParticle(baseP) || isAllParticle(ct.particle) {
+				return true
+			}
+		}
+	}
+	// An empty {content type} restricts one that is empty or can be
+	// (derivation-ok-restriction 5.3), however the emptiness is written.
+	return emptyAsWritten(ct.particle) && (baseP == nil || emptiable(baseP)) || rc.particleRestrictsOK(ct.particle, baseP)
+}
+
 // wcNameSubsetOK checks the QName-level half of Wildcard Subset (1.1): the
 // derived wildcard may not re-admit a name the base's notQName excludes, and
 // the dynamic ##defined exclusion cannot be traded for a fixed name list —
@@ -1386,6 +1455,9 @@ func (c *compiler) checkOpenContentDerivation(ct *ComplexType) error {
 	case "restriction":
 		if own == nil || own.mode == "none" || own.wc == nil {
 			return nil // restricting open content away is always legal
+		}
+		if rc := (&restrictionChecker{sch: c.sch}); rc.contentSubset(ct.particle, c.sch.effectiveOpenContent(ct), c.sch.effectiveParticle(base), bEff) == subsetYes {
+			return nil
 		}
 		if isEmptyParticle(ct.particle) {
 			// With an EMPTY derived content model interleave and suffix admit
@@ -1526,14 +1598,14 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 		// named types are not a valid element-type restriction.
 		bc, bcok := base.(*ComplexType)
 		dc, dcok := derived.(*ComplexType)
-		if !bcok || !dcok || bc == nil || dc == nil || bc.name.zero() || dc.name.zero() {
+		if !bcok || !dcok || bc == nil || dc == nil {
 			return true
 		}
 		if bc.name == (xname{xsNS, "anyType"}) {
 			return true // every type derives from xs:anyType
 		}
 		for cur, n := dc, 0; cur != nil && n < 64; n++ {
-			if cur == bc || cur.name == bc.name {
+			if cur == bc || cur.name == bc.name && !bc.name.zero() {
 				return true
 			}
 			if restrictionOnly && cur.derivation == "extension" {
@@ -1549,8 +1621,8 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 	case bok && !dok:
 		// Base simple, derived complex: only valid if the derived complex chain
 		// (via simpleContent) reaches a simple type deriving from the base.
-		if bs == nil || bs.name.zero() {
-			return true // anonymous simple base: stay conservative
+		if bs == nil {
+			return true
 		}
 		cur := derived
 		for n := 0; n < 64; n++ {
@@ -1572,7 +1644,7 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 		return true
 	case !bok: // base complex, derived simple: a simple type derives from anyType/anySimpleType only
 		bc, _ := base.(*ComplexType)
-		if bc == nil || bc.name.zero() {
+		if bc == nil {
 			return true
 		}
 		return bc.name == (xname{xsNS, "anyType"})
@@ -1611,7 +1683,7 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 		// Same-variety list/union: derivation is only via the restriction chain.
 		// A NAMED user base not on the chain (e.g. two structurally-identical
 		// list types) is not a valid restriction; anonymous bases stay unchecked.
-		return bs.name.zero()
+		return false
 	}
 	bp := bs.resolvePrim()
 	if bp == xpath.XSanyAtomicType {
@@ -1622,7 +1694,8 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 	// primitive fallback would wrongly accept e.g. xs:string as a restriction of
 	// a user restriction OF xs:string. The builtin-hierarchy fallback applies
 	// only when the base is a plain builtin reference.
-	if !(bs.baseBuiltin && bs.base == nil && bs.name.zero() && !bs.facets.any() && !bs.declared) {
+	if !(bs.baseBuiltin && bs.base == nil && bs.name.zero() && !bs.declared &&
+		(!bs.facets.any() || bs.prim == xpath.XSdateTimeStamp)) { // the one built-in with a facet of its own
 		return false
 	}
 	return xpath.AtomDerivesFrom(ds.resolvePrim(), bp)
@@ -1783,7 +1856,7 @@ func (c *compiler) parseLocalElement(ch *xmltree.Node) (*ElementDecl, error) {
 	if err := c.fillElementCommon(ed, ch); err != nil {
 		return nil, err
 	}
-	if err := checkValueConstraint(ed.typ, ch, c.sch.version); err != nil {
+	if err := c.checkElementValue(ed, ch); err != nil {
 		return nil, err // a local element's fixed/default must fit its type (stZ070)
 	}
 	ed.abstract = attrIs(ch, "abstract", "true")
@@ -2274,7 +2347,7 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 		u.def, u.hasDefault = d, true
 	}
 	if fx, ok := ch.AttrLocal("fixed"); ok {
-		u.fixed, u.hasFixed = fx, true
+		u.fixed, u.hasFixed, u.vcScope = fx, true, nsScope(ch)
 	}
 	if u.prohibited && u.hasFixed {
 		// use="prohibited" together with an explicit fixed value: XSD 1.1 makes
@@ -2291,7 +2364,7 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 	if u.decl != nil && !u.hasDefault && !u.hasFixed {
 		switch {
 		case u.decl.hasFixed:
-			u.fixed, u.hasFixed = u.decl.fixed, true
+			u.fixed, u.hasFixed, u.vcScope = u.decl.fixed, true, u.decl.vcScope
 		case u.decl.hasDefault:
 			u.def, u.hasDefault = u.decl.def, true
 		}
@@ -2448,7 +2521,7 @@ func (c *compiler) checkSubstitutionGroups() error {
 			continue
 		}
 		for _, m := range members {
-			if m.typ == nil || m.typ == h.typ {
+			if m.typ == nil || typeIdentityEqual(m.typ, h.typ) {
 				continue
 			}
 			// e-props-correct.4: the member's type must be validly derived from

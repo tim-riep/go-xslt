@@ -2108,8 +2108,15 @@ libxslt's time to where it is now:
   by `analyze-string`, `xsl:map-entry`, an accumulator rule and `transform`
   now have identities of their own: `generate-id` gave all nodes of one tree the
   same id.
+- a forty-first round made a *map of a few entries* one object with everything
+  it holds. The rest of it was about results: random schemas and documents were
+  validated by two processors in both versions of XSD, and each difference was
+  settled by the text of the specification. The *content model of a
+  restriction* is now decided in XSD 1.1 by what the two models match, as the
+  specification defines it, and the error names children that the base type
+  does not allow.
 
-The sixth to fortieth rounds were each measured on Linux (a 4-core x86-64
+The sixth to forty-first rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured with version 0.5.1, after the thirty-third.
 

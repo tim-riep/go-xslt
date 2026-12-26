@@ -631,7 +631,7 @@ func typedValueOf(st *SimpleType, raw string) xpath.Object {
 		}
 		return xpath.FromItems(seq)
 	case vUnion:
-		if m := st.firstMemberRaw(v); m != nil {
+		if m := st.firstMemberRaw(v, nil); m != nil {
 			return typedValueOf(m, v)
 		}
 		return xpath.NewUntyped(v)

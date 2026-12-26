@@ -13,6 +13,12 @@ import "github.com/tim-riep/go-xslt/internal/xmltree"
 // one object and what a cont becomes under a name is remembered, so for the
 // repeated children of a document the pass is a walk through a table.
 //
+// Where an element particle and a wildcard compete for a child the element takes
+// it, whatever becomes of the children after it: that is the validation-path of
+// Structures 1.1 §3.8.4.1, and the one path there is under Unique Particle
+// Attribution in both versions. So <a/><a/> does not match (any?, a). Open content
+// takes only what the model has no path for (§3.4.4.3 clauses 2.3 and 3.3).
+//
 // It decides cvc-particle and cvc-model-group (Structures 1.1 §3.8.4 and
 // §3.9.4) with cvc-complex-content (§3.4.4.3) for open content. The counting
 // matcher (bigmatch.go) goes before it, being cheaper where a name says which
@@ -43,6 +49,7 @@ type cont struct {
 type contStep struct {
 	name xname
 	to   []*cont
+	by   term // the particle's term that took the child
 }
 
 type contKey struct {
@@ -73,6 +80,11 @@ type modelAuto struct {
 	work    int
 	depth   int
 	failed  bool // the work or the depth was exhausted: no verdict
+	wild    bool // read looks at the wildcards, not the elements
+	by      term // what read found
+	// anyPath has every way of matching count, not only the validation-path:
+	// for the comparison with the reference matcher.
+	anyPath bool
 	key     []byte
 }
 
@@ -185,19 +197,25 @@ func (a *modelAuto) add(set []*cont, c *cont) []*cont {
 	return append(set, c)
 }
 
-// after returns the conts c can become by reading a child named nn.
-func (a *modelAuto) after(c *cont, nn xname) []*cont {
+// after returns the conts c can become by reading a child named nn, and the
+// element or the wildcard that takes it.
+func (a *modelAuto) after(c *cont, nn xname) ([]*cont, term) {
 	for i := range c.memo {
 		if c.memo[i].name == nn {
-			return c.memo[i].to
+			return c.memo[i].to, c.memo[i].by
 		}
 	}
 	a.list++
+	a.wild, a.by = false, nil
 	to := a.read(nil, c, nn)
-	if len(c.memo) < contMemoMax && !a.failed {
-		c.memo = append(c.memo, contStep{nn, to})
+	if len(to) == 0 || a.anyPath {
+		a.wild = true
+		to = a.read(to, c, nn)
 	}
-	return to
+	if len(c.memo) < contMemoMax && !a.failed {
+		c.memo = append(c.memo, contStep{nn, to, a.by})
+	}
+	return to, a.by
 }
 
 func (a *modelAuto) read(set []*cont, c *cont, nn xname) []*cont {
@@ -265,11 +283,13 @@ func (a *modelAuto) start(set []*cont, t term, next *cont, nn xname) []*cont {
 	}
 	switch t := t.(type) {
 	case *ElementDecl:
-		if a.s.matchesElementName(t, nn) {
+		if !a.wild && a.s.matchesElementName(t, nn) {
+			a.by = t
 			return a.put(set, next)
 		}
 	case *wildcard:
-		if wildcardMatches(t, nn) {
+		if a.wild && wildcardMatches(t, nn) {
+			a.by = t
 			return a.put(set, next)
 		}
 	case *modelGroup:
@@ -305,7 +325,8 @@ func (a *modelAuto) start(set []*cont, t term, next *cont, nn xname) []*cont {
 
 // pick reads the child as a member of an xs:all, each up to its own number of
 // occurrences: an element goes before a wildcard, the first of either that has
-// room before the others. nil: none has.
+// room before the others. nil: none has, or it is a wildcard and read looks for
+// an element, or the reverse.
 func (a *modelAuto) pick(g *modelGroup, counts []int32, next *cont, nn xname) *cont {
 	members := a.allMembers(g)
 	at := -1
@@ -331,6 +352,10 @@ func (a *modelAuto) pick(g *modelGroup, counts []int32, next *cont, nn xname) *c
 	if at < 0 {
 		return nil
 	}
+	if _, wild := members[at].term.(*wildcard); wild != a.wild {
+		return nil
+	}
+	a.by = members[at].term
 	now := append([]int32(nil), counts...)
 	if sub := members[at]; sub.max != unbounded || int(now[at]) < max(sub.min, 1) {
 		now[at]++
@@ -407,38 +432,49 @@ func (r *modelRun) start() parseState {
 	return parseState{set: []*cont{r.a.intern(contKey{p: r.a.p}, nil)}}
 }
 
-const (
-	byModel = 1 << iota // the child may be taken by the model
-	byOpen              // … by the interleaved open content
-)
-
-// step reads one child. buf is an array for the new set.
-func (r *modelRun) step(st parseState, nn xname, by int, buf []*cont) parseState {
+// step reads one child and says what takes it. buf is an array for the new set.
+func (r *modelRun) step(st parseState, nn xname, buf []*cont) (parseState, term) {
 	a := r.a
 	a.set++
 	out := parseState{set: buf[:0]}
-	open := by&byOpen != 0 && r.open != nil && wildcardMatches(r.open, nn)
+	var by term
+	open := r.open != nil && wildcardMatches(r.open, nn)
 	for _, c := range st.set {
 		if a.spend() {
-			return parseState{}
+			return parseState{}, nil
 		}
-		if by&byModel != 0 {
-			to := a.after(c, nn)
-			for _, t := range to {
-				out.set = a.add(out.set, t)
-			}
-			if open && c.kind == contAll && len(to) > 0 {
-				continue // a member of the xs:all takes it
+		to, t := a.after(c, nn)
+		if len(to) > 0 {
+			if by == nil {
+				by = t
+			} else if _, wild := t.(*wildcard); !a.anyPath {
+				if _, had := by.(*wildcard); had && !wild { // the element goes first
+					a.set++
+					out.set, by = out.set[:0], t
+				} else if wild && !had {
+					continue
+				}
 			}
 		}
-		if open {
+		for _, t := range to {
+			out.set = a.add(out.set, t)
+		}
+		if a.anyPath && open && !(c.kind == contAll && len(to) > 0) {
 			out.set = a.add(out.set, c)
 		}
 	}
+	if len(out.set) > 0 && !a.anyPath {
+		return out, by
+	}
+	if open && !a.anyPath {
+		out.set = append(out.set, st.set...)
+		return out, r.open
+	}
 	if r.suffix != nil && r.accepts(st) && wildcardMatches(r.suffix, nn) {
 		out.tail = true
+		return out, r.suffix
 	}
-	return out
+	return out, by
 }
 
 func (r *modelRun) accepts(st parseState) bool {
@@ -463,7 +499,7 @@ func (s *Schema) autoMatch(p *particle, kids []*xmltree.Node, oc *openContent) (
 	st, spare := r.start(), bufs[1][:0]
 	st.set = append(bufs[0][:0], st.set...)
 	for _, kid := range kids {
-		next := r.step(st, nameOf(kid), byModel|byOpen, spare)
+		next, _ := r.step(st, nameOf(kid), spare)
 		if next.dead() {
 			return false, !r.a.failed
 		}
@@ -472,135 +508,23 @@ func (s *Schema) autoMatch(p *particle, kids []*xmltree.Node, oc *openContent) (
 	return r.accepts(st), !r.a.failed
 }
 
-// parses answers, for the children of one element that satisfy its model, how
-// a single child can be taken: by a wildcard, by open content. The ways of
-// matching the children before and after it are found once for all of them.
-type parses struct {
-	r    *modelRun
-	kids []*xmltree.Node
-	fwd  []parseState // fwd[i]: after the first i children
-	// alive[i][k]: the children from i on can be read from fwd[i].set[k].
-	alive  [][]bool
-	rest   []bool // rest[i]: suffix open content can take all children from i on
-	opened []bool // openTaken's answer
-	// The state after the children before pinAt, of which those pinned were
-	// read as taken by a wildcard.
-	pin   parseState
-	pinAt int
-}
-
-func (s *Schema) parsesOf(p *particle, oc *openContent, kids []*xmltree.Node) *parses {
+// takers returns what takes each of the children of an element that match its
+// model: the *ElementDecl of a particle (for a member of its substitution group
+// too) or the *wildcard, of the model or open content. A child after the first
+// that nothing takes has nil.
+func (s *Schema) takers(p *particle, oc *openContent, kids []*xmltree.Node) []term {
 	r := s.runOf(p, oc, len(kids))
-	x := &parses{r: r, kids: kids, fwd: make([]parseState, len(kids)+1), alive: make([][]bool, len(kids)+1), rest: make([]bool, len(kids)+1)}
-	x.fwd[0] = r.start()
-	x.pin = x.fwd[0]
+	out := make([]term, len(kids))
+	var bufs [2][4]*cont
+	st, spare := r.start(), bufs[1][:0]
+	st.set = append(bufs[0][:0], st.set...)
 	for i, kid := range kids {
-		x.fwd[i+1] = r.step(x.fwd[i], nameOf(kid), byModel|byOpen, nil)
-	}
-	x.rest[len(kids)] = true
-	for i := len(kids); i >= 0; i-- {
-		if i < len(kids) {
-			x.rest[i] = x.rest[i+1] && r.suffix != nil && wildcardMatches(r.suffix, nameOf(kids[i]))
+		next, by := r.step(st, nameOf(kid), spare)
+		if next.dead() {
+			break
 		}
-		x.alive[i] = make([]bool, len(x.fwd[i].set))
-		for k, c := range x.fwd[i].set {
-			x.alive[i][k] = x.lives(c, i)
-		}
+		out[i] = by
+		spare, st = st.set, next
 	}
-	return x
-}
-
-// lives reports whether the children from i on can be read from c, given the
-// same for all conts of fwd[i+1].
-func (x *parses) lives(c *cont, i int) bool {
-	if x.rest[i] && x.r.a.done(c) {
-		return true
-	}
-	if i == len(x.kids) {
-		return false
-	}
-	return x.anyAlive(x.r.step(parseState{set: []*cont{c}}, nameOf(x.kids[i]), byModel|byOpen, nil), i+1)
-}
-
-// anyAlive reports whether the children from i on can be read from st.
-func (x *parses) anyAlive(st parseState, i int) bool {
-	if st.tail && x.rest[i] {
-		return true
-	}
-	for _, c := range st.set {
-		if x.isAlive(c, i) {
-			return true
-		}
-	}
-	return false
-}
-
-func (x *parses) isAlive(c *cont, i int) bool {
-	for k, have := range x.fwd[i].set {
-		if have == c {
-			return x.alive[i][k]
-		}
-	}
-	// Not met on the way of the children as they are (a wildcard with
-	// notQName takes a probe and not the child): read them from here.
-	st := parseState{set: []*cont{c}}
-	for ; i < len(x.kids) && !st.dead(); i++ {
-		st = x.r.step(st, nameOf(x.kids[i]), byModel|byOpen, nil)
-	}
-	return !st.dead() && x.r.accepts(st)
-}
-
-// probeName is a name in nn's namespace that no declaration has: only a
-// wildcard takes a child of this name.
-func probeName(nn xname) xname {
-	nn.Local = "\x00wildcard-probe"
-	return nn
-}
-
-// byWildcard reports whether some way of matching has a wildcard, of the model
-// or open content, take child i.
-func (x *parses) byWildcard(i int) bool {
-	ok := x.anyAlive(x.r.step(x.fwd[i], probeName(nameOf(x.kids[i])), byModel|byOpen, nil), i+1)
-	return ok && !x.r.a.failed
-}
-
-// pinnable is byWildcard given that the children pinned (pinTo) are taken by
-// wildcards. It is asked for ascending i.
-func (x *parses) pinnable(i int) bool {
-	for ; x.pinAt < i; x.pinAt++ {
-		x.pin = x.r.step(x.pin, nameOf(x.kids[x.pinAt]), byModel|byOpen, nil)
-	}
-	ok := x.anyAlive(x.r.step(x.pin, probeName(nameOf(x.kids[i])), byModel|byOpen, nil), i+1)
-	return ok && !x.r.a.failed
-}
-
-// pinTo has a wildcard take child i, which pinnable was asked for last.
-func (x *parses) pinTo(i int) {
-	x.pin = x.r.step(x.pin, probeName(nameOf(x.kids[i])), byModel|byOpen, nil)
-	x.pinAt = i + 1
-}
-
-// openTaken decides, left to right, which children the model takes and which
-// fall to the interleaved open content: the model consumes a child if the
-// children can still be matched given what was decided before (open025: a
-// repeatable model element takes the repeat; open047: an earlier same-named
-// child of the model leaves the later one to the wildcard).
-func (x *parses) openTaken(i int) bool {
-	if x.opened == nil {
-		x.opened = make([]bool, len(x.kids))
-		st := x.fwd[0]
-		for k, kid := range x.kids {
-			nn := nameOf(kid)
-			next := x.r.step(st, nn, byModel, nil)
-			if !x.anyAlive(next, k+1) {
-				next = x.r.step(st, nn, byOpen, nil)
-				if !x.anyAlive(next, k+1) {
-					break
-				}
-				x.opened[k] = true
-			}
-			st = next
-		}
-	}
-	return x.opened[i]
+	return out
 }

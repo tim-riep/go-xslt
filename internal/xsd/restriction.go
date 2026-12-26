@@ -20,6 +20,7 @@ type restrictionChecker struct {
 	// (seq restricting choice); XSD 1.0 does not grant substitution-group
 	// equivalence there (particlesZ028 is invalid in 1.0, valid in 1.1).
 	inMapAndSum bool
+	refused     []xname // see contentSubset
 }
 
 // normalizeParticle collapses "pointless" particles: a model group occurring
@@ -405,7 +406,7 @@ func (rc *restrictionChecker) elementRestrictsElement(re, bt *ElementDecl) bool 
 		}
 		if !lexEqualCollapsed(re.fixed, bt.fixed) {
 			st := simpleContentType(bt.typ)
-			if st == nil || !st.fixedEqual(re.fixed, bt.fixed) {
+			if st == nil || !st.fixedEqual(re.fixed, bt.fixed, re.vcScope, bt.vcScope) {
 				return false
 			}
 		}

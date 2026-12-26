@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="validation-path">
+  <annotation><documentation>An element particle goes before a wildcard that competes with it, whatever becomes of the
+    children after it (validation-path, XSD 1.1 Part 1, 3.8.4.1); open content takes only what the
+    model has no path for (3.4.4.3).</documentation></annotation>
+  <testGroup name="local-validation-path-any-element" version="1.1">
+    <annotation><documentation>(any?, a) takes one a with a, not with the wildcard.</documentation></annotation>
+    <schemaTest name="local-validation-path-any-element.s">
+      <schemaDocument xlink:href="validation-path-any-element.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-validation-path-any-element.v1">
+      <instanceDocument xlink:href="validation-path-any-element.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-validation-path-any-element.v2">
+      <instanceDocument xlink:href="validation-path-any-element.v2.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-validation-path-any-element.i1">
+      <instanceDocument xlink:href="validation-path-any-element.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-validation-path-all-any-element" version="1.1">
+    <annotation><documentation>In an xs:all the second a is the wildcard's.</documentation></annotation>
+    <schemaTest name="local-validation-path-all-any-element.s">
+      <schemaDocument xlink:href="validation-path-all-any-element.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-validation-path-all-any-element.v1">
+      <instanceDocument xlink:href="validation-path-all-any-element.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-validation-path-all-any-element.i1">
+      <instanceDocument xlink:href="validation-path-all-any-element.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-validation-path-open-suffix" version="1.1">
+    <annotation><documentation>Open content after the model only.</documentation></annotation>
+    <schemaTest name="local-validation-path-open-suffix.s">
+      <schemaDocument xlink:href="validation-path-open-suffix.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-validation-path-open-suffix.v1">
+      <instanceDocument xlink:href="validation-path-open-suffix.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-validation-path-open-suffix.i1">
+      <instanceDocument xlink:href="validation-path-open-suffix.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-validation-path-removed-branch">
+    <annotation><documentation>minOccurs="0" maxOccurs="0" is no component at all, so the choice is not optional.</documentation></annotation>
+    <schemaTest name="local-validation-path-removed-branch.s">
+      <schemaDocument xlink:href="validation-path-removed-branch.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-validation-path-removed-branch.v1">
+      <instanceDocument xlink:href="validation-path-removed-branch.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-validation-path-removed-branch.i1">
+      <instanceDocument xlink:href="validation-path-removed-branch.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-validation-path-removed-branch.i2">
+      <instanceDocument xlink:href="validation-path-removed-branch.i2.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+</testSet>

@@ -22,13 +22,6 @@ type matcher struct {
 	// open, when set, is an INTERLEAVE open-content wildcard (1.1): at any
 	// position, children it admits may be skipped over (the closure below).
 	open *wildcard
-	// noOpenAt, when ≥ 0, bars the open wildcard from absorbing that child —
-	// the probe for element-beats-wildcard attribution (open025 vs open047).
-	noOpenAt int
-	// forceOpen/forceModel pin an attribution per child index during the
-	// greedy left-to-right assignment (see greedyOpenAttribution).
-	forceOpen  map[int]bool
-	forceModel map[int]bool
 }
 
 // clo returns pos plus every position reachable by skipping open-content
@@ -36,7 +29,7 @@ type matcher struct {
 func (m *matcher) clo(pos int) map[int]bool {
 	out := map[int]bool{pos: true}
 	for i := pos; m.open != nil && i < len(m.ch) &&
-		i != m.noOpenAt && !m.forceModel[i] && wildcardMatches(m.open, nameOf(m.ch[i])); i++ {
+		wildcardMatches(m.open, nameOf(m.ch[i])); i++ {
 		out[i+1] = true
 	}
 	return out
@@ -67,7 +60,7 @@ func (s *Schema) refMatchesOpen(p *particle, kids []*xmltree.Node, oc *openConte
 	if oc == nil || oc.wc == nil {
 		return s.refMatches(p, kids)
 	}
-	m := &matcher{s: s, ch: kids, memo: map[mkey]map[int]bool{}, active: map[mkey]bool{}, budget: 120_000, noOpenAt: -1}
+	m := &matcher{s: s, ch: kids, memo: map[mkey]map[int]bool{}, active: map[mkey]bool{}, budget: 120_000}
 	if oc.mode == "interleave" {
 		m.open = oc.wc
 	}
@@ -97,48 +90,11 @@ func (s *Schema) refMatchesOpen(p *particle, kids []*xmltree.Node, oc *openConte
 	return false, !m.exhausted
 }
 
-// greedyOpenAttribution decides, LEFT TO RIGHT, which children the model takes
-// and which fall to the interleave open wildcard: at each index the model
-// consumes the child if a full parse with all earlier pins still exists
-// (open025: a repeatable model element takes the repeat; open047: an earlier
-// same-named child pinned to the model leaves the later one to the wildcard).
-// Returns the open-attributed index set (nil when not applicable).
-func (s *Schema) greedyOpenAttribution(p *particle, kids []*xmltree.Node, oc *openContent) map[int]bool {
-	if oc == nil || oc.wc == nil || oc.mode != "interleave" || p == nil {
-		return nil
-	}
-	forceOpen := map[int]bool{}
-	forceModel := map[int]bool{}
-	try := func() bool {
-		m := &matcher{s: s, ch: kids, memo: map[mkey]map[int]bool{}, active: map[mkey]bool{},
-			budget: 120_000, noOpenAt: -1, open: oc.wc,
-			forceOpen: forceOpen, forceModel: forceModel}
-		return m.particle(p, 0)[len(kids)]
-	}
-	open := map[int]bool{}
-	for i := range kids {
-		forceModel[i] = true
-		if try() {
-			continue // the model takes it
-		}
-		delete(forceModel, i)
-		forceOpen[i] = true
-		if !try() {
-			// Neither pin completes a parse — leave the rest unpinned; the
-			// caller's overall match already decided validity.
-			delete(forceOpen, i)
-			break
-		}
-		open[i] = true
-	}
-	return open
-}
-
 func (s *Schema) refMatches(p *particle, kids []*xmltree.Node) (matched, ok bool) {
 	if p == nil {
 		return len(kids) == 0, true
 	}
-	m := &matcher{s: s, ch: kids, memo: map[mkey]map[int]bool{}, active: map[mkey]bool{}, budget: 120_000, noOpenAt: -1}
+	m := &matcher{s: s, ch: kids, memo: map[mkey]map[int]bool{}, active: map[mkey]bool{}, budget: 120_000}
 	res := m.particle(p, 0)[len(kids)]
 	return res, !m.exhausted
 }
@@ -251,11 +207,11 @@ func (m *matcher) groupNullable(mg *modelGroup, seen map[*modelGroup]bool) bool 
 func (m *matcher) termOnce(t term, pos int) map[int]bool {
 	switch term := t.(type) {
 	case *ElementDecl:
-		if pos < len(m.ch) && !m.forceOpen[pos] && m.s.matchesElementName(term, nameOf(m.ch[pos])) {
+		if pos < len(m.ch) && m.s.matchesElementName(term, nameOf(m.ch[pos])) {
 			return map[int]bool{pos + 1: true}
 		}
 	case *wildcard:
-		if pos < len(m.ch) && !m.forceOpen[pos] && wildcardMatches(term, nameOf(m.ch[pos])) {
+		if pos < len(m.ch) && wildcardMatches(term, nameOf(m.ch[pos])) {
 			return map[int]bool{pos + 1: true}
 		}
 	case *modelGroup:
