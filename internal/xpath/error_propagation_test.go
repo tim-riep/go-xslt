@@ -62,4 +62,3 @@ func TestOperandErrorsAreReported(t *testing.T) {
 		}
 	}
 }
-

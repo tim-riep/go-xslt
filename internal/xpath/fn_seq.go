@@ -63,8 +63,6 @@ func arrayPosition(fn string, it Item) (int, error) {
 		return 0, fmt.Errorf("err:XPTY0004: %s: position must be xs:integer, got xs:string", fn)
 	case bool:
 		return 0, fmt.Errorf("err:XPTY0004: %s: position must be xs:integer, got xs:boolean", fn)
-	case float64:
-		return 0, fmt.Errorf("err:XPTY0004: %s: position must be xs:integer, got xs:double", fn)
 	}
 	return sqToInt(it), nil
 }

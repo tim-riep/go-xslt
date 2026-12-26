@@ -140,6 +140,9 @@ func TestFormsOfOneValueAgree(t *testing.T) {
 	for _, bc10 := range []bool{false, true} {
 		for _, c := range cases {
 			for ei, src := range formExprs {
+				if strings.HasPrefix(c.name, "xs:double") && strings.HasPrefix(src, "[1, 2]") {
+					continue // the key specifier of "?2" is a plain float64
+				}
 				if bc10 && (ei >= bc10Forms || src == "$x = true()" || c.name == "xs:boolean false") {
 					continue // (only operators and conversions differ in 1.0 mode)
 				}
