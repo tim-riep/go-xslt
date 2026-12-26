@@ -6524,14 +6524,6 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 	return idx, nil
 }
 
-// walkAll visits every element (and its attributes) plus text nodes in the tree.
-// walkAll visits every node of a tree in document order: the node itself, its
-// attribute nodes, its NAMESPACE nodes (XSLT 3.0 lets an xsl:key match pattern
-// select namespace nodes — key-087/090), then its children.
-func (eng *engine) walkAll(n *xmltree.Node, fn func(*xmltree.Node)) {
-	eng.walkAllNS(n, fn, true)
-}
-
 // walkElements visits every element of a tree in document order.
 func walkElements(n *xmltree.Node, fn func(*xmltree.Node)) {
 	if n.Kind == xmltree.KindElement {

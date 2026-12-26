@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -345,26 +344,6 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		}
 		return xpath.NodeSet{env.current}, true, nil
 
-	case "generate-id":
-		// Zero-arity generate-id() uses the CONTEXT node (".", which inside a
-		// predicate is the node being tested), not current().
-		node := env.current
-		if ctx != nil && ctx.Node != nil {
-			node = ctx.Node
-		}
-		if len(args) > 0 {
-			if ns, ok := xpath.ToNodeSet(args[0]); ok {
-				if len(ns) == 0 {
-					return "", true, nil
-				}
-				node = ns[0]
-			}
-		}
-		if node == nil {
-			return "", true, nil
-		}
-		return "id" + strconv.Itoa(node.Order()), true, nil
-
 	case "document":
 		// document($uri-sequence[, $base-node]) — XSLT's legacy analog of
 		// fn:doc, extended (2.0+) to accept a general sequence (XSLT 1.0
@@ -374,9 +353,6 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		// of the stylesheet element containing this call (ctx.BaseURI,
 		// document-0107/0111/0203). The result never contains duplicate
 		// nodes (document-0401).
-		if len(args) == 0 {
-			return xpath.NodeSet{}, true, nil
-		}
 		atomicBase := ctx.StaticBase()
 		haveBaseNode := false
 		if len(args) > 1 {
@@ -1509,103 +1485,6 @@ func (eng *engine) funcAvailable(env *evalEnv, name string, arity int, hasArity 
 	}
 	return stdFuncAvailable(uri, local, arity, hasArity)
 }
-
-// formatNumber implements a useful subset of format-number(): #, 0, decimal
-// separator, grouping separator (','), and a literal prefix/suffix. Subpatterns
-// (positive;negative) are not yet supported.
-func formatNumber(value float64, pattern string) string {
-	// Split optional prefix/suffix around the number pattern.
-	start, end := 0, len(pattern)
-	for start < len(pattern) && !isPatternChar(pattern[start]) {
-		start++
-	}
-	for end > start && !isPatternChar(pattern[end-1]) {
-		end--
-	}
-	prefix := pattern[:start]
-	suffix := pattern[end:]
-	core := pattern[start:end]
-
-	intPart, fracPart := core, ""
-	if i := strings.IndexByte(core, '.'); i >= 0 {
-		intPart, fracPart = core[:i], core[i+1:]
-	}
-
-	minFrac := strings.Count(fracPart, "0")
-	maxFrac := len(strings.ReplaceAll(fracPart, ",", ""))
-	grouped := strings.Contains(intPart, ",")
-
-	neg := value < 0
-	if neg {
-		value = -value
-	}
-	// Round to maxFrac digits.
-	s := strconv.FormatFloat(value, 'f', maxFrauxClamp(maxFrac), 64)
-	ip, fp := s, ""
-	if i := strings.IndexByte(s, '.'); i >= 0 {
-		ip, fp = s[:i], s[i+1:]
-	}
-	// Trim/pad fraction to [minFrac, maxFrac].
-	for len(fp) > minFrac && strings.HasSuffix(fp, "0") {
-		fp = fp[:len(fp)-1]
-	}
-	for len(fp) < minFrac {
-		fp += "0"
-	}
-	if grouped {
-		ip = group(ip)
-	}
-	var b strings.Builder
-	b.WriteString(prefix)
-	if neg {
-		b.WriteByte('-')
-	}
-	b.WriteString(ip)
-	if fp != "" {
-		b.WriteByte('.')
-		b.WriteString(fp)
-	}
-	b.WriteString(suffix)
-	return b.String()
-}
-
-func maxFrauxClamp(n int) int {
-	if n < 0 {
-		return 0
-	}
-	if n > 15 {
-		return 15
-	}
-	return n
-}
-
-func isPatternChar(c byte) bool {
-	return c == '#' || c == '0' || c == '.' || c == ','
-}
-
-func group(intPart string) string {
-	n := len(intPart)
-	if n <= 3 {
-		return intPart
-	}
-	var b strings.Builder
-	rem := n % 3
-	if rem > 0 {
-		b.WriteString(intPart[:rem])
-		if n > rem {
-			b.WriteByte(',')
-		}
-	}
-	for i := rem; i < n; i += 3 {
-		b.WriteString(intPart[i : i+3])
-		if i+3 < n {
-			b.WriteByte(',')
-		}
-	}
-	return b.String()
-}
-
-var _ = fmt.Sprintf
 
 // nodeInSubtree reports whether n is top or a descendant of top (attributes
 // count via their owner element).

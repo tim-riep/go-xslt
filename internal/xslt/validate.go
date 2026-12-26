@@ -499,9 +499,6 @@ func checkIterateExit(el *xmltree.Node) error {
 		return nil
 	}
 	declared := map[string]bool{}
-	for _, ch := range el.Parent.Children {
-		_ = ch
-	}
 	for _, ch := range iter.Children {
 		if ch.Kind == xmltree.KindElement && ch.Space() == NS && ch.Local() == "param" {
 			if n, ok := ch.AttrLocal("name"); ok {

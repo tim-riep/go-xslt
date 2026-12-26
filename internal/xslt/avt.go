@@ -30,9 +30,6 @@ func (a *avt) isConstant() (string, bool) {
 	return "", false
 }
 
-// parseAVT compiles an attribute value template string.
-func parseAVT(s string) (*avt, error) { return parseAVTFor(nil, s) }
-
 // parseAVTFor is parseAVT for an AVT WRITTEN ON el, so that a schema component
 // name inside an embedded expression resolves against the stylesheet's
 // imported components exactly as it would in a plain @select
