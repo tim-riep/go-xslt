@@ -186,6 +186,11 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 				keepScratch(ctx, ns)
 			}
 			done = inBuf
+		} else if _, self := a.(*ContextItemExpr); self {
+			if ns = selfScratch(ctx); ns == nil {
+				return evalExpr(a, ctx) // an atomic item, or none
+			}
+			inBuf, done = true, true
 		} else {
 			// A path of several steps (scratchPath): its last step's set
 			// is built in the scratch array the same way.
@@ -194,7 +199,10 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 		}
 	}
 	if !done {
-		ns, v, _, err = evalNodes(a, ctx)
+		var isPath bool
+		if ns, v, isPath, err = evalNodes(a, ctx); !isPath {
+			return evalExpr(a, ctx)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -250,6 +258,10 @@ func (n *FuncCall) evalBareArgCall(ctx *Context) (Object, bool, error) {
 			return nil, true, err
 		}
 		keepScratch(ctx, ns)
+	} else if _, self := n.Args[0].(*ContextItemExpr); self {
+		if ns = selfScratch(ctx); ns == nil {
+			return nil, false, nil
+		}
 	} else {
 		// A path of several steps (scratchPath): a postfix value or a
 		// pattern top leaves the call to the plain path.
@@ -399,10 +411,12 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 		}
 		var scratch, pass uint32
 		for i, a := range n.Args {
-			if _, isPath := a.(*PathExpr); isPath {
+			_, isPath := a.(*PathExpr)
+			_, self := a.(*ContextItemExpr)
+			if isPath || self {
 				if p := f.spec(i); p != nil && p.kind == akAtomic {
 					plan |= planFuseArgs | 1<<(planArgShift+i)
-					if unionStep(a) != nil || scratchPath(a) != nil {
+					if self || unionStep(a) != nil || scratchPath(a) != nil {
 						scratch |= 1 << i
 					}
 				}
@@ -427,7 +441,8 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 }
 
 // bareArgCall reports a call of fn:string, or of an atomic type's xs:
-// constructor, whose one argument is a one-step path (unionStep): evalFunc
+// constructor, whose one argument is a path (unionStep, scratchPath) or
+// ".": evalFunc
 // builds the path's set in the scratch array and passes one plain node as
 // the bare node — fn:string reads its item()? argument through the item
 // helpers and the constructors through itemCount/itemAt/Atomize, all of
@@ -435,7 +450,10 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 // detached set, as before. (An extension function named with the xs prefix
 // is never reached: dispatchFunc takes every xs: call to the constructors.)
 func (n *FuncCall) bareArgCall() bool {
-	if len(n.Args) != 1 || (unionStep(n.Args[0]) == nil && scratchPath(n.Args[0]) == nil) {
+	if len(n.Args) != 1 {
+		return false
+	}
+	if _, self := n.Args[0].(*ContextItemExpr); !self && unionStep(n.Args[0]) == nil && scratchPath(n.Args[0]) == nil {
 		return false
 	}
 	if n.Prefix == "xs" {

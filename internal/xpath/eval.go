@@ -15,6 +15,14 @@ import (
 // range is an implementation limit (XPDY0130), which XPath 3.1 allows.
 const rangeMaterializeLimit = 10_000_000
 
+// rangeOperandFast is rangeOperand of one integer within int64.
+func rangeOperandFast(o Object) (int64, bool) {
+	if a, ok := o.(*Atomic); ok && isIntegerType(a.T) {
+		return a.intFast()
+	}
+	return 0, false
+}
+
 // rangeOperand atomizes an operand of the `to` operator: () → absent (the range
 // is empty — K-RangeExpr-5), a single xs:integer (an untypedAtomic is cast to
 // one) → its value, and anything else — decimals and doubles included — is
@@ -720,95 +728,29 @@ func evalExpr(e Expr, ctx *Context) (Object, error) {
 
 // evalExprNode is evalExpr's dispatch on the expression's kind.
 func evalExprNode(e Expr, ctx *Context) (Object, error) {
+	// The three kinds met most, before the search over all of them.
+	if n, ok := e.(*FuncCall); ok {
+		return evalFunc(n, ctx)
+	}
+	if n, ok := e.(*VarRef); ok {
+		return evalNodeVarRef(n, ctx)
+	}
+	if n, ok := e.(*PathExpr); ok {
+		return evalNodePathExpr(n, ctx)
+	}
 	switch n := e.(type) {
 	case *LiteralExpr:
 		return n.Val, nil
-	case *VarRef:
-		if v, ok := ctx.locals.lookup(varKey(ctx, n.Prefix, n.Local)); ok {
-			return v, nil
-		}
-		if ctx.Vars != nil {
-			if v, ok := ctx.Vars.ResolveVar(n.Prefix, n.Local); ok {
-				return v, nil
-			}
-		}
-		return nil, fmt.Errorf("undefined variable $%s", qn(n.Prefix, n.Local))
-	case *FuncCall:
-		return evalFunc(n, ctx)
 	case *UnaryExpr:
-		v, err := evalExpr(n.X, ctx)
-		if err != nil {
-			return nil, err
-		}
-		return unaryArith(ctx, v, !n.Plus)
+		return evalNodeUnaryExpr(n, ctx)
 	case *BinaryExpr:
 		return evalBinary(n, ctx)
 	case *UnionExpr:
-		if ls, rs := unionStep(n.L), unionStep(n.R); ls != nil && rs != nil &&
-			ctx != nil && ctx.Node != nil && !ctx.Node.SynthCtx() && ctx.PatternTop == nil &&
-			ctx.evalDepth < maxEvalDepth {
-			return evalStepUnion(ls, rs, ctx)
-		}
-		l, err := evalExpr(n.L, ctx)
-		if err != nil {
-			return nil, err
-		}
-		r, err := evalExpr(n.R, ctx)
-		if err != nil {
-			return nil, err
-		}
-		ls, err := nodeSetOperand(l, "union")
-		if err != nil {
-			return nil, err
-		}
-		rs, err := nodeSetOperand(r, "union")
-		if err != nil {
-			return nil, err
-		}
-		if u, ok := argStackOf(ctx).joinOrdered(ls, rs); ok {
-			return u, nil
-		}
-		// One exactly sized allocation (the two chained appends grew the
-		// result twice for "@*|node()", the most evaluated union there is).
-		u := make(NodeSet, 0, len(ls)+len(rs))
-		u = append(u, ls...)
-		u = append(u, rs...)
-		return u.normalize(), nil
+		return evalNodeUnionExpr(n, ctx)
 	case *FilterExpr:
 		return evalFilter(n, ctx)
-	case *PathExpr:
-		ns, v, err := evalPathNodes(n, ctx)
-		if err != nil {
-			return nil, err
-		}
-		if v != nil {
-			return v, nil
-		}
-		return ns, nil
 	case *ContextItemExpr:
-		if ctx.CtxItem != nil {
-			return FromItems([]Item{ctx.CtxItem}), nil
-		}
-		if ctx.Node != nil {
-			// A SynthCtx text node is not a real node: it is the host's
-			// stand-in for an ATOMIC context item (xsl:for-each /
-			// xsl:apply-templates / xsl:analyze-string over a non-node
-			// sequence). When the host recorded the item's original type
-			// (TypeAnno), "." must yield that ATOMIC VALUE, not the stand-in
-			// node — otherwise "." instance of xs:integer, ". gt 0" and
-			// friends see a node and silently answer the wrong thing
-			// (match-127..135, match-240*).
-			if ctx.Node.SynthCtx() {
-				if a, ok := nodeTypedValue(ctx.Node); ok {
-					return FromItems([]Item{a}), nil
-				}
-			}
-			return NodeSet{ctx.Node}, nil
-		}
-		if ctx.NoFocus {
-			return nil, fmt.Errorf("err:XPDY0002: the context item is absent")
-		}
-		return Sequence{}, nil
+		return evalNodeContextItemExpr(n, ctx)
 	case *CompareExpr:
 		return evalCompareExpr(n, ctx)
 	case *StringConcatExpr:
@@ -816,26 +758,9 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 	case *IntersectExceptExpr:
 		return evalIntersectExcept(n, ctx)
 	case *InstanceOfExpr:
-		if err := checkBareTypes(n.Type, ctx); err != nil {
-			return nil, err
-		}
-		v, err := evalExpr(n.X, ctx)
-		if err != nil {
-			return nil, err
-		}
-		return MatchesSeqTypeCtx(n.Type, v, ctx), nil
+		return evalNodeInstanceOfExpr(n, ctx)
 	case *TreatExpr:
-		if err := checkBareTypes(n.Type, ctx); err != nil {
-			return nil, err
-		}
-		v, err := evalExpr(n.X, ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !MatchesSeqTypeCtx(n.Type, v, ctx) {
-			return nil, fmt.Errorf("err:XPDY0050: value does not match treated type")
-		}
-		return v, nil
+		return evalNodeTreatExpr(n, ctx)
 	case *CastExpr:
 		return evalCast(n, ctx)
 	case *ArrowExpr:
@@ -843,309 +768,407 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 	case *SimpleMapExpr:
 		return evalSimpleMap(n, ctx)
 	case *NamedFuncRef:
-		ref := n
-		ns := ref.URI
-		if ns == "" {
-			var ok bool
-			ns, ok = nsForKnownPrefix(ref.Prefix)
-			if !ok && ctx.NS != nil {
-				ns, _ = ctx.NS.ResolveNS(ref.Prefix)
-			}
-		}
-		if fn, ok := lookupFunction(ctx, ns, ref.Local, ref.Arity); ok {
-			return fn, nil
-		}
-		// A host-declared function (an xsl:function) referenced by name: take
-		// the host's own function item, which carries its DECLARED signature,
-		// rather than falling through to the untyped name-dispatch wrapper
-		// below (higher-order-functions-032/033/034 test local:f#2 against
-		// typed function tests).
-		if ctx != nil && ctx.ResolveNamedFunction != nil && ns != "" {
-			if fn, ok := ctx.ResolveNamedFunction(ns, ref.Local, ref.Arity); ok {
-				return fn, nil
-			}
-		}
-		// A KNOWN standard function referenced at an arity it does not have is
-		// a static error (fn:unparsed-text#0 / #3 — XPST0017), not a deferred
-		// dynamic failure.
-		if lo, hi, known := stdArity(ns, ref.Local); known {
-			if stdArityOutside(ns, ref.Local, lo, hi, ref.Arity) {
-				return nil, fmt.Errorf("err:XPST0017: %s#%d does not exist", ref.Local, ref.Arity)
-			}
-		} else if ns == nsFn && ctx.Funcs == nil {
-			// An fn: name that is neither implemented nor catalogued does not
-			// exist (environment-variable-003/004: fn:environment-variables#0).
-			// With a host resolver the name may still be a host-supplied
-			// function (XSLT's current#0, key#2 …), so only a pure XPath
-			// context can reject it statically.
-			return nil, fmt.Errorf("err:XPST0017: function fn:%s#%d does not exist", ref.Local, ref.Arity)
-		}
-		// Fall back to name dispatch (host/user functions not in our registries).
-		prefix := ref.Prefix
-		if prefix == "" && ref.URI != "" {
-			prefix = bracedPrefixForURI(ref.URI)
-		}
-		if prefix == "" && ref.Local == "current" && ref.Arity == 0 {
-			// current() relies on the LEXICAL context of its own direct call
-			// site (the innermost enclosing expression's initial focus); it
-			// has no meaning called indirectly through a dereferenced
-			// function item, so referencing it as current#0 and invoking it
-			// dynamically is always a dynamic error (XTDE1360), regardless of
-			// whether a context item happens to be available at the call
-			// site.
-			return sigApply(&Function{Arity: 0, Name: "current", NS: ns, Call: func(args []Object) (Object, error) {
-				return nil, fmt.Errorf("err:XTDE1360: current() may not be called via a dynamic function reference")
-			}}), nil
-		}
-		if ref.Local == "current-output-uri" && ref.Arity == 0 && (ns == nsFn || ns == "") {
-			// Like current#0 above, fn:current-output-uri has no meaning when
-			// reached through a function item: there is no result document
-			// being written at the point of a dynamic call, so it yields the
-			// empty sequence (current-output-uri-016, W3C bug 30411).
-			return sigApply(&Function{Arity: 0, Name: "current-output-uri", NS: ns, Call: func(args []Object) (Object, error) {
-				return Sequence{}, nil
-			}}), nil
-		}
-		if prefix == "" && ref.Arity == 0 {
-			// Same rule as current#0 above for the grouping functions: the
-			// current group and current grouping key are parts of the XSLT
-			// dynamic context that a function item does not capture, so a call
-			// made THROUGH such an item never has them — even when the call
-			// happens to sit inside some other xsl:for-each-group
-			// (for-each-group-090 invokes an outer group's current-group#0
-			// from inside an inner grouping and must still fail).
-			switch ref.Local {
-			case "current-group":
-				return sigApply(&Function{Arity: 0, Name: ref.Local, NS: ns, Call: func(args []Object) (Object, error) {
-					return nil, fmt.Errorf("err:XTDE1061: current-group() may not be called via a dynamic function reference")
-				}}), nil
-			case "current-grouping-key":
-				return sigApply(&Function{Arity: 0, Name: ref.Local, NS: ns, Call: func(args []Object) (Object, error) {
-					return nil, fmt.Errorf("err:XTDE1071: current-grouping-key() may not be called via a dynamic function reference")
-				}}), nil
-			}
-		}
-		if prefix == "" && ref.Local == "regex-group" && ref.Arity == 1 {
-			// XSLT 3.0 §5.3.4: the captured substrings belong to the dynamic
-			// context of the xsl:analyze-string that is being evaluated, and a
-			// dynamic function call has none — so regex-group() reached
-			// through a function item sees no captured substrings and returns
-			// a zero-length string, rather than the groups of whatever
-			// xsl:analyze-string happens to enclose the CALL (regex-090/091:
-			// $g(2) inside a nested analyze-string is "", not "222").
-			return sigApply(&Function{Arity: 1, Name: "regex-group", NS: ns, Call: func(args []Object) (Object, error) {
-				return "", nil
-			}}), nil
-		}
-		// The captured context is marked so a host function that depends on
-		// the focus can tell it was reached THROUGH a function item — see
-		// Context.ViaFunctionItem and XSLT 3.0 §10.3.6.
-		captured := ctx
-		if captured != nil {
-			// The function item keeps ctx (or a copy of it, which still
-			// points at the host's resolvers): see Context.capture.
-			ctx.capture()
-			if !captured.ViaFunctionItem {
-				c := *captured
-				c.ViaFunctionItem = true
-				captured = &c
-			}
-		}
-		return sigApply(&Function{Arity: ref.Arity, Name: ref.Local, NS: ns, Call: func(args []Object) (Object, error) {
-			return dispatchFunc(prefix, ref.Local, args, captured)
-		}}), nil
+		return evalNodeNamedFuncRef(n, ctx)
 	case *Placeholder:
 		return nil, fmt.Errorf("argument placeholder '?' outside a function call")
 	case *SequenceExpr:
 		return evalSequence(n, ctx)
 	case *RangeExpr:
-		fromV, err := evalExpr(n.From, ctx)
-		if err != nil {
-			return nil, err
-		}
-		toV, err := evalExpr(n.To, ctx)
-		if err != nil {
-			return nil, err
-		}
-		from, fromOK, err := rangeOperand(ctx, fromV)
-		if err != nil {
-			return nil, err
-		}
-		to, toOK, err := rangeOperand(ctx, toV)
-		if err != nil {
-			return nil, err
-		}
-		if !fromOK || !toOK || from.Cmp(to) > 0 {
-			return Sequence{}, nil
-		}
-		// We model sequences eagerly, so a range is materialized; one too
-		// long for that ("65 to 65536*65536") is an implementation limit.
-		span := new(big.Int).Sub(to, from)
-		if !span.IsInt64() || span.Int64() >= rangeMaterializeLimit {
-			return nil, fmt.Errorf("err:XPDY0130: integer range too large (%s to %s)", from, to)
-		}
-		count := span.Int64()
-		if count >= rangeMemoMin-1 && count < rangeMemoMax && from.IsInt64() && to.IsInt64() && ctx.ArgStack != nil && !disableLazy {
-			return ctx.ArgStack.rangeOf(from.Int64(), int(count)+1), nil
-		}
-		items := make([]Item, 0, count+1)
-		if from.IsInt64() && to.IsInt64() {
-			lo := from.Int64()
-			for k := int64(0); k <= count; k++ { // by offset: lo+k never overflows past to
-				if k&4095 == 0 {
-					if err := ctx.poll(); err != nil {
-						return nil, err
-					}
-				}
-				items = append(items, NewInteger(lo+k))
-			}
-		} else {
-			for k := int64(0); k <= count; k++ {
-				items = append(items, NewIntegerBig(new(big.Int).Add(from, big.NewInt(k))))
-			}
-		}
-		return FromItems(items), nil
+		return evalRange(n, ctx)
 	case *IfExpr:
-		cond, err := evalExpr(n.Cond, ctx)
-		if err != nil {
-			return nil, err
-		}
-		cb, err := EffectiveBoolErr(cond)
-		if err != nil {
-			return nil, err
-		}
-		if cb {
-			return evalExpr(n.Then, ctx)
-		}
-		return evalExpr(n.Else, ctx)
+		return evalNodeIfExpr(n, ctx)
 	case *ForExpr:
 		return evalForExpr(n, ctx)
 	case *LetExpr:
-		cur := ctx
-		for _, b := range n.Binds {
-			v, err := evalExpr(b.Seq, cur)
-			if err != nil {
-				return nil, err
-			}
-			cur = withLocal(cur, varKey(cur, b.Prefix, b.Local), v)
-		}
-		return evalExpr(n.Body, cur)
+		return evalNodeLetExpr(n, ctx)
 	case *QuantExpr:
-		ok, err := evalQuantExpr(n, ctx)
-		return ok, err
+		return evalNodeQuantExpr(n, ctx)
 	case *MapExpr:
-		m := NewMapSized(len(n.Keys))
-		for i := range n.Keys {
-			kv, err := evalExpr(n.Keys[i], ctx)
-			if err != nil {
-				return nil, err
-			}
-			vv, err := evalExpr(n.Vals[i], ctx)
-			if err != nil {
-				return nil, err
-			}
-			// A map key must be EXACTLY ONE atomic value (MapConstructor-023:
-			// a filtered range yielding 0 or 2+ items is XPTY0004).
-			kitems, err := Atomize(kv)
-			if err != nil {
-				return nil, err
-			}
-			if len(kitems) != 1 {
-				return nil, fmt.Errorf("err:XPTY0004: a map key must be a single atomic value, got %d items", len(kitems))
-			}
-			if m.Contains(kitems[0]) {
-				return nil, fmt.Errorf("err:XQDY0137: duplicate key in map constructor")
-			}
-			m.Put(kitems[0], vv)
-		}
-		return m, nil
+		return evalNodeMapExpr(n, ctx)
 	case *ArrayExpr:
 		return evalArray(n, ctx)
 	case *InlineFunc:
-		for _, pt := range n.ParamTypes {
-			if err := checkBareTypes(pt, ctx); err != nil {
-				return nil, err
-			}
-		}
-		if err := checkBareTypes(n.RetType, ctx); err != nil {
-			return nil, err
-		}
-		return evalInlineFunc(n, ctx), nil
+		return evalNodeInlineFunc(n, ctx)
 	case *LookupExpr:
 		return evalLookup(n, ctx)
 	case *DynCall:
-		baseV, err := evalExpr(n.Base, ctx)
+		return evalNodeDynCall(n, ctx)
+	}
+	return nil, fmt.Errorf("cannot evaluate expression %T", e)
+}
+
+func evalNodeVarRef(n *VarRef, ctx *Context) (Object, error) {
+	if v, ok := ctx.locals.lookup(varKey(ctx, n.Prefix, n.Local)); ok {
+		return v, nil
+	}
+	if ctx.Vars != nil {
+		if v, ok := ctx.Vars.ResolveVar(n.Prefix, n.Local); ok {
+			return v, nil
+		}
+	}
+	return nil, fmt.Errorf("undefined variable $%s", qn(n.Prefix, n.Local))
+}
+
+func evalNodeUnaryExpr(n *UnaryExpr, ctx *Context) (Object, error) {
+	v, err := evalExpr(n.X, ctx)
+	if err != nil {
+		return nil, err
+	}
+	return unaryArith(ctx, v, !n.Plus)
+}
+
+func evalNodeUnionExpr(n *UnionExpr, ctx *Context) (Object, error) {
+	if ls, rs := unionStep(n.L), unionStep(n.R); ls != nil && rs != nil &&
+		ctx != nil && ctx.Node != nil && !ctx.Node.SynthCtx() && ctx.PatternTop == nil &&
+		ctx.evalDepth < maxEvalDepth {
+		return evalStepUnion(ls, rs, ctx)
+	}
+	l, err := evalExpr(n.L, ctx)
+	if err != nil {
+		return nil, err
+	}
+	r, err := evalExpr(n.R, ctx)
+	if err != nil {
+		return nil, err
+	}
+	ls, err := nodeSetOperand(l, "union")
+	if err != nil {
+		return nil, err
+	}
+	rs, err := nodeSetOperand(r, "union")
+	if err != nil {
+		return nil, err
+	}
+	if u, ok := argStackOf(ctx).joinOrdered(ls, rs); ok {
+		return u, nil
+	}
+	// One exactly sized allocation (the two chained appends grew the
+	// result twice for "@*|node()", the most evaluated union there is).
+	u := make(NodeSet, 0, len(ls)+len(rs))
+	u = append(u, ls...)
+	u = append(u, rs...)
+	return u.normalize(), nil
+}
+
+func evalNodePathExpr(n *PathExpr, ctx *Context) (Object, error) {
+	ns, v, err := evalPathNodes(n, ctx)
+	if err != nil {
+		return nil, err
+	}
+	if v != nil {
+		return v, nil
+	}
+	return ns, nil
+}
+
+func evalNodeContextItemExpr(n *ContextItemExpr, ctx *Context) (Object, error) {
+	if ctx.CtxItem != nil {
+		return singleItem(ctx.CtxItem), nil
+	}
+	if ctx.Node != nil {
+		// A SynthCtx text node is not a real node: it is the host's
+		// stand-in for an ATOMIC context item (xsl:for-each /
+		// xsl:apply-templates / xsl:analyze-string over a non-node
+		// sequence). When the host recorded the item's original type
+		// (TypeAnno), "." must yield that ATOMIC VALUE, not the stand-in
+		// node — otherwise "." instance of xs:integer, ". gt 0" and
+		// friends see a node and silently answer the wrong thing
+		// (match-127..135, match-240*).
+		if ctx.Node.SynthCtx() {
+			if a, ok := nodeTypedValue(ctx.Node); ok {
+				return singleItem(a), nil
+			}
+		}
+		return NodeSet{ctx.Node}, nil
+	}
+	if ctx.NoFocus {
+		return nil, fmt.Errorf("err:XPDY0002: the context item is absent")
+	}
+	return Sequence{}, nil
+}
+
+func evalNodeInstanceOfExpr(n *InstanceOfExpr, ctx *Context) (Object, error) {
+	if err := checkBareTypes(n.Type, ctx); err != nil {
+		return nil, err
+	}
+	v, err := evalExpr(n.X, ctx)
+	if err != nil {
+		return nil, err
+	}
+	return MatchesSeqTypeCtx(n.Type, v, ctx), nil
+}
+
+func evalNodeTreatExpr(n *TreatExpr, ctx *Context) (Object, error) {
+	if err := checkBareTypes(n.Type, ctx); err != nil {
+		return nil, err
+	}
+	v, err := evalExpr(n.X, ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !MatchesSeqTypeCtx(n.Type, v, ctx) {
+		return nil, fmt.Errorf("err:XPDY0050: value does not match treated type")
+	}
+	return v, nil
+}
+
+func evalNodeNamedFuncRef(n *NamedFuncRef, ctx *Context) (Object, error) {
+	ref := n
+	ns := ref.URI
+	if ns == "" {
+		var ok bool
+		ns, ok = nsForKnownPrefix(ref.Prefix)
+		if !ok && ctx.NS != nil {
+			ns, _ = ctx.NS.ResolveNS(ref.Prefix)
+		}
+	}
+	if fn, ok := lookupFunction(ctx, ns, ref.Local, ref.Arity); ok {
+		return fn, nil
+	}
+	// A host-declared function (an xsl:function) referenced by name: take
+	// the host's own function item, which carries its DECLARED signature,
+	// rather than falling through to the untyped name-dispatch wrapper
+	// below (higher-order-functions-032/033/034 test local:f#2 against
+	// typed function tests).
+	if ctx != nil && ctx.ResolveNamedFunction != nil && ns != "" {
+		if fn, ok := ctx.ResolveNamedFunction(ns, ref.Local, ref.Arity); ok {
+			return fn, nil
+		}
+	}
+	// A KNOWN standard function referenced at an arity it does not have is
+	// a static error (fn:unparsed-text#0 / #3 — XPST0017), not a deferred
+	// dynamic failure.
+	if lo, hi, known := stdArity(ns, ref.Local); known {
+		if stdArityOutside(ns, ref.Local, lo, hi, ref.Arity) {
+			return nil, fmt.Errorf("err:XPST0017: %s#%d does not exist", ref.Local, ref.Arity)
+		}
+	} else if ns == nsFn && ctx.Funcs == nil {
+		// An fn: name that is neither implemented nor catalogued does not
+		// exist (environment-variable-003/004: fn:environment-variables#0).
+		// With a host resolver the name may still be a host-supplied
+		// function (XSLT's current#0, key#2 …), so only a pure XPath
+		// context can reject it statically.
+		return nil, fmt.Errorf("err:XPST0017: function fn:%s#%d does not exist", ref.Local, ref.Arity)
+	}
+	// Fall back to name dispatch (host/user functions not in our registries).
+	prefix := ref.Prefix
+	if prefix == "" && ref.URI != "" {
+		prefix = bracedPrefixForURI(ref.URI)
+	}
+	if prefix == "" && ref.Local == "current" && ref.Arity == 0 {
+		// current() relies on the LEXICAL context of its own direct call
+		// site (the innermost enclosing expression's initial focus); it
+		// has no meaning called indirectly through a dereferenced
+		// function item, so referencing it as current#0 and invoking it
+		// dynamically is always a dynamic error (XTDE1360), regardless of
+		// whether a context item happens to be available at the call
+		// site.
+		return sigApply(&Function{Arity: 0, Name: "current", NS: ns, Call: func(args []Object) (Object, error) {
+			return nil, fmt.Errorf("err:XTDE1360: current() may not be called via a dynamic function reference")
+		}}), nil
+	}
+	if ref.Local == "current-output-uri" && ref.Arity == 0 && (ns == nsFn || ns == "") {
+		// Like current#0 above, fn:current-output-uri has no meaning when
+		// reached through a function item: there is no result document
+		// being written at the point of a dynamic call, so it yields the
+		// empty sequence (current-output-uri-016, W3C bug 30411).
+		return sigApply(&Function{Arity: 0, Name: "current-output-uri", NS: ns, Call: func(args []Object) (Object, error) {
+			return Sequence{}, nil
+		}}), nil
+	}
+	if prefix == "" && ref.Arity == 0 {
+		// Same rule as current#0 above for the grouping functions: the
+		// current group and current grouping key are parts of the XSLT
+		// dynamic context that a function item does not capture, so a call
+		// made THROUGH such an item never has them — even when the call
+		// happens to sit inside some other xsl:for-each-group
+		// (for-each-group-090 invokes an outer group's current-group#0
+		// from inside an inner grouping and must still fail).
+		switch ref.Local {
+		case "current-group":
+			return sigApply(&Function{Arity: 0, Name: ref.Local, NS: ns, Call: func(args []Object) (Object, error) {
+				return nil, fmt.Errorf("err:XTDE1061: current-group() may not be called via a dynamic function reference")
+			}}), nil
+		case "current-grouping-key":
+			return sigApply(&Function{Arity: 0, Name: ref.Local, NS: ns, Call: func(args []Object) (Object, error) {
+				return nil, fmt.Errorf("err:XTDE1071: current-grouping-key() may not be called via a dynamic function reference")
+			}}), nil
+		}
+	}
+	if prefix == "" && ref.Local == "regex-group" && ref.Arity == 1 {
+		// XSLT 3.0 §5.3.4: the captured substrings belong to the dynamic
+		// context of the xsl:analyze-string that is being evaluated, and a
+		// dynamic function call has none — so regex-group() reached
+		// through a function item sees no captured substrings and returns
+		// a zero-length string, rather than the groups of whatever
+		// xsl:analyze-string happens to enclose the CALL (regex-090/091:
+		// $g(2) inside a nested analyze-string is "", not "222").
+		return sigApply(&Function{Arity: 1, Name: "regex-group", NS: ns, Call: func(args []Object) (Object, error) {
+			return "", nil
+		}}), nil
+	}
+	// The captured context is marked so a host function that depends on
+	// the focus can tell it was reached THROUGH a function item — see
+	// Context.ViaFunctionItem and XSLT 3.0 §10.3.6.
+	captured := ctx
+	if captured != nil {
+		// The function item keeps ctx (or a copy of it, which still
+		// points at the host's resolvers): see Context.capture.
+		ctx.capture()
+		if !captured.ViaFunctionItem {
+			c := *captured
+			c.ViaFunctionItem = true
+			captured = &c
+		}
+	}
+	return sigApply(&Function{Arity: ref.Arity, Name: ref.Local, NS: ns, Call: func(args []Object) (Object, error) {
+		return dispatchFunc(prefix, ref.Local, args, captured)
+	}}), nil
+}
+
+func evalNodeIfExpr(n *IfExpr, ctx *Context) (Object, error) {
+	cond, err := evalExpr(n.Cond, ctx)
+	if err != nil {
+		return nil, err
+	}
+	cb, err := EffectiveBoolErr(cond)
+	if err != nil {
+		return nil, err
+	}
+	if cb {
+		return evalExpr(n.Then, ctx)
+	}
+	return evalExpr(n.Else, ctx)
+}
+
+func evalNodeLetExpr(n *LetExpr, ctx *Context) (Object, error) {
+	cur := ctx
+	for _, b := range n.Binds {
+		v, err := evalExpr(b.Seq, cur)
 		if err != nil {
 			return nil, err
 		}
-		holes := 0
-		for _, a := range n.Args {
-			if _, ok := a.(*Placeholder); ok {
-				holes++
-			}
+		cur = withLocal(cur, varKey(cur, b.Prefix, b.Local), v)
+	}
+	return evalExpr(n.Body, cur)
+}
+
+func evalNodeQuantExpr(n *QuantExpr, ctx *Context) (Object, error) {
+	ok, err := evalQuantExpr(n, ctx)
+	return ok, err
+}
+
+func evalNodeMapExpr(n *MapExpr, ctx *Context) (Object, error) {
+	m := NewMapSized(len(n.Keys))
+	for i := range n.Keys {
+		kv, err := evalExpr(n.Keys[i], ctx)
+		if err != nil {
+			return nil, err
 		}
-		if holes == 0 {
-			// The callee is exactly one item (xqhof12: a sequence of four
-			// functions applied to an argument is XPTY0004).
-			if c := itemCount(baseV); c != 1 {
-				return nil, fmt.Errorf("err:XPTY0004: dynamic function call on %d items", c)
+		vv, err := evalExpr(n.Vals[i], ctx)
+		if err != nil {
+			return nil, err
+		}
+		// A map key must be EXACTLY ONE atomic value (MapConstructor-023:
+		// a filtered range yielding 0 or 2+ items is XPTY0004).
+		kitems, err := Atomize(kv)
+		if err != nil {
+			return nil, err
+		}
+		if len(kitems) != 1 {
+			return nil, fmt.Errorf("err:XPTY0004: a map key must be a single atomic value, got %d items", len(kitems))
+		}
+		if m.Contains(kitems[0]) {
+			return nil, fmt.Errorf("err:XQDY0137: duplicate key in map constructor")
+		}
+		m.Put(kitems[0], vv)
+	}
+	return m, nil
+}
+
+func evalNodeInlineFunc(n *InlineFunc, ctx *Context) (Object, error) {
+	for _, pt := range n.ParamTypes {
+		if err := checkBareTypes(pt, ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkBareTypes(n.RetType, ctx); err != nil {
+		return nil, err
+	}
+	return evalInlineFunc(n, ctx), nil
+}
+
+func evalNodeDynCall(n *DynCall, ctx *Context) (Object, error) {
+	baseV, err := evalExpr(n.Base, ctx)
+	if err != nil {
+		return nil, err
+	}
+	holes := 0
+	for _, a := range n.Args {
+		if _, ok := a.(*Placeholder); ok {
+			holes++
+		}
+	}
+	if holes == 0 {
+		// The callee is exactly one item (xqhof12: a sequence of four
+		// functions applied to an argument is XPTY0004).
+		if c := itemCount(baseV); c != 1 {
+			return nil, fmt.Errorf("err:XPTY0004: dynamic function call on %d items", c)
+		}
+		if m, ok := firstItem(baseV).(*Map); ok && len(n.Args) == 1 {
+			// A map lookup, $m($k): the one argument is the key, with
+			// no argument slice around it (callItemAsFunction's map
+			// case, which reads the key the same way).
+			k, err := evalExpr(n.Args[0], ctx)
+			if err != nil {
+				return nil, err
 			}
-			if m, ok := firstItem(baseV).(*Map); ok && len(n.Args) == 1 {
-				// A map lookup, $m($k): the one argument is the key, with
-				// no argument slice around it (callItemAsFunction's map
-				// case, which reads the key the same way).
-				k, err := evalExpr(n.Args[0], ctx)
-				if err != nil {
-					return nil, err
-				}
-				return mapCallGet(m, k)
-			}
-			args := make([]Object, len(n.Args))
-			for i, a := range n.Args {
-				v, err := evalExpr(a, ctx)
-				if err != nil {
-					return nil, err
-				}
-				args[i] = v
-			}
-			return callItemAsFunction(firstItem(baseV), args)
+			return mapCallGet(m, k)
 		}
 		args := make([]Object, len(n.Args))
-		isHole := make([]bool, len(n.Args))
 		for i, a := range n.Args {
-			if _, ok := a.(*Placeholder); ok {
-				isHole[i] = true
-				continue
-			}
 			v, err := evalExpr(a, ctx)
 			if err != nil {
 				return nil, err
 			}
 			args[i] = v
 		}
-		// Partial application of a dynamic call: $f(?, 3) — the same shape as
-		// evalFunc's named-call case (fn-function-lookup-612).
-		base := firstItem(baseV)
-		if fn, ok := base.(*Function); ok && fn.Arity != len(n.Args) {
-			return nil, fmt.Errorf("err:XPTY0004: function of arity %d called with %d arguments", fn.Arity, len(n.Args))
-		}
-		return &Function{Arity: holes, Call: func(supplied []Object) (Object, error) {
-			filled := make([]Object, len(args))
-			si := 0
-			for i := range args {
-				if isHole[i] {
-					if si < len(supplied) {
-						filled[i] = supplied[si]
-						si++
-					}
-				} else {
-					filled[i] = args[i]
-				}
-			}
-			return callItemAsFunction(base, filled)
-		}}, nil
+		return callItemAsFunction(firstItem(baseV), args)
 	}
-	return nil, fmt.Errorf("cannot evaluate expression %T", e)
+	args := make([]Object, len(n.Args))
+	isHole := make([]bool, len(n.Args))
+	for i, a := range n.Args {
+		if _, ok := a.(*Placeholder); ok {
+			isHole[i] = true
+			continue
+		}
+		v, err := evalExpr(a, ctx)
+		if err != nil {
+			return nil, err
+		}
+		args[i] = v
+	}
+	// Partial application of a dynamic call: $f(?, 3) — the same shape as
+	// evalFunc's named-call case (fn-function-lookup-612).
+	base := firstItem(baseV)
+	if fn, ok := base.(*Function); ok && fn.Arity != len(n.Args) {
+		return nil, fmt.Errorf("err:XPTY0004: function of arity %d called with %d arguments", fn.Arity, len(n.Args))
+	}
+	return &Function{Arity: holes, Call: func(supplied []Object) (Object, error) {
+		filled := make([]Object, len(args))
+		si := 0
+		for i := range args {
+			if isHole[i] {
+				if si < len(supplied) {
+					filled[i] = supplied[si]
+					si++
+				}
+			} else {
+				filled[i] = args[i]
+			}
+		}
+		return callItemAsFunction(base, filled)
+	}}, nil
 }
 
 // callItemAsFunction invokes an item used in function-call position: a function
@@ -1270,6 +1293,81 @@ func evalForOver(binds []VarBind, i int, seqV Object, ctx *Context, body Expr) (
 		stack.giveCtx(sub)
 	}
 	return FromItems(out), nil
+}
+
+// evalRange is "a to b".
+func evalRange(n *RangeExpr, ctx *Context) (Object, error) {
+	fromV, err := evalExpr(n.From, ctx)
+	if err != nil {
+		return nil, err
+	}
+	toV, err := evalExpr(n.To, ctx)
+	if err != nil {
+		return nil, err
+	}
+	if lo, ok := rangeOperandFast(fromV); ok {
+		// Two small integers and a short range: "1 to $n", "$a to $b".
+		if hi, ok := rangeOperandFast(toV); ok {
+			if lo > hi {
+				return Sequence{}, nil
+			}
+			if n := uint64(hi) - uint64(lo); n < rangeMemoMin-1 {
+				if n == 0 {
+					return NewInteger(lo), nil
+				}
+				return smallRange(lo, int(n)+1), nil
+			}
+		}
+	}
+	from, fromOK, err := rangeOperand(ctx, fromV)
+	if err != nil {
+		return nil, err
+	}
+	to, toOK, err := rangeOperand(ctx, toV)
+	if err != nil {
+		return nil, err
+	}
+	if !fromOK || !toOK || from.Cmp(to) > 0 {
+		return Sequence{}, nil
+	}
+	// We model sequences eagerly, so a range is materialized; one too
+	// long for that ("65 to 65536*65536") is an implementation limit.
+	span := new(big.Int).Sub(to, from)
+	if !span.IsInt64() || span.Int64() >= rangeMaterializeLimit {
+		return nil, fmt.Errorf("err:XPDY0130: integer range too large (%s to %s)", from, to)
+	}
+	count := span.Int64()
+	if count >= rangeMemoMin-1 && count < rangeMemoMax && from.IsInt64() && to.IsInt64() && ctx.ArgStack != nil && !disableLazy {
+		return ctx.ArgStack.rangeOf(from.Int64(), int(count)+1), nil
+	}
+	items := make([]Item, 0, count+1)
+	if from.IsInt64() && to.IsInt64() {
+		lo := from.Int64()
+		for k := int64(0); k <= count; k++ { // by offset: lo+k never overflows past to
+			if k&4095 == 0 {
+				if err := ctx.poll(); err != nil {
+					return nil, err
+				}
+			}
+			items = append(items, NewInteger(lo+k))
+		}
+	} else {
+		for k := int64(0); k <= count; k++ {
+			items = append(items, NewIntegerBig(new(big.Int).Add(from, big.NewInt(k))))
+		}
+	}
+	return FromItems(items), nil
+}
+
+// smallRange is the n integers from lo on, their atoms in one allocation.
+func smallRange(lo int64, n int) Object {
+	atoms := make([]Atomic, n)
+	items := make(Sequence, n)
+	for i := range atoms {
+		atoms[i] = *NewInteger(lo + int64(i))
+		items[i] = &atoms[i]
+	}
+	return items
 }
 
 // singleItem is FromItems([]Item{it}) without the slice: a node becomes a
@@ -1458,10 +1556,6 @@ const maxCallDepth = 10000
 type callDepth struct{ n int }
 
 func evalInlineFunc(n *InlineFunc, ctx *Context) *Function {
-	params := n.Params
-	ptypes := n.ParamTypes
-	rtype := n.RetType
-	body := n.Body
 	captured := ctx
 	ctx.capture()
 	// The counter travels with the function value and into the contexts its
@@ -1471,74 +1565,127 @@ func evalInlineFunc(n *InlineFunc, ctx *Context) *Function {
 	if calls == nil {
 		calls = &callDepth{}
 	}
+	f := &inlineFunc{def: n, ctx: captured, calls: calls}
 	return &Function{
-		Arity:  len(params),
-		Name:   "", // inline functions are anonymous (function-name returns ())
-		Typed:  true,
-		Params: ptypes,
-		Ret:    rtype,
-		Call: func(args []Object) (Object, error) {
-			// XPath 3.1 §3.1.7: the focus is ABSENT inside an inline
-			// function body — '.' there is XPDY0002 (inline-fn-005), not
-			// the caller's context item.
-			focusless := *captured
-			focusless.Node, focusless.CtxItem, focusless.Pos, focusless.Size, focusless.NoFocus = nil, nil, 0, 0, true
-			// The current output URI is likewise absent inside a function
-			// invoked dynamically (current-output-uri-017).
-			focusless.NoOutputURI = true
-			focusless.calls = calls
-			if err := captured.poll(); err != nil {
-				return nil, err
-			}
-			calls.n++
-			defer func() { calls.n-- }()
-			if calls.n > maxCallDepth {
-				return nil, fmt.Errorf("err:XPDY0130: inline function calls nested more than %d levels deep (possible endless recursion)", maxCallDepth)
-			}
-			c := &focusless
-			for i, p := range params {
-				var av Object = Sequence{}
-				if i < len(args) {
-					av = args[i]
-				}
-				// A declared parameter type is enforced under the function
-				// conversion rules — atomization + numeric promotion +
-				// untypedAtomic coercion (inline-function-5: an integer arg
-				// converts to the declared xs:double). Only a genuine
-				// mismatch is XPTY0004 (ArrayTest-075/079).
-				if i < len(ptypes) && ptypes[i] != nil {
-					// The DEFINING context, so a declared parameter type
-					// naming an imported schema component can still ask the
-					// derivation question that decides whether the argument
-					// matches (castable-005: `function($a as s:dateOrDateTime)`
-					// called with an xs:date, where s:dateOrDateTime is a
-					// union of xs:date and xs:dateTime — unanswerable without
-					// Context.SchemaTypes).
-					cv, ok := convertForParamCtx(ptypes[i], av, captured)
-					if !ok {
-						return nil, fmt.Errorf("err:XPTY0004: argument %d does not match the declared parameter type", i+1)
-					}
-					av = cv
-				}
-				c = withLocal(c, varKey(captured, p.Prefix, p.Local), av)
-			}
-			r, err := evalExpr(body, c)
-			if err != nil {
-				return nil, err
-			}
-			// The declared return type is checked under the function
-			// conversion rules — e.g. an empty body against "as xs:integer"
-			// is a type error (FunctionCall-048).
-			if rtype != nil {
-				cv, ok := convertForParamCtx(rtype, r, captured)
-				if !ok {
-					return nil, fmt.Errorf("err:XPTY0004: result does not match the declared return type")
-				}
-				r = cv
-			}
-			return r, nil
-		},
+		Arity:    len(n.Params),
+		Name:     "", // inline functions are anonymous (function-name returns ())
+		Typed:    true,
+		Params:   n.ParamTypes,
+		Ret:      n.RetType,
+		Call:     f.call,
+		readArgs: true,
 	}
+}
+
+// inlineFunc is what an inline function item keeps: its expression and the
+// context it was made in.
+type inlineFunc struct {
+	def   *InlineFunc
+	ctx   *Context
+	calls *callDepth
+	spare *inlineFrame // of the last call, for the next one
+}
+
+// inlineFrame is what one call evaluates the body with: the context and the
+// bindings of the parameters. It is used again by the next call unless the
+// body made a function item (ArgStack.captures moved): that one holds a
+// context whose bindings lead here.
+type inlineFrame struct {
+	ctx    Context
+	params [2]localScope
+}
+
+func (f *inlineFunc) call(args []Object) (Object, error) {
+	captured := f.ctx
+	if err := captured.poll(); err != nil {
+		return nil, err
+	}
+	if f.calls.n++; f.calls.n > maxCallDepth {
+		f.calls.n--
+		return nil, fmt.Errorf("err:XPDY0130: inline function calls nested more than %d levels deep (possible endless recursion)", maxCallDepth)
+	}
+	fr := f.spare
+	f.spare = nil // (a recursive call takes one of its own)
+	if fr == nil {
+		fr = new(inlineFrame)
+	}
+	stack := captured.ArgStack
+	var gen uint32
+	if stack != nil {
+		gen = stack.captures
+	}
+	r, err := f.eval(fr, args)
+	f.calls.n--
+	if err == nil && stack != nil && stack.captures == gen {
+		*fr = inlineFrame{}
+		f.spare = fr
+	}
+	return r, err
+}
+
+func (f *inlineFunc) eval(fr *inlineFrame, args []Object) (Object, error) {
+	captured := f.ctx
+	// XPath 3.1 §3.1.7: the focus is ABSENT inside an inline function body —
+	// '.' there is XPDY0002 (inline-fn-005), not the caller's context item.
+	c := &fr.ctx
+	*c = *captured
+	c.captured = false
+	c.Node, c.CtxItem, c.Pos, c.Size, c.NoFocus = nil, nil, 0, 0, true
+	// The current output URI is likewise absent inside a function invoked
+	// dynamically (current-output-uri-017).
+	c.NoOutputURI = true
+	c.calls = f.calls
+	n := f.def
+	locals := c.locals
+	for i, p := range n.Params {
+		var av Object = Sequence{}
+		if i < len(args) {
+			av = args[i]
+		}
+		// A declared parameter type is enforced under the function
+		// conversion rules — atomization + numeric promotion +
+		// untypedAtomic coercion (inline-function-5: an integer arg
+		// converts to the declared xs:double). Only a genuine
+		// mismatch is XPTY0004 (ArrayTest-075/079).
+		if i < len(n.ParamTypes) && n.ParamTypes[i] != nil {
+			// The DEFINING context, so a declared parameter type
+			// naming an imported schema component can still ask the
+			// derivation question that decides whether the argument
+			// matches (castable-005: `function($a as s:dateOrDateTime)`
+			// called with an xs:date, where s:dateOrDateTime is a
+			// union of xs:date and xs:dateTime — unanswerable without
+			// Context.SchemaTypes).
+			cv, ok := convertForParamCtx(n.ParamTypes[i], av, captured)
+			if !ok {
+				return nil, fmt.Errorf("err:XPTY0004: argument %d does not match the declared parameter type", i+1)
+			}
+			av = cv
+		}
+		var ls *localScope
+		if i < len(fr.params) {
+			ls = &fr.params[i]
+		} else {
+			ls = new(localScope)
+		}
+		*ls = localScope{parent: locals, key: varKey(captured, p.Prefix, p.Local), val: av}
+		locals = ls
+	}
+	c.locals = locals
+	r, err := evalExpr(n.Body, c)
+	if err != nil {
+		return nil, err
+	}
+	// The declared return type is checked under the function
+	// conversion rules — e.g. an empty body against "as xs:integer"
+	// is a type error (FunctionCall-048).
+	if n.RetType != nil {
+		cv, ok := convertForParamCtx(n.RetType, r, captured)
+		if !ok {
+			return nil, fmt.Errorf("err:XPTY0004: result does not match the declared return type")
+		}
+		r = cv
+	}
+	return r, nil
 }
 
 func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
@@ -3309,13 +3456,18 @@ func evalSimpleMap(n *SimpleMapExpr, ctx *Context) (Object, error) {
 		}
 	}
 	for _, step := range n.Steps[1:] {
-		items := Items(cur)
+		in, n := cur, itemCount(cur)
 		var out []Item
+		if n > 1 {
+			out = make([]Item, 0, min(n, 16)) // as evalForOver's
+		}
+		var only Object // the value of the one item there is
 		// One scratch context per step, overwritten per item and replaced
 		// only once an evaluation captured it (as in applyPredicateOrdered).
 		sub := scratchCtx(ctx)
 		fresh := true
-		for i, it := range items {
+		for i := 0; i < n; i++ {
+			it := itemAt(in, i)
 			if err := ctx.poll(); err != nil {
 				return nil, err
 			}
@@ -3323,7 +3475,7 @@ func evalSimpleMap(n *SimpleMapExpr, ctx *Context) (Object, error) {
 				sub, fresh = scratchCtx(ctx), true
 			}
 			if fresh {
-				*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: i + 1, Size: len(items), CtxItem: it, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+				*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: i + 1, Size: n, CtxItem: it, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
 				fresh = false
 			} else {
 				sub.reuseFrom(ctx)
@@ -3336,10 +3488,20 @@ func evalSimpleMap(n *SimpleMapExpr, ctx *Context) (Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			out = appendItems(out, r)
+			if n == 1 {
+				only = r
+			} else {
+				out = appendItems(out, r)
+			}
 		}
 		ctx.ArgStack.giveCtx(sub)
-		cur = FromItems(out)
+		if a, ok := only.(*Atomic); ok {
+			cur = a
+		} else if n == 1 {
+			cur = FromItems(appendItems(nil, only))
+		} else {
+			cur = FromItems(out)
+		}
 	}
 	if m != nil {
 		ctx.ArgStack.keep(m, cur)
@@ -3437,35 +3599,136 @@ func evalLongSequence(n *SequenceExpr, i int, front []Item, long Object, ctx *Co
 
 // evalStringConcat evaluates a || b || ….
 func evalStringConcat(n *StringConcatExpr, ctx *Context) (Object, error) {
+	// The parts' strings are kept and joined once: they are substrings of
+	// the document or literals nearly always.
+	var room [8]string
+	strs := room[:0]
+	size := 0
+	for _, part := range n.Parts {
+		str, err := concatPart(part, ctx)
+		if err != nil {
+			return nil, err
+		}
+		if str != "" || len(strs) == 0 {
+			strs = append(strs, str)
+			size += len(str)
+		}
+	}
+	first := strs[0]
+	if len(strs) == 1 {
+		return NewString(first), nil
+	}
+	if len(first) >= growMinStr {
+		strs, size = strs[1:], size-len(first)
+		rest := strs[0]
+		if len(strs) > 1 {
+			rest = concatStrings(strs, size)
+		}
+		if ctx != nil {
+			return NewString(ctx.ArgStack.appendString(first, rest)), nil
+		}
+		return NewString(first + rest), nil
+	}
+	return NewString(concatStrings(strs, size)), nil
+}
+
+func concatStrings(strs []string, size int) string {
 	var b strings.Builder
-	first := "" // a long first part, not in b
-	for i, part := range n.Parts {
-		v, err := evalExpr(part, ctx)
-		if err != nil {
-			return nil, err
-		}
-		// Each operand is xs:anyAtomicType?: atomization rejects a
-		// function item (op-concat-18, FOTY0013) and more than one
-		// item is XPTY0004.
-		items, err := Atomize(v)
-		if err != nil {
-			return nil, err
-		}
-		if len(items) > 1 {
-			return nil, fmt.Errorf("err:XPTY0004: '||' operand is a sequence of %d items", len(items))
-		}
-		if len(items) == 1 {
-			if str := itemString(items[0]); i == 0 && len(str) >= growMinStr {
-				first = str
-			} else {
-				b.WriteString(str)
+	b.Grow(size)
+	for _, s := range strs {
+		b.WriteString(s)
+	}
+	return b.String()
+}
+
+// evalOperand evaluates e for a reader that is done with the value before
+// anything else is evaluated: a path's set may then be the scratch array's,
+// and "." is the one node of it.
+func evalOperand(e Expr, ctx *Context) (o operand, err error) {
+	if ctx == nil || ctx.ArgStack == nil {
+		o.v, err = evalExpr(e, ctx)
+		return o, err
+	}
+	switch p := e.(type) {
+	case *PathExpr:
+		if st := unionStep(p); st != nil {
+			var ok bool
+			if o.nodes, ok, err = evalStepScratch(st, ctx, ctx.ArgStack.nodes); ok {
+				if err == nil {
+					keepScratch(ctx, o.nodes)
+				}
+				o.isNodes, o.scratch = true, true
+				return o, err
 			}
+		} else if scratchPath(p) != nil {
+			o.nodes, o.v, o.scratch, err = evalPathCountedInto(p, ctx, &ctx.ArgStack.nodes, 0)
+			o.isNodes = o.v == nil
+			return o, err
+		}
+		o.nodes, o.v, err = evalPathCounted(p, ctx)
+		o.isNodes = o.v == nil
+		return o, err
+	case *ContextItemExpr:
+		if o.nodes = selfScratch(ctx); o.nodes != nil {
+			o.isNodes, o.scratch = true, true
+			return o, nil
 		}
 	}
-	if first != "" && ctx != nil {
-		return NewString(ctx.ArgStack.appendString(first, b.String())), nil
+	o.v, err = evalExpr(e, ctx)
+	return o, err
+}
+
+// selfScratch is "." in the scratch array when the context item is a node,
+// else nil.
+func selfScratch(ctx *Context) NodeSet {
+	nd := ctx.Node
+	if ctx.CtxItem != nil {
+		nd, _ = ctx.CtxItem.(*xmltree.Node)
+	} else if nd != nil && nd.SynthCtx() {
+		return nil
 	}
-	return NewString(first + b.String()), nil
+	if nd == nil {
+		return nil
+	}
+	ns := append(ctx.ArgStack.nodes[:0], nd)
+	keepScratch(ctx, ns)
+	return ns
+}
+
+// concatPart is one operand of ||: xs:anyAtomicType?, so atomization rejects
+// a function item (op-concat-18, FOTY0013) and more than one item is
+// XPTY0004.
+func concatPart(part Expr, ctx *Context) (string, error) {
+	var v Object
+	if lit, ok := part.(*LiteralExpr); ok {
+		if s, ok := lit.Val.(string); ok {
+			return s, nil
+		}
+		v = lit.Val
+	} else {
+		o, err := evalOperand(part, ctx)
+		if err != nil {
+			return "", err
+		}
+		if o.isNodes {
+			if len(o.nodes) == 1 && plainNode(o.nodes[0]) {
+				return o.nodes[0].StringValue(), nil
+			}
+			v = o.nodes // (read below, before anything else is evaluated)
+		} else {
+			v = o.v
+		}
+	}
+	it, n, err := atomizeOperand(v)
+	switch {
+	case err != nil:
+		return "", err
+	case n > 1:
+		return "", fmt.Errorf("err:XPTY0004: '||' operand is a sequence of %d items", n)
+	case n == 0:
+		return "", nil
+	}
+	return itemString(it), nil
 }
 
 // checkStepNames reports a step of path n whose name test cannot be resolved.

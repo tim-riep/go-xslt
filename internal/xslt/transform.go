@@ -6901,7 +6901,17 @@ func (eng *engine) sequenceFromBody(body []instruction, r rt) ([]xpath.Item, err
 // the separator between genuinely distinct atomic values
 // (for-each-group-046a, merge-025).
 func simpleContentJoin(items []xpath.Item, sep string, mergeText bool) string {
-	parts := make([]string, 0, len(items))
+	// The strings are joined once, at the end; glued marks one that belongs
+	// to the text before it (step 2).
+	type part struct {
+		s     string
+		glued bool
+	}
+	var room [4]part
+	parts := room[:0]
+	if len(items) > len(room) {
+		parts = make([]part, 0, len(items))
+	}
 	prevText, prevSynth := false, false
 	for _, it := range items {
 		if nd, ok := it.(*xmltree.Node); ok && nd.Kind == xmltree.KindText && !nd.Atomic() {
@@ -6915,10 +6925,10 @@ func simpleContentJoin(items []xpath.Item, sep string, mergeText bool) string {
 			// several real text nodes must concatenate them with no separator
 			// (seqtor-043d: ten xsl:function results declared as="text()").
 			if prevText && (mergeText || (!nd.SynthCtx() && !prevSynth)) {
-				parts[len(parts)-1] += nd.Value
+				parts = append(parts, part{nd.Value, true})
 				continue
 			}
-			parts = append(parts, nd.Value)
+			parts = append(parts, part{s: nd.Value})
 			prevText, prevSynth = true, nd.SynthCtx()
 			continue
 		}
@@ -6931,13 +6941,31 @@ func simpleContentJoin(items []xpath.Item, sep string, mergeText bool) string {
 		// two coincide.
 		if nd, ok := it.(*xmltree.Node); ok {
 			if s, ok := xpath.TypedNodeLexical(nd); ok {
-				parts = append(parts, s)
+				parts = append(parts, part{s: s})
 				continue
 			}
 		}
-		parts = append(parts, xpath.ToString(xpath.FromItems([]xpath.Item{it})))
+		parts = append(parts, part{s: xpath.ToString(it)})
 	}
-	return strings.Join(parts, sep)
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0].s
+	}
+	size := 0
+	for _, p := range parts {
+		size += len(p.s) + len(sep)
+	}
+	var out strings.Builder
+	out.Grow(size)
+	for i, p := range parts {
+		if i > 0 && !p.glued {
+			out.WriteString(sep)
+		}
+		out.WriteString(p.s)
+	}
+	return out.String()
 }
 
 // resolveSortAttrs evaluates one xsl:sort key's data-type/order attribute

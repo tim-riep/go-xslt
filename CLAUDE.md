@@ -1768,6 +1768,21 @@ Desktop GUI (**run from `desktop/`**):
   sides, and `lookupRing` keeps up to 16 sets of candidates per filter.
   `withTest` must not touch a step that `Step.Fuse` holds a copy of. Tests:
   `TestRunValuesMatchEvaluation`, `TestLookupSetsInTurns`.
+- **Round 34's shortcuts and their contracts** (single operations on short
+  values). `evalExprNode` is a type switch whose larger cases are functions of
+  their own (`evalNodeXxx`): a case with locals written into it grows the
+  frame of EVERY evaluation. `LiteralExpr.atom` is shared by all runs and never
+  changed. An inline function's frame (`inlineFrame`, two parameters) is used
+  again for the next call only while `ArgStack.captures` has not moved, no
+  error came and a stack is there; there is no defer. `Function.readArgs` says
+  that a function item only reads its argument slice during the call: then
+  `callArgs` (for-each, filter, folds, for-each-pair, sort) hands the same
+  slice to every call; a new kind of function item leaves it false until its
+  implementation has been read. "." as an operand or argument is read through
+  `selfScratch`, which takes a node focus only. `simpleContentJoin` joins its
+  parts once. `TestSingleOperationsMatchPlain` runs every operation over every
+  pair of values; `SINGLE_DUMP=file` writes the results, to be compared with
+  those of the version before.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

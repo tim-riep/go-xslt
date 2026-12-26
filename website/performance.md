@@ -2041,7 +2041,15 @@ libxslt's time to where it is now:
   before (a lookup within a predicate of another one) that had not been
   released.
 
-The sixth to thirty-third rounds were each measured on Linux (a 4-core x86-64
+- a thirty-fourth round counted what a single small operation allocates,
+  since what is thrown away has to be collected. *A function handed to
+  `fold-left`, `for-each`, `filter`, `for-each-pair` or `sort`* no longer needs
+  a frame and an argument list per call (a fold over 10 items: 64 → 25
+  allocations), *comparisons with a literal or with `.`* (23 → 2 for a
+  predicate over 10 nodes), `!`, `||` and short ranges take room on the stack,
+  and an evaluation step takes a frame of 56 bytes instead of 1,632.
+
+The sixth to thirty-fourth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured after all of them.
 

@@ -826,11 +826,10 @@ func asFunc(o Object) (*Function, bool) {
 // (fn-for-each-pair-033) or an arity mismatch (fold-left-010, for-each-pair-
 // 901: deep-equal#3 where function(item(), item()) is required) is XPTY0004.
 func hofFuncArg(fn string, o Object, arity int) (*Function, error) {
-	items := Items(o)
-	if len(items) != 1 {
-		return nil, fmt.Errorf("err:XPTY0004: fn:%s expects a single function item, got %d items", fn, len(items))
+	if n := itemCount(o); n != 1 {
+		return nil, fmt.Errorf("err:XPTY0004: fn:%s expects a single function item, got %d items", fn, n)
 	}
-	f, ok := asFunc(items[0])
+	f, ok := asFunc(itemAt(o, 0))
 	if !ok {
 		return nil, fmt.Errorf("err:XPTY0004: fn:%s: the argument is not a function", fn)
 	}
@@ -846,8 +845,9 @@ func fnForEach(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	var out []Item
-	for _, it := range Items(arg(a, 0)) {
-		r, err := fn.Call([]Object{FromItems([]Item{it})})
+	in, call := arg(a, 0), callArgs{fn: fn}
+	for i, n := 0, itemCount(in); i < n; i++ {
+		r, err := call.call(singleItem(itemAt(in, i)))
 		if err != nil {
 			return nil, err
 		}
@@ -862,8 +862,10 @@ func fnFilter(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	var out []Item
-	for _, it := range Items(arg(a, 0)) {
-		r, err := pred.Call([]Object{FromItems([]Item{it})})
+	in, call := arg(a, 0), callArgs{fn: pred}
+	for i, n := 0, itemCount(in); i < n; i++ {
+		it := itemAt(in, i)
+		r, err := call.call(singleItem(it))
 		if err != nil {
 			return nil, err
 		}
@@ -895,11 +897,10 @@ func isCallableItem(it Item) bool {
 // singleBoolean returns the boolean value of an object that is exactly one
 // xs:boolean item, and ok=false otherwise.
 func singleBoolean(o Object) (val, ok bool) {
-	items := Items(o)
-	if len(items) != 1 {
+	if itemCount(o) != 1 {
 		return false, false
 	}
-	switch v := items[0].(type) {
+	switch v := itemAt(o, 0).(type) {
 	case bool:
 		return v, true
 	case *Atomic:
@@ -916,8 +917,9 @@ func fnFoldLeft(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	acc := arg(a, 1)
-	for _, it := range Items(arg(a, 0)) {
-		r, err := fn.Call([]Object{acc, FromItems([]Item{it})})
+	in, call := arg(a, 0), callArgs{fn: fn}
+	for i, n := 0, itemCount(in); i < n; i++ {
+		r, err := call.call2(acc, singleItem(itemAt(in, i)))
 		if err != nil {
 			return nil, err
 		}
@@ -932,9 +934,9 @@ func fnFoldRight(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	acc := arg(a, 1)
-	items := Items(arg(a, 0))
-	for i := len(items) - 1; i >= 0; i-- {
-		r, err := fn.Call([]Object{FromItems([]Item{items[i]}), acc})
+	in, call := arg(a, 0), callArgs{fn: fn}
+	for i := itemCount(in) - 1; i >= 0; i-- {
+		r, err := call.call2(singleItem(itemAt(in, i)), acc)
 		if err != nil {
 			return nil, err
 		}
@@ -948,14 +950,11 @@ func fnForEachPair(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	xs, ys := Items(arg(a, 0)), Items(arg(a, 1))
-	n := len(xs)
-	if len(ys) < n {
-		n = len(ys)
-	}
+	xs, ys, call := arg(a, 0), arg(a, 1), callArgs{fn: fn}
+	n := min(itemCount(xs), itemCount(ys))
 	var out []Item
 	for i := 0; i < n; i++ {
-		r, err := fn.Call([]Object{FromItems([]Item{xs[i]}), FromItems([]Item{ys[i]})})
+		r, err := call.call2(singleItem(itemAt(xs, i)), singleItem(itemAt(ys, i)))
 		if err != nil {
 			return nil, err
 		}
@@ -991,10 +990,11 @@ func fnSort(c *Context, a []Object) (Object, error) {
 		keyFn = fn
 	}
 	keys := make([][]Item, len(items))
+	call := callArgs{fn: keyFn}
 	for i, it := range items {
-		k := FromItems([]Item{it})
+		k := singleItem(it)
 		if keyFn != nil {
-			r, err := keyFn.Call([]Object{k})
+			r, err := call.call(k)
 			if err != nil {
 				return nil, err
 			}
@@ -1291,7 +1291,7 @@ var mapFuncs = map[string]coreFunc{
 		}
 		var out []Item
 		for _, k := range m.Keys() {
-			r, err := fn.Call([]Object{FromItems([]Item{k}), m.Get(k)})
+			r, err := fn.Call([]Object{singleItem(k), m.Get(k)})
 			if err != nil {
 				return nil, err
 			}

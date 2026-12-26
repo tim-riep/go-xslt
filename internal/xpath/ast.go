@@ -10,7 +10,10 @@ import (
 type Expr interface{ expr() }
 
 // LiteralExpr is a string or number literal (Val is string or float64).
-type LiteralExpr struct{ Val Object }
+type LiteralExpr struct {
+	Val  Object
+	atom atomic.Pointer[Atomic] // of a string: see stringAtom
+}
 
 // VarRef is a variable reference $name (Prefix optional).
 type VarRef struct {
