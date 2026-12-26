@@ -1,0 +1,142 @@
+package xslt
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// fn:transform (XPath and XQuery Functions and Operators 3.1 §16.3.2).
+
+// insInner is a stylesheet as an XPath string literal.
+func insInner(body string) string {
+	return xfEscape(`<xsl:stylesheet version="3.0" ` + pkANS + ` xmlns:m="http://www.w3.org/2005/xpath-functions/map" xmlns:p="urn:p" exclude-result-prefixes="#all">` + body + `</xsl:stylesheet>`)
+}
+
+func xfEscape(s string) string {
+	out := ""
+	for _, r := range s {
+		switch r {
+		case '<':
+			out += "&lt;"
+		case '&':
+			out += "&amp;"
+		case '"':
+			out += "&quot;"
+		case '\'':
+			out += "''"
+		default:
+			out += string(r)
+		}
+	}
+	return "'" + out + "'"
+}
+
+func TestInsTransformOptions(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"inner.xsl": `<xsl:stylesheet version="3.0" ` + pkANS + `><xsl:include href="inc.xsl"/></xsl:stylesheet>`,
+		"inc.xsl":   `<xsl:stylesheet version="3.0" ` + pkANS + `><xsl:template name="xsl:initial-template"><in base="{tokenize(static-base-uri(), '/')[last()]}"/></xsl:template></xsl:stylesheet>`,
+		"pkg.xsl":   pkAPkg("urn:pkg", "2.0", `<xsl:template name="xsl:initial-template" visibility="public">pkg</xsl:template><xsl:template name="priv">no</xsl:template>`),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := insEnv{dir: dir, pkgs: []PackageSource{{Path: filepath.Join(dir, "pkg.xsl")}, {Name: "urn:gone", Path: filepath.Join(dir, "gone.xsl")}}}
+	// call evaluates $r?output, or what is asked of $r, for a stylesheet.
+	call := func(sheet, opts, ask string) string {
+		return `<xsl:template match="/" xmlns:map="http://www.w3.org/2005/xpath-functions/map" xmlns:p="urn:p"><xsl:variable name="r" select="transform(map{'stylesheet-text':` + sheet + opts + `})"/><xsl:value-of select="` + ask + `"/></xsl:template>`
+	}
+	main := func(body string) string {
+		return insInner(`<xsl:template name="xsl:initial-template">` + body + `</xsl:template>`)
+	}
+	const raw = `, 'delivery-format':'raw'`
+	params := insInner(`<xsl:param name="d"/><xsl:param name="p:d" as="xs:decimal*"/><xsl:param name="n" as="element()?"/>
+		<xsl:template name="xsl:initial-template"><xsl:sequence select="$d instance of xs:date, $d, sum($p:d), $n/.."/></xsl:template>`)
+	tparams := insInner(`<xsl:template name="xsl:initial-template"><xsl:param name="a"/><xsl:param name="b" tunnel="yes"/><xsl:sequence select="$a?x, count($b), $b[2] instance of xs:double"/></xsl:template>`)
+	fun := insInner(`<xsl:function name="p:f" visibility="public" xmlns:p="urn:p"><xsl:param name="x" as="xs:double*"/><xsl:param name="y"/><xsl:sequence select="$x ! (. * 2), $y"/></xsl:function>
+		<xsl:function name="p:none" visibility="public"><xsl:sequence select="'none'"/></xsl:function>`)
+	static := insInner(`<xsl:param name="s" static="yes" select="0"/><xsl:param name="p:s" static="yes" select="0"/><xsl:template name="xsl:initial-template"><xsl:sequence select="$s"/><xsl:value-of select="$p:s"/></xsl:template>`)
+	ser := main(`<html><head/><b a="1">é&#x3b1;</b><p/></html>`)
+	sec := insInner(`<xsl:output build-tree="no"/><xsl:template name="xsl:initial-template"><xsl:sequence select="map{'k':1}"/><xsl:result-document href="two.xml" build-tree="yes"><two/></xsl:result-document><xsl:result-document href="three" method="json"><xsl:sequence select="[1, 2]"/></xsl:result-document></xsl:template>`)
+	e.check(t, []insCase{
+		// What is not an option map.
+		{name: "two maps", sheet: insOne(`<xsl:sequence select="transform((map{}, map{}))"/>`), code: "XPTY0004"},
+		{name: "no map", sheet: insOne(`<xsl:sequence select="transform(1)"/>`), code: "XPTY0004"},
+		{name: "no stylesheet", sheet: insOne(`<xsl:sequence select="transform(map{})"/>`), code: "FOXT0002"},
+		{name: "two stylesheets", sheet: call(main(``), `, 'stylesheet-location':'inner.xsl'`, `1`), code: "FOXT0002"},
+		{name: "a package location", sheet: insOne(`<xsl:sequence select="transform(map{'package-location':'pkg.xsl'})"/>`), code: "FOXT0002"},
+		{name: "a template and a mode", sheet: call(main(``), `, 'initial-template':QName('','a'), 'initial-mode':QName('','a')`, `1`), code: "FOXT0002"},
+		{name: "a source and a selection", sheet: call(main(``), `, 'source-node':., 'initial-match-selection':1`, `1`), code: "FOXT0002"},
+		{name: "a version that is no number", sheet: call(main(``), `, 'xslt-version':'3.0'`, `1`), code: "XPTY0004"},
+		{name: "a delivery format that is none", sheet: call(main(``), `, 'delivery-format':'text'`, `1`), code: "FOXT0002"},
+		{name: "no document stylesheet-node", sheet: insOne(`<xsl:sequence select="transform(map{'stylesheet-node':()})"/>`), code: "FOXT0002"},
+		{name: "static-params that are no map", sheet: call(main(``), `, 'static-params':1`, `1`), code: "XPTY0004"},
+		{name: "stylesheet-params that are no map", sheet: call(main(``), `, 'stylesheet-params':1`, `1`), code: "XPTY0004"},
+		{name: "a parameter name that is a string", sheet: call(main(``), `, 'stylesheet-params':map{'d':1}`, `1`), code: "FOXT0002"},
+		{name: "a parameter name that is a map entry of numbers", sheet: call(main(``), `, 'stylesheet-params':map{1:1}`, `1`), code: "FOXT0002"},
+		{name: "no such template", sheet: call(main(``), `, 'initial-template':QName('','none')`, `1`), code: "XTDE0040"},
+		{name: "an error in the transformation", sheet: call(main(`<xsl:sequence select="error(QName('urn:e','bad'), 'x')"/>`), ``, `1`), code: "bad"},
+
+		// Where the stylesheet comes from.
+		{name: "a location", sheet: insOne(`<xsl:value-of select="transform(map{'stylesheet-location':'inner.xsl'})?output/in/@base"/>`), want: "inc.xsl"},
+		{name: "a location that is not there", sheet: insOne(`<xsl:value-of select="transform(map{'stylesheet-location':'none.xsl'})?output"/>`), code: "FOXT0002"},
+		{name: "an absolute file URI", sheet: insOne(`<xsl:value-of select="transform(map{'stylesheet-location':resolve-uri('inner.xsl')})?output/in/@base"/>`), want: "inc.xsl"},
+		{name: "a node", sheet: insOne(`<xsl:value-of select="transform(map{'stylesheet-node':doc('inner.xsl')/*})?output/in/@base"/>`), want: "inc.xsl"},
+		{name: "a base for a text", sheet: call(insInner(`<xsl:include href="inc.xsl"/>`), `, 'stylesheet-base-uri':'x.xsl'`, `$r?output/in/@base`), want: "inc.xsl"},
+		{name: "no base for a text", sheet: call(insInner(`<xsl:include href="nowhere/inc.xsl"/>`), ``, `$r?output/in/@base`), code: "XTSE0165"},
+		{name: "a package", sheet: insOne(`<xsl:value-of select="transform(map{'package-name':'urn:pkg', 'package-version':'2.*'})?output"/>`), want: "pkg"},
+		{name: "a package of another version", sheet: insOne(`<xsl:value-of select="transform(map{'package-name':'urn:pkg', 'package-version':'3'})?output"/>`), code: "FOXT0002"},
+		{name: "a package that cannot be read", sheet: insOne(`<xsl:value-of select="transform(map{'package-name':'urn:gone'})?output"/>`), code: "FOXT0002"},
+		{name: "a private template of a package", sheet: insOne(`<xsl:value-of select="transform(map{'package-name':'urn:pkg', 'initial-template':QName('','priv')})?output"/>`), code: "XTDE0040"},
+
+		// Requested properties.
+		{name: "properties it has", sheet: call(main(`ok`), `, 'requested-properties':map{QName('http://www.w3.org/1999/XSL/Transform','supports-namespace-axis'):true(), QName('http://www.w3.org/1999/XSL/Transform','supports-backwards-compatibility'):true(), QName('http://www.w3.org/1999/XSL/Transform','vendor'):'x', QName('urn:x','p'):1, 'other':2}`, `$r?output`), want: "ok"},
+		{name: "a property it lacks", sheet: call(main(`ok`), `, 'requested-properties':map{QName('http://www.w3.org/1999/XSL/Transform','supports-namespace-axis'):false()}`, `$r?output`), code: "FOXT0001"},
+
+		// Values go in and come out as they are.
+		{name: "parameters", sheet: `<xsl:template match="/" xmlns:p="urn:p"><xsl:variable name="d" select="."/><xsl:variable name="r" select="transform(map{'stylesheet-text':` + params + raw + `, 'stylesheet-params':map{QName('','d'):xs:date('2020-01-02'), QName('urn:p','d'):(1.5, 2), QName('','n'):*}})?output"/><xsl:value-of select="$r[1], $r[2], $r[3], $r[4] is $d"/></xsl:template>`, want: "true 2020-01-02 3.5 true"},
+		{name: "a parameter of another type", sheet: call(params, `, 'stylesheet-params':map{QName('urn:p','d'):true()}`, `1`), code: "XTTE0590"},
+		{name: "a parameter in no namespace is another one", sheet: call(insInner(`<xsl:param name="p:d" select="'default'"/><xsl:template name="xsl:initial-template"><xsl:value-of select="$p:d"/></xsl:template>`), `, 'stylesheet-params':map{QName('','d'):7}`, `$r?output`), want: "default"},
+		{name: "template parameters", sheet: call(tparams, raw+`, 'template-params':map{QName('','a'):map{'x':'X'}}, 'tunnel-params':map{QName('','b'):('b', 1e0)}`, `$r?output`), want: "X 2 true"},
+		{name: "a function", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','f'), 'function-params':[(1, 2.5), 'y']`, `$r?output`), want: "2 5 y"},
+		{name: "a function without parameters", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','none')`, `$r?output`), want: "none"},
+		{name: "a function of another arity", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','f'), 'function-params':[1]`, `$r?output`), code: "XTDE0041"},
+		{name: "a static parameter", sheet: call(static, raw+`, 'static-params':map{QName('','s'):(xs:date('2020-01-02'), 'it''s', 1.50, 2e0, true(), QName('urn:q','q:n'), map{'k':[1,(2,3)]}?k?2), QName('urn:p','s'):'P'}`, `string-join($r?output, '|')`), want: "2020-01-02|it's|1.5|2|true|q:n|2|3|P"},
+		{name: "static parameters keep their types", sheet: call(static, raw+`, 'static-params':map{QName('','s'):[xs:date('2020-01-02'), 2e0, map{1:xs:untypedAtomic('u')}, ()]}`, `$r?output[1] ! (?1 instance of xs:date, ?2 instance of xs:double, ?3(1) instance of xs:untypedAtomic, empty(?4))`), want: "true true true true"},
+		{name: "a node as a static parameter", sheet: call(static, `, 'static-params':map{QName('','s'):.}`, `1`), code: "FOXT0002"},
+		{name: "a node within an array", sheet: call(static, `, 'static-params':map{QName('','s'):[.]}`, `1`), code: "FOXT0002"},
+		{name: "a function within a map", sheet: call(static, `, 'static-params':map{QName('','s'):map{1:abs#1}}`, `1`), code: "FOXT0002"},
+		{name: "a map as raw result", sheet: call(main(`<xsl:sequence select="map{'a':1}, 2, [3]"/>`), raw, `$r?output[1]?a, $r?output[2], count($r?output), $r?output[3]?1`), want: "1 2 3 3"},
+		{name: "no result", sheet: call(main(``), ``, `map:size($r)`), want: "0"},
+		{name: "a global context item", sheet: call(insInner(`<xsl:variable name="g" select="."/><xsl:template match="." mode="#all"><xsl:sequence select="., $g"/></xsl:template>`), raw+`, 'initial-match-selection':(1,2), 'global-context-item':'G'`, `$r?output`), want: "1 G 2 G"},
+		{name: "a source that is no node", sheet: call(insInner(`<xsl:variable name="g" select="."/><xsl:template match="."><xsl:sequence select="., $g"/></xsl:template>`), raw+`, 'source-node':5`, `$r?output`), want: "5 5"},
+		{name: "an initial mode", sheet: call(insInner(`<xsl:mode name="p:m" visibility="public"/><xsl:template match="." mode="p:m">m</xsl:template>`), `, 'source-node':., 'initial-mode':QName('urn:p','m')`, `$r?output`), want: "m"},
+
+		// How the results are delivered.
+		{name: "documents", sheet: call(main(`a<b/>`), ``, `$r?output instance of document-node(), $r?output/b/name()`), want: "true b"},
+		{name: "keys", sheet: call(main(`<a/><xsl:result-document href="s.xml"><s/></xsl:result-document>`), `, 'base-output-uri':'http://e.org/d/out.xml'`, `sort(map:keys($r))`), want: "http://e.org/d/out.xml http://e.org/d/s.xml"},
+		{name: "a function for each result", sheet: call(main(`<a/><xsl:result-document href="http://e.org/s.xml"><s/></xsl:result-document>`), `, 'post-process':function($k, $v) { $k || '=' || name($v/*) }`, `sort($r?*)`), want: "http://e.org/s.xml=s output=a"},
+		{name: "an error in it", sheet: call(main(`<a/>`), `, 'post-process':function($k, $v) { error(QName('urn:e', 'post')) }`, `$r?*`), code: "post"},
+		{name: "an error in it for a secondary result", sheet: call(main(`<xsl:result-document href="http://e.org/s.xml"><s/></xsl:result-document>`), `, 'post-process':function($k, $v) { error(QName('urn:e', 'post')) }`, `$r?*`), code: "post"},
+		{name: "raw is the default without a tree", sheet: call(sec, `, 'base-output-uri':'http://e.org/'`, `$r('http://e.org/')?k, name($r('http://e.org/two.xml')/*), $r('http://e.org/three')?2`), want: "1 two 2"},
+
+		// Serialization parameters.
+		{name: "serialized", sheet: call(ser, `, 'delivery-format':'serialized'`, `starts-with($r?output, '&lt;html>&lt;head>&lt;meta ')`), want: "true"},
+		{name: "xml", sheet: call(ser, `, 'delivery-format':'serialized', 'serialization-params':map{'method':'xml', 'omit-xml-declaration':true(), 'encoding':'ISO-8859-1', 'cdata-section-elements':QName('','b'), xs:QName('p:x'):1}`, `$r?output`), want: `<html><head/><b a="1"><![CDATA[é]]>&#945;</b><p/></html>`},
+		{name: "a character map", sheet: call(ser, `, 'delivery-format':'serialized', 'serialization-params':map{'method':'xml', 'omit-xml-declaration':true(), 'use-character-maps':map{'é':'[e]', 'α':'[a]'}}`, `$r?output`), want: `<html><head/><b a="1">[e][a]</b><p/></html>`},
+		{name: "the default again", sheet: call(insInner(`<xsl:output omit-xml-declaration="yes" standalone="yes" item-separator="," cdata-section-elements="b" use-character-maps="c" encoding="UTF-16"/><xsl:character-map name="c"><xsl:output-character character="x" string="y"/></xsl:character-map><xsl:template name="xsl:initial-template"><a/><b>x</b></xsl:template>`),
+			`, 'delivery-format':'serialized', 'serialization-params':map{'item-separator':(), 'standalone':(), 'cdata-section-elements':(), 'use-character-maps':(), 'encoding':(), 'omit-xml-declaration':()}`, `$r?output`), want: `<?xml version="1.0" encoding="UTF-8"?><a/><b>x</b>`},
+		{name: "indent with exceptions", sheet: call(main(`<a><b><c/></b><d><e/></d></a>`), `, 'delivery-format':'serialized', 'serialization-params':map{'indent':true(), 'omit-xml-declaration':true(), 'suppress-indentation':[QName('','b')]}`, `contains($r?output, '&lt;b>&lt;c/>&lt;/b>'), contains($r?output, '&lt;d>&lt;e/>&lt;/d>')`), want: "true false"},
+		{name: "html of a version", sheet: call(ser, `, 'delivery-format':'serialized', 'serialization-params':map{'html-version':5.0, 'include-content-type':false()}`, `$r?output`), want: `<!DOCTYPE html><html><head></head><b a="1">éα</b><p></p></html>`},
+		{name: "json", sheet: call(main(`<xsl:sequence select="map{'k':[1, true()]}"/>`), `, 'delivery-format':'serialized', 'serialization-params':map{'method':'json'}`, `$r?output`), want: `{"k":[1,true]}`},
+		{name: "a parameter that is no boolean", sheet: call(ser, `, 'delivery-format':'serialized', 'serialization-params':map{'indent':'yes'}`, `1`), code: "XPTY0004"},
+		{name: "two values", sheet: call(ser, `, 'delivery-format':'serialized', 'serialization-params':map{'encoding':('a','b')}`, `1`), code: "XPTY0004"},
+		{name: "a character map that is none", sheet: call(ser, `, 'delivery-format':'serialized', 'serialization-params':map{'use-character-maps':1}`, `1`), code: "XPTY0004"},
+		{name: "a character map of strings", sheet: call(ser, `, 'delivery-format':'serialized', 'serialization-params':map{'use-character-maps':map{'ab':'c'}}`, `1`), code: "SEPM0016"},
+		{name: "a map as xml", sheet: call(main(`<xsl:sequence select="map{'k':1}"/>`), `, 'delivery-format':'serialized', 'serialization-params':map{'method':'xml'}`, `1`), code: "SENR0001"},
+		{name: "only for the principal result", sheet: call(main(`<a/><xsl:result-document href="http://e.org/s" omit-xml-declaration="yes"><s/></xsl:result-document>`), `, 'delivery-format':'serialized', 'serialization-params':map{'method':'text'}`, `$r('http://e.org/s'), '|', $r?output`), want: "<s/> | "},
+		{name: "an error of serialization", sheet: call(ser, `, 'delivery-format':'serialized', 'serialization-params':map{'method':'xml', 'normalization-form':'odd'}`, `1`), code: "SESU0011"},
+	})
+}

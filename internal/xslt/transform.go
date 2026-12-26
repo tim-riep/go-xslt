@@ -513,6 +513,9 @@ type EntryParam struct {
 	Name   string
 	Select string
 	Tunnel bool
+	// value, when set, is the value itself (fn:transform's template-params):
+	// a node keeps its identity, an atomic value its type.
+	value xpath.Object
 }
 
 // Entry specifies a transformation entry point (for conformance testing). A zero
@@ -654,6 +657,31 @@ type Entry struct {
 	// startDepth the caller's nesting depth it continues from.
 	budget     *budget
 	startDepth int
+	// funcValues and paramValues are the arguments of the initial function and
+	// the stylesheet parameters (by expanded name) as values, for fn:transform:
+	// they win over FuncArgs, Params and ParamSelects.
+	funcValues  []xpath.Object
+	paramValues map[string]xpath.Object
+	// rawResult keeps the items of the principal result as they are, for
+	// fn:transform with delivery-format "raw".
+	rawResult bool
+	// unserialized: the host wants the result tree or value only, so nothing
+	// is written and no serialization error can come of it.
+	unserialized bool
+	// output, when set, is the output definition of the principal result in
+	// place of the stylesheet's (fn:transform's serialization-params).
+	output *Output
+}
+
+// suppliedParams are the stylesheet parameters a host supplied other than as
+// text: expressions by local name, values by expanded name.
+type suppliedParams struct {
+	selects map[string]string
+	values  map[string]xpath.Object
+}
+
+func (e Entry) suppliedParams() *suppliedParams {
+	return &suppliedParams{selects: e.ParamSelects, values: e.paramValues}
 }
 
 // filesOr is the file guard a run with entry e uses.
@@ -670,7 +698,30 @@ func (ss *Stylesheet) TransformEntry(srcXML string, e Entry, baseDir string) (*R
 	if err != nil {
 		return nil, err
 	}
+	if e.unserialized {
+		return &RunResult{Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue}, nil
+	}
+	if eng.rdOutput == nil {
+		eng.rdOutput = e.output
+	}
 	return ss.finishRun(eng, root)
+}
+
+// invokeInitialTemplate runs the initial named template, given by name or
+// xsl:initial-template by default, with the parameters of the host.
+func (eng *engine) invokeInitialTemplate(tmpl *Template, r rt, out *xmltree.Node, params []EntryParam) error {
+	callerParams, err := entryTemplateParams(params)
+	if err != nil {
+		return err
+	}
+	tunnelIn, err := eng.tunnelFrom(callerParams, r)
+	if err != nil {
+		return err
+	}
+	eng.captureEntryValue = true
+	_, err = eng.invokeTemplate(tmpl, r, out, callerParams, tunnelIn, r)
+	eng.captureEntryValue = false
+	return err
 }
 
 // entryTemplateParams compiles the host-supplied initial-template parameters
@@ -686,6 +737,10 @@ func entryTemplateParams(ps []EntryParam) ([]*VarDef, error) {
 		name := xmltree.Name{Local: p.Name}
 		if uri, local, ok := bracedName(p.Name); ok {
 			name = xmltree.Name{Space: uri, Local: local}
+		}
+		if p.value != nil {
+			out = append(out, &VarDef{name: name, isParam: true, tunnel: p.Tunnel, staticVal: p.value, hasStatic: true})
+			continue
 		}
 		sel, err := xpath.Parse(p.Select)
 		if err != nil {
@@ -761,7 +816,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	// "xs:untypedAtomic(23)") silently fell all the way through to the
 	// plain-string paramOverrides path instead, arriving as its own LITERAL
 	// EXPRESSION TEXT rather than that text's evaluated value.
-	eng := &engine{sheet: ss, doc: doc, globals: map[string]xpath.Object{}, baseDir: baseDir, resolver: res, now: time.Now().UTC(), principalSealedAt: -1, paramSelects: e.ParamSelects, outURI: e.BaseOutputURI, srcSchemas: e.SourceSchemas}
+	eng := &engine{sheet: ss, doc: doc, globals: map[string]xpath.Object{}, baseDir: baseDir, resolver: res, now: time.Now().UTC(), principalSealedAt: -1, supplied: e.suppliedParams(), outURI: e.BaseOutputURI, srcSchemas: e.SourceSchemas}
 	eng.budget, eng.depth = e.budget, e.startDepth
 	if eng.budget == nil {
 		eng.budget = newBudget(e.Limits, e.Context)
@@ -790,7 +845,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	// place BEFORE the globals are resolved — evalGlobal consults it first,
 	// falling back to the untypedAtomic Params text. Without this assignment
 	// the typed form was silently never used (assert-010, key-085a/b).
-	eng.paramSelects = e.ParamSelects
+	eng.supplied = e.suppliedParams()
 
 	ctxNode := doc
 	// InitialItems: the host handed over the initial context item / match
@@ -894,6 +949,10 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 		resultRoot.SetNoAtomicMerge(true)
 	}
 	prepareRawRoot(resultRoot, ss.output)
+	if e.rawResult {
+		resultRoot.SetNoAtomicMerge(true)
+		resultRoot.SetKeepDocItems(true)
+	}
 	eng.principalRoot = resultRoot
 	// An output target (TransformEntryTo) writes the principal result instead
 	// of returning it; see transformInto's identical wiring.
@@ -959,26 +1018,15 @@ entryKind:
 		if !ok {
 			return nil, nil, fmt.Errorf("err:XTDE0040: no template named %q", e.Template)
 		}
-		callerParams, perr := entryTemplateParams(e.TemplateParams)
-		if perr != nil {
-			return nil, nil, perr
-		}
-		tunnelIn, terr := eng.tunnelFrom(callerParams, r)
-		if terr != nil {
-			return nil, nil, terr
-		}
-		eng.captureEntryValue = true
-		_, err := eng.invokeTemplate(tmpl, r, resultRoot, callerParams, tunnelIn, r)
-		eng.captureEntryValue = false
-		if err != nil {
+		if err := eng.invokeInitialTemplate(tmpl, r, resultRoot, e.TemplateParams); err != nil {
 			return nil, nil, err
 		}
 	case e.Function != "":
-		fd := eng.lookupInitialFunction(e.Function, len(e.FuncArgs))
+		args := e.funcValues
+		fd := eng.lookupInitialFunction(e.Function, len(args)+len(e.FuncArgs))
 		if fd == nil {
-			return nil, nil, fmt.Errorf("err:XTDE0041: no function %q/%d", e.Function, len(e.FuncArgs))
+			return nil, nil, fmt.Errorf("err:XTDE0041: no function %q/%d", e.Function, len(args)+len(e.FuncArgs))
 		}
-		var args []xpath.Object
 		for _, sel := range e.FuncArgs {
 			p, err := xpath.Parse(sel)
 			if err != nil {
@@ -1132,7 +1180,7 @@ entryKind:
 					if ss.isPackage && tmpl.visibility != "public" && tmpl.visibility != "final" {
 						return nil, nil, fmt.Errorf("err:XTDE0040: no template named %q", "xsl:initial-template")
 					}
-					if _, err := eng.invokeTemplate(tmpl, r, resultRoot, nil, nil, r); err != nil {
+					if err := eng.invokeInitialTemplate(tmpl, r, resultRoot, e.TemplateParams); err != nil {
 						return nil, nil, err
 					}
 					break entryKind
@@ -1378,7 +1426,7 @@ type engine struct {
 	// have no context item (streamable-116).
 	streamedVarsNoFocus bool
 	origGlobals         map[*VarDef]xpath.Object // cached values of overridden globals read as $xsl:original
-	paramSelects        map[string]string        // externally-supplied top-level param values as XPath expressions (Entry.ParamSelects)
+	supplied            *suppliedParams          // externally-supplied top-level param values other than as text (Entry.ParamSelects, paramValues)
 	evaluateDepth       int                      // >0 while evaluating an xsl:evaluate @xpath expression
 	pendingErr          error                    // error raised in a context without an error channel
 	regexGroups         [][]string               // xsl:analyze-string group stack
@@ -1772,7 +1820,21 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 		return vd.staticVal, nil
 	}
 	if vd.isParam {
-		if sel, ok := eng.paramSelects[vd.name.Local]; ok {
+		supplied := eng.supplied
+		if supplied == nil {
+			supplied = &suppliedParams{}
+		}
+		if v, ok := supplied.values[clark(vd.name.Space, vd.name.Local)]; ok {
+			if vd.as != "" {
+				cv, ok := eng.coerceAs(vd.as, v, vd.el)
+				if !ok {
+					return nil, errAt(vd.el, "err:XTTE0590: the value supplied for parameter $%s does not match its declared type %q", vd.name.Local, vd.as)
+				}
+				v = cv
+			}
+			return v, nil
+		}
+		if sel, ok := supplied.selects[vd.name.Local]; ok {
 			if p, perr := xpath.Parse(sel); perr == nil {
 				if v, verr := p.Eval(&xpath.Context{NoFocus: true}); verr == nil {
 					if vd.as != "" {
@@ -2965,6 +3027,9 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 		return v, nil
 	}
 	if len(vd.body) == 0 {
+		if vd.hasStatic {
+			return vd.staticVal, nil // a value the host handed over (EntryParam.value)
+		}
 		if vd.as != "" {
 			// An @as-typed body that compiled to nothing (its only content was
 			// insignificant whitespace, stripped like any other stylesheet
