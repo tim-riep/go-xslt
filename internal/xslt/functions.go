@@ -876,10 +876,11 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	// the RESULT ITSELF is reused — which is what makes repeated calls deliver
 	// the same node identities (function-1025/1026) and what makes a naively
 	// exponential recursion finish at all (function-1031's fib(92)).
-	memoKey, memoOK := "", false
+	key, memoOK := "", false
+	var held []*xmltree.Node
 	if fd.memoize {
-		if memoKey, memoOK = funcMemoKey(fd, args); memoOK {
-			if hit, ok := eng.funcMemo[memoKey]; ok {
+		if key, held, memoOK = funcMemoKey(fd, args); memoOK {
+			if hit, ok := eng.funcMemo[key]; ok {
 				return hit.val, hit.confident, nil
 			}
 		}
@@ -970,7 +971,7 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 		if eng.funcMemo == nil {
 			eng.funcMemo = map[string]memoResult{}
 		}
-		eng.funcMemo[memoKey] = memoResult{val: result, confident: true}
+		eng.funcMemo[key] = memoResult{val: result, confident: true, held: held}
 	}
 	return result, true, nil
 }
@@ -1955,40 +1956,99 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 type memoResult struct {
 	val       xpath.Object
 	confident bool
+	held      []*xmltree.Node // the nodes its key names (memoKey.held)
 }
 
-// funcMemoKey builds the cache key for one call of a memoizable function: the
-// declaration's identity plus every argument's typed value. It reports ok=false
-// — meaning "do not memoize this call" — when any argument carries a node, map,
-// array or function item: those have IDENTITY rather than just a value, so two
-// calls with equal-looking arguments are not necessarily the same call
-// (function-1032 distinguishes input nodes by identity).
-func funcMemoKey(fd *FuncDef, args []xpath.Object) (string, bool) {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%p", fd)
+// memoKey builds the cache key for one call of a memoizable function: the
+// declaration's identity plus every argument's value, so that two calls have
+// one key only where their arguments are identical in the sense of F&O 3.1
+// §1.7.4 — atomic values by type and value, nodes by identity, and maps and
+// arrays entry by entry. The last two are written out only for a function
+// that must be deterministic (new-each-time="no"): cache="yes" alone is a
+// hint, and the key of a large map costs more than it may save. ok=false
+// means "do not memoize this call".
+type memoKey struct {
+	b    strings.Builder
+	deep bool
+	// held are the nodes the key names by address: whoever stores the key
+	// keeps them, so that no other node can get one of the addresses.
+	held []*xmltree.Node
+}
+
+func funcMemoKey(fd *FuncDef, args []xpath.Object) (key string, held []*xmltree.Node, ok bool) {
+	k := memoKey{deep: fd.deterministic}
+	fmt.Fprintf(&k.b, "%p", fd)
 	for _, a := range args {
-		b.WriteByte(0x1e)
-		for _, it := range xpath.Items(a) {
-			switch it.(type) {
-			case *xmltree.Node, *xpath.Map, *xpath.Array, *xpath.Function:
-				return "", false
-			}
-			tag, ok := xpath.ItemAtomTypeTag(it)
-			if ok && xpath.AtomType(tag) == xpath.XSqname {
-				// A QName's key string is its lexical form, which drops the
-				// namespace URI — two DIFFERENT QNames sharing a local name
-				// would collide (function-1034's x:qn-qn over x:alpha in two
-				// namespaces). Do not memoize such a call.
-				return "", false
-			}
-			if ok {
-				fmt.Fprintf(&b, "%d:", tag)
-			}
-			b.WriteString(xpath.KeyString(it))
-			b.WriteByte(0x1f)
+		if !k.value(a) {
+			return "", nil, false
 		}
 	}
-	return b.String(), true
+	return k.b.String(), k.held, true
+}
+
+func (k *memoKey) value(o xpath.Object) bool {
+	k.b.WriteByte('(')
+	for _, it := range xpath.Items(o) {
+		if !k.item(it) {
+			return false
+		}
+	}
+	k.b.WriteByte(')')
+	return true
+}
+
+func (k *memoKey) item(it xpath.Item) bool {
+	switch v := it.(type) {
+	case *xmltree.Node:
+		if v.Atomic() || v.RealItem() != nil || v.Root().Streamed() {
+			return false // no node of a finished tree
+		}
+		if v.Kind == xmltree.KindNamespace && v.Parent != nil {
+			// A namespace node is made each time it is selected.
+			k.held = append(k.held, v.Parent)
+			fmt.Fprintf(&k.b, "n%p:%d:%s", v.Parent, len(v.Local()), v.Local())
+			return true
+		}
+		k.held = append(k.held, v)
+		fmt.Fprintf(&k.b, "@%p", v)
+	case *xpath.Map:
+		if !k.deep {
+			return false
+		}
+		// The order of the entries says nothing.
+		entries := make([]string, 0, v.Size())
+		ok := true
+		v.Range(func(key xpath.Item, val xpath.Object) bool {
+			e := memoKey{deep: true}
+			ok = e.item(key) && e.value(val)
+			entries = append(entries, e.b.String())
+			k.held = append(k.held, e.held...)
+			return ok
+		})
+		if !ok {
+			return false
+		}
+		sort.Strings(entries)
+		k.b.WriteString("{" + strings.Join(entries, "") + "}")
+	case *xpath.Array:
+		if !k.deep {
+			return false
+		}
+		k.b.WriteByte('[')
+		for _, m := range v.Members() {
+			if !k.value(m) {
+				return false
+			}
+		}
+		k.b.WriteByte(']')
+	case *xpath.Function:
+		return false // whether two are equivalent is not known
+	default:
+		tag, _ := xpath.ItemAtomTypeTag(it)
+		s := xpath.KeyString(it)
+		fmt.Fprintf(&k.b, "%d:%d:%s", tag, len(s), s)
+	}
+	return true
 }
 
 // fnUntypeAtomics restores the real atomic value of every item a construction

@@ -481,7 +481,8 @@ type FuncDef struct {
 	// SAME nodes, not merely equal ones) or cache="yes" (a request to reuse
 	// results). Both make the result a pure function of the arguments, so it
 	// is computed once per distinct argument tuple — see engine.funcMemo.
-	memoize bool
+	// deterministic is set for the first of the two, which is no hint.
+	memoize, deterministic bool
 	// valued marks a body whose value is computed without a temporary tree
 	// (valueShaped); wantsNodes is xpath.SeqTypeWantsNodes(as).
 	valued, wantsNodes bool
@@ -3303,7 +3304,7 @@ func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 	if v, ok := el.AttrLocal("new-each-time"); ok {
 		switch xmltree.TrimSpace(v) {
 		case "no", "false", "0":
-			fd.memoize = true
+			fd.memoize, fd.deterministic = true, true
 		}
 	}
 	if v, ok := el.AttrLocal("cache"); ok && isXSLTTrue(xmltree.TrimSpace(v)) {
