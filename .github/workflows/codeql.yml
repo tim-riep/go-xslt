@@ -1,0 +1,98 @@
+name: CodeQL
+
+# Code scanning. It replaces GitHub's default setup, which cannot leave out
+# paths and so ran on every correction of a text. The default setup has to be
+# off (Settings → Advanced Security → Code scanning → CodeQL), or GitHub
+# rejects the results of this workflow.
+#
+# Texts alone (README, docs/, release notes, the pages of website/) start
+# nothing. The code of the website is JavaScript and is analysed as such;
+# every other change is analysed in all languages. The weekly run takes
+# everything, whatever changed.
+
+on:
+  push:
+    branches: [main]
+    paths: &code
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - '!website/public/**'
+      - '!website/.gitignore'
+      - '!LICENSE'
+      - '!NOTICE'
+  pull_request:
+    branches: [main]
+    paths: *code
+  schedule:
+    - cron: '23 4 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  languages:
+    name: Choose languages
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.choose.outputs.include }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: choose
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/codeql-languages.sh "$BASE" HEAD >> "$GITHUB_OUTPUT"
+
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    needs: languages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.languages.outputs.include) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # As in ci.yml: the toolchain line of go.mod says which Go it is.
+      - name: Read the Go version from the toolchain line
+        if: matrix.language == 'go'
+        id: gover
+        run: |
+          v=$(sed -n 's/^toolchain go//p' go.mod)
+          test -n "$v" || { echo "no toolchain line in go.mod" >&2; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v7
+        if: matrix.language == 'go'
+        with:
+          go-version: ${{ steps.gover.outputs.version }}
+          cache: false # init restores the modules itself
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          dependency-caching: true
+
+      - uses: github/codeql-action/autobuild@v4
+        if: matrix.build-mode == 'autobuild'
+
+      # The category is the default setup's, so that alerts keep their history.
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
