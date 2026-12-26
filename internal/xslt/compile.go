@@ -3030,7 +3030,10 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		}
 		var nsavt *avt
 		if v, ok := el.AttrLocal("namespace"); ok {
-			nsavt, _ = c.parseAVTFor(el, v)
+			var nerr error
+			if nsavt, nerr = c.parseAVTFor(el, v); nerr != nil {
+				return nil, errAt(el, "bad namespace %q: %v", v, nerr)
+			}
 		}
 		// @select (XSLT 2.0+) computes the value directly from an XPath
 		// expression instead of a sequence-constructor body
@@ -3071,7 +3074,10 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		}
 		var nsavt *avt
 		if v, ok := el.AttrLocal("namespace"); ok {
-			nsavt, _ = c.parseAVTFor(el, v)
+			var nerr error
+			if nsavt, nerr = c.parseAVTFor(el, v); nerr != nil {
+				return nil, errAt(el, "bad namespace %q: %v", v, nerr)
+			}
 		}
 		val, err := compileValidation(el, vkElement)
 		if err != nil {
