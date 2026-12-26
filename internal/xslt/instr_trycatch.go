@@ -62,7 +62,7 @@ func init() {
 		// must be empty, but we tolerate ignoring it either way.
 		var bodyNodes []*xmltree.Node
 		for _, ch := range el.Children {
-			if ch.Kind == xmltree.KindElement && ch.Name.Space == NS && ch.Name.Local == "catch" {
+			if ch.Kind == xmltree.KindElement && ch.Space() == NS && ch.Local() == "catch" {
 				cat, err := tcCompileCatch(c, ch)
 				if err != nil {
 					return nil, err

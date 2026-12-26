@@ -548,7 +548,7 @@ func matchesSeqType(st *SeqType, o Object, ctx *Context) bool {
 			noNS := uri == ""
 			for _, nd := range ns {
 				if nd != nil && nd.Kind == kind {
-					if anyName || (nd.Name.Local == local && ((noNS && len(nd.Name.Space) == 0) || nd.Name.Space == uri)) {
+					if anyName || (nd.Local() == local && ((noNS && len(nd.Space()) == 0) || nd.Space() == uri)) {
 						continue
 					}
 					return false
@@ -670,7 +670,7 @@ func (pk *plainKindTest) matches(nd *xmltree.Node) bool {
 	if nd.Kind != pk.kind {
 		return false
 	}
-	return pk.anyName || (nd.Name.Local == pk.local && nd.Name.Space == pk.uri)
+	return pk.anyName || (nd.Local() == pk.local && nd.Space() == pk.uri)
 }
 
 func matchesItemType(it ItemType, item Item, ctx *Context) bool {

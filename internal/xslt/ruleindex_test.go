@@ -51,7 +51,7 @@ func TestRuleIndexMatchesWalk(t *testing.T) {
 		}
 	}
 	walk(doc)
-	nodes = append(nodes, &xmltree.Node{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: "a"}, Value: "u"})
+	nodes = append(nodes, &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: "a"}, Value: "u"})
 	indexed, matches := 0, 0
 	for round := 0; round < 150; round++ {
 		var s strings.Builder
@@ -92,7 +92,7 @@ func TestRuleIndexMatchesWalk(t *testing.T) {
 					want := list(plain.matchingTemplates(n, mode))
 					disableRuleIndex = false
 					if got != want {
-						t.Fatalf("mode %q node %d <%s>: indexed %s, walked %s\n%s", mode, i, n.Name.Local, got, want, s.String())
+						t.Fatalf("mode %q node %d <%s>: indexed %s, walked %s\n%s", mode, i, n.Local(), got, want, s.String())
 					}
 					if want != "" {
 						matches++

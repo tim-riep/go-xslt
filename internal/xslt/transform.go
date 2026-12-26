@@ -501,7 +501,7 @@ func supportedNormalizationForm(v string) bool {
 // serialized at the top of the document (children of a document/result root,
 // or the node itself if it's already an element).
 func serializationTopLevel(n *xmltree.Node) []*xmltree.Node {
-	if n.Kind == xmltree.KindDocument || (n.Kind == xmltree.KindElement && n.Name.Local == "" && n.Name.Space == "") {
+	if n.Kind == xmltree.KindDocument || (n.Kind == xmltree.KindElement && n.Local() == "" && n.Space() == "") {
 		return n.Children
 	}
 	return []*xmltree.Node{n}
@@ -595,7 +595,7 @@ func (ss *Stylesheet) resolveCharMap(names []string, visited map[string]bool) ma
 			}
 		}
 		for _, ch := range decl.Children {
-			if ch.Kind != xmltree.KindElement || ch.Name.Space != NS || ch.Name.Local != "output-character" {
+			if ch.Kind != xmltree.KindElement || ch.Space() != NS || ch.Local() != "output-character" {
 				continue
 			}
 			cs, _ := ch.AttrLocal("character")
@@ -1334,8 +1334,8 @@ func (eng *engine) lookupInitialFunction(name string, arity int) *FuncDef {
 func autoMethod(root *xmltree.Node) string {
 	for _, c := range root.Children {
 		if c.Kind == xmltree.KindElement {
-			if strings.EqualFold(c.Name.Local, "html") {
-				switch c.Name.Space {
+			if strings.EqualFold(c.Local(), "html") {
+				switch c.Space() {
 				case "":
 					return "html"
 				case "http://www.w3.org/1999/xhtml":
@@ -2937,7 +2937,7 @@ func xpathDefaultNSWalk(el *xmltree.Node) string {
 		}
 		var v string
 		var ok bool
-		if cur.Name.Space == NS {
+		if cur.Space() == NS {
 			v, ok = cur.AttrLocal("xpath-default-namespace")
 		} else {
 			v, ok = cur.Attr(NS, "xpath-default-namespace")
@@ -2962,7 +2962,7 @@ func defaultCollationWalk(el *xmltree.Node) string {
 		}
 		var v string
 		var ok bool
-		if cur.Name.Space == NS {
+		if cur.Space() == NS {
 			v, ok = cur.AttrLocal("default-collation")
 		} else {
 			v, ok = cur.Attr(NS, "default-collation")
@@ -3568,7 +3568,7 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		// would prematurely close the PI): the processor inserts a space
 		// between the "?" and ">" to keep it well-formed (construct-node-022).
 		s = strings.ReplaceAll(s, "?>", "? >")
-		out.Append(&xmltree.Node{Kind: xmltree.KindPI, Name: xmltree.Name{Local: name}, Value: s})
+		out.Append(&xmltree.Node{Kind: xmltree.KindPI, NameRef: &xmltree.Name{Local: name}, Value: s})
 		return nil
 	case *sequenceInstr:
 		if n.sel == nil { // 3.0 content form: run the sequence constructor
@@ -3616,7 +3616,7 @@ func rejectValueOfItems(el *xmltree.Node, v xpath.Object) error {
 }
 
 func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error {
-	el := xmltree.NewElement(n.name)
+	el := xmltree.NewElementRef(&n.name)
 	// n.ns is the compiled TEMPLATE of namespace bindings (this element's own
 	// literal xmlns:* plus any in-scope stylesheet namespaces copied per
 	// XSLT's literal-result-element rule) — fresh Node instances are built
@@ -3639,22 +3639,24 @@ func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error 
 		// SetAttr's scan of the ones set so far and the list's growth by
 		// doubling.
 		el.Attrs = make([]*xmltree.Node, 0, len(n.attrs))
-		for _, a := range n.attrs {
+		for i := range n.attrs {
+			a := &n.attrs[i]
 			val, err := eng.evalAVT(a.value, n.el, r)
 			if err != nil {
 				return err
 			}
-			at := xmltree.NewAttribute(a.name, val)
+			at := xmltree.NewAttributeRef(&a.name, val)
 			at.Parent = el
 			el.Attrs = append(el.Attrs, at)
 		}
 	} else {
-		for _, a := range n.attrs {
+		for i := range n.attrs {
+			a := &n.attrs[i]
 			val, err := eng.evalAVT(a.value, n.el, r)
 			if err != nil {
 				return err
 			}
-			el.SetAttr(a.name, val)
+			el.SetAttrRef(&a.name, val)
 		}
 	}
 	out.Append(el)
@@ -3689,7 +3691,7 @@ func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error 
 // written names, which are distinct.
 func litAttrsNoNS(el *xmltree.Node) bool {
 	for _, a := range el.Attrs {
-		if a.Name.Space != "" && a.Name.Space != NS {
+		if a.Space() != "" && a.Space() != NS {
 			return false
 		}
 	}
@@ -4103,11 +4105,11 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 				// Reached unconditionally in a non-schema-aware run, where
 				// nothing can ever annotate a node (mode-1439).
 				return errAt(nil, "err:XTTE3100: mode %q is declared typed=%q but %s is untyped",
-					mode, typedKind, node.Name.Local)
+					mode, typedKind, node.Local())
 			}
 			if wantUntyped && nodeIsTyped(node) {
 				return errAt(nil, "err:XTTE3110: mode %q is declared typed=\"no\" but %s carries a type annotation",
-					mode, node.Name.Local)
+					mode, node.Local())
 			}
 		}
 		r := rt{node: node, pos: i + 1, size: size}
@@ -4835,7 +4837,7 @@ func (eng *engine) execAttribute(n *attrInstr, r rt, out *xmltree.Node) error {
 	// four xsl:attribute, two named "a", must yield all 4 values "1,2,3,4").
 	// Building real element content still collapses to one attribute by
 	// name, exactly as SetAttr always did.
-	attr := appendAttrItem(out, qn, val)
+	attr := appendAttrItem(out, &qn, val)
 	if err := eng.applyValidation(n.val, attr); err != nil {
 		return err
 	}
@@ -4876,7 +4878,7 @@ func ensureNamespaceInScope(el *xmltree.Node, uri, preferPrefix string) {
 	}
 	taken := map[string]bool{}
 	for _, ns := range el.ScopeDecls() {
-		taken[ns.Name.Local] = true
+		taken[ns.Local()] = true
 	}
 	base := preferPrefix
 	if base == "" || base == "xmlns" {
@@ -4886,7 +4888,7 @@ func ensureNamespaceInScope(el *xmltree.Node, uri, preferPrefix string) {
 	for i := 0; taken[prefix]; i++ {
 		prefix = fmt.Sprintf("%s%d", base, i)
 	}
-	el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: prefix}, Value: uri, Parent: el})
+	el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri, Parent: el})
 }
 
 func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
@@ -4989,7 +4991,7 @@ func shareScope(el, out *xmltree.Node, binds []nsBinding, share bool) {
 	list := make([]*xmltree.Node, len(binds))
 	for i, b := range binds {
 		n := &nodes[i]
-		n.Kind, n.Name.Local, n.Value, n.Parent = xmltree.KindNamespace, b.pfx, b.uri, el
+		n.Kind, n.NameRef, n.Value, n.Parent = xmltree.KindNamespace, &xmltree.Name{Local: b.pfx}, b.uri, el
 		list[i] = n
 	}
 	el.SetNSDecls(list)
@@ -5004,7 +5006,7 @@ func declaresExactly(el *xmltree.Node, binds []nsBinding) bool {
 		return false
 	}
 	for i, b := range binds {
-		if d := decls[i]; d.Name.Local != b.pfx || d.Value != b.uri {
+		if d := decls[i]; d.Local() != b.pfx || d.Value != b.uri {
 			return false
 		}
 	}
@@ -5031,7 +5033,7 @@ func (eng *engine) copiedScope(node, from *xmltree.Node) []nsBinding {
 		}
 		slices.SortFunc(c.binds, func(a, b nsBinding) int { return strings.Compare(a.pfx, b.pfx) })
 	}
-	if node.Name.Prefix == "" && len(c.binds) > 0 && c.binds[0].pfx == "" && c.binds[0].uri != node.Name.Space {
+	if node.Prefix() == "" && len(c.binds) > 0 && c.binds[0].pfx == "" && c.binds[0].uri != node.Space() {
 		// An element with an unprefixed name has the default namespace that
 		// name says, or none, whatever a constructed tree's ancestors declare.
 		return c.binds[1:]
@@ -5116,7 +5118,7 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		// The copy's nodes come from the run's slabs (eng.nodes): a result
 		// tree is built and dropped as a whole, like a parsed one.
 		el := eng.nodes.New()
-		el.Kind, el.Name = xmltree.KindElement, node.Name
+		el.Kind, el.NameRef = xmltree.KindElement, node.NameRef
 		// Room for as many attributes and children as the original has (what
 		// an identity-style body copies), carved from a shared slab.
 		el.Attrs = eng.nodeList(len(node.Attrs))
@@ -5176,7 +5178,7 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		if out.Kind == xmltree.KindElement && len(out.Children) > 0 {
 			return errAt(n.el, "err:XTDE0410: cannot copy an attribute after non-attribute content")
 		}
-		cp := appendAttrItemFrom(&eng.nodes, out, node.Name, node.Value)
+		cp := appendAttrItemFrom(&eng.nodes, out, node.NameRef, node.Value)
 		// §24.4.1.1, preserve: "Where the node being copied is an attribute,
 		// the copied attribute will retain its type annotation". appendAttrItem
 		// builds a fresh node from name+value, so the annotation has to be
@@ -5192,11 +5194,11 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		if out.Kind == xmltree.KindElement && len(out.Children) > 0 && !out.NoAtomicMerge() {
 			return errAt(n.el, "err:XTDE0410: cannot copy a namespace node after non-attribute content")
 		}
-		out.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, Name: node.Name, Value: node.Value, Parent: out})
+		out.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: node.NameRef, Value: node.Value, Parent: out})
 	case xmltree.KindComment:
 		out.Append(&xmltree.Node{Kind: xmltree.KindComment, Value: node.Value})
 	case xmltree.KindPI:
-		out.Append(&xmltree.Node{Kind: xmltree.KindPI, Name: node.Name, Value: node.Value})
+		out.Append(&xmltree.Node{Kind: xmltree.KindPI, NameRef: node.NameRef, Value: node.Value})
 	case xmltree.KindDocument:
 		if out.KeepDocItems() {
 			// out is a discrete-sequence collector (an @as-typed body/
@@ -5364,13 +5366,13 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 			for _, c := range out.Children[before:] {
 				if n.noCopyNS && nsSensitiveTree(c) {
 					return errAt(n.el, "err:XTTE0950: copy-namespaces=\"no\" cannot copy %s, whose content is namespace-sensitive",
-						c.Name.Local)
+						c.Local())
 				}
 			}
 			for _, a := range out.Attrs[beforeAttrs:] {
 				if nsSensitiveNode(a) {
 					return errAt(n.el, "err:XTTE0950: the attribute %s has namespace-sensitive content and is being copied without its parent element",
-						a.Name.Local)
+						a.Local())
 				}
 			}
 		}
@@ -5440,15 +5442,15 @@ func cloneTree(n *xmltree.Node) *xmltree.Node {
 		}
 		return d
 	case xmltree.KindElement:
-		el := xmltree.NewElement(n.Name)
+		el := xmltree.NewElementRef(n.NameRef)
 		el.SetNSBarrier(n.NSBarrier()) // see deepCopyInto's note on this field
 		el.CopyNSMarks(n)
 		xmltree.CopyTypeInfo(el, n)
 		for _, ns := range n.NSDecls() {
-			el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, Name: ns.Name, Value: ns.Value, Parent: el})
+			el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: el})
 		}
 		for _, a := range n.Attrs {
-			xmltree.CopyTypeInfo(el.SetAttr(a.Name, a.Value), a)
+			xmltree.CopyTypeInfo(el.SetAttrRef(a.NameRef, a.Value), a)
 		}
 		el.SetBase(retainedBase(el, n))
 		for _, c := range n.Children {
@@ -5458,7 +5460,7 @@ func cloneTree(n *xmltree.Node) *xmltree.Node {
 		}
 		return el
 	case xmltree.KindAttribute:
-		a := &xmltree.Node{Kind: xmltree.KindAttribute, Name: n.Name, Value: n.Value}
+		a := &xmltree.Node{Kind: xmltree.KindAttribute, NameRef: n.NameRef, Value: n.Value}
 		xmltree.CopyTypeInfo(a, n)
 		return a
 	case xmltree.KindText:
@@ -5468,9 +5470,9 @@ func cloneTree(n *xmltree.Node) *xmltree.Node {
 	case xmltree.KindComment:
 		return &xmltree.Node{Kind: xmltree.KindComment, Value: n.Value}
 	case xmltree.KindPI:
-		return &xmltree.Node{Kind: xmltree.KindPI, Name: n.Name, Value: n.Value}
+		return &xmltree.Node{Kind: xmltree.KindPI, NameRef: n.NameRef, Value: n.Value}
 	}
-	return &xmltree.Node{Kind: n.Kind, Name: n.Name, Value: n.Value}
+	return &xmltree.Node{Kind: n.Kind, NameRef: n.NameRef, Value: n.Value}
 }
 
 // textNode builds a text node, marking it raw (unescaped on serialization) when
@@ -5584,7 +5586,7 @@ func (ss *Stylesheet) stripWalk(n *xmltree.Node, preserve bool) {
 		if v, ok := n.Attr("http://www.w3.org/XML/1998/namespace", "space"); ok {
 			preserve = v == "preserve"
 		}
-		if !preserve && ss.spaceStripped(n.Name) && !simpleContentTyped(n) {
+		if !preserve && ss.spaceStripped(n.QName()) && !simpleContentTyped(n) {
 			kept := n.Children[:0:0]
 			for _, c := range n.Children {
 				if c.Kind == xmltree.KindText && xmltree.TrimSpace(c.Value) == "" {
@@ -5978,7 +5980,7 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		}
 	case xmltree.KindElement:
 		el := alloc.New()
-		el.Kind, el.Name = xmltree.KindElement, node.Name
+		el.Kind, el.NameRef = xmltree.KindElement, node.NameRef
 		// A namespace-inheritance barrier (inherit-namespaces="no") is part of
 		// what the element's in-scope namespaces ARE, so a copy has to keep it
 		// — otherwise the copy silently re-inherits the ambient bindings at its
@@ -5990,7 +5992,7 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		xmltree.CopyTypeInfo(el, node)
 		for _, ns := range node.NSDecls() {
 			nn := alloc.New()
-			nn.Kind, nn.Name, nn.Value, nn.Parent = xmltree.KindNamespace, ns.Name, ns.Value, el
+			nn.Kind, nn.NameRef, nn.Value, nn.Parent = xmltree.KindNamespace, ns.NameRef, ns.Value, el
 			el.AddNS(nn)
 		}
 		// The copy gets exactly the original's attributes and (an adjacent
@@ -6011,11 +6013,11 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		// branch): that one keeps the scan.
 		if node.NoAtomicMerge() {
 			for _, a := range node.Attrs {
-				xmltree.CopyTypeInfo(el.SetAttrFrom(alloc, a.Name, a.Value), a)
+				xmltree.CopyTypeInfo(el.SetAttrFrom(alloc, a.NameRef, a.Value), a)
 			}
 		} else {
 			for _, a := range node.Attrs {
-				xmltree.CopyTypeInfo(el.AppendAttrFrom(alloc, a.Name, a.Value), a)
+				xmltree.CopyTypeInfo(el.AppendAttrFrom(alloc, a.NameRef, a.Value), a)
 			}
 		}
 		// xsl:copy-of/fn:copy-of retains the ORIGINAL node's base-uri only
@@ -6054,7 +6056,7 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 			out.Append(t)
 		}
 	case xmltree.KindAttribute:
-		xmltree.CopyTypeInfo(appendAttrItem(out, node.Name, node.Value), node)
+		xmltree.CopyTypeInfo(appendAttrItem(out, node.NameRef, node.Value), node)
 	case xmltree.KindNamespace:
 		// A namespace-node ITEM (e.g. xsl:copy-of over a namespace:: axis
 		// step) contributes a namespace binding to the constructed element —
@@ -6063,7 +6065,7 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		// this explicit one, exactly as a real xsl:namespace would
 		// (namespace-2001).
 		nn := alloc.New()
-		nn.Kind, nn.Name, nn.Value, nn.Parent = xmltree.KindNamespace, node.Name, node.Value, out
+		nn.Kind, nn.NameRef, nn.Value, nn.Parent = xmltree.KindNamespace, node.NameRef, node.Value, out
 		out.AddNS(nn)
 	case xmltree.KindComment:
 		c := alloc.New()
@@ -6071,7 +6073,7 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		out.Append(c)
 	case xmltree.KindPI:
 		pi := alloc.New()
-		pi.Kind, pi.Name, pi.Value = xmltree.KindPI, node.Name, node.Value
+		pi.Kind, pi.NameRef, pi.Value = xmltree.KindPI, node.NameRef, node.Value
 		out.Append(pi)
 	}
 }
@@ -6083,7 +6085,7 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 // nodes from the source into "attribute(attrib, xs:untypedAtomic)+" must
 // yield 3 items). Building real element/RTF content instead uses SetAttr's
 // by-name uniqueness, matching how attributes actually work on one element.
-func appendAttrItem(out *xmltree.Node, name xmltree.Name, value string) *xmltree.Node {
+func appendAttrItem(out *xmltree.Node, name *xmltree.Name, value string) *xmltree.Node {
 	// A discrete-sequence collector — NoAtomicMerge, or a KeepDocItems
 	// document collector whose atomics DO merge because its declared type
 	// wants nodes (an xsl:function as="node()*") — holds every attribute as
@@ -6092,7 +6094,7 @@ func appendAttrItem(out *xmltree.Node, name xmltree.Name, value string) *xmltree
 	// document node never legitimately owns attributes, so this is the only
 	// reading a document collector can have.
 	if out.NoAtomicMerge() || (out.Kind == xmltree.KindDocument && out.KeepDocItems()) {
-		a := xmltree.NewAttribute(name, value)
+		a := xmltree.NewAttributeRef(name, value)
 		a.Parent = out
 		// Remember where in the sequence this standalone attribute was built,
 		// so fragAsSequence can put it back there instead of hoisting every
@@ -6102,7 +6104,7 @@ func appendAttrItem(out *xmltree.Node, name xmltree.Name, value string) *xmltree
 		out.Attrs = append(out.Attrs, a)
 		return a
 	}
-	return out.SetAttr(attrFixupName(out, name), value)
+	return out.SetAttrRef(attrFixupName(out, name), value)
 }
 
 // nodeList returns an empty node list with room for k nodes (nil for none):
@@ -6116,7 +6118,7 @@ func (eng *engine) nodeList(k int) []*xmltree.Node {
 		return make([]*xmltree.Node, 0, k)
 	}
 	if cap(eng.lists) < k {
-		eng.lists = make([]*xmltree.Node, 0, 512)
+		eng.lists = make([]*xmltree.Node, 0, 511) // and the allocator's header: 4 KB
 	}
 	s := eng.lists[:0:k]
 	eng.lists = eng.lists[k:cap(eng.lists)]
@@ -6125,7 +6127,7 @@ func (eng *engine) nodeList(k int) []*xmltree.Node {
 
 // appendAttrItemFrom is appendAttrItem taking a new attribute node of an
 // element from alloc.
-func appendAttrItemFrom(alloc *xmltree.NodeAlloc, out *xmltree.Node, name xmltree.Name, value string) *xmltree.Node {
+func appendAttrItemFrom(alloc *xmltree.NodeAlloc, out *xmltree.Node, name *xmltree.Name, value string) *xmltree.Node {
 	if out.NoAtomicMerge() || (out.Kind == xmltree.KindDocument && out.KeepDocItems()) {
 		return appendAttrItem(out, name, value)
 	}
@@ -6139,7 +6141,7 @@ func appendAttrItemFrom(alloc *xmltree.NodeAlloc, out *xmltree.Node, name xmltre
 // namespaces but written with the same prefix end up indistinguishable — same
 // lexical name, and only one declarable binding (bug-1501/1601). The expanded
 // name is untouched, so SetAttr's by-expanded-name replacement is unaffected.
-func attrFixupName(out *xmltree.Node, name xmltree.Name) xmltree.Name {
+func attrFixupName(out *xmltree.Node, name *xmltree.Name) *xmltree.Name {
 	if out.Kind != xmltree.KindElement || name.Space == "" {
 		return name
 	}
@@ -6149,17 +6151,18 @@ func attrFixupName(out *xmltree.Node, name xmltree.Name) xmltree.Name {
 		// namespace fixup process will invent a prefix" (XSLT 3.0 §11.3).
 		// Reuse a prefix already bound to that namespace on the element,
 		// otherwise "ns" — the same choice the serializer makes.
-		name.Prefix = attrInScopePrefix(out, name.Space)
-		if name.Prefix == "" {
-			name.Prefix = "ns"
+		own := xmltree.Name{Local: name.Local, Space: name.Space, Prefix: attrInScopePrefix(out, name.Space)}
+		if own.Prefix == "" {
+			own.Prefix = "ns"
 		}
+		name = &own // the one given is shared
 	}
 	if !attrPrefixConflicts(out, name) {
 		return name
 	}
 	var taken map[string]string
 	for i := 1; ; i++ {
-		cand := name
+		cand := &xmltree.Name{Local: name.Local, Space: name.Space}
 		cand.Prefix = name.Prefix + "_" + strconv.Itoa(i)
 		if i == 8 {
 			taken = prefixesOf(out)
@@ -6180,12 +6183,12 @@ func attrFixupName(out *xmltree.Node, name xmltree.Name) xmltree.Name {
 // another one.
 func prefixesOf(out *xmltree.Node) map[string]string {
 	m := make(map[string]string, len(out.Attrs)+1)
-	m[out.Name.Prefix] = out.Name.Space
+	m[out.Prefix()] = out.Space()
 	for _, ns := range out.ScopeDecls() {
-		m[ns.Name.Local] = ns.Value
+		m[ns.Local()] = ns.Value
 	}
 	for _, a := range out.Attrs {
-		m[a.Name.Prefix] = a.Name.Space
+		m[a.Prefix()] = a.Space()
 	}
 	return m
 }
@@ -6193,8 +6196,8 @@ func prefixesOf(out *xmltree.Node) map[string]string {
 // attrInScopePrefix returns a non-empty prefix bound to uri on el (its own
 // name, then its in-scope namespaces in prefix order), or "".
 func attrInScopePrefix(el *xmltree.Node, uri string) string {
-	if el.Name.Space == uri && el.Name.Prefix != "" {
-		return el.Name.Prefix
+	if el.Space() == uri && el.Prefix() != "" {
+		return el.Prefix()
 	}
 	var best string
 	for pfx, u := range el.InScopeNamespaces() {
@@ -6205,17 +6208,17 @@ func attrInScopePrefix(el *xmltree.Node, uri string) string {
 	return best
 }
 
-func attrPrefixConflicts(out *xmltree.Node, name xmltree.Name) bool {
-	if out.Name.Prefix == name.Prefix && out.Name.Space != name.Space {
+func attrPrefixConflicts(out *xmltree.Node, name *xmltree.Name) bool {
+	if out.Prefix() == name.Prefix && out.Space() != name.Space {
 		return true
 	}
 	for _, ns := range out.ScopeDecls() {
-		if ns.Name.Local == name.Prefix && ns.Value != name.Space {
+		if ns.Local() == name.Prefix && ns.Value != name.Space {
 			return true
 		}
 	}
 	for _, a := range out.Attrs {
-		if a.Name.Prefix == name.Prefix && a.Name.Space != name.Space {
+		if a.Prefix() == name.Prefix && a.Space() != name.Space {
 			return true
 		}
 	}
@@ -6710,7 +6713,7 @@ func walkElements(n *xmltree.Node, fn func(*xmltree.Node)) {
 // namespace uri: the others are passed over in the loop, with no call for
 // them (TestWalkElementsNamedMatchesWalkElements).
 func walkElementsNamed(n *xmltree.Node, local, uri string, fn func(*xmltree.Node)) {
-	if n.Kind == xmltree.KindElement && n.Name.Local == local && n.Name.Space == uri {
+	if n.Kind == xmltree.KindElement && n.Local() == local && n.Space() == uri {
 		fn(n)
 	}
 	walkElementChildrenNamed(n, local, uri, fn)
@@ -6721,7 +6724,7 @@ func walkElementChildrenNamed(n *xmltree.Node, local, uri string, fn func(*xmltr
 		if c.Kind != xmltree.KindElement {
 			continue
 		}
-		if c.Name.Local == local && c.Name.Space == uri {
+		if nm := c.NameRef; nm != nil && nm.Local == local && nm.Space == uri {
 			fn(c)
 		}
 		if len(c.Children) > 0 {

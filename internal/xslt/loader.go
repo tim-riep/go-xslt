@@ -57,7 +57,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 	}
 
 	for _, child := range elementChildren(root) {
-		if child.Name.Space == NS && child.Name.Local == "use-package" {
+		if child.Space() == NS && child.Local() == "use-package" {
 			sub, overrides, err := c.gatherUsedPackage(child, seen, accepted)
 			if err != nil {
 				return nil, err
@@ -76,7 +76,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 			own = append(own, overrides...)
 			continue
 		}
-		if child.Name.Space == NS && (child.Name.Local == "import" || child.Name.Local == "include") {
+		if child.Space() == NS && (child.Local() == "import" || child.Local() == "include") {
 			// The include/import element is consumed here, so validate it now
 			// (empty content, no stray attributes — XTSE0260/XTSE0090).
 			if err := validateXSLTElement(child); err != nil {
@@ -84,7 +84,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 			}
 			href, ok := child.AttrLocal("href")
 			if !ok {
-				return nil, errAt(child, "xsl:%s requires href", child.Name.Local)
+				return nil, errAt(child, "xsl:%s requires href", child.Local())
 			}
 			hrefBase := baseDir
 			// applyEntityBases records an entity-spliced node's origin on
@@ -108,7 +108,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 			if err != nil {
 				return nil, errAt(child, "%v", err)
 			}
-			if subRoot.Name.Space != NS {
+			if subRoot.Space() != NS {
 				// An included/imported SIMPLIFIED stylesheet (a literal result
 				// element carrying xsl:version) is equivalent to a module
 				// whose single declaration is <xsl:template match="/"> around
@@ -122,14 +122,14 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 			// An included/imported module is part of THIS package: what its
 			// own xsl:use-package elements hide counts for the whole package,
 			// and the hiding applies to code written in that module too.
-			if err == nil && child.Name.Local == "import" {
+			if err == nil && child.Local() == "import" {
 				// XSLT 3.0 §3.5: an xsl:use-package is only usable in the
 				// package it is written in (or modules it includes); reaching
 				// one through xsl:import would make the used package's
 				// components visible in a way the packaging rules forbid.
 				for _, r := range append([]*xmltree.Node{subRoot}, c.incRoots[subRoot]...) {
 					for _, ch := range elementChildren(r) {
-						if ch.Name.Space == NS && ch.Name.Local == "use-package" {
+						if ch.Space() == NS && ch.Local() == "use-package" {
 							return nil, errAt(child, "err:XTSE3008: the module imported here contains an xsl:use-package; use xsl:include to bring one in")
 						}
 					}
@@ -155,7 +155,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 			for i := range sub {
 				sub[i].importLo += base
 			}
-			if child.Name.Local == "import" {
+			if child.Local() == "import" {
 				// imported modules (all of them) get lower precedence
 				mods = append(mods, sub...)
 			} else if len(sub) > 0 {
@@ -245,10 +245,10 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 	c.noteUsedVisibility(el, root, exports)
 	var overrides []*xmltree.Node
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS {
-			return nil, nil, errAt(ch, "err:XTSE0010: %s is not allowed inside xsl:use-package", ch.Name.Local)
+		if ch.Space() != NS {
+			return nil, nil, errAt(ch, "err:XTSE0010: %s is not allowed inside xsl:use-package", ch.Local())
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "override":
 			decls := elementChildren(ch)
 			overrides = append(overrides, decls...)
@@ -266,7 +266,7 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 				return nil, nil, err
 			}
 		default:
-			return nil, nil, errAt(ch, "err:XTSE0010: xsl:%s is not allowed inside xsl:use-package", ch.Name.Local)
+			return nil, nil, errAt(ch, "err:XTSE0010: xsl:%s is not allowed inside xsl:use-package", ch.Local())
 		}
 	}
 	return sub, overrides, nil
@@ -290,7 +290,7 @@ func (c *compiler) loadPackageRoot(abs string) (*xmltree.Node, error) {
 	if root == nil {
 		return nil, errAt(nil, "package module %q has no root element", abs)
 	}
-	if root.Name.Space != NS || root.Name.Local != "package" {
+	if root.Space() != NS || root.Local() != "package" {
 		return nil, errAt(root, "err:XTSE0165: %q is not an xsl:package module", abs)
 	}
 	if err := c.applyStatic(root, false); err != nil {
@@ -336,8 +336,8 @@ func findEmbeddedModule(n *xmltree.Node, id string) *xmltree.Node {
 				continue
 			}
 			if a.IDKind() == xmltree.IDKindID ||
-				(a.Name.Space == "" && a.Name.Local == "id") ||
-				(a.Name.Space == xmlURI && a.Name.Local == "id") {
+				(a.Space() == "" && a.Local() == "id") ||
+				(a.Space() == xmlURI && a.Local() == "id") {
 				return n
 			}
 		}
@@ -451,7 +451,7 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 	}
 	// The target must be a stylesheet module: xsl:stylesheet/xsl:transform, or
 	// a simplified stylesheet (literal root with xsl:version) — XTSE0165.
-	if root.Name.Space != NS || (root.Name.Local != "stylesheet" && root.Name.Local != "transform") {
+	if root.Space() != NS || (root.Local() != "stylesheet" && root.Local() != "transform") {
 		if _, ok := root.Attr(NS, "version"); !ok {
 			return nil, "", "", errAt(root, "err:XTSE0165: %q is not an XSLT stylesheet module", href)
 		}

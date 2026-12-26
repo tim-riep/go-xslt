@@ -170,10 +170,10 @@ func (s *Schema) checkLateHints(root *xmltree.Node) *Error {
 		// every element of the instance.
 		loc, hasLoc, noNS, hasNoNS := "", false, "", false
 		for _, a := range el.Attrs {
-			if a.Name.Space != xsiNS {
+			if a.Space() != xsiNS {
 				continue
 			}
-			switch a.Name.Local {
+			switch a.Local() {
 			case "schemaLocation":
 				if !hasLoc {
 					loc, hasLoc = a.Value, true
@@ -205,14 +205,14 @@ func (s *Schema) checkLateHints(root *xmltree.Node) *Error {
 		// Recording a namespace already recorded changes nothing, and almost
 		// every element and attribute repeats the one just recorded — so that
 		// one is remembered and only a different namespace reaches the map.
-		if !haveLast || el.Name.Space != lastSeen {
-			seen[el.Name.Space] = true
-			lastSeen, haveLast = el.Name.Space, true
+		if !haveLast || el.Space() != lastSeen {
+			seen[el.Space()] = true
+			lastSeen, haveLast = el.Space(), true
 		}
 		for _, a := range el.Attrs {
-			if !haveLast || a.Name.Space != lastSeen {
-				seen[a.Name.Space] = true
-				lastSeen, haveLast = a.Name.Space, true
+			if !haveLast || a.Space() != lastSeen {
+				seen[a.Space()] = true
+				lastSeen, haveLast = a.Space(), true
 			}
 		}
 		for _, c := range el.Children {
@@ -244,7 +244,7 @@ func hintBelow(el *xmltree.Node) bool {
 			continue
 		}
 		for _, a := range c.Attrs {
-			if a.Name.Space == xsiNS && (a.Name.Local == "schemaLocation" || a.Name.Local == "noNamespaceSchemaLocation") {
+			if a.Space() == xsiNS && (a.Local() == "schemaLocation" || a.Local() == "noNamespaceSchemaLocation") {
 				return true
 			}
 		}
@@ -747,10 +747,10 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	xt, hasType, hasNil := "", false, false
 	if !s.noXSI { // a document with nothing in the xsi namespace has neither
 		for _, a := range el.Attrs {
-			if a.Name.Space != xsiNS {
+			if a.Space() != xsiNS {
 				continue
 			}
-			switch a.Name.Local {
+			switch a.Local() {
 			case "type":
 				if !hasType {
 					xt, hasType = a.Value, true
@@ -934,10 +934,10 @@ func (s *Schema) assessNilledElement(typ Type, el *xmltree.Node) error {
 	switch t := typ.(type) {
 	case *SimpleType:
 		for _, a := range el.Attrs {
-			if a.Name.Space == xsiNS || a.Name.Space == xmlNS {
+			if a.Space() == xsiNS || a.Space() == xmlNS {
 				continue
 			}
-			return invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Name.Local)
+			return invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Local())
 		}
 	case *ComplexType:
 		if t.abstract {
@@ -993,10 +993,10 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 	switch t := typ.(type) {
 	case *SimpleType:
 		for _, a := range el.Attrs {
-			if a.Name.Space == xsiNS || a.Name.Space == xmlNS {
+			if a.Space() == xsiNS || a.Space() == xmlNS {
 				continue
 			}
-			return invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Name.Local)
+			return invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Local())
 		}
 		if hasChildElements(el) {
 			return invalidf("cvc-type.3.1.2", "simple-typed element must not have child elements")

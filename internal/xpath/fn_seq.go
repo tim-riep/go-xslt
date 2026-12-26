@@ -331,7 +331,7 @@ func (d deepEq) node(a, b *xmltree.Node) bool {
 	if a.Kind != b.Kind {
 		return false
 	}
-	if a.Name.Local != b.Name.Local || a.Name.Space != b.Name.Space {
+	if a.Local() != b.Local() || a.Space() != b.Space() {
 		return false
 	}
 	switch a.Kind {
@@ -377,7 +377,7 @@ func (d deepEq) attrs(a, b *xmltree.Node) bool {
 	for _, aa := range a.Attrs {
 		found := false
 		for _, ba := range b.Attrs {
-			if aa.Name.Local == ba.Name.Local && aa.Name.Space == ba.Name.Space {
+			if aa.Local() == ba.Local() && aa.Space() == ba.Space() {
 				if !d.strEq(aa.Value, ba.Value) {
 					return false
 				}

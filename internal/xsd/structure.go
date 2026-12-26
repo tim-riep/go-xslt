@@ -26,20 +26,20 @@ var boolAttrs = map[string]bool{"abstract": true, "nillable": true, "mixed": tru
 // invalid boolean- and enumeration-valued attributes (e.g. abstract="False",
 // form="foo"). It only inspects unprefixed attributes (the XSD attributes).
 func validateAttrValues(el *xmltree.Node, seenIDs map[string]bool, ver Version) error {
-	if el.Kind == xmltree.KindElement && el.Name.Space == xsNS {
+	if el.Kind == xmltree.KindElement && el.Space() == xsNS {
 		for _, a := range el.Attrs {
-			if a.Name.Space == xsNS {
+			if a.Space() == xsNS {
 				// An attribute explicitly in the XSD namespace is never a legal
 				// attribute of a schema element (its own attributes are unqualified;
 				// only foreign-namespace attributes are permitted).
-				return invalidf("", "attribute {xsd}%s is not allowed on xs:%s", a.Name.Local, el.Name.Local)
+				return invalidf("", "attribute {xsd}%s is not allowed on xs:%s", a.Local(), el.Local())
 			}
-			if a.Name.Space != "" {
+			if a.Space() != "" {
 				continue
 			}
 			v := applyWhiteSpace("collapse", a.Value)
 			switch {
-			case a.Name.Local == "id":
+			case a.Local() == "id":
 				if !isNCName(v) {
 					return invalidf("", "invalid id value %q", a.Value)
 				}
@@ -47,20 +47,20 @@ func validateAttrValues(el *xmltree.Node, seenIDs map[string]bool, ver Version) 
 					return invalidf("", "duplicate id %q", v)
 				}
 				seenIDs[v] = true
-			case boolAttrs[a.Name.Local]:
+			case boolAttrs[a.Local()]:
 				switch v {
 				case "true", "false", "1", "0":
 				default:
-					return invalidf("", "invalid boolean value %q for @%s", a.Value, a.Name.Local)
+					return invalidf("", "invalid boolean value %q for @%s", a.Value, a.Local())
 				}
-			case a.Name.Local == "block" || a.Name.Local == "final" ||
-				a.Name.Local == "blockDefault" || a.Name.Local == "finalDefault":
-				if !validBlockFinal(el.Name.Local, a.Name.Local, v, ver) {
-					return invalidf("", "invalid value %q for @%s", a.Value, a.Name.Local)
+			case a.Local() == "block" || a.Local() == "final" ||
+				a.Local() == "blockDefault" || a.Local() == "finalDefault":
+				if !validBlockFinal(el.Local(), a.Local(), v, ver) {
+					return invalidf("", "invalid value %q for @%s", a.Value, a.Local())
 				}
 			default:
-				if allowed, ok := enumAttrValues[a.Name.Local]; ok && !contains(allowed, v) {
-					return invalidf("", "invalid value %q for @%s", a.Value, a.Name.Local)
+				if allowed, ok := enumAttrValues[a.Local()]; ok && !contains(allowed, v) {
+					return invalidf("", "invalid value %q for @%s", a.Value, a.Local())
 				}
 			}
 		}
@@ -683,10 +683,10 @@ func (c *compiler) parseSimpleContent(ct *ComplexType, sc *xmltree.Node) error {
 func checkFacetsBeforeAttrs(body *xmltree.Node) error {
 	seenAttr := false
 	for _, ch := range body.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "attribute", "attributeGroup", "anyAttribute":
 			seenAttr = true
 		case "annotation", "assert":
@@ -699,7 +699,7 @@ func checkFacetsBeforeAttrs(body *xmltree.Node) error {
 			}
 		default: // a constraining facet
 			if seenAttr {
-				return invalidf("", "facet xs:%s must precede attribute declarations", ch.Name.Local)
+				return invalidf("", "facet xs:%s must precede attribute declarations", ch.Local())
 			}
 		}
 	}
@@ -785,10 +785,10 @@ func (c *compiler) parseComplexContent(ct *ComplexType, cc *xmltree.Node, mixed 
 // its particle.
 func (c *compiler) parseContentModel(node *xmltree.Node) (*particle, error) {
 	for _, ch := range node.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "sequence", "choice", "all", "group":
 			return c.parseParticle(ch)
 		}
@@ -800,7 +800,7 @@ func (c *compiler) parseContentModel(node *xmltree.Node) (*particle, error) {
 // wildcard) with its occurrence bounds.
 func (c *compiler) parseParticle(ch *xmltree.Node) (*particle, error) {
 	min, max := occursOf(ch)
-	switch ch.Name.Local {
+	switch ch.Local() {
 	case "sequence", "choice", "all":
 		mg, err := c.parseModelGroup(ch)
 		if err != nil {
@@ -850,12 +850,12 @@ func (c *compiler) parseParticle(ch *xmltree.Node) (*particle, error) {
 		}
 		return &particle{min: min, max: max, term: w}, nil
 	}
-	return nil, invalidf("", "unexpected particle xs:%s", ch.Name.Local)
+	return nil, invalidf("", "unexpected particle xs:%s", ch.Local())
 }
 
 func (c *compiler) parseModelGroup(node *xmltree.Node) (*modelGroup, error) {
 	mg := &modelGroup{msgs: assertMessages(node)}
-	switch node.Name.Local {
+	switch node.Local() {
 	case "choice":
 		mg.compositor = cChoice
 	case "all":
@@ -864,10 +864,10 @@ func (c *compiler) parseModelGroup(node *xmltree.Node) (*modelGroup, error) {
 		mg.compositor = cSeq
 	}
 	for _, ch := range node.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "element", "group", "sequence", "choice", "any":
 			p, err := c.parseParticle(ch)
 			if err != nil {
@@ -1710,10 +1710,10 @@ func localTargetNS(ch *xmltree.Node, ver Version, tns string) (string, bool, err
 		return "", false, invalidf("src-element", "@targetNamespace and @form are mutually exclusive")
 	}
 	for n := ch.Parent; n != nil && n.Kind == xmltree.KindElement; n = n.Parent {
-		if n.Name.Space != xsNS {
+		if n.Space() != xsNS {
 			continue
 		}
-		switch n.Name.Local {
+		switch n.Local() {
 		case "restriction":
 			// A restriction OF xs:anyType is no restriction context at all —
 			// §3.3.3/§3.2.3 clause 4.3.2 requires a real base (s3_2_3si05/si08).
@@ -1806,7 +1806,7 @@ func (c *compiler) parseWildcard(ch *xmltree.Node) (*wildcard, error) {
 	nsc, hasNS := ch.AttrLocal("namespace")
 	notNS, hasNotNS := ch.AttrLocal("notNamespace")
 	if hasNS && hasNotNS {
-		return nil, invalidf("", "xs:%s must not carry both namespace and notNamespace", ch.Name.Local)
+		return nil, invalidf("", "xs:%s must not carry both namespace and notNamespace", ch.Local())
 	}
 	switch {
 	case hasNS && nsc == "":
@@ -1851,7 +1851,7 @@ func (c *compiler) parseWildcard(ch *xmltree.Node) (*wildcard, error) {
 		}
 	}
 	if notQN, ok := ch.AttrLocal("notQName"); ok {
-		attrWildcard := ch.Name.Local == "anyAttribute"
+		attrWildcard := ch.Local() == "anyAttribute"
 		for _, tok := range xmltree.Fields(notQN) {
 			switch {
 			case tok == "##defined":
@@ -2323,10 +2323,10 @@ func checkSimpleTypeStructure(node *xmltree.Node) error {
 	var nAnnot, nDeriv int
 	sawDeriv := false
 	for _, ch := range node.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "annotation":
 			nAnnot++
 			if sawDeriv {
@@ -2358,11 +2358,11 @@ func checkSimpleTypeStructure(node *xmltree.Node) error {
 	// The derivation itself takes its base either by reference or inline, never
 	// both, and never twice.
 	for _, ch := range node.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
 		var refAttr string
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "restriction":
 			refAttr = "base"
 		case "list":
@@ -2378,10 +2378,10 @@ func checkSimpleTypeStructure(node *xmltree.Node) error {
 		}
 		_, hasRef := ch.AttrLocal(refAttr)
 		if inline > 1 {
-			return invalidf("", "xs:%s may hold at most one inline xs:simpleType", ch.Name.Local)
+			return invalidf("", "xs:%s may hold at most one inline xs:simpleType", ch.Local())
 		}
 		if hasRef && inline > 0 {
-			return invalidf("", "xs:%s has both @%s and an inline xs:simpleType", ch.Name.Local, refAttr)
+			return invalidf("", "xs:%s has both @%s and an inline xs:simpleType", ch.Local(), refAttr)
 		}
 	}
 	return nil
@@ -2415,10 +2415,10 @@ func simpleContentType(t Type) *SimpleType {
 
 func hasFacetChildren(node *xmltree.Node) bool {
 	for _, ch := range node.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "annotation", "attribute", "attributeGroup", "anyAttribute", "simpleType":
 		default:
 			return true // a facet element

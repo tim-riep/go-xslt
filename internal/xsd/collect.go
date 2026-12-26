@@ -55,9 +55,9 @@ func (c *collector) sameNamed(n *xmltree.Node) int {
 	}
 	for i := p.upto; i < len(kids); i++ {
 		if k := kids[i]; k.Kind == xmltree.KindElement {
-			p.counts[k.Name]++
+			p.counts[k.QName()]++
 			if k == n {
-				p.upto, p.last, p.idx = i+1, n, p.counts[n.Name]
+				p.upto, p.last, p.idx = i+1, n, p.counts[n.QName()]
 				return p.idx
 			}
 		}

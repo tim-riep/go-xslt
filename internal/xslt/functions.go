@@ -532,7 +532,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			if nd.Kind == xmltree.KindAttribute && nsSensitiveNode(nd) {
 				return nil, true, errAt(nil,
 					"err:XTTE0950: fn:%s cannot copy the attribute %s, whose content is namespace-sensitive, without its parent element",
-					local, nd.Name.Local)
+					local, nd.Local())
 			}
 			var cp *xmltree.Node
 			if local == "snapshot" {
@@ -1683,8 +1683,8 @@ func elementWithID(n *xmltree.Node, id string) *xmltree.Node {
 				continue
 			}
 			if a.IDKind() == xmltree.IDKindID ||
-				(a.Name.Space == xmlURI && a.Name.Local == "id") ||
-				(a.Name.Space == "" && a.Name.Local == "id") {
+				(a.Space() == xmlURI && a.Local() == "id") ||
+				(a.Space() == "" && a.Local() == "id") {
 				return n
 			}
 		}
@@ -1850,7 +1850,7 @@ func materializeInScopeNS(cp, src *xmltree.Node) {
 	// survives (sf-snapshot-0321).
 	have := map[string]string{}
 	for _, ns := range cp.NSDecls() {
-		have[ns.Name.Local] = ns.Value
+		have[ns.Local()] = ns.Value
 	}
 	want := src.InScopeNamespaces()
 	prefixes := make([]string, 0, len(want))
@@ -1866,7 +1866,7 @@ func materializeInScopeNS(cp, src *xmltree.Node) {
 		if _, bound := have[prefix]; bound {
 			continue // the copy rebinds this prefix itself; that binding wins
 		}
-		cp.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: prefix}, Value: uri, Parent: cp})
+		cp.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri, Parent: cp})
 	}
 }
 
@@ -1898,13 +1898,13 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 			c.SetEphemeral(true)
 			mergeUnparsed(c, a)
 		case xmltree.KindElement:
-			c = xmltree.NewElement(a.Name)
+			c = xmltree.NewElementRef(a.NameRef)
 			xmltree.CopyTypeInfo(c, a)
 			for _, ns := range a.NSDecls() {
-				c.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, Name: ns.Name, Value: ns.Value, Parent: c})
+				c.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: c})
 			}
 			for _, at := range a.Attrs {
-				xmltree.CopyTypeInfo(c.SetAttr(at.Name, at.Value), at)
+				xmltree.CopyTypeInfo(c.SetAttrRef(at.NameRef, at.Value), at)
 			}
 			c.SetBase(a.Base())
 		default:
@@ -1929,9 +1929,9 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 		// copyN is cloneNode's copy, so it already carries the source's type
 		// information; the node that ends up IN the snapshot is the one SetAttr
 		// owns, which has to carry it too.
-		xmltree.CopyTypeInfo(parent.SetAttr(copyN.Name, copyN.Value), copyN)
+		xmltree.CopyTypeInfo(parent.SetAttrRef(copyN.NameRef, copyN.Value), copyN)
 		for _, at := range parent.Attrs {
-			if at.Name == copyN.Name {
+			if at.QName() == copyN.QName() {
 				return at
 			}
 		}
@@ -1942,11 +1942,11 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 		// (snapshot-0102a deep-equals the snapshot's root against the spec's
 		// own graft-based implementation, which declares each prefix once).
 		for _, ns := range parent.NSDecls() {
-			if ns.Name.Local == copyN.Name.Local {
+			if ns.Local() == copyN.Local() {
 				return ns
 			}
 		}
-		nsn := &xmltree.Node{Kind: xmltree.KindNamespace, Name: copyN.Name, Value: copyN.Value, Parent: parent}
+		nsn := &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: copyN.NameRef, Value: copyN.Value, Parent: parent}
 		parent.AddNS(nsn)
 		return nsn
 	default:

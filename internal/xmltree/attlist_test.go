@@ -11,8 +11,8 @@ func TestAttlistNamespaceDeclIsNotAnAttribute(t *testing.T) {
 	}
 	root := RootElement(doc)
 	for _, a := range root.Attrs {
-		if a.Name.Local == "ds" {
-			t.Fatalf("xmlns:ds became an attribute: %+v", a.Name)
+		if a.Local() == "ds" {
+			t.Fatalf("xmlns:ds became an attribute: %+v", a.QName())
 		}
 	}
 	if v, ok := root.AttrLocal("kind"); !ok || v != "k" {
@@ -31,19 +31,19 @@ func TestAttlistNamespaceDefaultBinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := RootElement(doc)
-	if r.Name.Space != "urn:d" {
-		t.Errorf("default namespace from the DTD: root is in %q", r.Name.Space)
+	if r.Space() != "urn:d" {
+		t.Errorf("default namespace from the DTD: root is in %q", r.Space())
 	}
 	ns := r.InScopeNamespaces()
 	if ns["p"] != "urn:p" || ns["q"] != "urn:q-explicit" {
 		t.Errorf("in-scope: %v (explicit q must beat the default)", ns)
 	}
 	for _, a := range r.Attrs {
-		t.Errorf("unexpected attribute %+v", a.Name)
+		t.Errorf("unexpected attribute %+v", a.QName())
 	}
 	// the streaming reader agrees
 	sr := RootElement(streamAll(t, src))
-	if sr.Name.Space != "urn:d" || sr.InScopeNamespaces()["p"] != "urn:p" || sr.InScopeNamespaces()["q"] != "urn:q-explicit" || len(sr.Attrs) != 0 {
-		t.Errorf("stream reader: %q %v %d attrs", sr.Name.Space, sr.InScopeNamespaces(), len(sr.Attrs))
+	if sr.Space() != "urn:d" || sr.InScopeNamespaces()["p"] != "urn:p" || sr.InScopeNamespaces()["q"] != "urn:q-explicit" || len(sr.Attrs) != 0 {
+		t.Errorf("stream reader: %q %v %d attrs", sr.Space(), sr.InScopeNamespaces(), len(sr.Attrs))
 	}
 }

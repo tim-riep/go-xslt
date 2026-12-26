@@ -140,7 +140,7 @@ func (s *Schema) inheritedAttrs(el *xmltree.Node) []*xmltree.Node {
 	var out []*xmltree.Node
 	have := map[xname]bool{}
 	for _, a := range el.Attrs {
-		have[xname{a.Name.Space, a.Name.Local}] = true
+		have[xname{a.Space(), a.Local()}] = true
 	}
 	for anc := el.Parent; anc != nil && anc.Kind == xmltree.KindElement; anc = anc.Parent {
 		ct, ok := s.elementTypeOf(anc).(*ComplexType)
@@ -153,7 +153,7 @@ func (s *Schema) inheritedAttrs(el *xmltree.Node) []*xmltree.Node {
 				continue
 			}
 			for _, a := range anc.Attrs {
-				if a.Name.Space == u.decl.name.Space && a.Name.Local == u.decl.name.Local {
+				if a.Space() == u.decl.name.Space && a.Local() == u.decl.name.Local {
 					out = append(out, a)
 					have[u.decl.name] = true
 					break
@@ -271,12 +271,12 @@ func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node
 	next:
 		for _, b := range above {
 			for _, ns := range own {
-				if ns.Name.Local == b.Local {
+				if ns.Local() == b.Local {
 					continue next
 				}
 			}
 			ns := c.alloc.Node()
-			ns.Kind, ns.Name.Local, ns.Value, ns.Parent = xmltree.KindNamespace, b.Local, b.Space, root
+			ns.Kind, ns.NameRef, ns.Value, ns.Parent = xmltree.KindNamespace, &xmltree.Name{Local: b.Local}, b.Space, root
 			all = append(all, ns)
 		}
 		c.alloc.Ext(root)
@@ -293,11 +293,11 @@ func scopeOf(el *xmltree.Node, out []xmltree.Name) []xmltree.Name {
 	next:
 		for _, ns := range p.NSDecls() {
 			for _, b := range out {
-				if b.Local == ns.Name.Local {
+				if b.Local == ns.Local() {
 					continue next
 				}
 			}
-			out = append(out, xmltree.Name{Local: ns.Name.Local, Space: ns.Value})
+			out = append(out, xmltree.Name{Local: ns.Local(), Space: ns.Value})
 		}
 		if p.NSBarrier() {
 			break
@@ -428,7 +428,7 @@ func (c *assertCopier) clone(n *xmltree.Node) *xmltree.Node {
 		}
 		ac := alloc.Node()
 		ac.Kind = xmltree.KindAttribute
-		ac.Name = xmltree.Name{Space: d.name.Space, Local: d.name.Local}
+		ac.NameRef = &xmltree.Name{Space: d.name.Space, Local: d.name.Local}
 		ac.Value = d.value
 		ac.Parent = cp
 		alloc.Ext(ac)

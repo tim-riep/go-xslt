@@ -44,7 +44,7 @@ func defaultModeWalk(el *xmltree.Node) string {
 		}
 		var v string
 		var ok bool
-		if cur.Name.Space == NS {
+		if cur.Space() == NS {
 			v, ok = cur.AttrLocal("default-mode")
 		} else {
 			v, ok = cur.Attr(NS, "default-mode")
@@ -206,14 +206,14 @@ func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
 	}
 	var walk func(el *xmltree.Node) error
 	walk = func(el *xmltree.Node) error {
-		if el.Kind == xmltree.KindElement && el.Name.Space == NS {
-			isTemplateRule := el.Name.Local == "template"
+		if el.Kind == xmltree.KindElement && el.Space() == NS {
+			isTemplateRule := el.Local() == "template"
 			if isTemplateRule {
 				if _, ok := el.AttrLocal("match"); !ok {
 					isTemplateRule = false
 				}
 			}
-			if isTemplateRule || el.Name.Local == "apply-templates" {
+			if isTemplateRule || el.Local() == "apply-templates" {
 				if m, ok := el.AttrLocal("mode"); ok {
 					for _, tok := range xmltree.Fields(m) {
 						switch tok {
@@ -266,7 +266,7 @@ func checkAbstractRefs(roots []*xmltree.Node) error {
 	concrete := map[string]bool{}
 	var scan func(el *xmltree.Node)
 	scan = func(el *xmltree.Node) {
-		if el.Kind == xmltree.KindElement && el.Name.Space == NS && el.Name.Local == "template" {
+		if el.Kind == xmltree.KindElement && el.Space() == NS && el.Local() == "template" {
 			if n, ok := el.AttrLocal("name"); ok {
 				name := clarkName(resolveQName(el, n))
 				if v, ok := el.AttrLocal("visibility"); ok && xmltree.TrimSpace(v) == "abstract" {
@@ -303,7 +303,7 @@ func checkAbstractRefs(roots []*xmltree.Node) error {
 	}
 	var walk func(el *xmltree.Node) error
 	walk = func(el *xmltree.Node) error {
-		if el.Kind == xmltree.KindElement && el.Name.Space == NS && el.Name.Local == "call-template" {
+		if el.Kind == xmltree.KindElement && el.Space() == NS && el.Local() == "call-template" {
 			if n, ok := el.AttrLocal("name"); ok && abstract[clarkName(resolveQName(el, n))] {
 				return errAt(el, "err:XTSE3080: a top-level package cannot reference the abstract component %q", xmltree.TrimSpace(n))
 			}
@@ -807,7 +807,7 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 	case "fail":
 		// XTDE0555 — spelled out so xsl:catch errors="err:XTDE0555" can select
 		// it (mode-1425 catches exactly this error and recovers).
-		return errAt(nil, "err:XTDE0555: no template rule matches %s and the mode's on-no-match is fail", node.Name.Local)
+		return errAt(nil, "err:XTDE0555: no template rule matches %s and the mode's on-no-match is fail", node.Local())
 	case "shallow-skip":
 		if node.Kind == xmltree.KindElement || node.Kind == xmltree.KindDocument {
 			// Attributes are also visited (a matching rule can transform them).
@@ -840,7 +840,7 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *xmltree.Node, params []*VarDef, callerR rt) error {
 	switch node.Kind {
 	case xmltree.KindElement:
-		el := xmltree.NewElement(node.Name)
+		el := xmltree.NewElementRef(node.NameRef)
 		// The shallow copy is a COPY, so — exactly like xsl:copy, whose
 		// semantics the built-in rule reproduces — it retains the original's
 		// base-uri, but only when it is the raw, unwrapped result of an

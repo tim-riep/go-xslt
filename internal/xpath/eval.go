@@ -2840,9 +2840,19 @@ func appendMatches(dst, candidates NodeSet, step *Step, ctx *Context, pc *prefix
 		if err != nil {
 			return nil, err
 		}
+		is := &noName // the name that matched last: most have the same one
 		for i, c := range candidates {
-			if c.Kind != pn.kind || (pn.noNS && len(c.Name.Space) != 0) || (pn.cmpURI && c.Name.Space != pn.uri) || (pn.cmpLocal && c.Name.Local != pn.local) {
+			if c.Kind != pn.kind {
 				continue
+			}
+			if nm := c.NameRef; nm != is {
+				if nm == nil {
+					nm = &unnamed
+				}
+				if (pn.noNS && len(nm.Space) != 0) || (pn.cmpURI && nm.Space != pn.uri) || (pn.cmpLocal && nm.Local != pn.local) {
+					continue
+				}
+				is = nm
 			}
 			if dst == nil && broad {
 				dst = make(NodeSet, 0, min(len(candidates)-i, 16))

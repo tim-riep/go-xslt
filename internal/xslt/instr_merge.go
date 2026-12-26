@@ -126,10 +126,10 @@ func mrgCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 	// (merge-007) and no xsl:fallback before it (merge-086).
 	seenAction := false
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS {
+		if ch.Space() != NS {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "merge-source":
 			if seenAction {
 				return nil, errAt(ch, "err:XTSE0010: xsl:merge-source must precede xsl:merge-action")
@@ -200,7 +200,7 @@ func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
 	// The content of xsl:merge-source is (xsl:merge-key+) and nothing else —
 	// a sequence constructor alongside @select is XTSE0010 (merge-027).
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS || ch.Name.Local != "merge-key" {
+		if ch.Space() != NS || ch.Local() != "merge-key" {
 			return nil, errAt(ch, "err:XTSE0010: xsl:merge-source allows only xsl:merge-key children")
 		}
 	}
@@ -227,7 +227,7 @@ func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
 		src.sortBeforeMerge = v == "yes" || v == "true" || v == "1"
 	}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS || ch.Name.Local != "merge-key" {
+		if ch.Space() != NS || ch.Local() != "merge-key" {
 			continue
 		}
 		k, err := mrgCompileKey(c, ch)

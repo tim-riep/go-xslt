@@ -1882,10 +1882,10 @@ func strmInsideGroupingElement(el *xmltree.Node) bool {
 		return false
 	}
 	for p := el.Parent; p != nil; p = p.Parent {
-		if p.Kind != xmltree.KindElement || p.Name.Space != NS {
+		if p.Kind != xmltree.KindElement || p.Space() != NS {
 			continue
 		}
-		switch p.Name.Local {
+		switch p.Local() {
 		case "for-each-group", "merge":
 			return true
 		}
@@ -2079,10 +2079,10 @@ func strmPatternIsDocument(p *xpath.Pattern) bool {
 // reserved for a construct that is well-formed but not guaranteed-streamable.
 func strmForkContent(el *xmltree.Node) (branches []*xmltree.Node, group *xmltree.Node, err error) {
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS {
+		if ch.Space() != NS {
 			return nil, nil, errAt(el, "err:XTSE0010: xsl:fork content must be xsl:sequence elements or a single xsl:for-each-group")
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "fallback":
 			// Ignored by an XSLT 3.0 processor, permitted anywhere.
 		case "sequence":
@@ -2096,7 +2096,7 @@ func strmForkContent(el *xmltree.Node) (branches []*xmltree.Node, group *xmltree
 			}
 			group = ch
 		default:
-			return nil, nil, errAt(el, "err:XTSE0010: xsl:fork must not contain xsl:%s", ch.Name.Local)
+			return nil, nil, errAt(el, "err:XTSE0010: xsl:fork must not contain xsl:%s", ch.Local())
 		}
 	}
 	return branches, group, nil

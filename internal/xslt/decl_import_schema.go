@@ -60,7 +60,7 @@ func init() {
 			// Unchanged basic-processor behaviour, word for word: the 31
 			// conformance cases written for a processor WITHOUT schema
 			// awareness assert exactly this rejection.
-			return errAt(el, "xsl:%s is an optional feature (packages/schema-awareness) not supported by this processor", el.Name.Local)
+			return errAt(el, "xsl:%s is an optional feature (packages/schema-awareness) not supported by this processor", el.Local())
 		}
 		// The declaration itself was already gathered, checked and compiled by
 		// compileImportedSchemas, which must run before any expression is
@@ -101,7 +101,7 @@ func (c *compiler) compileImportedSchemas(ss *Stylesheet, mods []modChildren) er
 	var firstEl *xmltree.Node // for the position of a whole-schema error
 	for prec, mod := range mods {
 		for _, el := range mod.children {
-			if el.Name.Space != NS || el.Name.Local != "import-schema" {
+			if el.Space() != NS || el.Local() != "import-schema" {
 				continue
 			}
 			if firstEl == nil {
@@ -244,14 +244,14 @@ func inlineWithInScopeNS(inline *xmltree.Node) *xmltree.Node {
 	cp.SetNSDecls(append([]*xmltree.Node(nil), inline.NSDecls()...))
 	have := map[string]bool{}
 	for _, ns := range cp.NSDecls() {
-		have[ns.Name.Local] = true
+		have[ns.Local()] = true
 	}
 	for pfx, uri := range scope {
 		if have[pfx] {
 			continue
 		}
 		cp.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace,
-			Name: xmltree.Name{Local: pfx}, Value: uri, Parent: &cp})
+			NameRef: &xmltree.Name{Local: pfx}, Value: uri, Parent: &cp})
 	}
 	return &cp
 }
@@ -265,7 +265,7 @@ func importSchemaNamespace(el *xmltree.Node) string {
 		return xmltree.TrimSpace(ns)
 	}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space == xsdNS && ch.Name.Local == "schema" {
+		if ch.Space() == xsdNS && ch.Local() == "schema" {
 			if tns, ok := ch.AttrLocal("targetNamespace"); ok {
 				return xmltree.TrimSpace(tns)
 			}
@@ -290,7 +290,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	// not part of the grammar at all.
 	var inline *xmltree.Node
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != xsdNS || ch.Name.Local != "schema" || inline != nil {
+		if ch.Space() != xsdNS || ch.Local() != "schema" || inline != nil {
 			return "", "", errAt(ch, "err:XTSE0010: only a single xs:schema element is allowed inside xsl:import-schema")
 		}
 		inline = ch

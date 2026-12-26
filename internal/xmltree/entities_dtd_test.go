@@ -160,8 +160,8 @@ func TestXML11Parsing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("1.1 name characters: %v", err)
 	}
-	if root := RootElement(doc); root.Name.Local != "Ⰰ" || len(root.Attrs) != 1 || root.Attrs[0].Name.Local != "Ⰱ" {
-		t.Errorf("names not restored: %q %v", root.Name.Local, root.Attrs)
+	if root := RootElement(doc); root.Local() != "Ⰰ" || len(root.Attrs) != 1 || root.Attrs[0].Local() != "Ⰱ" {
+		t.Errorf("names not restored: %q %v", root.Local(), root.Attrs)
 	}
 	// U+0001 is not a name character in any version.
 	if _, err := ParseLenient11("<?xml version=\"1.1\"?><a\u0001/>"); err == nil {

@@ -95,7 +95,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		return nil, invalidf("", "schema not well-formed: %v", err)
 	}
 	primary := xmltree.RootElement(root)
-	if primary == nil || primary.Name.Space != xsNS || primary.Name.Local != "schema" {
+	if primary == nil || primary.Space() != xsNS || primary.Local() != "schema" {
 		return nil, invalidf("", "document element is not xs:schema")
 	}
 
@@ -160,7 +160,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			continue
 		}
 		el := xmltree.RootElement(extra)
-		if el == nil || el.Name.Space != xsNS || el.Name.Local != "schema" {
+		if el == nil || el.Space() != xsNS || el.Local() != "schema" {
 			continue
 		}
 		mark := len(collected)
@@ -188,17 +188,17 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			if ch.Kind != xmltree.KindElement {
 				continue
 			}
-			if ch.Name.Space != xsNS {
+			if ch.Space() != xsNS {
 				return nil, ErrUnsupported
 			}
 			named := func() (xname, error) {
 				name := declName(ch)
 				if !isNCName(name) {
-					return xname{}, invalidf("", "invalid xs:%s name %q", ch.Name.Local, name)
+					return xname{}, invalidf("", "invalid xs:%s name %q", ch.Local(), name)
 				}
 				return xname{sd.tns, name}, nil
 			}
-			switch ch.Name.Local {
+			switch ch.Local() {
 			case "annotation", "include", "import", "redefine", "override":
 				// resolved during collect / not modelled
 			case "notation":
@@ -228,7 +228,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 				if _, dup := sch.types[k]; dup {
 					return nil, invalidf("", "duplicate type definition %s", k)
 				}
-				if ch.Name.Local == "simpleType" {
+				if ch.Local() == "simpleType" {
 					sch.types[k] = &SimpleType{name: k}
 					simpleW = append(simpleW, work{sd, ch})
 				} else {
@@ -301,8 +301,8 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 				continue
 			}
 			for _, ch := range rd.Children {
-				if ch.Kind == xmltree.KindElement && ch.Name.Space == xsNS {
-					switch ch.Name.Local {
+				if ch.Kind == xmltree.KindElement && ch.Space() == xsNS {
+					switch ch.Local() {
 					case "group", "attributeGroup":
 						groupRedefs = append(groupRedefs, work{sd, ch})
 					case "simpleType", "complexType":
@@ -655,7 +655,7 @@ func (c *compiler) checkRedefineSyntax(redefs []work) error {
 	seen := map[*xmltree.Node]map[string]bool{}
 	for _, w := range redefs {
 		name := declName(w.node)
-		kind := w.node.Name.Local
+		kind := w.node.Local()
 		parent := w.node.Parent
 		if seen[parent] == nil {
 			seen[parent] = map[string]bool{}
@@ -724,7 +724,7 @@ func (c *compiler) applyRedefinitions(redefs []work) error {
 		name := declName(w.node)
 		k := xname{w.sd.tns, name}
 		ok := false
-		switch w.node.Name.Local {
+		switch w.node.Local() {
 		case "simpleType", "complexType":
 			switch o := c.sch.types[k].(type) {
 			case *ComplexType:
@@ -748,10 +748,10 @@ func (c *compiler) applyRedefinitions(redefs []work) error {
 		if !ok {
 			// src-redefine.6.1.1/7.1: a redefinition must have something to
 			// redefine — the name has to exist in the document being redefined.
-			return invalidf("src-redefine", "redefined %s %s is not present in the redefined schema", w.node.Name.Local, k)
+			return invalidf("src-redefine", "redefined %s %s is not present in the redefined schema", w.node.Local(), k)
 		}
 		c.setDoc(w.sd)
-		switch w.node.Name.Local {
+		switch w.node.Local() {
 		case "simpleType":
 			if !c.redefineSelfDerives(w.node, k) {
 				return invalidf("src-redefine.5", "redefined simpleType %s must restrict itself", k)
@@ -874,7 +874,7 @@ func attrGroupRestrictsOK(nu, orig *attrGroupDef, k xname) error {
 // some other type — or does not derive at all — is invalid.
 func (c *compiler) redefineSelfDerives(node *xmltree.Node, k xname) bool {
 	var deriv *xmltree.Node
-	switch node.Name.Local {
+	switch node.Local() {
 	case "simpleType":
 		deriv = firstXSChild(node, "restriction")
 	case "complexType":
@@ -1334,8 +1334,8 @@ func (c *compiler) resolveType(node *xmltree.Node, qname string) (Type, error) {
 // reference to a redefined name denotes the pre-redefine component).
 func withinRedefine(node *xmltree.Node) bool {
 	for p := node.Parent; p != nil; p = p.Parent {
-		if p.Name.Space == xsNS {
-			switch p.Name.Local {
+		if p.Space() == xsNS {
+			switch p.Local() {
 			case "redefine":
 				return true
 			case "schema":
@@ -2008,29 +2008,29 @@ func (c *compiler) parseFacets(st *SimpleType, r *xmltree.Node) error {
 	var patternSrc []string
 	seen := map[string]bool{}
 	for _, f := range r.Children {
-		if f.Kind != xmltree.KindElement || f.Name.Space != xsNS {
+		if f.Kind != xmltree.KindElement || f.Space() != xsNS {
 			continue
 		}
 		// A simpleContent restriction body mixes facets with attribute uses and
 		// asserts; those are parsed separately (parseAttributes/parseAsserts), so
 		// they are not facets here. (Their invalid appearance in a *pure* simpleType
 		// restriction is rejected by the schema-for-schemas grammar check.)
-		switch f.Name.Local {
+		switch f.Local() {
 		case "attribute", "attributeGroup", "anyAttribute", "assert":
 			continue
 		}
 		// A single-valued facet may appear at most once (pattern/enumeration/
 		// assertion may repeat).
-		switch f.Name.Local {
+		switch f.Local() {
 		case "annotation", "simpleType", "pattern", "enumeration", "assertion":
 		default:
-			if seen[f.Name.Local] {
-				return invalidf("", "facet xs:%s specified more than once", f.Name.Local)
+			if seen[f.Local()] {
+				return invalidf("", "facet xs:%s specified more than once", f.Local())
 			}
-			seen[f.Name.Local] = true
+			seen[f.Local()] = true
 		}
 		val, _ := f.AttrLocal("value")
-		switch f.Name.Local {
+		switch f.Local() {
 		case "annotation", "simpleType":
 		case "pattern":
 			if err := validateXSDRegex(val, c.sch.version); err != nil {
@@ -2061,9 +2061,9 @@ func (c *compiler) parseFacets(st *SimpleType, r *xmltree.Node) error {
 		case "length", "minLength", "maxLength", "fractionDigits":
 			n, ok := nonNegInt(val)
 			if !ok {
-				return invalidf("", "facet xs:%s has an invalid value %q", f.Name.Local, val)
+				return invalidf("", "facet xs:%s has an invalid value %q", f.Local(), val)
 			}
-			switch f.Name.Local {
+			switch f.Local() {
 			case "length":
 				st.facets.length, st.facets.hasLength = n, true
 			case "minLength":
@@ -2095,7 +2095,7 @@ func (c *compiler) parseFacets(st *SimpleType, r *xmltree.Node) error {
 			}
 			st.assertions = append(st.assertions, a)
 		default:
-			return invalidf("", "unknown facet xs:%s", f.Name.Local)
+			return invalidf("", "unknown facet xs:%s", f.Local())
 		}
 		// A facet declared fixed="true" pins its value for every further
 		// restriction step (d4_3_16si04s, d3_4_26si11s).
@@ -2105,7 +2105,7 @@ func (c *compiler) parseFacets(st *SimpleType, r *xmltree.Node) error {
 				if st.facets.fixed == nil {
 					st.facets.fixed = map[string]bool{}
 				}
-				st.facets.fixed[f.Name.Local] = true
+				st.facets.fixed[f.Local()] = true
 			}
 		}
 	}
@@ -2194,8 +2194,7 @@ func resolveQName(node *xmltree.Node, q string) xname {
 func nsScope(node *xmltree.Node) *xmltree.Node {
 	scope := &xmltree.Node{Kind: xmltree.KindElement}
 	for prefix, uri := range node.InScopeNamespaces() {
-		ns := &xmltree.Node{Kind: xmltree.KindNamespace, Value: uri}
-		ns.Name.Local = prefix
+		ns := &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri}
 		scope.AddNS(ns)
 	}
 	return scope
@@ -2258,7 +2257,7 @@ func firstXSChild(node *xmltree.Node, local string) *xmltree.Node {
 }
 
 func isXS(n *xmltree.Node, local string) bool {
-	return n.Kind == xmltree.KindElement && n.Name.Space == xsNS && n.Name.Local == local
+	return n.Kind == xmltree.KindElement && n.Space() == xsNS && n.Local() == local
 }
 
 func attrIs(node *xmltree.Node, name, want string) bool {

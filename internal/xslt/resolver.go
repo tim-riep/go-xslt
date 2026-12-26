@@ -364,7 +364,7 @@ func elementByID(n *xmltree.Node, id string) *xmltree.Node {
 				continue
 			}
 			if a.IDKind() == xmltree.IDKindID ||
-				(a.Name.Local == "id" && a.Name.Space == "http://www.w3.org/XML/1998/namespace") {
+				(a.Local() == "id" && a.Space() == "http://www.w3.org/XML/1998/namespace") {
 				return n
 			}
 		}

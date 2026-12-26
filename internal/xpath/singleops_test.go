@@ -86,11 +86,11 @@ func TestSingleOperationsMatchPlain(t *testing.T) {
 		for _, node := range []*xmltree.Node{root, root.Children[0], root.Children[1], root.Children[2], root.Attrs[0]} {
 			want := run(p, node, nil)
 			if dump != nil {
-				fmt.Fprintf(dump, "%s | %s | %s\n", e, node.Name.Local, want)
+				fmt.Fprintf(dump, "%s | %s | %s\n", e, node.Local(), want)
 			}
 			for i := 0; i < 2; i++ {
 				if got := run(p, node, stack); got != want {
-					t.Fatalf("%s on %s: %s, without a stack %s", e, node.Name.Local, got, want)
+					t.Fatalf("%s on %s: %s, without a stack %s", e, node.Local(), got, want)
 				}
 			}
 		}

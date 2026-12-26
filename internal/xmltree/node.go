@@ -81,8 +81,8 @@ type Node struct {
 
 	// The fields almost every visit of a node reads — its kind, document
 	// order (order, tree), the side-struct pointer behind SynthCtx/RealItem/
-	// NSDecls, its parent and name — come first, together: a node is 152
-	// bytes, more than two cache lines, and a walk over a large tree (or a
+	// NSDecls, its parent and name — come first, together: a node is 112
+	// bytes, nearly two cache lines, and a walk over a large tree (or a
 	// sorted node list, which visits it in no memory order at all) pays a
 	// miss for every line of a node it touches.
 
@@ -100,12 +100,54 @@ type Node struct {
 	// never directly (kept unexported so nothing outside this package can).
 	extPtr *nodeExt
 
-	Parent   *Node
-	Name     Name
+	Parent *Node
+	// NameRef is the node's name, nil for a node without one (a document, a
+	// text node, a comment). It is SHARED — by the elements of one name in a
+	// parsed document, by a copy and its original — so a name is never
+	// changed in place, only replaced (SetQName), and two of them are the
+	// same name when they are equal, not when the pointers are. Read it
+	// through Local, Space, Prefix and QName.
+	NameRef  *Name
 	Value    string
 	Children []*Node
 	Attrs    []*Node // attribute nodes
 }
+
+// Local returns the local part of the node's name (a processing instruction's
+// target, the prefix a namespace node binds), "" for a node without a name.
+func (n *Node) Local() string {
+	if n.NameRef == nil {
+		return ""
+	}
+	return n.NameRef.Local
+}
+
+// Space returns the namespace URI of the node's name.
+func (n *Node) Space() string {
+	if n.NameRef == nil {
+		return ""
+	}
+	return n.NameRef.Space
+}
+
+// Prefix returns the prefix the node's name was written with.
+func (n *Node) Prefix() string {
+	if n.NameRef == nil {
+		return ""
+	}
+	return n.NameRef.Prefix
+}
+
+// QName returns the node's name, the zero Name for a node without one.
+func (n *Node) QName() Name {
+	if n.NameRef == nil {
+		return Name{}
+	}
+	return *n.NameRef
+}
+
+// SetQName gives the node a name of its own.
+func (n *Node) SetQName(name Name) { n.NameRef = &name }
 
 // Node.flags bits.
 const (
@@ -174,7 +216,7 @@ func normalizeIDAttr(an *Node) {
 	// Without an extension the attribute has no DTD kind (IDKind reads it
 	// from there); the name test is by length alone, to stay within the
 	// inlining budget — normalizeIDValue completes both.
-	if an.extPtr == nil && len(an.Name.Local) != len("id") {
+	if an.extPtr == nil && len(an.Local()) != len("id") {
 		return
 	}
 	normalizeIDValue(an)
@@ -183,7 +225,7 @@ func normalizeIDAttr(an *Node) {
 // normalizeIDValue is normalizeIDAttr for an attribute with an extension or
 // a two-letter name: the ID-kind and xml:id tests are completed here.
 func normalizeIDValue(an *Node) {
-	if an.IDKind() == IDKindNone && (an.Name.Local != "id" || an.Name.Space != xmlNS) {
+	if an.IDKind() == IDKindNone && (an.Local() != "id" || an.Space() != xmlNS) {
 		return
 	}
 	if !strings.Contains(an.Value, " ") {
@@ -193,7 +235,11 @@ func normalizeIDValue(an *Node) {
 }
 
 // NewElement constructs a detached element node.
-func NewElement(name Name) *Node { return &Node{Kind: KindElement, Name: name} }
+func NewElement(name Name) *Node { return &Node{Kind: KindElement, NameRef: &name} }
+
+// NewElementRef is NewElement for a name that is kept elsewhere, too: it is
+// shared, not copied, and must not change.
+func NewElementRef(name *Name) *Node { return &Node{Kind: KindElement, NameRef: name} }
 
 // NewText constructs a detached text node.
 func NewText(value string) *Node { return &Node{Kind: KindText, Value: value} }
@@ -206,9 +252,14 @@ func NewRawText(value string) *Node {
 	return n
 }
 
+// NewAttributeRef is NewAttribute for a shared name (see NewElementRef).
+func NewAttributeRef(name *Name, value string) *Node {
+	return &Node{Kind: KindAttribute, NameRef: name, Value: value}
+}
+
 // NewAttribute constructs a detached attribute node.
 func NewAttribute(name Name, value string) *Node {
-	return &Node{Kind: KindAttribute, Name: name, Value: value}
+	return &Node{Kind: KindAttribute, NameRef: &name, Value: value}
 }
 
 // NodeAlloc hands out zeroed nodes carved from shared slabs, for code that
@@ -224,8 +275,9 @@ type NodeAlloc struct {
 }
 
 // nodeAllocSlab is the size of a NodeAlloc slab after the first: a couple of
-// pages' worth, few enough that retention stays bounded.
-const nodeAllocSlab = 64
+// pages' worth, few enough that retention stays bounded. (With the allocator's
+// 8-byte header of a block with pointers it fills the 8 KB class.)
+const nodeAllocSlab = 73
 
 // Reserve sizes the first slab for n nodes (at most nodeAllocSlab), so a copy
 // of a few nodes takes no more than it needs. Call it before the first New.
@@ -356,19 +408,19 @@ func (n *Node) CopyIdentity(src *Node) {
 	n.Kind, n.order, n.tree = src.Kind, src.order, src.tree
 	n.Line, n.Col = src.Line, src.Col
 	n.extPtr = src.extPtr
-	n.Name, n.Value = src.Name, src.Value
+	n.NameRef, n.Value = src.NameRef, src.Value
 }
 
 // SetAttrFrom is SetAttr with a new attribute node taken from a.
-func (n *Node) SetAttrFrom(a *NodeAlloc, name Name, value string) *Node {
+func (n *Node) SetAttrFrom(a *NodeAlloc, name *Name, value string) *Node {
 	for _, at := range n.Attrs {
-		if at.Name.Local == name.Local && at.Name.Space == name.Space {
+		if at.NameRef == name || at.Local() == name.Local && at.Space() == name.Space {
 			at.Value = value
 			return at
 		}
 	}
 	at := a.New()
-	at.Kind, at.Name, at.Value = KindAttribute, name, value
+	at.Kind, at.NameRef, at.Value = KindAttribute, name, value
 	at.Parent = n
 	n.Attrs = append(n.Attrs, at)
 	return at
@@ -381,9 +433,9 @@ func (n *Node) SetAttrFrom(a *NodeAlloc, name Name, value string) *Node {
 // SetAttrFrom's scan of the attributes copied so far finds nothing. The
 // caller answers for the names being distinct. The node it fills is
 // SetAttrFrom's (TestAppendAttrFrom).
-func (n *Node) AppendAttrFrom(a *NodeAlloc, name Name, value string) *Node {
+func (n *Node) AppendAttrFrom(a *NodeAlloc, name *Name, value string) *Node {
 	at := a.New()
-	at.Kind, at.Name, at.Value = KindAttribute, name, value
+	at.Kind, at.NameRef, at.Value = KindAttribute, name, value
 	at.Parent = n
 	n.Attrs = append(n.Attrs, at)
 	return at
@@ -401,12 +453,26 @@ func (n *Node) Append(child *Node) {
 // with CopyTypeInfo; callers that only set a value ignore it.
 func (n *Node) SetAttr(name Name, value string) *Node {
 	for _, a := range n.Attrs {
-		if a.Name.Local == name.Local && a.Name.Space == name.Space {
+		if a.Local() == name.Local && a.Space() == name.Space {
 			a.Value = value
 			return a
 		}
 	}
 	a := NewAttribute(name, value)
+	a.Parent = n
+	n.Attrs = append(n.Attrs, a)
+	return a
+}
+
+// SetAttrRef is SetAttr for a shared name (see NewElementRef).
+func (n *Node) SetAttrRef(name *Name, value string) *Node {
+	for _, a := range n.Attrs {
+		if a.NameRef == name || a.Local() == name.Local && a.Space() == name.Space {
+			a.Value = value
+			return a
+		}
+	}
+	a := NewAttributeRef(name, value)
 	a.Parent = n
 	n.Attrs = append(n.Attrs, a)
 	return a
@@ -469,7 +535,7 @@ func copyTypeInfoExt(dst, src *Node) {
 // whether it exists.
 func (n *Node) Attr(space, local string) (string, bool) {
 	for _, a := range n.Attrs {
-		if a.Name.Local == local && a.Name.Space == space {
+		if nm := a.NameRef; nm != nil && nm.Local == local && nm.Space == space {
 			return a.Value, true
 		}
 	}
@@ -493,7 +559,7 @@ func (n *Node) Tree() uint64 { return n.tree }
 // order — after any preceding element's namespace nodes and before n's
 // children — so that (//namespace::*)[1] is the document element's.
 func (n *Node) NewInheritedNamespace(prefix, uri string) *Node {
-	return &Node{Kind: KindNamespace, Name: Name{Local: prefix}, Value: uri, Parent: n, order: n.order}
+	return &Node{Kind: KindNamespace, NameRef: &Name{Local: prefix}, Value: uri, Parent: n, order: n.order}
 }
 
 // Streamed reports whether n is the document node of a StreamReader.
@@ -631,7 +697,7 @@ func (n *Node) LookupPrefix(prefix string) (string, bool) {
 	}
 	for cur := n; cur != nil; cur = cur.Parent {
 		for _, ns := range cur.NSDecls() {
-			if ns.Name.Local == prefix {
+			if ns.Local() == prefix {
 				return ns.Value, true
 			}
 		}
@@ -647,8 +713,8 @@ func (n *Node) InScopeNamespaces() map[string]string {
 	out := map[string]string{}
 	for cur := n; cur != nil; cur = cur.Parent {
 		for _, ns := range cur.NSDecls() {
-			if _, seen := out[ns.Name.Local]; !seen {
-				out[ns.Name.Local] = ns.Value
+			if _, seen := out[ns.Local()]; !seen {
+				out[ns.Local()] = ns.Value
 			}
 		}
 		if cur.NSBarrier() {

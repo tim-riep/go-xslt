@@ -15,13 +15,13 @@ import (
 func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityConstraint, error) {
 	var out []*identityConstraint
 	for _, ch := range node.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
 		var kind string
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "key", "keyref", "unique":
-			kind = ch.Name.Local
+			kind = ch.Local()
 		default:
 			continue
 		}

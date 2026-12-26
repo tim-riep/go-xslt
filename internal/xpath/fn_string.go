@@ -318,7 +318,7 @@ func fnGenerateID(c *Context, a []Object) (Object, error) {
 		// An in-scope namespace node inherited from an ancestor shares its
 		// element's document-order slot (xmltree.NewInheritedNamespace), so the
 		// prefix is needed to keep IDs unique (generate-id-011).
-		b = append(append(b, "ns"...), n.Name.Local...)
+		b = append(append(b, "ns"...), n.Local()...)
 	}
 	// The id is returned as the plain string (an xs:string item, as
 	// fn:concat's and fn:string-join's results are), not boxed in an

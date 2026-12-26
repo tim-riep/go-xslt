@@ -113,7 +113,7 @@ func acc2compile(c *compiler, el *xmltree.Node) (*acc2Def, error) {
 		def.streamable = isXSLTTrue(xmltree.TrimSpace(v))
 	}
 	for _, child := range elementChildren(el) {
-		if child.Name.Space != NS || child.Name.Local != "accumulator-rule" {
+		if child.Space() != NS || child.Local() != "accumulator-rule" {
 			continue
 		}
 		rule, err := acc2compileRule(c, child)

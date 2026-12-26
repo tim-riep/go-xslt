@@ -2075,7 +2075,17 @@ libxslt's time to where it is now:
   *fn:round* and *fn:round-half-to-even* of a double do without big rational
   numbers: 38 allocations → 5, in a third of the time.
 
-The sixth to thirty-sixth rounds were each measured on Linux (a 4-core x86-64
+- a thirty-seventh round made *the node of a document* smaller, 152 bytes
+  → 112: it points to its name, which all nodes of that name share, instead of
+  holding prefix, local name and namespace itself. The parser knows the names it
+  has read and usually takes the next one with a single comparison, since the
+  same names follow each other from record to record. An identity
+  transformation of 37 MB needs 830 MB instead of 1.1 GB at its peak and takes
+  15 to 20 % less time, validation of the same document 460 MB instead of 595.
+  *Dates, times and durations* are read and written without regular expressions
+  and format strings (adding a duration to a date: 14 allocations → 10).
+
+The sixth to thirty-seventh rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured with version 0.5.1, after the thirty-third.
 

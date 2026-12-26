@@ -33,7 +33,7 @@ func (c *compiler) docsOf(node *xmltree.Node) []Documentation {
 			doc := Documentation{Text: xmltree.TrimSpace(d.StringValue())}
 			doc.Source, _ = d.AttrLocal("source")
 			for _, a := range d.Attrs {
-				if a.Name.Space == xmlNS && a.Name.Local == "lang" {
+				if a.Space() == xmlNS && a.Local() == "lang" {
 					doc.Lang = xmltree.TrimSpace(a.Value)
 				}
 			}

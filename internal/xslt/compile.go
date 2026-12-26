@@ -863,7 +863,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	}
 
 	// Simplified stylesheet: a non-xsl root is the body of a match="/" template.
-	if root.Name.Space != NS {
+	if root.Space() != NS {
 		if _, ok := root.Attr(NS, "version"); !ok {
 			return nil, errAt(root, "err:XTSE0150: a simplified stylesheet requires an xsl:version attribute")
 		}
@@ -899,10 +899,10 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	// large body of test material that is simply written as xsl:package run.
 	// See checkDeclaredModes for the one package-only static rule that does
 	// apply to a stand-alone package.
-	if root.Name.Local != "stylesheet" && root.Name.Local != "transform" && root.Name.Local != "package" {
+	if root.Local() != "stylesheet" && root.Local() != "transform" && root.Local() != "package" {
 		return nil, errAt(root, "root element must be xsl:stylesheet or xsl:transform")
 	}
-	ss.isPackage = root.Name.Local == "package"
+	ss.isPackage = root.Local() == "package"
 	ss.principalVersionIsOne = principalVersionIsOne(root)
 	// XSLT 3.0: the DEFAULT INITIAL MODE of a transformation is the default
 	// mode in scope for the principal stylesheet module's root element, i.e.
@@ -927,7 +927,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	}
 	// After applyStatic, so @package-version reflects any _package-version
 	// shadow attribute (package-version-007 vs -908).
-	if root.Name.Local == "package" {
+	if root.Local() == "package" {
 		if err := checkPackageAttrs(root); err != nil {
 			return nil, err
 		}
@@ -981,7 +981,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	// skipped when absent).
 	for prec, mod := range mods {
 		for _, child := range mod.children {
-			if child.Name.Space == NS && child.Name.Local == "namespace-alias" {
+			if child.Space() == NS && child.Local() == "namespace-alias" {
 				c.addNamespaceAlias(child, prec)
 			}
 		}
@@ -1027,7 +1027,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	}
 	// XTSE3085: inside an xsl:package, declared-modes defaults to "yes" and
 	// every mode used must then be declared by an xsl:mode declaration.
-	if root.Name.Local == "package" {
+	if root.Local() == "package" {
 		if err := applyExposure(ss, root); err != nil {
 			return nil, err
 		}
@@ -1240,14 +1240,18 @@ func principalVersionIsOne(root *xmltree.Node) bool {
 func scanStaticAttrs(el *xmltree.Node, ss *Stylesheet) {
 	if el.Kind == xmltree.KindElement {
 		for _, a := range el.Attrs {
+			nm := a.NameRef
+			if nm == nil {
+				continue
+			}
 			switch {
-			case a.Name.Local == "xpath-default-namespace" && (a.Name.Space == "" || a.Name.Space == NS):
+			case nm.Local == "xpath-default-namespace" && (nm.Space == "" || nm.Space == NS):
 				ss.hasXPathDefaultNS = true
-			case a.Name.Local == "base" && a.Name.Space == "http://www.w3.org/XML/1998/namespace":
+			case nm.Local == "base" && nm.Space == "http://www.w3.org/XML/1998/namespace":
 				ss.hasXMLBase = true
-			case a.Name.Local == "default-collation" && (a.Name.Space == "" || a.Name.Space == NS):
+			case nm.Local == "default-collation" && (nm.Space == "" || nm.Space == NS):
 				ss.hasDefaultCollation = true
-			case a.Name.Local == "version" && (a.Name.Space == "" || a.Name.Space == NS):
+			case nm.Local == "version" && (nm.Space == "" || nm.Space == NS):
 				if f, err := strconv.ParseFloat(xmltree.TrimSpace(a.Value), 64); err == nil && f < 2.0 {
 					ss.hasBackwardsCompat = true
 				}
@@ -1300,18 +1304,18 @@ func newStylesheet() *Stylesheet {
 // compileTopLevel compiles the top-level declarations of one module.
 func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) error {
 	for _, child := range children {
-		if child.Name.Space != NS {
+		if child.Space() != NS {
 			// XTSE0130 only applies to a genuine direct child of xsl:stylesheet/
 			// xsl:transform itself — an included SIMPLIFIED module contributes
 			// its single literal root's children here too (gatherModules), and
 			// those are ordinary content, not stray top-level declarations.
-			if child.Name.Space == "" && child.Parent != nil && child.Parent.Name.Space == NS &&
-				(child.Parent.Name.Local == "stylesheet" || child.Parent.Name.Local == "transform") {
-				return errAt(child, "err:XTSE0130: xsl:stylesheet child <%s> has a null namespace URI", child.Name.Local)
+			if child.Space() == "" && child.Parent != nil && child.Parent.Space() == NS &&
+				(child.Parent.Local() == "stylesheet" || child.Parent.Local() == "transform") {
+				return errAt(child, "err:XTSE0130: xsl:stylesheet child <%s> has a null namespace URI", child.Local())
 			}
 			continue
 		}
-		switch child.Name.Local {
+		switch child.Local() {
 		case "template":
 			// If this template is an xsl:override declaration that shadows an
 			// already-compiled component of the used package (registered under
@@ -1562,6 +1566,7 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 }
 
 type compiler struct {
+	wsSeen [16]string // see spaceOnly
 	// files checks every file the compile reads; nil checks nothing.
 	files *fsaccess.Guard
 	// exclDecl caches each element's own exclude-result-prefixes
@@ -1751,16 +1756,16 @@ func loadParameterDocument(o *Output, el *xmltree.Node, baseDir, href string, fi
 		return errAt(el, "err:XTDE1460: cannot retrieve parameter-document %q", href)
 	}
 	root := xmltree.RootElement(doc)
-	if root == nil || root.Name.Space != serParamNS {
+	if root == nil || root.Space() != serParamNS {
 		return errAt(el, "err:XTSE0020: %q is not a serialization-parameters document", href)
 	}
 	for _, p := range root.Children {
-		if p.Kind != xmltree.KindElement || p.Name.Space != serParamNS {
+		if p.Kind != xmltree.KindElement || p.Space() != serParamNS {
 			continue
 		}
-		if p.Name.Local == "use-character-maps" {
+		if p.Local() == "use-character-maps" {
 			for _, cm := range p.Children {
-				if cm.Kind != xmltree.KindElement || cm.Name.Local != "character-map" {
+				if cm.Kind != xmltree.KindElement || cm.Local() != "character-map" {
 					continue
 				}
 				ch, _ := cm.AttrLocal("character")
@@ -1777,7 +1782,7 @@ func loadParameterDocument(o *Output, el *xmltree.Node, baseDir, href string, fi
 			continue
 		}
 		if v, ok := p.AttrLocal("value"); ok {
-			applyOutputAttr(o, p, p.Name.Local, v)
+			applyOutputAttr(o, p, p.Local(), v)
 		}
 	}
 	return nil
@@ -1978,14 +1983,14 @@ func addNames(set *[]spaceTest, el *xmltree.Node, prec int) error {
 		case strings.HasPrefix(tok, "Q{"): // Q{uri}local braced EQName (strip-space-025)
 			uri, local, ok := bracedEQName(tok)
 			if !ok {
-				return errAt(el, "err:XTSE0280: %q is not a valid EQName in xsl:%s/@elements", tok, el.Name.Local)
+				return errAt(el, "err:XTSE0280: %q is not a valid EQName in xsl:%s/@elements", tok, el.Local())
 			}
 			t = spaceTest{kind: 2, space: uri, local: local}
 		case strings.HasSuffix(tok, ":*"): // pfx:*
 			pfx := tok[:len(tok)-2]
 			uri, bound := el.LookupPrefix(pfx)
 			if !bound {
-				return errAt(el, "err:XTSE0280: prefix %q in xsl:%s/@elements is not bound to a namespace", pfx, el.Name.Local)
+				return errAt(el, "err:XTSE0280: prefix %q in xsl:%s/@elements is not bound to a namespace", pfx, el.Local())
 			}
 			t = spaceTest{kind: 1, space: uri}
 		case strings.HasPrefix(tok, "*:"): // *:local
@@ -2001,7 +2006,7 @@ func addNames(set *[]spaceTest, el *xmltree.Node, prec int) error {
 				var bound bool
 				uri, bound = el.LookupPrefix(pfx)
 				if !bound {
-					return errAt(el, "err:XTSE0280: prefix %q in xsl:%s/@elements is not bound to a namespace", pfx, el.Name.Local)
+					return errAt(el, "err:XTSE0280: prefix %q in xsl:%s/@elements is not bound to a namespace", pfx, el.Local())
 				}
 				local = tok[i+1:]
 			} else {
@@ -2250,7 +2255,7 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 	// xsl:param children (which must precede other content) define template
 	// parameters; everything else (text + elements) is the body.
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space == NS && ch.Name.Local == "param" {
+		if ch.Space() == NS && ch.Local() == "param" {
 			vd, err := c.compileVarDef(ch, true)
 			if err != nil {
 				return nil, err
@@ -2275,7 +2280,7 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 	vd := &VarDef{el: el, isParam: isParam}
 	name, ok := el.AttrLocal("name")
 	if !ok {
-		return nil, errAt(el, "xsl:%s requires a name", el.Name.Local)
+		return nil, errAt(el, "xsl:%s requires a name", el.Local())
 	}
 	vd.name = resolveQName(el, name)
 	if t, ok := el.AttrLocal("tunnel"); ok && xsltBool(t) {
@@ -2295,7 +2300,7 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 			// specify BOTH required="yes" and a default select — a
 			// required parameter, by definition, never falls back to a
 			// default (param-0111).
-			return nil, errAt(el, "err:XTSE0010: xsl:%s may not specify both required=\"yes\" and a select attribute", el.Name.Local)
+			return nil, errAt(el, "err:XTSE0010: xsl:%s may not specify both required=\"yes\" and a select attribute", el.Local())
 		}
 	}
 	if sel, ok := el.AttrLocal("select"); ok {
@@ -2306,10 +2311,10 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 				(ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "")
 			if bad {
 				code := "XTSE0620"
-				if isParam || el.Name.Local == "with-param" || el.Name.Local == "param" {
+				if isParam || el.Local() == "with-param" || el.Local() == "param" {
 					code = "XTSE0760"
 				}
-				return nil, errAt(el, "err:%s: xsl:%s has both a select attribute and content", code, el.Name.Local)
+				return nil, errAt(el, "err:%s: xsl:%s has both a select attribute and content", code, el.Local())
 			}
 		}
 		p, err := parseXPathFor(el, sel)
@@ -2547,8 +2552,8 @@ func stripDespiteXMLSpace(textNode *xmltree.Node) bool {
 	if p == nil || p.Kind != xmltree.KindElement {
 		return false
 	}
-	if p.Name.Space == NS {
-		switch p.Name.Local {
+	if p.Space() == NS {
+		switch p.Local() {
 		case "accumulator", "analyze-string", "apply-imports", "apply-templates",
 			"attribute-set", "call-template", "character-map", "choose", "evaluate",
 			"fork", "merge", "merge-source", "mode", "next-iteration", "next-match",
@@ -2567,11 +2572,11 @@ func stripDespiteXMLSpace(textNode *xmltree.Node) bool {
 		return false
 	}
 	isXSL := func(n *xmltree.Node, names ...string) bool {
-		if n.Kind != xmltree.KindElement || n.Name.Space != NS {
+		if n.Kind != xmltree.KindElement || n.Space() != NS {
 			return false
 		}
 		for _, nm := range names {
-			if n.Name.Local == nm {
+			if n.Local() == nm {
 				return true
 			}
 		}
@@ -2607,7 +2612,7 @@ func (c *compiler) expandTextFor(textNode *xmltree.Node) bool {
 		}
 		var v string
 		var ok bool
-		if el.Name.Space == NS {
+		if el.Space() == NS {
 			v, ok = el.AttrLocal("expand-text")
 		} else {
 			v, ok = el.Attr(NS, "expand-text")
@@ -2637,14 +2642,14 @@ func isXSLTTrue(v string) bool {
 // (the whitespace between elements is stripped, whether or not xml:space
 // keeps it, so counting it would double the list's capacity). It sizes the
 // list once, at the first instruction, in place of the 1-2-4-8 regrowth.
-func instructionsUpTo(nodes []*xmltree.Node, i int) int {
+func (c *compiler) instructionsUpTo(nodes []*xmltree.Node, i int) int {
 	n := 0
-	for _, c := range nodes[i:] {
-		switch c.Kind {
+	for _, nd := range nodes[i:] {
+		switch nd.Kind {
 		case xmltree.KindElement:
 			n++
 		case xmltree.KindText:
-			if !isXMLSpaceOnly(c.Value) {
+			if !c.spaceOnly(nd.Value) {
 				n++
 			}
 		}
@@ -2654,6 +2659,21 @@ func instructionsUpTo(nodes []*xmltree.Node, i int) int {
 
 // compileSequence compiles the children (in document order, including text) of
 // a template-body element into instructions.
+// spaceOnly is isXMLSpaceOnly, with the runs of white space seen last kept by
+// their length: the indentation of a stylesheet is the same few strings, and
+// the parser shares each.
+func (c *compiler) spaceOnly(v string) bool {
+	at := &c.wsSeen[len(v)%len(c.wsSeen)]
+	if v == *at {
+		return true
+	}
+	if !isXMLSpaceOnly(v) {
+		return false
+	}
+	*at = v
+	return true
+}
+
 func (c *compiler) compileSequence(nodes []*xmltree.Node) ([]instruction, error) {
 	var out []instruction
 	nodes = mergeTextAcrossComments(nodes)
@@ -2667,7 +2687,7 @@ func (c *compiler) compileSequence(nodes []*xmltree.Node) ([]instruction, error)
 	for i, n := range nodes {
 		switch n.Kind {
 		case xmltree.KindText:
-			if isXMLSpaceOnly(n.Value) {
+			if c.spaceOnly(n.Value) {
 				if n.Parent != spaceParent || spaceParent == nil {
 					spaceParent, preserved = n.Parent, xmlSpacePreserved(n)
 				}
@@ -2677,7 +2697,7 @@ func (c *compiler) compileSequence(nodes []*xmltree.Node) ([]instruction, error)
 				}
 			}
 			if out == nil {
-				out = make([]instruction, 0, instructionsUpTo(nodes, i))
+				out = make([]instruction, 0, c.instructionsUpTo(nodes, i))
 			}
 			if c.expandTextFor(n) {
 				a, err := parseAVTFor(n, n.Value) // TVT uses the same {expr} syntax as AVTs
@@ -2699,7 +2719,7 @@ func (c *compiler) compileSequence(nodes []*xmltree.Node) ([]instruction, error)
 			}
 			if ins != nil {
 				if out == nil {
-					out = make([]instruction, 0, instructionsUpTo(nodes, i))
+					out = make([]instruction, 0, c.instructionsUpTo(nodes, i))
 				}
 				out = append(out, ins)
 			}
@@ -2735,20 +2755,20 @@ func (c *compiler) bodyOf(el *xmltree.Node) ([]instruction, error) {
 }
 
 func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
-	if el.Name.Space != NS {
+	if el.Space() != NS {
 		if isExtensionElement(el) {
 			return c.compileExtensionElement(el)
 		}
 		return c.compileLiteralElement(el)
 	}
 	// Registry-based instructions (instr_*.go) take precedence.
-	if fn, ok := instrRegistry[el.Name.Local]; ok {
-		if el.Name.Local == "next-match" || el.Name.Local == "apply-imports" {
+	if fn, ok := instrRegistry[el.Local()]; ok {
+		if el.Local() == "next-match" || el.Local() == "apply-imports" {
 			c.nextMatchUsed = true
 		}
 		return fn(c, el)
 	}
-	switch el.Name.Local {
+	switch el.Local() {
 	case "value-of":
 		vo := &valueOf{el: el}
 		if s, ok := el.AttrLocal("separator"); ok {
@@ -3058,7 +3078,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		if inForwardsCompatScope(el) {
 			return c.compileForwardsCompat(el)
 		}
-		return nil, errAt(el, "unsupported instruction xsl:%s", el.Name.Local)
+		return nil, errAt(el, "unsupported instruction xsl:%s", el.Local())
 	}
 }
 
@@ -3171,7 +3191,7 @@ func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 		fd.memoize = true
 	}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space == NS && ch.Name.Local == "param" {
+		if ch.Space() == NS && ch.Local() == "param" {
 			// A stylesheet function's parameters must not specify a default
 			// value: no select attribute, and empty content (XTSE0760) —
 			// every call supplies every argument.
@@ -3220,10 +3240,10 @@ func (c *compiler) compileAnalyzeString(el *xmltree.Node) (instruction, error) {
 	}
 	hasMatching, hasNonMatching := false, false
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS {
+		if ch.Space() != NS {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "matching-substring":
 			hasMatching = true
 			body, err := c.compileSequence(childNodesForBody(ch))
@@ -3249,10 +3269,10 @@ func (c *compiler) compileAnalyzeString(el *xmltree.Node) (instruction, error) {
 func (c *compiler) compileChoose(el *xmltree.Node) (instruction, error) {
 	ch := &chooseInstr{}
 	for _, w := range elementChildren(el) {
-		if w.Name.Space != NS {
+		if w.Space() != NS {
 			continue
 		}
-		switch w.Name.Local {
+		switch w.Local() {
 		case "when":
 			test, err := requireExpr(w, "test")
 			if err != nil {
@@ -3345,7 +3365,7 @@ func excludedResultURIsAt(cur *xmltree.Node) map[string]bool {
 	var uris map[string]bool
 	var v string
 	var ok bool
-	if cur.Name.Space == NS {
+	if cur.Space() == NS {
 		v, ok = cur.AttrLocal("exclude-result-prefixes")
 	} else {
 		v, ok = cur.Attr(NS, "exclude-result-prefixes")
@@ -3415,7 +3435,7 @@ func extensionElementURIs(el *xmltree.Node) map[string]bool {
 		}
 		var v string
 		var ok bool
-		if cur.Name.Space == NS {
+		if cur.Space() == NS {
 			v, ok = cur.AttrLocal("extension-element-prefixes")
 		} else {
 			v, ok = cur.Attr(NS, "extension-element-prefixes")
@@ -3447,10 +3467,10 @@ func extensionElementURIs(el *xmltree.Node) map[string]bool {
 // implements no extension instructions, so any such element is compiled as a
 // fallback-driven extInstr rather than a literal result element.
 func isExtensionElement(el *xmltree.Node) bool {
-	if el.Name.Space == "" || el.Name.Space == NS {
+	if el.Space() == "" || el.Space() == NS {
 		return false
 	}
-	return extensionElementURIs(el)[el.Name.Space]
+	return extensionElementURIs(el)[el.Space()]
 }
 
 // ambientResultNamespaces implements the XSLT rule that a literal result
@@ -3489,7 +3509,7 @@ func (c *compiler) ambientResultNamespaces(out []nsBinding, el *xmltree.Node, al
 		var seen map[string]bool
 		for cur := from; cur != nil; cur = cur.Parent {
 			for _, ns := range cur.NSDecls() {
-				pfx := ns.Name.Local
+				pfx := ns.Local()
 				if len(scope) == 16 {
 					seen = map[string]bool{}
 					for _, b := range scope {
@@ -3519,7 +3539,7 @@ func (c *compiler) ambientResultNamespaces(out []nsBinding, el *xmltree.Node, al
 		}
 		have := false
 		for _, ns := range already {
-			if ns.Name.Local == pfx {
+			if ns.Local() == pfx {
 				have = true
 				break
 			}
@@ -3562,7 +3582,7 @@ func (c *compiler) ambientResultNamespaces(out []nsBinding, el *xmltree.Node, al
 type nsBinding struct{ pfx, uri string }
 
 func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) {
-	name := el.Name
+	name := el.QName()
 	nsAlias := c.aliasesFor(el)
 	nsNodes := el.NSDecls()
 	if alias, ok := nsAlias[name.Space]; ok {
@@ -3600,11 +3620,11 @@ func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) 
 	// the same URI would wrongly resurrect both bindings on every element.
 	neededPrefix := map[string]string{name.Space: name.Prefix}
 	for _, a := range el.Attrs {
-		if a.Name.Space == NS || a.Name.Space == "" {
+		if a.Space() == NS || a.Space() == "" {
 			continue
 		}
-		aSpace := a.Name.Space
-		aPrefix := a.Name.Prefix
+		aSpace := a.Space()
+		aPrefix := a.Prefix()
 		if alias, ok := nsAlias[aSpace]; ok {
 			aSpace = alias.Space
 			aPrefix = alias.Prefix
@@ -3642,7 +3662,7 @@ func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) 
 	}
 	binds := c.lreScratch[:0]
 	for _, ns := range nsNodes {
-		binds = append(binds, nsBinding{ns.Name.Local, ns.Value})
+		binds = append(binds, nsBinding{ns.Local(), ns.Value})
 	}
 	binds = c.ambientResultNamespaces(binds, el, nsNodes, nsAlias, usedURIs, neededPrefix, excl)
 	c.lreScratch = binds
@@ -3670,14 +3690,14 @@ func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) 
 		(name.Prefix != "" || !slices.ContainsFunc(le.ns, func(b nsBinding) bool { return b.pfx == "" && b.uri != name.Space }))
 	for _, a := range el.Attrs {
 		// Skip attributes in the XSLT namespace on literal result elements.
-		if a.Name.Space == NS {
+		if a.Space() == NS {
 			continue
 		}
 		av, err := parseAVTFor(el, a.Value)
 		if err != nil {
 			return nil, errAt(el, "bad attribute value template %q: %v", a.Value, err)
 		}
-		aname := a.Name
+		aname := a.QName()
 		if alias, ok := nsAlias[aname.Space]; ok && aname.Space != "" {
 			aname = xmltree.Name{Local: aname.Local, Space: alias.Space, Prefix: alias.Prefix}
 		}
@@ -3714,10 +3734,10 @@ func (c *compiler) compileSortsAndParams(el *xmltree.Node) ([]sortKey, []*VarDef
 	var sorts []sortKey
 	var params []*VarDef
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS {
+		if ch.Space() != NS {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "sort":
 			sk := sortKey{el: ch}
 			if v, ok := ch.AttrLocal("select"); ok {
@@ -3827,7 +3847,7 @@ func elementChildren(n *xmltree.Node) []*xmltree.Node {
 // xsl:param and xsl:sort/with-param housekeeping children.
 func childNodesForBody(el *xmltree.Node) []*xmltree.Node {
 	return childrenExcept(el, func(c *xmltree.Node) bool {
-		switch c.Name.Local {
+		switch c.Local() {
 		case "param", "sort", "with-param":
 			return true
 		}
@@ -3836,7 +3856,7 @@ func childNodesForBody(el *xmltree.Node) []*xmltree.Node {
 }
 
 func nonSortChildren(el *xmltree.Node) []*xmltree.Node {
-	return childrenExcept(el, func(c *xmltree.Node) bool { return c.Name.Local == "sort" })
+	return childrenExcept(el, func(c *xmltree.Node) bool { return c.Local() == "sort" })
 }
 
 // childrenExcept is el's children without the xsl: elements skip reports.
@@ -3846,11 +3866,11 @@ func nonSortChildren(el *xmltree.Node) []*xmltree.Node {
 func childrenExcept(el *xmltree.Node, skip func(*xmltree.Node) bool) []*xmltree.Node {
 	kids := el.Children
 	for i, c := range kids {
-		if c.Kind == xmltree.KindElement && c.Name.Space == NS && skip(c) {
+		if c.Kind == xmltree.KindElement && c.Space() == NS && skip(c) {
 			out := make([]*xmltree.Node, i, len(kids)-1)
 			copy(out, kids[:i])
 			for _, c := range kids[i+1:] {
-				if c.Kind == xmltree.KindElement && c.Name.Space == NS && skip(c) {
+				if c.Kind == xmltree.KindElement && c.Space() == NS && skip(c) {
 					continue
 				}
 				out = append(out, c)
@@ -3864,7 +3884,7 @@ func childrenExcept(el *xmltree.Node, skip func(*xmltree.Node) bool) []*xmltree.
 func requireExpr(el *xmltree.Node, attr string) (*xpath.Parsed, error) {
 	v, ok := el.AttrLocal(attr)
 	if !ok {
-		return nil, errAt(el, "xsl:%s requires a %s attribute", el.Name.Local, attr)
+		return nil, errAt(el, "xsl:%s requires a %s attribute", el.Local(), attr)
 	}
 	// Resolves any schema component name against the components the
 	// stylesheet imported and el's own namespace bindings; identical to
@@ -3879,7 +3899,7 @@ func requireExpr(el *xmltree.Node, attr string) (*xpath.Parsed, error) {
 func requireAVT(el *xmltree.Node, attr string) (*avt, error) {
 	v, ok := el.AttrLocal(attr)
 	if !ok {
-		return nil, errAt(el, "xsl:%s requires a %s attribute", el.Name.Local, attr)
+		return nil, errAt(el, "xsl:%s requires a %s attribute", el.Local(), attr)
 	}
 	return parseAVTFor(el, v)
 }
@@ -4039,12 +4059,12 @@ func ownScopes(n *xmltree.Node) {
 func pruneOwnNamespaces(n *xmltree.Node) {
 	if n.Kind == xmltree.KindElement && len(n.NSDecls()) > 0 {
 		need := map[string]bool{}
-		if n.Name.Space != "" {
-			need[n.Name.Space] = true
+		if n.Space() != "" {
+			need[n.Space()] = true
 		}
 		for _, a := range n.Attrs {
-			if a.Name.Space != "" {
-				need[a.Name.Space] = true
+			if a.Space() != "" {
+				need[a.Space()] = true
 			}
 		}
 		// For each name, the binding kept is the one for the PREFIX the name
@@ -4061,7 +4081,7 @@ func pruneOwnNamespaces(n *xmltree.Node) {
 				if ns.Value != name.Space {
 					continue
 				}
-				if ns.Name.Local == name.Prefix {
+				if ns.Local() == name.Prefix {
 					keep[ns] = true
 					delete(need, name.Space)
 					return
@@ -4075,9 +4095,9 @@ func pruneOwnNamespaces(n *xmltree.Node) {
 				delete(need, name.Space)
 			}
 		}
-		pick(n.Name)
+		pick(n.QName())
 		for _, a := range n.Attrs {
-			pick(a.Name)
+			pick(a.QName())
 		}
 		kept := n.NSDecls()[:0]
 		for _, ns := range n.NSDecls() {
@@ -4094,9 +4114,9 @@ func pruneOwnNamespaces(n *xmltree.Node) {
 		// serializer fell back to whatever namespace happened to be in scope
 		// at the copy's new position (copy-5201: qri:QuoteRef, whose xmlns:qri
 		// is declared on the source's root, lost its prefix entirely).
-		addFixup(n, n.Name, need)
+		addFixup(n, n.QName(), need)
 		for _, a := range n.Attrs {
-			addFixup(n, a.Name, need)
+			addFixup(n, a.QName(), need)
 		}
 	}
 }
@@ -4110,16 +4130,16 @@ func addFixup(n *xmltree.Node, name xmltree.Name, need map[string]bool) {
 		return
 	}
 	for _, ns := range n.NSDecls() {
-		if ns.Name.Local == name.Prefix {
+		if ns.Local() == name.Prefix {
 			return // that prefix is already bound on this element
 		}
 	}
 	delete(need, name.Space)
 	n.AddNS(&xmltree.Node{
-		Kind:   xmltree.KindNamespace,
-		Name:   xmltree.Name{Local: name.Prefix},
-		Value:  name.Space,
-		Parent: n,
+		Kind:    xmltree.KindNamespace,
+		NameRef: &xmltree.Name{Local: name.Prefix},
+		Value:   name.Space,
+		Parent:  n,
 	})
 }
 

@@ -252,7 +252,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 	}
 	sd.imports = map[string]bool{}
 	for _, ch := range el.Children {
-		if ch.Kind == xmltree.KindElement && ch.Name.Space == xsNS && ch.Name.Local == "import" {
+		if ch.Kind == xmltree.KindElement && ch.Space() == xsNS && ch.Local() == "import" {
 			ns, _ := ch.AttrLocal("namespace")
 			sd.imports[ns] = true
 		}
@@ -266,14 +266,14 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 	*out = append(*out, sd)
 
 	for _, ch := range el.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "include", "import", "redefine", "override":
 			// src-import: an import whose @namespace is absent may only appear in a
 			// schema that itself has a target namespace.
-			if ch.Name.Local == "import" {
+			if ch.Local() == "import" {
 				ns, hasNs := ch.AttrLocal("namespace")
 				if !hasNs && sd.tns == "" {
 					return invalidf("", "import without a namespace requires a targetNamespace")
@@ -288,15 +288,15 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				}
 			}
 			loc, ok := ch.AttrLocal("schemaLocation")
-			if !ok && ch.Name.Local != "import" {
+			if !ok && ch.Local() != "import" {
 				// schemaLocation is optional only on xs:import (schB3).
-				return invalidf("", "xs:%s requires a schemaLocation", ch.Name.Local)
+				return invalidf("", "xs:%s requires a schemaLocation", ch.Local())
 			}
 			if !ok || baseDir == "" {
 				continue // import with no location: components simply unavailable
 			}
 			path := filepath.Clean(filepath.Join(baseDir, loc))
-			if ch.Name.Local == "override" && c.sch.version == Version11 {
+			if ch.Local() == "override" && c.sch.version == Version11 {
 				// src-override: distinct {kind, name} among one override's
 				// children (over021).
 				if err := checkOverrideUniqueness(ch); err != nil {
@@ -312,7 +312,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 					continue
 				}
 			}
-			if ch.Name.Local == "redefine" {
+			if ch.Local() == "redefine" {
 				if path == selfPath {
 					// src-redefine.1: a schema document cannot redefine itself.
 					return invalidf("src-redefine.1", "xs:redefine targets its own schema document")
@@ -364,7 +364,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				// rules still apply to THIS directive (schF6), and a REDEFINE of
 				// an already-collected document is circular or conflicting
 				// (s4_2_4si01, schN7).
-				if ch.Name.Local == "redefine" {
+				if ch.Local() == "redefine" {
 					return invalidf("src-redefine.2", "xs:redefine targets an already-collected schema document")
 				}
 				if err := directiveTnsOK(ch, sd.tns, cached, loc); err != nil {
@@ -385,7 +385,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				return invalidf("", "included schema %s not well-formed: %v", loc, err)
 			}
 			sub := xmltree.RootElement(doc)
-			if sub == nil || sub.Name.Space != xsNS || sub.Name.Local != "schema" {
+			if sub == nil || sub.Space() != xsNS || sub.Local() != "schema" {
 				return invalidf("", "included %s is not a schema", loc)
 			}
 			subTns, _ := sub.AttrLocal("targetNamespace")
@@ -402,7 +402,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			// while disjoint arcs stay tolerated (schU1, disputed-test 4135,
 			// redefines a different attributeGroup in each direction).
 			if visited["c:"+data] {
-				if ch.Name.Local == "redefine" {
+				if ch.Local() == "redefine" {
 					for comp := range redefChildNames(ch) {
 						if c.redefTargets[selfPath][comp] {
 							return invalidf("src-redefine.2",
@@ -417,7 +417,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			// (moved) An include/redefine/override of a no-namespace schema adopts this
 			// document's target namespace (chameleon); an import keeps its own.
 			subAdopt := ""
-			if ch.Name.Local != "import" {
+			if ch.Local() != "import" {
 				subAdopt = sd.tns
 			}
 			if err := c.collect(sub, filepath.Dir(path), path, out, visited, subAdopt); err != nil {
@@ -451,7 +451,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 		return invalidf("", "overridden schema %s not well-formed: %v", loc, err)
 	}
 	sub := xmltree.RootElement(doc)
-	if sub == nil || sub.Name.Space != xsNS || sub.Name.Local != "schema" {
+	if sub == nil || sub.Space() != xsNS || sub.Local() != "schema" {
 		return invalidf("", "overridden %s is not a schema", loc)
 	}
 	subTns, _ := sub.AttrLocal("targetNamespace")
@@ -497,13 +497,13 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 func redefChildNames(ch *xmltree.Node) map[string]bool {
 	out := map[string]bool{}
 	for _, sub := range ch.Children {
-		if sub.Kind != xmltree.KindElement || sub.Name.Space != xsNS {
+		if sub.Kind != xmltree.KindElement || sub.Space() != xsNS {
 			continue
 		}
-		switch sub.Name.Local {
+		switch sub.Local() {
 		case "simpleType", "complexType", "group", "attributeGroup":
 			if n, ok := sub.AttrLocal("name"); ok {
-				out[sub.Name.Local+" "+applyWhiteSpace("collapse", n)] = true
+				out[sub.Local()+" "+applyWhiteSpace("collapse", n)] = true
 			}
 		}
 	}
@@ -514,7 +514,7 @@ func redefChildNames(ch *xmltree.Node) map[string]bool {
 // include/redefine/override/import directive and the targetNamespace of the
 // document it resolves to — also when that document was already collected.
 func directiveTnsOK(ch *xmltree.Node, ownTns, subTns, loc string) error {
-	switch ch.Name.Local {
+	switch ch.Local() {
 	case "include", "redefine", "override":
 		// The referenced schema must share this document's target namespace
 		// or have none (a "chameleon" inclusion).

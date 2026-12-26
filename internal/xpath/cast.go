@@ -327,7 +327,7 @@ func atomizeItem(out []Item, it Item) ([]Item, error) {
 			// SchemaTypeName to tell the two apart from the annotation
 			// alone) is not misclassified merely for lacking one.
 			if isElementOnlyCandidate(nd) {
-				return out, fmt.Errorf("err:FOTY0012: element %q has element-only content and no typed value", nd.Name.Local)
+				return out, fmt.Errorf("err:FOTY0012: element %q has element-only content and no typed value", nd.Local())
 			}
 		}
 		a, err := toAtomic(it)

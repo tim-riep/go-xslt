@@ -436,18 +436,18 @@ func serAdaptiveItem(it Item, p serParams) (string, error) {
 	case *xmltree.Node:
 		switch v.Kind {
 		case xmltree.KindAttribute:
-			name := v.Name.Local
-			if v.Name.Prefix != "" {
-				name = v.Name.Prefix + ":" + name
-			} else if v.Name.Space != "" {
-				name = "Q{" + v.Name.Space + "}" + name
+			name := v.Local()
+			if v.Prefix() != "" {
+				name = v.Prefix() + ":" + name
+			} else if v.Space() != "" {
+				name = "Q{" + v.Space() + "}" + name
 			}
 			return name + `="` + esc(v.Value) + `"`, nil
 		case xmltree.KindNamespace:
-			if v.Name.Local == "" {
+			if v.Local() == "" {
 				return `xmlns="` + esc(v.Value) + `"`, nil
 			}
-			return "xmlns:" + v.Name.Local + `="` + esc(v.Value) + `"`, nil
+			return "xmlns:" + v.Local() + `="` + esc(v.Value) + `"`, nil
 		}
 		// A node is serialized exactly as the xml output method would, XML
 		// declaration included unless omit-xml-declaration says otherwise
@@ -1558,7 +1558,7 @@ func serReadParams(o Object) (serParams, error) {
 	items := Items(o)
 	if len(items) == 1 {
 		if n, ok := items[0].(*xmltree.Node); ok && n.Kind == xmltree.KindElement {
-			if n.Name.Space == serNS && n.Name.Local == "serialization-parameters" {
+			if n.Space() == serNS && n.Local() == "serialization-parameters" {
 				return p, serReadParamElement(&p, n)
 			}
 			return p, fmt.Errorf("err:XPTY0004: serialize: parameter element must be {%s}serialization-parameters", serNS)
@@ -1583,7 +1583,7 @@ func serReadParams(o Object) (serParams, error) {
 // whose whitespace is significant; the QName-list parameters resolve prefixes
 // against the parameter element's in-scope namespaces.
 func serSetLexical(p *serParams, c *xmltree.Node, val string) error {
-	name := c.Name.Local
+	name := c.Local()
 	if name != "item-separator" {
 		val = xmltree.TrimSpace(val)
 	}
@@ -1664,28 +1664,28 @@ func serValidBool(s string) bool {
 // an error (the SEPM family); fn:serialize surfaces it to the caller.
 func serReadParamElement(p *serParams, root *xmltree.Node) error {
 	if len(root.Attrs) > 0 {
-		return fmt.Errorf("err:SEPM0017: serialization-parameters element has unexpected attribute %q", root.Attrs[0].Name.Local)
+		return fmt.Errorf("err:SEPM0017: serialization-parameters element has unexpected attribute %q", root.Attrs[0].Local())
 	}
 	seen := map[string]bool{}
 	for _, c := range root.Children {
 		if c.Kind != xmltree.KindElement {
 			continue
 		}
-		key := c.Name.Space + " " + c.Name.Local
+		key := c.Space() + " " + c.Local()
 		if seen[key] {
-			return fmt.Errorf("err:SEPM0019: serialization parameter %q specified more than once", c.Name.Local)
+			return fmt.Errorf("err:SEPM0019: serialization parameter %q specified more than once", c.Local())
 		}
 		seen[key] = true
-		if c.Name.Space == "" {
-			return fmt.Errorf("err:SEPM0017: serialization parameter %q is in no namespace", c.Name.Local)
+		if c.Space() == "" {
+			return fmt.Errorf("err:SEPM0017: serialization parameter %q is in no namespace", c.Local())
 		}
-		if c.Name.Space != serNS {
+		if c.Space() != serNS {
 			continue // extension parameter in a foreign namespace: ignored
 		}
-		if !serStdParams[c.Name.Local] {
-			return fmt.Errorf("err:SEPM0017: unknown serialization parameter %q", c.Name.Local)
+		if !serStdParams[c.Local()] {
+			return fmt.Errorf("err:SEPM0017: unknown serialization parameter %q", c.Local())
 		}
-		if c.Name.Local == "use-character-maps" {
+		if c.Local() == "use-character-maps" {
 			if err := serReadCharMapElement(p, c); err != nil {
 				return err
 			}
@@ -1693,14 +1693,14 @@ func serReadParamElement(p *serParams, root *xmltree.Node) error {
 		}
 		val := ""
 		for _, a := range c.Attrs {
-			if a.Name.Space == "" && a.Name.Local == "value" {
+			if a.Space() == "" && a.Local() == "value" {
 				val = a.Value
 				continue
 			}
-			return fmt.Errorf("err:SEPM0017: serialization parameter %q has unexpected attribute %q", c.Name.Local, a.Name.Local)
+			return fmt.Errorf("err:SEPM0017: serialization parameter %q has unexpected attribute %q", c.Local(), a.Local())
 		}
-		if serBoolParams[c.Name.Local] && !serValidBool(xmltree.TrimSpace(val)) {
-			return fmt.Errorf("err:SEPM0016: parameter %q has invalid boolean value %q", c.Name.Local, val)
+		if serBoolParams[c.Local()] && !serValidBool(xmltree.TrimSpace(val)) {
+			return fmt.Errorf("err:SEPM0016: parameter %q has invalid boolean value %q", c.Local(), val)
 		}
 		if err := serSetLexical(p, c, val); err != nil {
 			return err
@@ -1721,19 +1721,19 @@ func serReadCharMapElement(p *serParams, uc *xmltree.Node) error {
 		if cm.Kind != xmltree.KindElement {
 			continue
 		}
-		if cm.Name.Space != serNS || cm.Name.Local != "character-map" {
-			return fmt.Errorf("err:SEPM0017: use-character-maps child must be character-map, got %q", cm.Name.Local)
+		if cm.Space() != serNS || cm.Local() != "character-map" {
+			return fmt.Errorf("err:SEPM0017: use-character-maps child must be character-map, got %q", cm.Local())
 		}
 		ch, hasCh := "", false
 		str, hasStr := "", false
 		for _, a := range cm.Attrs {
 			switch {
-			case a.Name.Space == "" && a.Name.Local == "character":
+			case a.Space() == "" && a.Local() == "character":
 				ch, hasCh = a.Value, true
-			case a.Name.Space == "" && a.Name.Local == "map-string":
+			case a.Space() == "" && a.Local() == "map-string":
 				str, hasStr = a.Value, true
 			default:
-				return fmt.Errorf("err:SEPM0017: character-map has unexpected attribute %q", a.Name.Local)
+				return fmt.Errorf("err:SEPM0017: character-map has unexpected attribute %q", a.Local())
 			}
 		}
 		if !hasCh || !hasStr {
@@ -2129,17 +2129,17 @@ func jsBoolAttrOf(n *xmltree.Node, name string) (val, present bool, err error) {
 // xpath-functions namespace are forbidden (other namespaces are ignored).
 func jsCheckAttrs(n *xmltree.Node, inMap bool) error {
 	for _, a := range n.Attrs {
-		switch a.Name.Space {
+		switch a.Space() {
 		case "":
 			// key/escaped-key are allowed anywhere (only significant inside a
 			// map); escaped only on string elements.
-			ok := a.Name.Local == "key" || a.Name.Local == "escaped-key" ||
-				(n.Name.Local == "string" && a.Name.Local == "escaped")
+			ok := a.Local() == "key" || a.Local() == "escaped-key" ||
+				(n.Local() == "string" && a.Local() == "escaped")
 			if !ok {
-				return fmt.Errorf("err:FOJS0006: unexpected attribute %q on <%s>", a.Name.Local, n.Name.Local)
+				return fmt.Errorf("err:FOJS0006: unexpected attribute %q on <%s>", a.Local(), n.Local())
 			}
 		case jsXFNS:
-			return fmt.Errorf("err:FOJS0006: attribute %s in the xpath-functions namespace", a.Name.Local)
+			return fmt.Errorf("err:FOJS0006: attribute %s in the xpath-functions namespace", a.Local())
 		}
 	}
 	return nil
@@ -2151,7 +2151,7 @@ func jsCheckAttrs(n *xmltree.Node, inMap bool) error {
 func jsTextOnly(n *xmltree.Node) error {
 	for _, c := range n.Children {
 		if c.Kind == xmltree.KindElement {
-			return fmt.Errorf("err:FOJS0006: element content not allowed in <%s>", n.Name.Local)
+			return fmt.Errorf("err:FOJS0006: element content not allowed in <%s>", n.Local())
 		}
 	}
 	return nil
@@ -2160,7 +2160,7 @@ func jsTextOnly(n *xmltree.Node) error {
 func jsElementsOnly(n *xmltree.Node) error {
 	for _, c := range n.Children {
 		if c.Kind == xmltree.KindText && xmltree.TrimSpace(c.Value) != "" {
-			return fmt.Errorf("err:FOJS0006: text content not allowed in <%s>", n.Name.Local)
+			return fmt.Errorf("err:FOJS0006: text content not allowed in <%s>", n.Local())
 		}
 	}
 	return nil
@@ -2168,13 +2168,13 @@ func jsElementsOnly(n *xmltree.Node) error {
 
 func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 	// Every element in the input must be in the xpath-functions namespace.
-	if n.Name.Space != jsXFNS {
-		return nil, fmt.Errorf("err:FOJS0006: element <%s> is not in the xpath-functions namespace", n.Name.Local)
+	if n.Space() != jsXFNS {
+		return nil, fmt.Errorf("err:FOJS0006: element <%s> is not in the xpath-functions namespace", n.Local())
 	}
 	if err := jsCheckAttrs(n, inMap); err != nil {
 		return nil, err
 	}
-	switch n.Name.Local {
+	switch n.Local() {
 	case "map":
 		if err := jsElementsOnly(n); err != nil {
 			return nil, err
@@ -2193,7 +2193,7 @@ func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 			}
 			key, ok := c.AttrLocal("key")
 			if !ok {
-				return nil, fmt.Errorf("err:FOJS0006: map child <%s> has no key attribute", c.Name.Local)
+				return nil, fmt.Errorf("err:FOJS0006: map child <%s> has no key attribute", c.Local())
 			}
 			escKey := false
 			if esc, present, err := jsBoolAttrOf(c, "escaped-key"); err != nil {
@@ -2312,7 +2312,7 @@ func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 		}
 		return nil, nil
 	default:
-		return nil, fmt.Errorf("err:FOJS0006: unexpected element <%s> in json-to-xml input", n.Name.Local)
+		return nil, fmt.Errorf("err:FOJS0006: unexpected element <%s> in json-to-xml input", n.Local())
 	}
 }
 
@@ -2378,7 +2378,7 @@ func fnJSXMLToJSON(ctx *Context, args []Object) (Object, error) {
 		}
 		root = el
 	}
-	if root.Kind != xmltree.KindElement || root.Name.Space != jsXFNS {
+	if root.Kind != xmltree.KindElement || root.Space() != jsXFNS {
 		return nil, fmt.Errorf("err:XPTY0004: xml-to-json root must be an element in the xpath-functions namespace")
 	}
 	v, err := jsXMLNodeToValue(root)
@@ -2445,6 +2445,19 @@ type jsTreeBuilder struct {
 	escape bool
 }
 
+// The names in json-to-xml's trees, shared by all of them.
+var (
+	jsNameNull       = &xmltree.Name{Local: "null", Space: jsXFNS}
+	jsNameBoolean    = &xmltree.Name{Local: "boolean", Space: jsXFNS}
+	jsNameString     = &xmltree.Name{Local: "string", Space: jsXFNS}
+	jsNameNumber     = &xmltree.Name{Local: "number", Space: jsXFNS}
+	jsNameMap        = &xmltree.Name{Local: "map", Space: jsXFNS}
+	jsNameArray      = &xmltree.Name{Local: "array", Space: jsXFNS}
+	jsNameKey        = &xmltree.Name{Local: "key"}
+	jsNameEscaped    = &xmltree.Name{Local: "escaped"}
+	jsNameEscapedKey = &xmltree.Name{Local: "escaped-key"}
+)
+
 // newJSTreeBuilder sizes a builder for the value v (with key, under escape)
 // by jsNodeCount.
 func newJSTreeBuilder(v any, key *string, escape bool) *jsTreeBuilder {
@@ -2475,9 +2488,9 @@ func (b *jsTreeBuilder) list(k int) []*xmltree.Node {
 // -005/-006).
 func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
 	esc := func(s string) bool { return b.escape && strings.Contains(s, `\`) }
-	element := func(local string) *xmltree.Node {
+	element := func(name *xmltree.Name) *xmltree.Node {
 		el := b.a.New()
-		el.Kind, el.Name = xmltree.KindElement, xmltree.Name{Local: local, Space: jsXFNS}
+		el.Kind, el.NameRef = xmltree.KindElement, name
 		return el
 	}
 	text := func(el *xmltree.Node, value string) {
@@ -2487,9 +2500,9 @@ func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
 	}
 	// attr adds an attribute (the element's first, or its second): the
 	// names are distinct, so no scan for one of the name is needed.
-	attr := func(el *xmltree.Node, local, value string) {
+	attr := func(el *xmltree.Node, name *xmltree.Name, value string) {
 		at := b.a.New()
-		at.Kind, at.Name, at.Value, at.Parent = xmltree.KindAttribute, xmltree.Name{Local: local}, value, el
+		at.Kind, at.NameRef, at.Value, at.Parent = xmltree.KindAttribute, name, value, el
 		if el.Attrs == nil {
 			el.Attrs = b.list(1)
 		}
@@ -2498,27 +2511,27 @@ func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
 	var el *xmltree.Node
 	switch t := v.(type) {
 	case nil:
-		el = element("null")
+		el = element(jsNameNull)
 	case bool:
-		el = element("boolean")
+		el = element(jsNameBoolean)
 		text(el, strconv.FormatBool(t))
 	case string:
-		el = element("string")
+		el = element(jsNameString)
 		text(el, t)
 		if esc(t) {
-			attr(el, "escaped", "true")
+			attr(el, jsNameEscaped, "true")
 		}
 	case json.RawMessage:
-		el = element("number")
+		el = element(jsNameNumber)
 		text(el, string(t))
 	case json.Number:
-		el = element("number")
+		el = element(jsNameNumber)
 		text(el, string(t))
 	case float64:
-		el = element("number")
+		el = element(jsNameNumber)
 		text(el, strconv.FormatFloat(t, 'g', -1, 64))
 	case *jsObj:
-		el = element("map")
+		el = element(jsNameMap)
 		if len(t.entries) > 0 {
 			el.Children = b.list(len(t.entries))
 		}
@@ -2527,7 +2540,7 @@ func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
 			el.Append(b.build(t.entries[i].v, &k))
 		}
 	case []any:
-		el = element("array")
+		el = element(jsNameArray)
 		if len(t) > 0 {
 			el.Children = b.list(len(t))
 		}
@@ -2535,12 +2548,12 @@ func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
 			el.Append(b.build(mv, nil))
 		}
 	default:
-		el = element("null")
+		el = element(jsNameNull)
 	}
 	if key != nil {
-		attr(el, "key", *key)
+		attr(el, jsNameKey, *key)
 		if esc(*key) {
-			attr(el, "escaped-key", "true")
+			attr(el, jsNameEscapedKey, "true")
 		}
 	}
 	return el
@@ -2643,7 +2656,7 @@ func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 	// parsed document would have it.
 	if root != nil && root.Kind == xmltree.KindElement {
 		root.AddNS(&xmltree.Node{
-			Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: ""}, Value: jsXFNS, Parent: root,
+			Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: ""}, Value: jsXFNS, Parent: root,
 		})
 	}
 	doc.Append(root)

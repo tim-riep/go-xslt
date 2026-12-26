@@ -715,12 +715,12 @@ func cloneForValidation(el *xmltree.Node) (*xmltree.Node, map[*xmltree.Node]*xml
 	// way assertTree does for an assertion's detached tree.
 	have := map[string]bool{}
 	for _, ns := range root.NSDecls() {
-		have[ns.Name.Local] = true
+		have[ns.Local()] = true
 	}
 	for pfx, uri := range el.InScopeNamespaces() {
 		if !have[pfx] {
 			root.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace,
-				Name: xmltree.Name{Local: pfx}, Value: uri, Parent: root})
+				NameRef: &xmltree.Name{Local: pfx}, Value: uri, Parent: root})
 		}
 	}
 	xmltree.AssignOrder(root)
@@ -849,10 +849,10 @@ func nsFixupPrefix(el *xmltree.Node, space string) string {
 		}
 	}
 	el.AddNS(&xmltree.Node{
-		Kind:   xmltree.KindNamespace,
-		Name:   xmltree.Name{Local: pfx},
-		Value:  space,
-		Parent: el,
+		Kind:    xmltree.KindNamespace,
+		NameRef: &xmltree.Name{Local: pfx},
+		Value:   space,
+		Parent:  el,
 	})
 	return pfx
 }

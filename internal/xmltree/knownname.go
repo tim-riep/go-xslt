@@ -1,0 +1,217 @@
+package xmltree
+
+import "encoding/xml"
+
+// knownName is a name the tokenizer has met: how it is written, its split, and
+// the nodes' names it stood for. A document uses few names, and mostly one
+// after the other in the same order, so each remembers which name came after it
+// the last times (next, alt): the tokenizer compares the input with that one
+// and, if it is there, neither reads the name byte by byte nor looks it up.
+type knownName struct {
+	raw  string   // as written; never a part of a stream reader's window
+	name xml.Name // the split nsname gives
+
+	next, alt *knownName
+
+	// elem and attr are the names an element and an attribute written this way
+	// have in the scopes numbered elemScope and attrScope (0: not known), all
+	// the ones made so far in any scope.
+	elem, attr           *Name
+	elemScope, attrScope uint32
+	all                  *sharedName
+
+	isNS  bool // xmlns or xmlns:p: a declaration
+	inXML bool // attr is in the namespace of the prefix xml
+}
+
+type sharedName struct {
+	Name
+	next *sharedName
+}
+
+// nameTable holds the known names of one document, and hands out the one Name
+// (Node.NameRef) that the nodes of one name share.
+type nameTable struct {
+	slots []*knownName // open addressing, a power of two, at most half full
+	count int
+	last  *knownName // the name read last, whose next and alt are tried
+	start knownName  // the "name" before the first one
+
+	known  []knownName // unused rest of a slab
+	shared []sharedName
+
+	// intern, if set, gives the string a name may keep in place of a part of
+	// the input: a stream reader's window must not be held on to.
+	intern func(string) string
+}
+
+// maxKnownNames bounds the table: a document with more names than this starts
+// a new one, now and then.
+const maxKnownNames = 4096
+
+// expect takes the name at t.pos if it is one of the two that came after the
+// last one before. The name must end there: the byte behind it is none that a
+// name goes on with (a non-ASCII byte may be).
+func (t *tokenizer) expect() *knownName {
+	last := t.names.last
+	if last == nil {
+		return nil
+	}
+	p := t.pos
+	if k := last.next; k != nil {
+		if e := p + len(k.raw); e < len(t.s) && nameClass[t.s[e]] == nameNot && t.s[p:e] == k.raw {
+			t.pos = e
+			t.names.last = k
+			return k
+		}
+		if k = last.alt; k != nil {
+			if e := p + len(k.raw); e < len(t.s) && nameClass[t.s[e]] == nameNot && t.s[p:e] == k.raw {
+				last.next, last.alt = k, last.next
+				t.pos = e
+				t.names.last = k
+				return k
+			}
+		}
+	}
+	return nil
+}
+
+// learn returns the known name for the one nsname just read, name (written
+// t.rawName), and remembers that it came after the last one.
+func (t *tokenizer) learn(name xml.Name) *knownName {
+	n := &t.names
+	k := n.find(t.rawName, name)
+	last := n.last
+	if last == nil {
+		last = &n.start
+	}
+	last.next, last.alt = k, last.next
+	n.last = k
+	return k
+}
+
+func nameHash(raw string) uint {
+	n := len(raw) // of a name: one byte at least
+	h := uint(n) + uint(raw[0])*31 + uint(raw[n/2])*131 + uint(raw[n-1])*1031
+	if n > 4 {
+		h += uint(raw[n-2])*4099 + uint(raw[n-3])*8209
+	}
+	return h ^ h>>7
+}
+
+func (n *nameTable) find(raw string, name xml.Name) *knownName {
+	if 2*n.count >= len(n.slots) {
+		n.grow()
+	}
+	mask := uint(len(n.slots) - 1)
+	i := nameHash(raw) & mask
+	for ; n.slots[i] != nil; i = (i + 1) & mask {
+		if n.slots[i].raw == raw {
+			return n.slots[i]
+		}
+	}
+	if len(n.known) == 0 {
+		n.known = make([]knownName, min(max(n.count, 4), 64))
+	}
+	k := &n.known[0]
+	n.known = n.known[1:]
+	k.raw, k.name = raw, name
+	if n.intern != nil {
+		k.raw = n.intern(raw)
+		k.name.Local = n.intern(name.Local)
+		if len(name.Local) == len(raw) {
+			k.name.Local = k.raw
+		}
+		k.name.Space = n.intern(name.Space)
+	}
+	k.isNS = name.Space == "xmlns" || name.Space == "" && name.Local == "xmlns"
+	n.slots[i] = k
+	n.count++
+	return k
+}
+
+func (n *nameTable) grow() {
+	old := n.slots
+	if n.count >= maxKnownNames {
+		clear(old)
+		n.count = 0
+		return
+	}
+	n.slots = make([]*knownName, max(2*len(old), 16))
+	mask := uint(len(n.slots) - 1)
+	for _, k := range old {
+		if k == nil {
+			continue
+		}
+		i := nameHash(k.raw) & mask
+		for n.slots[i] != nil {
+			i = (i + 1) & mask
+		}
+		n.slots[i] = k
+	}
+}
+
+// element returns the name of an element written k in the namespace scope
+// frame, numbered scope, whose default namespace is def: a name without a
+// prefix is in the default namespace, and a prefix with no binding is left as
+// the namespace itself, as encoding/xml's Token does.
+func (n *nameTable) element(k *knownName, frame map[string]string, def string, scope uint32) *Name {
+	if k.elemScope != scope {
+		if k.name.Space == "" {
+			k.elem = n.share(k, def, "")
+		} else {
+			k.elem = n.prefixed(k, frame)
+		}
+		k.elemScope = scope
+	}
+	return k.elem
+}
+
+// attribute returns the name of an attribute written k: one without a prefix is
+// in no namespace.
+func (n *nameTable) attribute(k *knownName, frame map[string]string, scope uint32) *Name {
+	if k.attrScope != scope {
+		if k.name.Space == "" {
+			k.attr = n.share(k, "", "")
+		} else {
+			k.attr = n.prefixed(k, frame)
+			k.inXML = k.attr.Space == xmlNS
+		}
+		k.attrScope = scope
+	}
+	return k.attr
+}
+
+func (n *nameTable) prefixed(k *knownName, frame map[string]string) *Name {
+	if uri, ok := frame[k.name.Space]; ok {
+		return n.share(k, uri, k.name.Space)
+	}
+	return n.share(k, k.name.Space, "")
+}
+
+// share returns k's name in the namespace space. The one found is put first: a
+// document that changes its default namespace changes it back.
+func (n *nameTable) share(k *knownName, space, prefix string) *Name {
+	if s := k.all; s != nil {
+		if s.Space == space && s.Prefix == prefix {
+			return &s.Name
+		}
+		for i := 0; s.next != nil; i++ {
+			if f := s.next; f.Space == space && f.Prefix == prefix {
+				s.next, f.next, k.all = f.next, k.all, f
+				return &f.Name
+			}
+			if s = s.next; i == 16 {
+				s.next = nil // a name in ever new namespaces is made again
+			}
+		}
+	}
+	if len(n.shared) == 0 {
+		n.shared = make([]sharedName, min(max(n.count, 4), 64))
+	}
+	s := &n.shared[0]
+	n.shared = n.shared[1:]
+	s.Name = Name{Local: k.name.Local, Space: space, Prefix: prefix}
+	s.next, k.all = k.all, s
+	return &s.Name
+}

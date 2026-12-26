@@ -21,35 +21,35 @@ func (c *compiler) compileTopLevelExtra(ss *Stylesheet, el *xmltree.Node) error 
 	// that even a name this processor implements elsewhere (xsl:value-of,
 	// xsl:when, xsl:expose) is ignored when it turns up out of place under a
 	// future version.
-	if !validTopLevelDecls[el.Name.Local] && inForwardsCompatScope(el) {
-		if el.Name.Local == "expose" {
+	if !validTopLevelDecls[el.Local()] && inForwardsCompatScope(el) {
+		if el.Local() == "expose" {
 			recordIgnoredExpose(ss, el)
 		}
 		return nil
 	}
-	if fn, ok := declRegistry[el.Name.Local]; ok {
+	if fn, ok := declRegistry[el.Local()]; ok {
 		return fn(c, ss, el)
 	}
-	switch el.Name.Local {
+	switch el.Local() {
 	// xsl:import-schema has moved to declRegistry (decl_import_schema.go): it
 	// is really compiled when the run claims schema-awareness, and re-raises
 	// this exact rejection when it does not.
 	case "expose":
 		// A version-recognized xsl:expose belongs to the package manifest; its
 		// rules are applied once the whole package is compiled (applyExposure).
-		if p := el.Parent; p != nil && p.Name.Space == NS && p.Name.Local == "package" {
+		if p := el.Parent; p != nil && p.Space() == NS && p.Local() == "package" {
 			return nil
 		}
 		return errAt(el, "err:XTSE0010: xsl:expose is only allowed as a child of xsl:package")
 	case "package":
-		return errAt(el, "xsl:%s is an optional feature (packages/schema-awareness) not supported by this processor", el.Name.Local)
+		return errAt(el, "xsl:%s is an optional feature (packages/schema-awareness) not supported by this processor", el.Local())
 	}
 	// An XSLT instruction is never permitted as a top-level declaration (a direct
 	// child of xsl:stylesheet); doing so is a static error (XTSE0010). These names
 	// are unambiguously instructions, so rejecting them cannot misclassify a valid
 	// declaration.
-	if topLevelInstructions[el.Name.Local] {
-		return errAt(el, "err:XTSE0010: xsl:%s is not allowed as a top-level declaration", el.Name.Local)
+	if topLevelInstructions[el.Local()] {
+		return errAt(el, "err:XTSE0010: xsl:%s is not allowed as a top-level declaration", el.Local())
 	}
 	// Any other name in the XSLT namespace is not part of the xsl:declaration
 	// grammar at all (knownTopLevelDecls lists every one that is, beyond the
@@ -57,8 +57,8 @@ func (c *compiler) compileTopLevelExtra(ss *Stylesheet, el *xmltree.Node) error 
 	// element is a static error (XTSE0010), UNLESS forwards-compatible
 	// processing applies (an ancestor's effective version > 3.0), in which
 	// case it is simply ignored.
-	if !knownTopLevelDecls[el.Name.Local] && !inForwardsCompatScope(el) {
-		return errAt(el, "err:XTSE0010: xsl:%s is not a recognized top-level declaration", el.Name.Local)
+	if !knownTopLevelDecls[el.Local()] && !inForwardsCompatScope(el) {
+		return errAt(el, "err:XTSE0010: xsl:%s is not a recognized top-level declaration", el.Local())
 	}
 	return nil
 }

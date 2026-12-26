@@ -460,4 +460,4 @@ func (s *Schema) matchDeclsFor(kids []*xmltree.Node) []*ElementDecl {
 	return nil
 }
 
-func nameOf(n *xmltree.Node) xname { return xname{n.Name.Space, n.Name.Local} }
+func nameOf(n *xmltree.Node) xname { return xname{n.Space(), n.Local()} }

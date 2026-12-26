@@ -1650,13 +1650,13 @@ func qt3NodeEqual(a, b *xmltree.Node, ignorePrefixes bool) bool {
 	}
 	switch a.Kind {
 	case xmltree.KindElement:
-		if !sameName(a.Name, b.Name) || len(a.Attrs) != len(b.Attrs) {
+		if !sameName(a.QName(), b.QName()) || len(a.Attrs) != len(b.Attrs) {
 			return false
 		}
 		for _, aa := range a.Attrs {
 			found := false
 			for _, ba := range b.Attrs {
-				if sameName(aa.Name, ba.Name) && aa.Value == ba.Value {
+				if sameName(aa.QName(), ba.QName()) && aa.Value == ba.Value {
 					found = true
 					break
 				}
@@ -1677,7 +1677,7 @@ func qt3NodeEqual(a, b *xmltree.Node, ignorePrefixes bool) bool {
 		}
 		return true
 	case xmltree.KindPI:
-		return a.Name.Local == b.Name.Local && a.Value == b.Value
+		return a.Local() == b.Local() && a.Value == b.Value
 	default: // text, comment
 		return a.Value == b.Value
 	}

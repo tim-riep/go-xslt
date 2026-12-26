@@ -169,7 +169,7 @@ func strbNewForkState(eng *engine, inner []instruction) (*strbForkState, error) 
 // as text would serialize the same but compare as two nodes instead of one.
 func strbAppendFrag(out, frag *xmltree.Node) {
 	for _, a := range frag.Attrs {
-		appendAttrItem(out, a.Name, a.Value)
+		appendAttrItem(out, a.NameRef, a.Value)
 	}
 	out.AddNS(frag.NSDecls()...)
 	for _, ch := range frag.Children {

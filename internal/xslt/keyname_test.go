@@ -19,7 +19,7 @@ func TestPlainKeyNameIsItsExpandedName(t *testing.T) {
 		for _, el := range els {
 			want := clarkName(resolveQName(el, lex))
 			if plainKeyName(lex) && want != lex {
-				t.Errorf("plainKeyName(%q) is true, but the name expands to %q at %s", lex, want, el.Name.Local)
+				t.Errorf("plainKeyName(%q) is true, but the name expands to %q at %s", lex, want, el.Local())
 			}
 		}
 	}

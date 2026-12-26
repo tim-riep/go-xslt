@@ -919,7 +919,7 @@ var coreFuncs = func() map[string]coreFunc {
 			if n == nil {
 				return NewAnyURI(""), nil
 			}
-			return NewAnyURI(n.Name.Space), nil
+			return NewAnyURI(n.Space()), nil
 		},
 		"id":              fnID,
 		"idref":           fnIdref,
@@ -1246,7 +1246,7 @@ func fnLocalName(c *Context, a []Object) (Object, error) {
 	if n == nil {
 		return "", nil
 	}
-	return n.Name.Local, nil
+	return n.Local(), nil
 }
 
 func fnName(c *Context, a []Object) (Object, error) {
@@ -1257,7 +1257,7 @@ func fnName(c *Context, a []Object) (Object, error) {
 	if n == nil {
 		return "", nil
 	}
-	if n.Name.Prefix != "" {
+	if n.Prefix() != "" {
 		// Namespace fixup (XSLT §11.7 "Conflicting Namespace Prefixes") can
 		// let a later xsl:namespace instruction rebind an element's own
 		// name-derived prefix to a different URI (namespace-2615): the
@@ -1266,24 +1266,24 @@ func fnName(c *Context, a []Object) (Object, error) {
 		// bound, in scope, to some OTHER URI — an unbound prefix is the
 		// normal case for a constructed element with no explicit xmlns
 		// node, and must still report its compile-time prefix.
-		if uri, ok := n.LookupPrefix(n.Name.Prefix); ok && uri != n.Name.Space {
+		if uri, ok := n.LookupPrefix(n.Prefix()); ok && uri != n.Space() {
 			// The first of the prefixes bound to its namespace in the order
 			// of their names: a map's would differ from run to run. (An
 			// element may do with the default one, an attribute may not.)
 			best := ""
 			for p, u := range n.InScopeNamespaces() {
-				if u == n.Name.Space && p != "" && (best == "" || p < best) {
+				if u == n.Space() && p != "" && (best == "" || p < best) {
 					best = p
 				}
 			}
 			if best == "" {
-				return n.Name.Local, nil
+				return n.Local(), nil
 			}
-			return best + ":" + n.Name.Local, nil
+			return best + ":" + n.Local(), nil
 		}
-		return n.Name.Prefix + ":" + n.Name.Local, nil
+		return n.Prefix() + ":" + n.Local(), nil
 	}
-	return n.Name.Local, nil
+	return n.Local(), nil
 }
 
 // literalPattern reports whether a regular expression is a non-empty string
@@ -1763,8 +1763,8 @@ func idTokenSet(a []Object) map[string]bool {
 // "id".
 func isIDAttr(at *xmltree.Node) bool {
 	return at.IDKind() == xmltree.IDKindID || isIDTyped(at) ||
-		(at.Name.Space == "http://www.w3.org/XML/1998/namespace" && at.Name.Local == "id") ||
-		(at.Name.Space == "" && at.Name.Local == "id")
+		(at.Space() == "http://www.w3.org/XML/1998/namespace" && at.Local() == "id") ||
+		(at.Space() == "" && at.Local() == "id")
 }
 
 // isIDTyped reports whether schema validation annotated this node with xs:ID

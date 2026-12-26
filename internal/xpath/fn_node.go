@@ -213,9 +213,9 @@ func ndSameStep(a, b *xmltree.Node) bool {
 	}
 	switch a.Kind {
 	case xmltree.KindElement:
-		return a.Name.Local == b.Name.Local && a.Name.Space == b.Name.Space
+		return a.Local() == b.Local() && a.Space() == b.Space()
 	case xmltree.KindPI:
-		return a.Name.Local == b.Name.Local
+		return a.Local() == b.Local()
 	default:
 		return true
 	}
@@ -226,24 +226,24 @@ func ndSameStep(a, b *xmltree.Node) bool {
 func ndStepLabel(n *xmltree.Node) string {
 	switch n.Kind {
 	case xmltree.KindElement:
-		return "Q{" + n.Name.Space + "}" + n.Name.Local
+		return "Q{" + n.Space() + "}" + n.Local()
 	case xmltree.KindAttribute:
-		if n.Name.Space == "" {
-			return "@" + n.Name.Local // no-namespace attributes are written @local (path005)
+		if n.Space() == "" {
+			return "@" + n.Local() // no-namespace attributes are written @local (path005)
 		}
-		return "@Q{" + n.Name.Space + "}" + n.Name.Local
+		return "@Q{" + n.Space() + "}" + n.Local()
 	case xmltree.KindText:
 		return "text()"
 	case xmltree.KindComment:
 		return "comment()"
 	case xmltree.KindPI:
-		return "processing-instruction(" + n.Name.Local + ")"
+		return "processing-instruction(" + n.Local() + ")"
 	case xmltree.KindNamespace:
-		if n.Name.Local == "" {
+		if n.Local() == "" {
 			// The default-namespace node has no name (path013).
 			return `namespace::*[Q{http://www.w3.org/2005/xpath-functions}local-name()=""]`
 		}
-		return "namespace::" + n.Name.Local
+		return "namespace::" + n.Local()
 	default:
 		return ""
 	}

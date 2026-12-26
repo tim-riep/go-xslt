@@ -1,7 +1,6 @@
 package xmltree
 
 import (
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
@@ -233,16 +232,16 @@ func parseRepairing(src, baseDir string, files *fsaccess.Guard, strip StripSpace
 // one, so its position in the name has to be checked once it is back.
 func restoredNamesValid(n *Node) bool {
 	okPrefix := func(p string) bool { return p == "" || IsNCName(p) }
-	if n.Kind == KindElement && !(IsName(n.Name.Local) && okPrefix(n.Name.Prefix)) {
+	if n.Kind == KindElement && !(IsName(n.Local()) && okPrefix(n.Prefix())) {
 		return false
 	}
 	for _, a := range n.Attrs {
-		if !IsName(a.Name.Local) || !okPrefix(a.Name.Prefix) {
+		if !IsName(a.Local()) || !okPrefix(a.Prefix()) {
 			return false
 		}
 	}
 	for _, ns := range n.NSDecls() {
-		if !okPrefix(ns.Name.Local) {
+		if !okPrefix(ns.Local()) {
 			return false
 		}
 	}
@@ -337,25 +336,32 @@ func restoreSentinels(n *Node, runes map[rune]rune, tokens map[string]rune) {
 		}
 		return s
 	}
-	fixName := func(nm *Name) {
+	fixName := func(nd *Node) {
+		if nd.NameRef == nil {
+			return
+		}
+		nm := nd.QName() // the name is shared: never fixed in place
 		nm.Local = fix(nm.Local)
 		// A namespace URI is an attribute value too (xml-version-012 binds a
 		// prefix to a URI ending in a U+0346 combining mark). The prefix is a
 		// name, and so is the Space of a name whose prefix was never bound.
 		nm.Space = fix(nm.Space)
 		nm.Prefix = fix(nm.Prefix)
+		if nm != *nd.NameRef {
+			nd.SetQName(nm)
+		}
 	}
 	var walk func(*Node)
 	walk = func(nd *Node) {
-		fixName(&nd.Name)
+		fixName(nd)
 		nd.Value = fix(nd.Value)
 		for i := range nd.Attrs {
-			fixName(&nd.Attrs[i].Name)
+			fixName(nd.Attrs[i])
 			nd.Attrs[i].Value = fix(nd.Attrs[i].Value)
 		}
 		// A namespace node's Local is the declared prefix.
 		for _, ns := range nd.NSDecls() {
-			fixName(&ns.Name)
+			fixName(ns)
 			ns.Value = fix(ns.Value)
 		}
 		for _, ch := range nd.Children {
@@ -391,8 +397,8 @@ func parseRaw(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook) 
 
 // The sizes of the slabs parseDecoded carves its nodes and pointers from.
 const (
-	nodeSlabSize = 215
-	ptrSlabSize  = 1024
+	nodeSlabSize = 292
+	ptrSlabSize  = 1023
 )
 
 // parseDecoded is parseRaw after the byte-order mark. With eager, or with a
@@ -514,19 +520,21 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 		node     *Node
 		frame    map[string]string // prefix -> uri (default prefix "")
 		def      string            // frame[""]
+		scope    uint32            // the frame's number (see nameTable)
 		raw      string            // the name as written (tokenizer.rawName)
 		mark     int
 		preserve bool
 	}
+	scopes := uint32(1)             // the namespace scopes numbered so far
 	open := make([]openFrame, 1, 8) // sized for the usual depth in one allocation
-	open[0] = openFrame{node: doc, frame: map[string]string{
+	open[0] = openFrame{node: doc, scope: 1, frame: map[string]string{
 		"xml": "http://www.w3.org/XML/1998/namespace",
 		"":    "",
 	}}
 	// Nodes are carved from slabs rather than allocated one by one: a parsed
 	// tree lives and dies as a whole, so individual collectability buys
 	// nothing, while one allocation per node was ~a third of the parser's
-	// malloc count. 215 nodes (152 bytes each) all but fill the 32 KB size class.
+	// malloc count. 292 nodes (112 bytes each) all but fill the 32 KB size class.
 	// The document is flagged as holding nothing in the XML Schema instance
 	// namespace until a declaration binds that namespace (nodeFlagNoXSI).
 	// The bit is kept on the node, not in a local of this function: one
@@ -635,14 +643,14 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// an element the DTD declares with ELEMENT CONTENT (no #PCDATA
 			// alternative) as ignorable whitespace, stripped by default even
 			// with no xsl:strip-space in the stylesheet (id-003/id-036).
-			if hasDTD && elemOnly[top.Name.Local] && strings.Trim(s, " \t\r\n") == "" {
+			if hasDTD && elemOnly[top.Local()] && strings.Trim(s, " \t\r\n") == "" {
 				return
 			}
 			// xsl:strip-space, net of this element's xml:space scope: the
 			// same test as internal/xslt's own stripWalk, which still runs
 			// over the finished tree.
 			if strip != nil && !open[len(open)-1].preserve &&
-				strip(top.Name) && TrimSpace(s) == "" {
+				strip(top.QName()) && TrimSpace(s) == "" {
 				return
 			}
 		}
@@ -737,7 +745,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// never mutated — a deeper element that itself needs to add a decl
 			// clones its own copy at that point instead.
 			frame := par.frame
-			def := par.def
+			def, scope := par.def, par.scope
 			cloned := false
 			var decls []*Node
 			// The DTD tables are nil without a DOCTYPE, and a lookup in a
@@ -770,6 +778,8 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				if !cloned {
 					frame = cloneNS(frame)
 					cloned = true
+					scopes++
+					scope = scopes
 				}
 				uri := wellKnownURI(a.Value)
 				frame[local] = uri
@@ -779,14 +789,15 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				if uri == XSINS {
 					doc.flags &^= nodeFlagNoXSI
 				}
-				decls = append(decls, &Node{Kind: KindNamespace, Name: Name{Local: local}, Value: uri})
+				decls = append(decls, &Node{Kind: KindNamespace, NameRef: &Name{Local: local}, Value: uri})
 			}
 			el := newNode() // zeroed: see flushPending
 			el.Kind, el.Line, el.Col = KindElement, int32(line), int32(col)
-			if tz.name.Space == "" {
-				el.Name = Name{Local: tz.name.Local, Space: def} // resolveRawName, without the lookup
+			// (names.element, written out up to the common case)
+			if k := tz.tag; k.elemScope == scope {
+				el.NameRef = k.elem
 			} else {
-				el.Name = resolveRawName(frame, tz.name, false)
+				el.NameRef = tz.names.element(k, frame, def, scope)
 			}
 			el.SetNSDecls(decls)
 			stamp(el)
@@ -813,9 +824,17 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 					continue
 				}
 				an := newNode() // zeroed: see flushPending
-				an.Kind, an.Name, an.Value = KindAttribute, resolveRawName(frame, a.Name, true), a.Value
+				an.Kind, an.Value = KindAttribute, a.Value
+				// (a DTD's defaults, behind the tag's own attributes, are
+				// declarations all and were passed over)
+				k := tz.tagAttrs[i]
+				if k.attrScope == scope {
+					an.NameRef = k.attr
+				} else {
+					an.NameRef = tz.names.attribute(k, frame, scope)
+				}
 				an.Line, an.Col = int32(line), int32(col)
-				if !hasSpace && an.Name.Local == "space" && an.Name.Space == xmlNS {
+				if k.inXML && !hasSpace && k.name.Local == "space" {
 					spaceAttr, hasSpace = an.Value, true
 				}
 				if hasDTD {
@@ -825,7 +844,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 						}
 					}
 				}
-				normalizeIDAttr(an)
+				if hasDTD || k.inXML {
+					normalizeIDAttr(an)
+				}
 				an.Parent = el
 				stamp(an)
 				el.Attrs = append(el.Attrs, an)
@@ -846,7 +867,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 					}
 					present := false
 					for _, a := range el.Attrs {
-						if a.Name.Space == "" && a.Name.Local == name {
+						if a.Space() == "" && a.Local() == name {
 							present = true
 							break
 						}
@@ -855,11 +876,11 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 						continue
 					}
 					el.Attrs = append(el.Attrs, &Node{
-						Kind:   KindAttribute,
-						Name:   Name{Local: name},
-						Value:  d.value,
-						Parent: el,
-						Line:   int32(line), Col: int32(col),
+						Kind:    KindAttribute,
+						NameRef: &Name{Local: name},
+						Value:   d.value,
+						Parent:  el,
+						Line:    int32(line), Col: int32(col),
 					})
 				}
 			}
@@ -900,7 +921,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				open = append(open, openFrame{})
 			}
 			fr := &open[len(open)-1]
-			fr.node, fr.frame, fr.def, fr.raw, fr.mark, fr.preserve = el, frame, def, tz.rawName, len(childBuf), preserve
+			fr.node, fr.frame, fr.def, fr.scope, fr.raw, fr.mark, fr.preserve = el, frame, def, scope, tz.rawName, len(childBuf), preserve
 			tz.expectEnd = fr.raw       // the end tag that must come next (see tokenizer.expectEnd)
 			if len(open) > MaxDepth+1 { // open[0] is the document node
 				return nil, errTooDeep
@@ -967,7 +988,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				continue // XML declaration, not a PI node
 			}
 			line, col := 1+nl, startOff-ls+1
-			pi := &Node{Kind: KindPI, Name: Name{Local: tz.target}, Value: tz.str, Line: int32(line), Col: int32(col)}
+			pi := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: tz.str, Line: int32(line), Col: int32(col)}
 			stamp(pi)
 			addChild(open[len(open)-1].node, pi)
 		}
@@ -1151,24 +1172,6 @@ func normalizeAttrWhitespace(src string) string {
 		return src
 	}
 	return string(b)
-}
-
-// resolveRawName resolves a name as RawToken reports it (the written prefix
-// in Space) against the namespace frame in scope: an unprefixed element takes
-// the default namespace, an unprefixed attribute none, and a prefix with no
-// binding is left as the namespace itself — exactly what Token() used to do
-// with it, so the rest of the engine sees the same shape as before.
-func resolveRawName(frame map[string]string, raw xml.Name, attr bool) Name {
-	if raw.Space == "" {
-		if attr {
-			return Name{Local: raw.Local}
-		}
-		return Name{Local: raw.Local, Space: frame[""]}
-	}
-	if uri, ok := frame[raw.Space]; ok {
-		return Name{Local: raw.Local, Space: uri, Prefix: raw.Space}
-	}
-	return Name{Local: raw.Local, Space: raw.Space}
 }
 
 // AssignOrder (re)numbers every node in root's subtree in document order, the

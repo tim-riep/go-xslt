@@ -63,7 +63,7 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		return errAt(n.el, "err:XTDE0930: xsl:namespace requires a non-empty namespace URI")
 	case !validNamespaceURI(uri):
 		return errAt(n.el, "err:XTDE0905: xsl:namespace value %q is not a valid namespace URI", uri)
-	case prefix == "" && out.Kind == xmltree.KindElement && out.Name.Space == "":
+	case prefix == "" && out.Kind == xmltree.KindElement && out.Space() == "":
 		return errAt(n.el, "err:XTDE0440: cannot declare a default namespace on an element that is itself in no namespace")
 	}
 	// A conflicting binding for the same prefix already on this element is
@@ -79,8 +79,8 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// binding and a conflicting xsl:namespace for the same prefix is a real
 	// conflict — XTDE0430 (namespace-2618), not a silent rename.
 	for i, ns := range out.ScopeDecls() {
-		if ns.Name.Local == prefix && ns.Value != uri {
-			if ns.Name.Local == out.Name.Prefix && ns.Value == out.Name.Space {
+		if ns.Local() == prefix && ns.Value != uri {
+			if ns.Local() == out.Prefix() && ns.Value == out.Space() {
 				if n.el.Parent != nil {
 					if excl := excludedResultURIs(n.el.Parent); excl[ns.Value] {
 						if out.NSAbove() {
@@ -95,7 +95,7 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 			return errAt(n.el, "err:XTDE0905: conflicting namespace binding for prefix %q", prefix)
 		}
 	}
-	out.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: prefix}, Value: uri, Parent: out})
+	out.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri, Parent: out})
 	return nil
 }
 
@@ -186,7 +186,7 @@ func (n *wherePopulated) exec(eng *engine, r rt, out *xmltree.Node) error {
 	}
 	for _, a := range frag.Attrs {
 		if a.Value != "" {
-			appendAttrItem(out, a.Name, a.Value)
+			appendAttrItem(out, a.NameRef, a.Value)
 		}
 	}
 	out.AddNS(frag.NSDecls()...)
@@ -612,7 +612,7 @@ func (n *condContent) exec(eng *engine, r rt, out *xmltree.Node) error {
 // out, preserving atomic-value space separation across fragment boundaries.
 func transferContent(frag, out *xmltree.Node) {
 	for _, a := range frag.Attrs {
-		out.SetAttr(a.Name, a.Value)
+		out.SetAttrRef(a.NameRef, a.Value)
 	}
 	out.AddNS(frag.NSDecls()...)
 	for _, ch := range frag.Children {

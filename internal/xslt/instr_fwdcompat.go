@@ -32,9 +32,9 @@ func (n *fwdCompatInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 // compileForwardsCompat compiles an unrecognized xsl: element as a
 // fwdCompatInstr, gathering the content of every direct xsl:fallback child.
 func (c *compiler) compileForwardsCompat(el *xmltree.Node) (instruction, error) {
-	n := &fwdCompatInstr{name: el.Name.Local, el: el}
+	n := &fwdCompatInstr{name: el.Local(), el: el}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS || ch.Name.Local != "fallback" {
+		if ch.Space() != NS || ch.Local() != "fallback" {
 			continue
 		}
 		n.hasFallback = true
@@ -73,13 +73,13 @@ func (n *extInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 // namespace) the way compileForwardsCompat compiles an unrecognized xsl:
 // element: gathering the content of every direct xsl:fallback child.
 func (c *compiler) compileExtensionElement(el *xmltree.Node) (instruction, error) {
-	name := el.Name.Local
-	if el.Name.Prefix != "" {
-		name = el.Name.Prefix + ":" + name
+	name := el.Local()
+	if el.Prefix() != "" {
+		name = el.Prefix() + ":" + name
 	}
 	n := &extInstr{name: name, el: el}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS || ch.Name.Local != "fallback" {
+		if ch.Space() != NS || ch.Local() != "fallback" {
 			continue
 		}
 		n.hasFallback = true
@@ -105,7 +105,7 @@ func inForwardsCompatScope(el *xmltree.Node) bool {
 		}
 		var v string
 		var ok bool
-		if cur.Name.Space == NS {
+		if cur.Space() == NS {
 			v, ok = cur.AttrLocal("version")
 		} else {
 			v, ok = cur.Attr(NS, "version")
@@ -135,7 +135,7 @@ func inBackwardsCompatScope(el *xmltree.Node) bool {
 		}
 		var v string
 		var ok bool
-		if cur.Name.Space == NS {
+		if cur.Space() == NS {
 			v, ok = cur.AttrLocal("version")
 		} else {
 			v, ok = cur.Attr(NS, "version")

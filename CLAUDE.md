@@ -75,14 +75,13 @@ dragging in the GUI's Wails/CGo dependencies:
   or it pins a window; `TestStreamReaderWindowBoundaries` runs every window
   size from one byte). A streamed element with up to three attributes is
   ONE allocation with its attribute nodes, their pointer list and the slot
-  for its first child (`streamElementSlab`): at 152 bytes a node each shape
-  ends exactly on a size class (160/320/480/640), which
+  for its first child (`streamElementSlab`): at 112 bytes a node each shape
+  ends on or close below a size class (128/240/384/480), which
   `TestNodeSizeStaysInItsAllocatorClass` pins — a field added to `Node`
-  moves every shape up a class. When the window shows character data right
+  moves every node up a class (Round 37). When the window shows character data right
   after the start tag, the shapes with up to two attributes also hold the
-  node for that first text child (`streamElem0T..2T`: 320/480/640, the
-  class the element and a separate 160-byte text node took together; three
-  attributes would land in 896 > 800, so that shape has none): a node and a
+  node for that first text child (`streamElem0T..2T`: 240/352/480;
+  the shape with three has none): a node and a
   child that keep each other alive may share an allocation, two RECORDS
   never may. `CopyTypeInfo(dst, src)` must be used at every
   node-rebuild/copy site to carry `TypeAnno`/`SchemaType`/`Nilled`/
@@ -612,9 +611,9 @@ Desktop GUI (**run from `desktop/`**):
   stream still has the end tag, which `FuzzTokenizer` and the suites
   compare with encoding/xml. Both readers read a token from the tokenizer's own
   fields (`tz.name`, `tz.attrs`), which hold until its next call; nothing
-  may call `next` while a token is still being consumed. The stream
-  reader's `nameCache` in front of `nameIntern` holds interned strings
-  only, never a window substring. `normalizeIDAttr` is an inlinable test
+  may call `next` while a token is still being consumed. The
+  strings the stream reader keeps (`nameIntern`) are copies, never window
+  substrings. `normalizeIDAttr` is an inlinable test
   that hands the rare case to `normalizeIDValue`; keep its cost under the
   inlining budget (check `-gcflags=-m`).
 - **Optional features are per stylesheet** (`internal/xslt/features.go`,
@@ -1484,7 +1483,7 @@ Desktop GUI (**run from `desktop/`**):
   (`wellKnownURI` in the parser; the stream reader's clone is skipped for
   it), so a node's `Name.Space` in that namespace IS the constant's string
   data, which is also `xslt.NS` (identical literals are one symbol): the
-  compiler's `el.Name.Space == NS` is the runtime's pointer test, never a
+  compiler's `el.Space() == NS` is the runtime's pointer test, never a
   byte comparison. `TestXSLTNamespaceIsTheConstant` pins the two constants
   as one string and both readers' handing it out; a new reader or a new
   place that binds a namespace URI hands a well-known one out the same way
@@ -1818,11 +1817,32 @@ Desktop GUI (**run from `desktop/`**):
   strconv prints, `renderPlain` writes them for a picture without explicit
   grouping positions, and `ArgStack.pics` keeps the last two pictures taken
   apart (never changed after `parsePicture`). The parser's FIRST slabs are
-  sized by the markup of a source under 16·215 bytes; a variable for the size
+  sized by the markup of a source under 16·292 bytes; a variable for the size
   shared by its closures costs every parse 2 %. `fusedSelf` is
   `evalFusedArg` for ".": keep the ends of the two the same. Tests:
   `TestRoundFloatPlacesMatchesRat`, `TestFormatNumberPlainMatchesGeneral`,
   `TestExpectTreeRestoresGC`.
+- **Round 37's shortcuts and their contracts.** A `Node` holds a POINTER to its
+  name (`NameRef *Name`, nil for a text node, a comment, a document): 112 bytes
+  instead of 152. The `Name` is shared — by the nodes of one name in a parsed
+  document, by copies with their originals (`NewElementRef`, `SetAttrRef`,
+  `AppendAttrFrom`…), by compiled literal elements with every result — so it is
+  NEVER changed in place, only replaced (`SetQName`). Read it with `Local()`,
+  `Space()`, `Prefix()`, `QName()`; in a loop take `NameRef` once and test it for
+  nil. Equal pointers mean equal names, different pointers say nothing. The
+  parser's and the stream reader's names come from the tokenizer's `nameTable`
+  (knownname.go): `expect` compares the input with the two names that came after
+  the last one before (a hit needs a byte behind it that is no name byte, so a
+  non-ASCII one goes the general way), `learn` files what `nsname` read; it
+  changes no token, offset or error. `t.tagAttrs` are the known names of
+  `t.attrs`, one for one; what `withNSDefaults` appends has none and is a
+  declaration always. A resolved name is remembered with the number of its
+  namespace scope: whoever clones a frame gives it a new number.
+  `knownName.inXML` spares `normalizeIDAttr` and the xml:space test for every
+  attribute that is not xml:…. Slabs of nodes or pointers leave room for the
+  allocator's 8-byte header (73 nodes, 1023 pointers): a power of two wastes an
+  eighth of the next class. `xsltElemSpecs` is taken apart in `init`; a list
+  changed later has no effect. `TestKnownNamesMatchDecoder`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

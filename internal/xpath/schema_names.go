@@ -243,9 +243,9 @@ func prefixCarrier(lexical string, ctx *Context) *xmltree.Node {
 	}
 	el := &xmltree.Node{Kind: xmltree.KindElement}
 	el.AddNS(&xmltree.Node{
-		Kind:  xmltree.KindNamespace,
-		Name:  xmltree.Name{Local: prefix},
-		Value: uri,
+		Kind:    xmltree.KindNamespace,
+		NameRef: &xmltree.Name{Local: prefix},
+		Value:   uri,
 	})
 	return el
 }

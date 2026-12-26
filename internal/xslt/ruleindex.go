@@ -135,7 +135,7 @@ func newRuleList(rules []*Template) *ruleList {
 func (x *ruleIndex) rules(node *xmltree.Node) []*Template {
 	l := x.any
 	if node.Kind == xmltree.KindElement || node.Kind == xmltree.KindAttribute {
-		if own := x.byName[ruleKey{node.Kind, node.Name.Local}]; own != nil {
+		if own := x.byName[ruleKey{node.Kind, node.Local()}]; own != nil {
 			l = own
 		}
 	}
@@ -143,7 +143,7 @@ func (x *ruleIndex) rules(node *xmltree.Node) []*Template {
 		return l.all
 	}
 	for _, a := range node.Attrs {
-		if a.Name.Local == l.attr && a.Name.Space == "" {
+		if a.Local() == l.attr && a.Space() == "" {
 			if !a.Untyped() {
 				return l.all
 			}

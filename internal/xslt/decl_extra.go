@@ -209,12 +209,15 @@ func checkStaticRefs(ss *Stylesheet, mods []modChildren) error {
 		if err := checkAttributeSetRefsAt(ss, el); err != nil {
 			return err
 		}
-		if tunnelErr == nil && el.Name.Space == NS && el.Name.Local == "call-template" {
+		if tunnelErr == nil && el.Space() == NS && el.Local() == "call-template" {
 			if name, ok := el.AttrLocal("name"); ok {
 				tunnelErr = checkOneCallTemplate(ss, el, name)
 			}
 		}
 		for _, ch := range el.Children {
+			if ch.Kind != xmltree.KindElement {
+				continue
+			}
 			if err := walk(ch); err != nil {
 				return err
 			}
@@ -240,8 +243,8 @@ func checkStaticRefs(ss *Stylesheet, mods []modChildren) error {
 func checkAttributeSetRefsAt(ss *Stylesheet, el *xmltree.Node) error {
 	var v string
 	var ok bool
-	if el.Name.Space == NS {
-		switch el.Name.Local {
+	if el.Space() == NS {
+		switch el.Local() {
 		case "copy", "element", "attribute-set":
 			v, ok = el.AttrLocal("use-attribute-sets")
 		}
@@ -254,13 +257,13 @@ func checkAttributeSetRefsAt(ss *Stylesheet, el *xmltree.Node) error {
 	// A streamable set may only reference streamable sets (XTSE0730):
 	// otherwise a caller's streamability would depend on a declaration
 	// it cannot see.
-	streamable := el.Name.Space == NS && el.Name.Local == "attribute-set"
+	streamable := el.Space() == NS && el.Local() == "attribute-set"
 	if streamable {
 		sv, has := el.AttrLocal("streamable")
 		streamable = has && isXSLTTrue(xmltree.TrimSpace(sv))
 	}
 	for _, name := range resolveAttrSetNames(el, xmltree.Fields(v)) {
-		if name == clark(NS, "original") && el.Name.Space == NS && el.Name.Local == "attribute-set" {
+		if name == clark(NS, "original") && el.Space() == NS && el.Local() == "attribute-set" {
 			continue // xsl:original in an overriding set: expanded at run time
 		}
 		decls, exists := ss.attrSets[name]
@@ -316,7 +319,7 @@ func checkOneCallTemplate(ss *Stylesheet, el *xmltree.Node, name string) error {
 		return nil
 	}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS || ch.Name.Local != "with-param" {
+		if ch.Space() != NS || ch.Local() != "with-param" {
 			continue
 		}
 		pname, ok := ch.AttrLocal("name")

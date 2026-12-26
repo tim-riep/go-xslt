@@ -1323,5 +1323,5 @@ func sameGenerateID(a, b *xmltree.Node) bool {
 	if aNS != bNS {
 		return false
 	}
-	return !aNS || a.Name.Local == b.Name.Local
+	return !aNS || a.Local() == b.Local()
 }

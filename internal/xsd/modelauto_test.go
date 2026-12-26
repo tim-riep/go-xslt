@@ -108,7 +108,7 @@ func TestModelAutomatonMatchesReference(t *testing.T) {
 			pinned := append([]*xmltree.Node(nil), kids...)
 			probe := func(kids []*xmltree.Node, i int) []*xmltree.Node {
 				cp := append([]*xmltree.Node(nil), kids...)
-				n := kids[i].Name
+				n := kids[i].QName()
 				n.Local = "\x00wildcard-probe"
 				cp[i] = xmltree.NewElement(n)
 				return cp

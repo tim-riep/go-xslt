@@ -45,7 +45,7 @@ func accHasName(n *xmltree.Node) bool {
 	case xmltree.KindElement, xmltree.KindAttribute, xmltree.KindPI:
 		return true
 	case xmltree.KindNamespace:
-		return n.Name.Local != ""
+		return n.Local() != ""
 	default:
 		return false
 	}
@@ -64,10 +64,10 @@ func fnNodeName(c *Context, a []Object) (Object, error) {
 	if n == nil || !accHasName(n) {
 		return Sequence{}, nil
 	}
-	if n.Name.Local == "" && n.Name.Space == "" {
+	if n.Local() == "" && n.Space() == "" {
 		return Sequence{}, nil
 	}
-	return NewQName(n.Name), nil
+	return NewQName(n.QName()), nil
 }
 
 // fnNilled implements fn:nilled($arg as node()?) as xs:boolean?.

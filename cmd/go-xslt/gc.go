@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 )
 
-// nodeSize is what a counted node of a parsed document takes: 160 bytes with
+// nodeSize is what a counted node of a parsed document takes: 120 bytes with
 // its place in the list it stands in, and something for the white space
 // between elements, which is not counted.
-const nodeSize = 180
+const nodeSize = 140
 
 // treeSize estimates from the markup what the parsed tree of source takes:
 // elements, attributes and texts other than white space (which a stylesheet

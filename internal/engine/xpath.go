@@ -175,8 +175,8 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 	if ctx.Node != nil {
 		if root := xmltree.RootElement(ctx.Node); root != nil {
 			for _, d := range root.NSDecls() {
-				if d.Name.Local != "" && d.Value != "" {
-					ns[d.Name.Local] = d.Value
+				if d.Local() != "" && d.Value != "" {
+					ns[d.Local()] = d.Value
 				}
 			}
 		}

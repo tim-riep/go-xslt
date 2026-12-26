@@ -456,7 +456,10 @@ type num2matcher struct {
 	// every preceding sibling, level="multiple" the siblings of every
 	// ancestor.
 	countNames [4]xmltree.Name
-	countN     int
+	// isCount and notCount are the names tested last that are among them and
+	// that are not: a document's elements of one name share it.
+	isCount, notCount *xmltree.Name
+	countN            int
 }
 
 // init readies m, a value on the caller's stack, for one evaluation of n.
@@ -512,11 +515,20 @@ func (n *num2Number) matchesCount(m *num2matcher, node, target *xmltree.Node) (b
 		if node.Kind != xmltree.KindElement {
 			return false, nil
 		}
-		for _, nm := range m.countNames[:m.countN] {
-			if node.Name.Local == nm.Local && node.Name.Space == nm.Space {
+		name := node.NameRef
+		if name == m.isCount && name != nil {
+			return true, nil
+		}
+		if name == m.notCount || name == nil {
+			return false, nil
+		}
+		for i := range m.countNames[:m.countN] {
+			if nm := &m.countNames[i]; name.Local == nm.Local && name.Space == nm.Space {
+				m.isCount = name
 				return true, nil
 			}
 		}
+		m.notCount = name
 		return false, nil
 	}
 	return m.match(n.count, m.countStatic, node)
@@ -699,7 +711,7 @@ func (eng *engine) numSibEntry(n *num2Number, parent, target *xmltree.Node) *num
 	var kind xmltree.Kind
 	var name xmltree.Name
 	if n.count == nil {
-		kind, name = target.Kind, target.Name
+		kind, name = target.Kind, target.QName()
 	}
 	c.clock++
 	old := &c.ents[0]
@@ -893,7 +905,7 @@ func (eng *engine) num2AnyEntry(n *num2Number, root, node *xmltree.Node) *num2An
 	var kind xmltree.Kind
 	var name xmltree.Name
 	if n.count == nil {
-		kind, name = node.Kind, node.Name
+		kind, name = node.Kind, node.QName()
 	}
 	c.clock++
 	old := &c.ents[0]
@@ -996,7 +1008,7 @@ func num2SameName(a, b *xmltree.Node) bool {
 	}
 	switch a.Kind {
 	case xmltree.KindElement, xmltree.KindAttribute, xmltree.KindPI, xmltree.KindNamespace:
-		return a.Name.Local == b.Name.Local && a.Name.Space == b.Name.Space
+		return a.NameRef == b.NameRef || a.Local() == b.Local() && a.Space() == b.Space()
 	}
 	return true
 }
