@@ -2042,8 +2042,9 @@ func (c *compiler) fillAllWildcardSiblings() {
 // attributeGroup).
 // errWildcardIntersection: src-ct.4 and src-attribute_group.2 of XSD 1.0. The
 // two constraints are one rule for two places; the code names the first.
-var errWildcardIntersection = invalidf("src-ct.4",
-	"the intersection of the attribute wildcards is not expressible in XSD 1.0")
+func errWildcardIntersection(node *xmltree.Node) error {
+	return invalidAt(node, "src-ct.4", "the intersection of the attribute wildcards is not expressible in XSD 1.0")
+}
 
 func (c *compiler) parseAttributes(node *xmltree.Node) ([]*attrUse, *wildcard, error) {
 	var uses []*attrUse
@@ -2093,7 +2094,7 @@ func (c *compiler) parseAttributes(node *xmltree.Node) ([]*attrUse, *wildcard, e
 				uses = append(uses, gu)
 			}
 			if c.sch.version == Version10 && !wcIntersectionExpressible10(wc, ag.wildcard) {
-				return nil, nil, errWildcardIntersection
+				return nil, nil, errWildcardIntersection(ch)
 			}
 			wc = intersectWildcards(wc, ag.wildcard)
 		case isXS(ch, "anyAttribute"):
@@ -2102,7 +2103,7 @@ func (c *compiler) parseAttributes(node *xmltree.Node) ([]*attrUse, *wildcard, e
 				return nil, nil, err
 			}
 			if c.sch.version == Version10 && !wcIntersectionExpressible10(w, wc) {
-				return nil, nil, errWildcardIntersection
+				return nil, nil, errWildcardIntersection(ch)
 			}
 			wc = intersectWildcards(w, wc)
 		}
