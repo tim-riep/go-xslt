@@ -41,21 +41,21 @@ func decodeBOM(src string) string {
 // unchanged; ISO-8859-1/Latin-1 is handled directly; anything else is resolved
 // via the IANA charset registry (golang.org/x/text), falling back to a
 // pass-through so a misdeclared document still has a chance of parsing.
-func charsetReader(label string, input io.Reader) (io.Reader, error) {
+func charsetReader(label string, input io.Reader) io.Reader {
 	switch strings.ToLower(strings.TrimSpace(label)) {
 	case "", "utf-8", "utf8", "us-ascii", "ascii",
 		// A UTF-16 source reaches the decoder already transcoded to UTF-8 by
 		// decodeBOM (the raw prolog is invalid UTF-8, so this hook could never
 		// have fired for it) — the declared label must not double-decode.
 		"utf-16", "utf-16le", "utf-16be", "utf16":
-		return input, nil
+		return input
 	case "iso-8859-1", "iso8859-1", "latin1", "latin-1", "l1":
-		return &latin1Reader{r: input}, nil
+		return &latin1Reader{r: input}
 	}
 	if enc, err := ianaindex.IANA.Encoding(label); err == nil && enc != nil {
-		return transform.NewReader(input, enc.NewDecoder()), nil
+		return transform.NewReader(input, enc.NewDecoder())
 	}
-	return input, nil // best effort
+	return input // best effort
 }
 
 // latin1Reader transcodes ISO-8859-1 bytes to UTF-8 on the fly.
@@ -96,11 +96,7 @@ func DecodeRetrievedTextAs(b []byte, charset string) string {
 	if label == "" || strings.HasPrefix(label, "utf-16") || label == "utf16" {
 		return DecodeRetrievedText(b)
 	}
-	r, err := charsetReader(label, strings.NewReader(string(b)))
-	if err != nil {
-		return DecodeRetrievedText(b)
-	}
-	out, err := io.ReadAll(r)
+	out, err := io.ReadAll(charsetReader(label, strings.NewReader(string(b))))
 	if err != nil {
 		return DecodeRetrievedText(b)
 	}
@@ -122,11 +118,7 @@ func DecodeRetrievedText(b []byte) string {
 	if label == "" {
 		return s
 	}
-	r, err := charsetReader(label, strings.NewReader(s))
-	if err != nil {
-		return s
-	}
-	out, err := io.ReadAll(r)
+	out, err := io.ReadAll(charsetReader(label, strings.NewReader(s)))
 	if err != nil {
 		return s
 	}

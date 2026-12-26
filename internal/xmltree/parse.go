@@ -1051,16 +1051,6 @@ func RootElement(n *Node) *Node {
 	return nil
 }
 
-// intern returns the single shared copy of s held in m, recording s as that
-// copy on its first occurrence.
-func intern(m map[string]string, s string) string {
-	if v, ok := m[s]; ok {
-		return v
-	}
-	m[s] = s
-	return s
-}
-
 func cloneNS(m map[string]string) map[string]string {
 	out := make(map[string]string, len(m)+2)
 	for k, v := range m {
@@ -1256,8 +1246,6 @@ func lineColAt(src string, off int) (int, int) {
 	line := 1 + strings.Count(src[:off], "\n")
 	return line, off - strings.LastIndexByte(src[:off], '\n')
 }
-
-var _ = fmt.Sprintf
 
 // applyEntityBases gives every element and processing instruction that came
 // out of an external parsed entity that entity's own location as its intrinsic

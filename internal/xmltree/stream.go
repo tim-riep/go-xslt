@@ -186,13 +186,7 @@ func newStreamReaderChunk(r io.Reader, chunk int) (*StreamReader, error) {
 			return nil, fmt.Errorf("%w: XML 1.1 needs the lenient whole-source pre-passes", ErrStreamUnsupported)
 		}
 		if enc := declaredEncoding(string(head)); enc != "" {
-			dr, err := charsetReader(enc, br)
-			if err != nil {
-				return nil, fmt.Errorf("xml: opening charset %q: %w", enc, err)
-			}
-			if dr != nil {
-				in = dr
-			}
+			in = charsetReader(enc, br)
 		}
 	}
 	doc := &Node{Kind: KindDocument, flags: nodeFlagStreamed}
@@ -260,9 +254,6 @@ func streamDecode(r io.Reader) (io.Reader, error) {
 // Doc returns the document node. It is live: its subtree grows as Advance runs
 // and shrinks as the caller drops what it no longer needs.
 func (s *StreamReader) Doc() *Node { return s.doc }
-
-// Depth is the current element depth (0 = at document level).
-func (s *StreamReader) Depth() int { return len(s.open) - 1 }
 
 // stamp assigns the next document-order index and this document's tree stamp.
 //
@@ -877,8 +868,8 @@ func (s *StreamReader) textString(t string) string {
 	return t
 }
 
-// internCopy is intern (parse.go) for strings cut from a tokenizer window:
-// the kept string is a copy, so the table never holds a window. The empty
+// internCopy returns the one copy of s held in m, for strings cut from a
+// tokenizer window: the kept string is a copy, so the table never holds a window. The empty
 // string (most elements' namespace prefix) holds nothing and is not looked up.
 //
 // internName is internCopy over nameIntern.

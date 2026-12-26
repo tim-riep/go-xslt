@@ -701,9 +701,6 @@ func (n *Node) Root() *Node {
 	return cur
 }
 
-// IsElement reports whether n is an element node.
-func (n *Node) IsElement() bool { return n.Kind == KindElement }
-
 // LookupPrefix returns the namespace URI in scope for prefix at this node,
 // walking up the ancestor chain. The "xml" prefix is always bound.
 func (n *Node) LookupPrefix(prefix string) (string, bool) {

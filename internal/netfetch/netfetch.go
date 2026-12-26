@@ -110,14 +110,6 @@ func New(p Policy) *Fetcher {
 	return f
 }
 
-// Policy returns the policy f was made with (the zero Policy for a nil f).
-func (f *Fetcher) Policy() Policy {
-	if f == nil {
-		return Policy{}
-	}
-	return f.policy
-}
-
 // check applies the policy to one URL.
 func (f *Fetcher) check(u *url.URL) error {
 	if u.Scheme != "http" && u.Scheme != "https" {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -966,7 +965,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// validation-0201's "Kennedy <span>").
 	pos := s.child
 	indent := s.opts.Indent && !s.suppress && !triggersSuppress && hasElementChildren(n) &&
-		s.mayIndentIn(n) && !s.inlineElement(lastChild(n))
+		s.mayIndentIn(n) && !s.inlineElement(n.Children[len(n.Children)-1])
 
 	// The whole start tag — its indentation, "<", the name, the namespace
 	// declarations and the attributes — is gathered in the serializer's
@@ -1761,14 +1760,8 @@ func (s *serializer) inlineElement(n *Node) bool {
 }
 
 // mayIndentIn reports whether indentation whitespace may be added in the
-// immediate content of p.
+// immediate content of the element p.
 func (s *serializer) mayIndentIn(p *Node) bool {
-	if p == nil || p.Kind == KindDocument {
-		return true
-	}
-	if p.Kind != KindElement {
-		return false
-	}
 	if s.htmlElement(p) && htmlFormattedElements[strings.ToLower(p.Local())] {
 		return false
 	}
@@ -1778,13 +1771,6 @@ func (s *serializer) mayIndentIn(p *Node) bool {
 		}
 	}
 	return true
-}
-
-func lastChild(n *Node) *Node {
-	if n == nil || len(n.Children) == 0 {
-		return nil
-	}
-	return n.Children[len(n.Children)-1]
 }
 
 func hasElementChildren(n *Node) bool {
@@ -2431,15 +2417,3 @@ func (c *ChunkWriter) Finish() error {
 	c.root = nil
 	return c.err
 }
-
-// sortedKeys is a small helper used by tests/debug.
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-var _ = sortedKeys
