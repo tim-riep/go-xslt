@@ -853,12 +853,6 @@ func matchesItemType(it ItemType, item Item, ctx *Context) bool {
 	return false
 }
 
-// seqTypeIsItemStar reports whether st is exactly item()* — the only return
-// type as permissive as the intrinsic map/array function signatures.
-func seqTypeIsItemStar(st *SeqType) bool {
-	return st != nil && !st.Empty && st.Occur == '*' && st.Item.Kind == itItem
-}
-
 // The intrinsic parameter types of maps (xs:anyAtomicType) and arrays
 // (xs:integer) as function items, and item()* for an undeclared type.
 var (
@@ -1034,14 +1028,14 @@ func subtypeItem(a, b ItemType) bool {
 	return false
 }
 
-// convertForParam applies the XPath function conversion rules to coerce an
+// convertForParamCtx applies the XPath function conversion rules to coerce an
 // argument to a declared parameter SeqType: atomize a node/array to atomics,
 // promote a numeric to a wider numeric target, and cast untypedAtomic to the
 // target atomic type. It returns the converted value and whether it now
 // matches the type (inline-function-5: integer -> xs:double).
 // CoerceToDeclaredType applies the function-conversion rules to coerce value
 // to the sequence type written as `asType` (e.g. "xs:integer", "xs:double*").
-// It reuses the parser + convertForParam; on an unparsable type or a value
+// It reuses the parser + convertForParamCtx; on an unparsable type or a value
 // that cannot be coerced it returns the value unchanged (best-effort — the
 // XSLT host is lenient where a strict engine would raise XPTY0004). ok
 // reports whether the coercion produced a value MATCHING the type.
@@ -1197,10 +1191,6 @@ func (st *SeqType) MatchesNoContext(value Object) bool {
 	}
 	// matchesItemType reads no context for these item types.
 	return matchesSeqType(st, value, nil)
-}
-
-func convertForParam(st *SeqType, av Object) (Object, bool) {
-	return convertForParamCtx(st, av, nil)
 }
 
 func convertForParamCtx(st *SeqType, av Object, ctx *Context) (Object, bool) {

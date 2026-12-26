@@ -975,16 +975,6 @@ func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out [
 	return out, true, true, err
 }
 
-// Names lists the catalogued function names, sorted.
-func (c *SigCatalog) Names() []string {
-	var out []string
-	for n := range c.set {
-		out = append(out, n)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // ArityRanges returns the [min,max] arity of every catalogued function.
 func (c *SigCatalog) ArityRanges() map[string][2]int {
 	out := make(map[string][2]int, len(c.set))
@@ -992,14 +982,6 @@ func (c *SigCatalog) ArityRanges() map[string][2]int {
 		out[n] = [2]int{s.lo, s.hi}
 	}
 	return out
-}
-
-// Arities lists the arities catalogued for local.
-func (c *SigCatalog) Arities(local string) []int {
-	if s := c.set[local]; s != nil {
-		return append([]int(nil), s.arities...)
-	}
-	return nil
 }
 
 // Check applies the function conversion rules to args for the catalogued

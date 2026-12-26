@@ -55,15 +55,6 @@ func qnIsEmpty(o Object) bool {
 	return false
 }
 
-// qnFirstItem returns the first item of an Object, or nil if empty.
-func qnFirstItem(o Object) Item {
-	its := Items(o)
-	if len(its) == 0 {
-		return nil
-	}
-	return its[0]
-}
-
 // qnAsQName extracts the QName *Atomic from an Object. The XDM type system
 // guarantees a QName-typed value here; we accept an *Atomic with T==XSqname.
 // Other atomics are tolerated by parsing their lexical form (prefix/local

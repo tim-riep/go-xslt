@@ -909,16 +909,6 @@ func fnFilter(c *Context, a []Object) (Object, error) {
 	return FromItems(out), nil
 }
 
-// isCallableItem reports whether an item can be applied as a function — a
-// function value, or a map/array (each callable with one argument).
-func isCallableItem(it Item) bool {
-	switch it.(type) {
-	case *Function, *Map, *Array:
-		return true
-	}
-	return false
-}
-
 // singleBoolean returns the boolean value of an object that is exactly one
 // xs:boolean item, and ok=false otherwise.
 func singleBoolean(o Object) (val, ok bool) {
@@ -1054,11 +1044,6 @@ func fnSort(c *Context, a []Object) (Object, error) {
 		out[i] = items[k]
 	}
 	return FromItems(out), nil
-}
-
-func parseFloatOK(s string) (float64, bool) {
-	f := parseNumber(s)
-	return f, !math.IsNaN(f)
 }
 
 // --- math: functions --------------------------------------------------------

@@ -377,14 +377,9 @@ func maArraySort(c *Context, a []Object) (Object, error) {
 	return NewArray(out), nil
 }
 
-// maKeySeqCompare orders two atomized sort keys item-by-item; a shorter key
+// maKeySeqCompareColl orders two atomized sort keys item-by-item; a shorter key
 // that is a prefix of the other sorts first, and an incomparable pair is a
-// type error (array-sort-003/007).
-func maKeySeqCompare(a, b []Item) (int, error) {
-	return maKeySeqCompareColl(a, b, nil)
-}
-
-// maKeySeqCompareColl is maKeySeqCompare with an optional collation applied
+// type error (array-sort-003/007). An optional collation is applied
 // to string-family key pairs.
 func maKeySeqCompareColl(a, b []Item, coll func(x, y string) int) (int, error) {
 	n := len(a)

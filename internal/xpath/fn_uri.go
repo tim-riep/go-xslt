@@ -22,16 +22,6 @@ func uriIsEmpty(o Object) bool {
 	return len(Items(o)) == 0
 }
 
-// uriArgString returns the string value of argument i, defaulting to "" when
-// the argument is absent or an empty sequence.
-func uriArgString(args []Object, i int) string {
-	o := arg(args, i)
-	if uriIsEmpty(o) {
-		return ""
-	}
-	return ToString(o)
-}
-
 // uriUnreserved reports whether b is an RFC 3986 unreserved character that must
 // not be percent-encoded by fn:encode-for-uri.
 func uriUnreserved(b byte) bool {

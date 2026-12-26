@@ -608,10 +608,6 @@ func builtinTypeLocalName(name string, ctx *Context) (string, bool) {
 	return localOfEQName(name), uri == nsXS
 }
 
-func matchNameTest(t *NodeTest, axis string, c *xmltree.Node, ctx *Context) (bool, error) {
-	return matchNameTestC(t, axis, c, ctx, nil)
-}
-
 func matchNameTestC(t *NodeTest, axis string, c *xmltree.Node, ctx *Context, pc *prefixCache) (bool, error) {
 	// principal node type per axis
 	switch axis {
