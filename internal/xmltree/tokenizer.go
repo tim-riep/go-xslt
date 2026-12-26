@@ -143,6 +143,14 @@ type tokenizer struct {
 	// a charset decoder). Both are zero for a whole-source parse.
 	lineBase int
 	noDecode bool
+
+	// strict makes the tokenizer refuse what encoding/xml lets pass although
+	// the document is not well-formed (wellformed.go). Both readers set it; the
+	// comparisons with encoding/xml do not. moved says that s no longer begins
+	// where the document does. doctype is where the DOCTYPE was read, a line and
+	// an offset in it, both from 1; a line of 0 says that there was none.
+	strict, moved bool
+	doctype       [2]int
 }
 
 type tokKind uint8
@@ -240,6 +248,10 @@ func (t *tokenizer) space() {
 // spaceByte marks the XML white space bytes.
 var spaceByte = [256]bool{' ': true, '\r': true, '\n': true, '\t': true}
 
+// valueEnd marks the bytes that may follow an attribute's value: white space
+// is required before the next one (XML 1.0 §3.1 [40]).
+var valueEnd = [256]bool{' ': true, '\r': true, '\n': true, '\t': true, '>': true, '/': true}
+
 // countLines adds the line feeds of s[from:to], a token read whole by a
 // library search (a comment, PI or directive), to the line count.
 func (t *tokenizer) countLines(from, to int) {
@@ -303,80 +315,10 @@ func (t *tokenizer) next() (tokKind, error) {
 		return tokEnd, nil
 
 	case '?':
-		target, ok := t.nameStr()
-		if !ok {
-			if t.err == nil {
-				t.err = t.syntaxError("expected target name after <?")
-			}
-			return 0, t.err
-		}
-		t.space()
-		if t.err != nil { // space ran off the end: the next read fails
-			t.runOut()
-			return 0, t.err
-		}
-		k := strings.Index(t.s[t.pos:], "?>")
-		if k < 0 {
-			t.runOut()
-			return 0, t.err
-		}
-		data := t.s[t.pos : t.pos+k]
-		t.countLines(t.pos, t.pos+k)
-		t.pos += k + 2
-		if target == "xml" && !t.xmlDecl(data) {
-			return 0, t.err
-		}
-		t.target, t.str = target, data
-		return tokPI, nil
+		return t.pi()
 
 	case '!':
-		if b, ok = t.mustgetc(); !ok {
-			return 0, t.err
-		}
-		switch b {
-		case '-':
-			if b, ok = t.mustgetc(); !ok {
-				return 0, t.err
-			}
-			if b != '-' {
-				t.err = t.syntaxError("invalid sequence <!- not part of <!--")
-				return 0, t.err
-			}
-			// The first "--" must be followed by '>'.
-			start := t.pos
-			k := strings.Index(t.s[start:], "--")
-			if k < 0 || start+k+2 >= len(t.s) {
-				t.runOut()
-				return 0, t.err
-			}
-			t.pos = start + k + 3
-			if t.s[start+k+2] != '>' {
-				t.err = t.syntaxError(`invalid sequence "--" not allowed in comments`)
-				return 0, t.err
-			}
-			t.str = t.s[start : start+k]
-			t.countLines(start, start+k)
-			return tokComment, nil
-
-		case '[':
-			for i := 0; i < 6; i++ {
-				if b, ok = t.mustgetc(); !ok {
-					return 0, t.err
-				}
-				if b != "CDATA["[i] {
-					t.err = t.syntaxError("invalid <![ sequence")
-					return 0, t.err
-				}
-			}
-			if !t.scanText(-1, true) {
-				return 0, t.err
-			}
-			return tokText, nil
-		}
-		if !t.directive(b) {
-			return 0, t.err
-		}
-		return tokDirective, nil
+		return t.declaration()
 	}
 
 	// A start tag.
@@ -396,7 +338,9 @@ func (t *tokenizer) next() (tokKind, error) {
 	t.attrWS, t.attrNS = false, false
 	empty := false
 	for {
-		t.space()
+		if t.pos == len(t.s) || spaceByte[t.s[t.pos]] {
+			t.space()
+		}
 		if b, ok = t.getcFast(); !ok {
 			if b, ok = t.mustgetc(); !ok {
 				return 0, t.err
@@ -508,6 +452,24 @@ func (t *tokenizer) next() (tokKind, error) {
 		} else {
 			t.tagAttrs = append(t.tagAttrs, an)
 		}
+		// What ends the tag nearly always follows the last value directly, and
+		// white space is required before another attribute (XML 1.0 §3.1 [40]).
+		if p := t.pos; p < len(t.s) {
+			if b = t.s[p]; b == '>' {
+				t.pos = p + 1
+				break
+			}
+			if b == '/' && p+1 < len(t.s) && t.s[p+1] == '>' {
+				t.pos = p + 2
+				empty = true
+				break
+			}
+			if b == ' ' {
+				t.pos = p + 1
+			} else if !valueEnd[b] && t.gluedAttr() {
+				return 0, t.err
+			}
+		}
 	}
 	if empty {
 		t.needClose = true
@@ -517,16 +479,113 @@ func (t *tokenizer) next() (tokKind, error) {
 	return tokStart, nil
 }
 
+// pi reads a processing instruction behind its "<?". It and declaration are
+// functions of their own so that next, which reads the tags, keeps its registers.
+func (t *tokenizer) pi() (tokKind, error) {
+	target, ok := t.nameStr()
+	if !ok {
+		if t.err == nil {
+			t.err = t.syntaxError("expected target name after <?")
+		}
+		return 0, t.err
+	}
+	t.space()
+	if t.err != nil { // space ran off the end: the next read fails
+		t.runOut()
+		return 0, t.err
+	}
+	k := strings.Index(t.s[t.pos:], "?>")
+	if k < 0 {
+		t.runOut()
+		return 0, t.err
+	}
+	data := t.s[t.pos : t.pos+k]
+	if t.strict && !t.checkPI(target, data) {
+		return 0, t.err
+	}
+	t.countLines(t.pos, t.pos+k)
+	t.pos += k + 2
+	if target == "xml" && !t.xmlDecl(data) {
+		return 0, t.err
+	}
+	t.target, t.str = target, data
+	return tokPI, nil
+}
+
+// declaration reads a comment, a CDATA section or a directive behind its "<!".
+func (t *tokenizer) declaration() (tokKind, error) {
+	b, ok := t.mustgetc()
+	if !ok {
+		return 0, t.err
+	}
+	switch b {
+	case '-':
+		if b, ok = t.mustgetc(); !ok {
+			return 0, t.err
+		}
+		if b != '-' {
+			t.err = t.syntaxError("invalid sequence <!- not part of <!--")
+			return 0, t.err
+		}
+		// The first "--" must be followed by '>'.
+		start := t.pos
+		k := strings.Index(t.s[start:], "--")
+		if k < 0 || start+k+2 >= len(t.s) {
+			t.runOut()
+			return 0, t.err
+		}
+		t.pos = start + k + 3
+		if t.s[start+k+2] != '>' {
+			t.err = t.syntaxError(`invalid sequence "--" not allowed in comments`)
+			return 0, t.err
+		}
+		t.str = t.s[start : start+k]
+		if t.strict && !t.checkComment(start) {
+			return 0, t.err
+		}
+		t.countLines(start, start+k)
+		return tokComment, nil
+
+	case '[':
+		for i := 0; i < 6; i++ {
+			if b, ok = t.mustgetc(); !ok {
+				return 0, t.err
+			}
+			if b != "CDATA["[i] {
+				t.err = t.syntaxError("invalid <![ sequence")
+				return 0, t.err
+			}
+		}
+		if !t.checkCDATA() || !t.scanText(-1, true) {
+			return 0, t.err
+		}
+		return tokText, nil
+	}
+	start := t.pos - len("<!") - 1
+	if !t.directive(b) {
+		return 0, t.err
+	}
+	if t.strict && !t.checkDirective(start) {
+		return 0, t.err
+	}
+	return tokDirective, nil
+}
+
 // xmlDecl applies an XML declaration the way encoding/xml does: a version
 // other than 1.0 is an error, and an encoding other than UTF-8 re-reads the
 // rest of the input through charsetReader.
 func (t *tokenizer) xmlDecl(content string) bool {
-	ver := procInstParam("version", content)
+	ver, enc := "", ""
+	if t.strict {
+		d, _ := parseXMLDecl(" " + content) // (checked by checkPI)
+		enc = d.encoding
+	} else {
+		ver, enc = procInstParam("version", content), procInstParam("encoding", content)
+	}
 	if ver != "" && ver != "1.0" {
 		t.err = fmt.Errorf("xml: unsupported version %q; only version 1.0 is supported", ver)
 		return false
 	}
-	enc := procInstParam("encoding", content)
 	if enc == "" || strings.EqualFold(enc, "utf-8") || t.noDecode {
 		return true
 	}
@@ -885,6 +944,9 @@ Input:
 				raw = false
 			}
 			text, haveText := "", false
+			if quote < 0 && !t.checkRef(amp) {
+				return false
+			}
 			if b, ok = t.mustgetc(); !ok {
 				return false
 			}
@@ -911,6 +973,9 @@ Input:
 					t.ungetc()
 				} else {
 					if r, ok := charRefValue(s[digits:t.pos-1], base); ok {
+						if uint32(r)-0xD800 < 0x800 && !t.checkSurrogate(r, amp) {
+							return false
+						}
 						text = string(r)
 						haveText = true
 					}

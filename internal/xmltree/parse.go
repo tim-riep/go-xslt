@@ -34,30 +34,6 @@ type StripSpaceHook func(name Name) bool
 
 func (e *ParseError) Error() string { return e.Msg }
 
-// downgradeXMLVersion rewrites a leading `<?xml version="1.1"?>` declaration to
-// version 1.0 so Go's encoding/xml (which only accepts 1.0) will parse the
-// document. The replacement is length-preserving so byte offsets — and thus the
-// line/column diagnostics — are unchanged. Only the version token inside the
-// prolog declaration is touched; the XML 1.1/1.0 differences (a few extra
-// control characters, NEL line endings) do not affect our node model.
-func downgradeXMLVersion(src string) string {
-	if !strings.HasPrefix(strings.TrimLeft(src, "\uFEFF \t"), "<?xml") {
-		return src
-	}
-	end := strings.Index(src, "?>")
-	if end < 0 {
-		return src
-	}
-	decl := src[:end]
-	for _, q := range []string{`version="1.1"`, `version='1.1'`} {
-		if i := strings.Index(decl, q); i >= 0 {
-			repl := strings.Replace(q, "1.1", "1.0", 1)
-			return src[:i] + repl + src[i+len(q):]
-		}
-	}
-	return src
-}
-
 // MaxDepth is how deeply elements may nest in a parsed document. Copying,
 // serializing and validating a tree recurse once per level, and far deeper
 // input (a few megabytes of "<a><a><a>…") would overflow the Go stack, a
@@ -277,20 +253,6 @@ func restoredNamesValid(n *Node) bool {
 	return true
 }
 
-// declaresXML11 reports whether the prolog declares version="1.1".
-func declaresXML11(src string) bool {
-	head := strings.TrimLeft(src, "\uFEFF \t")
-	if !strings.HasPrefix(head, "<?xml") {
-		return false
-	}
-	end := strings.Index(head, "?>")
-	if end < 0 {
-		return false
-	}
-	decl := head[:end]
-	return strings.Contains(decl, `version="1.1"`) || strings.Contains(decl, `version='1.1'`)
-}
-
 // substC0Refs replaces character references to C0 controls (0x1-0x1F minus
 // tab/LF/CR — legal in XML 1.1 only as references) with literal Private-Use
 // sentinels, returning the rewritten source and the restore map.
@@ -476,6 +438,10 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	var ents map[string]string
 	var recursiveEnts map[string]bool
 	if hasDTD {
+		if ref := illegalCharRef(src); ref != "" {
+			line, col := lineColAt(src, strings.Index(src, ref))
+			return nil, &ParseError{Line: line, Col: col, Msg: "illegal character reference " + ref}
+		}
 		var err error
 		ents, recursiveEnts, err = documentEntitiesRec(src, baseDir, files)
 		if err != nil {
@@ -487,7 +453,8 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			return nil, errEntityExpansion(limit)
 		}
 	}
-	tz := newTokenizer(downgradeXMLVersion(src), ents)
+	tz := newTokenizer(sourceOf(src), ents)
+	tz.strict = true
 	// On the lazy path the tokenizer normalizes the white space of the
 	// attribute values itself (tokenizer.normAttr), as the pre-pass would
 	// have before it; only a directive still makes the pre-pass run.
@@ -728,13 +695,14 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// Unless the tokenizer no longer reads src itself — an encoding
 			// declaration other than UTF-8 makes it re-read the rest decoded,
 			// so its offsets are not src's: then the eager parse decides.
-			if tz.s != downgradeXMLVersion(src) {
+			if tz.s != sourceOf(src) {
 				return nil, errLazyAttrNorm
 			}
 			lazyAttrNorm = false
 			src = src[:startOff] + normalizeAttrWhitespace(src[startOff:])
-			tz.s = downgradeXMLVersion(src)
+			tz.s = sourceOf(src)
 			tz.pos, tz.err, tz.needClose = startOff, nil, false
+			tz.doctype = [2]int{}
 			tz.nl, tz.ls = nl, ls
 			continue
 		}
@@ -1033,7 +1001,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			addChild(open[len(open)-1].node, pi)
 		}
 	}
-	if lazyAttrNorm && tz.s != downgradeXMLVersion(src) {
+	if lazyAttrNorm && tz.s != sourceOf(src) {
 		// The tokenizer re-read the input in a declared encoding: the
 		// argument of parseDecoded is about src's bytes, so let the eager
 		// parse, which normalizes them before decoding, give the result.
@@ -1045,21 +1013,8 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 		return nil, &ParseError{Msg: "unexpected end of document: unclosed elements"}
 	}
 	closeChildren(doc, 0)
-	// XML 1.0 §2.1 [1]: document ::= prolog element Misc* — a root element,
-	// and no character data beside it (white space there was dropped above).
-	// More than one root element is still accepted: callers parse external
-	// parsed entities (multi-root catalogs) through this entry point.
-	hasRoot := false
-	for _, ch := range doc.Children {
-		switch ch.Kind {
-		case KindElement:
-			hasRoot = true
-		case KindText:
-			return nil, &ParseError{Line: int(ch.Line), Col: int(ch.Col), Msg: "character data outside the root element"}
-		}
-	}
-	if !hasRoot {
-		return nil, &ParseError{Msg: "no root element"}
+	if err := checkTop(doc, tz.doctype); err != nil {
+		return nil, err
 	}
 	if hasDTD {
 		assignOrder(doc) // see stamp
@@ -1073,6 +1028,13 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	}
 	return doc, nil
 }
+
+// sourceOf is src. parseDecoded hands its source to the tokenizer through this
+// call, since the compiler otherwise keeps both strings in the registers of the
+// token loop, which costs 0.8 % of a parse.
+//
+//go:noinline
+func sourceOf(src string) string { return src }
 
 // RootElement returns the first element child of a document node (or n itself
 // if it is already an element).

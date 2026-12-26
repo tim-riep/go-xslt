@@ -17,6 +17,7 @@ type Document struct {
 	text, baseDir string
 	files         *fsaccess.Guard
 	dtd           bool // the text has a DOCTYPE
+	wrapped       bool // the text is one element, whose content is the document's
 
 	uri  string
 	size int
@@ -32,6 +33,22 @@ func ParseDocument(src, baseDir, uri string, files *fsaccess.Guard) (*Document, 
 	d.size = len(d.text)
 	var err error
 	if d.root, err = d.Private(nil); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// ParseResult reads what a result tree was serialized to. Such a tree may have
+// several elements at the top, or text, or none, which a document may not (XML
+// 1.0 §2.1).
+func ParseResult(out string) (*Document, error) {
+	d, err := ParseDocument(out, "", "", nil)
+	if err == nil {
+		return d, nil
+	}
+	d = &Document{parsed: true, wrapped: true, text: "<r>" + out + "</r>", size: len(out)}
+	var werr error
+	if d.root, werr = d.Private(nil); werr != nil {
 		return nil, err
 	}
 	return d, nil
@@ -75,6 +92,17 @@ func (d *Document) Private(strip StripSpaceHook) (*Node, error) {
 	root, err := parseLenient11WithBaseStrip(d.text, d.baseDir, d.files, strip)
 	if err != nil {
 		return nil, err
+	}
+	if d.wrapped {
+		doc := &Node{Kind: KindDocument}
+		if r := RootElement(root); r != nil {
+			for _, c := range r.Children {
+				c.Parent = doc
+			}
+			doc.Children = r.Children
+		}
+		root = doc
+		assignOrder(root)
 	}
 	if root == nil { // nothing but white space
 		root = &Node{Kind: KindDocument}

@@ -47,7 +47,7 @@ func newStreamTokenizer(r io.Reader, chunk int) *streamTokenizer {
 	if chunk <= 0 {
 		chunk = streamChunk
 	}
-	return &streamTokenizer{r: r, tz: tokenizer{eofErr: io.EOF, noDecode: true}, chunk: chunk}
+	return &streamTokenizer{r: r, tz: tokenizer{eofErr: io.EOF, noDecode: true, strict: true}, chunk: chunk}
 }
 
 // offset is the input offset just after the last token (the decoder's
@@ -94,6 +94,7 @@ func (w *streamTokenizer) fill() error {
 	rest := w.tz.s[w.tz.pos:]
 	w.tz.lineBase += strings.Count(w.tz.s[:w.tz.pos], "\n")
 	w.base += w.tz.pos
+	w.tz.moved = w.base > 0
 	if i := strings.LastIndexByte(w.tz.s[:w.tz.pos], '\n'); i >= 0 {
 		w.col = w.tz.pos - i - 1
 	} else {

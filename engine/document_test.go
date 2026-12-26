@@ -179,6 +179,24 @@ func TestResultDocument(t *testing.T) {
 	if two.Document == nil || schema.Validate(InstanceRequest{Document: two.Document}).Valid {
 		t.Errorf("two elements: %+v", two)
 	}
+	// So it is when the tree has to be serialized and parsed (a CR is no plain
+	// character), with text at the top as well.
+	for body, want := range map[string]string{
+		"<a>y&#13;</a><b/>":  "<a>y&#xD;</a><b/>",
+		"x<a>y&#13;</a><b/>": "x<a>y&#xD;</a><b/>",
+		"&#13;x":             "&#xD;x",
+	} {
+		got := mustCompileSheet(t, `<xsl:template match="/">`+body+`</xsl:template>`).Transform(TransformRequest{Document: doc, ResultDocument: true})
+		if got.Document == nil {
+			t.Errorf("%s: %+v", body, got.Diagnostics)
+			continue
+		}
+		for range 2 {
+			if again := id.Transform(TransformRequest{Document: got.Document}); !strings.HasSuffix(strings.ReplaceAll(again.Output, "&#13;", "&#xD;"), want) {
+				t.Errorf("%s: %q %v", body, again.Output, again.Diagnostics)
+			}
+		}
+	}
 	// Written without escaping, the text is markup.
 	raw := mustCompileSheet(t, `<xsl:template match="/"><a><xsl:value-of select="'&lt;b/>'" disable-output-escaping="yes"/></a></xsl:template>`).Transform(TransformRequest{Document: doc, ResultDocument: true})
 	if got := id.Transform(TransformRequest{Document: raw.Document}); !strings.HasSuffix(got.Output, "<a><b/></a>") {

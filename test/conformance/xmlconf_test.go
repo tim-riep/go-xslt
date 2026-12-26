@@ -60,7 +60,13 @@ func xmlconfCases(t *testing.T, root string) []xmlconfCase {
 			if err != nil {
 				t.Fatal(err)
 			}
-			doc, err := xmltree.ParseWithBase(string(src), filepath.Dir(catPath))
+			// A catalog is an external parsed entity: perhaps a text declaration,
+			// and more than one element.
+			body := string(src)
+			if strings.HasPrefix(body, "<?xml") {
+				_, body, _ = strings.Cut(body, "?>")
+			}
+			doc, err := xmltree.ParseWithBase("<TESTCASES>"+body+"</TESTCASES>", filepath.Dir(catPath))
 			if err != nil {
 				t.Fatalf("xmlconf: catalog %s: %v", catPath, err)
 			}
