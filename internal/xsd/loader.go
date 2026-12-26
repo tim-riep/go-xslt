@@ -790,15 +790,16 @@ func (c *compiler) applyRedefinitions(redefs []work) error {
 		k := xname{w.sd.tns, name}
 		ok := false
 		switch w.node.Local() {
-		case "simpleType", "complexType":
-			switch o := c.sch.types[k].(type) {
-			case *ComplexType:
+		case "simpleType":
+			if o, found := c.sch.types[k].(*SimpleType); found {
+				cp := *o
+				c.redefineType[k], ok = &cp, true
+			}
+		case "complexType":
+			if o, found := c.sch.types[k].(*ComplexType); found {
 				cp := *o
 				c.redefineType[k], ok = &cp, true
 				c.allCTs = append(c.allCTs, &cp) // the original has to be correct too
-			case *SimpleType:
-				cp := *o
-				c.redefineType[k], ok = &cp, true
 			}
 		case "group":
 			if orig, found := c.groups[k]; found {
@@ -861,7 +862,7 @@ func (c *compiler) applyRedefinitions(redefs []work) error {
 			// uses must be a valid restriction of the original's (schM10,
 			// attgC028, attgZ002/Z003).
 			if !redefineHasSelfRef(w.node, "attributeGroup", k) {
-				if err := attrGroupRestrictsOK(ag, c.redefineAttrGroup[k], k); err != nil {
+				if err := c.sch.attrGroupRestrictsOK(ag, c.redefineAttrGroup[k], k); err != nil {
 					return err
 				}
 			}
@@ -897,7 +898,10 @@ func redefineHasSelfRef(node *xmltree.Node, kind string, self xname) bool {
 // attrGroupRestrictsOK enforces the restriction reading of src-redefine.7.2.2:
 // the redefined attributeGroup may drop nothing required, add nothing new, and
 // must preserve fixed values as fixed.
-func attrGroupRestrictsOK(nu, orig *attrGroupDef, k xname) error {
+func (s *Schema) attrGroupRestrictsOK(nu, orig *attrGroupDef, k xname) error {
+	if nu.wildcard != nil && (orig.wildcard == nil || !s.attrWildcardRestricts(nu.wildcard, orig.wildcard)) {
+		return invalidf("src-redefine.7.2.2", "the wildcard of the redefined attributeGroup %s is not a restriction of the original's", k)
+	}
 	byName := map[xname]*attrUse{}
 	for _, ou := range orig.uses {
 		byName[ou.decl.name] = ou
@@ -914,7 +918,7 @@ func attrGroupRestrictsOK(nu, orig *attrGroupDef, k xname) error {
 	for _, u := range nu.uses {
 		ou, ok := byName[u.decl.name]
 		if !ok {
-			if orig.wildcard == nil {
+			if orig.wildcard == nil || !wildcardMatches(orig.wildcard, u.decl.name) {
 				return invalidf("src-redefine.7.2.2", "redefined attributeGroup %s adds attribute %s", k, u.decl.name)
 			}
 			continue

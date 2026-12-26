@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
-	"github.com/tim-riep/go-xslt/internal/xpath"
 )
 
 // schemaDoc is one schema document (the primary plus any transitively
@@ -112,7 +111,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 		if v, ok := n.Attr(vcNS, "facetAvailable"); ok {
 			vcQNames(n, v, "facetAvailable")
 			for _, f := range xmltree.Fields(v) {
-				if !vcFacetSupported(f, ver) {
+				if !vcFacetSupported(resolveQName(n, f), ver) {
 					return false
 				}
 			}
@@ -122,7 +121,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 			// Retained iff at least one named facet is unsupported.
 			all := true
 			for _, f := range xmltree.Fields(v) {
-				if !vcFacetSupported(f, ver) {
+				if !vcFacetSupported(resolveQName(n, f), ver) {
 					all = false
 					break
 				}
@@ -134,7 +133,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 		if v, ok := n.Attr(vcNS, "typeAvailable"); ok {
 			vcQNames(n, v, "typeAvailable")
 			for _, t := range xmltree.Fields(v) {
-				if !vcTypeAvailable(t, ver) {
+				if !vcTypeAvailable(resolveQName(n, t), ver) {
 					return false
 				}
 			}
@@ -145,7 +144,7 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 			// of known and unknown types keeps the element).
 			all := true
 			for _, t := range xmltree.Fields(v) {
-				if !vcTypeAvailable(t, ver) {
+				if !vcTypeAvailable(resolveQName(n, t), ver) {
 					all = false
 					break
 				}
@@ -167,15 +166,13 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 	return rootKept, vcErr
 }
 
-// vcFacetSupported reports whether this processor, at version ver, supports
-// the named constraining facet (QName prefixes are ignored — the vc namespace
-// vocabulary names only XSD facets).
-func vcFacetSupported(qname string, ver Version) bool {
-	local := qname
-	if i := strings.LastIndex(qname, ":"); i >= 0 {
-		local = qname[i+1:]
+// vcFacetSupported reports whether this processor, at version ver, supports the
+// constraining facet of that name, which is that of the element applying it.
+func vcFacetSupported(name xname, ver Version) bool {
+	if name.Space != xsNS {
+		return false
 	}
-	switch local {
+	switch name.Local {
 	case "length", "minLength", "maxLength", "pattern", "enumeration",
 		"whiteSpace", "totalDigits", "fractionDigits",
 		"minInclusive", "maxInclusive", "minExclusive", "maxExclusive":
@@ -186,21 +183,20 @@ func vcFacetSupported(qname string, ver Version) bool {
 	return false
 }
 
-// vcTypeAvailable reports whether the named built-in type exists at version ver.
-func vcTypeAvailable(qname string, ver Version) bool {
-	local := qname
-	if i := strings.LastIndex(qname, ":"); i >= 0 {
-		local = qname[i+1:]
+// vcTypeAvailable reports whether the processor knows a type of that name
+// without a schema for it, at version ver.
+func vcTypeAvailable(name xname, ver Version) bool {
+	if name.Space != xsNS {
+		return false
 	}
-	if xsd11OnlyBuiltin[local] {
+	switch name.Local {
+	case "NMTOKENS", "IDREFS", "ENTITIES", "anyType":
+		return true
+	case "error":
 		return ver == Version11
 	}
-	switch local {
-	case "NMTOKENS", "IDREFS", "ENTITIES":
-		return true // built-in list types (both versions)
-	}
-	_, ok := xpath.AtomTypeByName(local)
-	return ok
+	_, ok := builtinAtom(name.Local)
+	return ok && (ver == Version11 || !xsd11OnlyBuiltin[name.Local])
 }
 
 // readSchema reads the schema document at path behind the Schema's file guard,
@@ -325,19 +321,13 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				for comp := range redefChildNames(ch) {
 					c.redefTargets[path][comp] = true
 				}
-				// src-redefine.2 for INDIRECT cycles: two documents redefining
-				// each other (s4_2_4si01s/bs).
-				seen := map[string]bool{selfPath: true}
+				// src-redefine.2 for INDIRECT cycles: documents redefining each
+				// other (s4_2_4si01s/bs), at any distance.
+				seen := map[string]bool{path: true}
 				stack := []string{path}
 				for len(stack) > 0 {
 					cur := stack[len(stack)-1]
 					stack = stack[:len(stack)-1]
-					if cur == selfPath {
-						return invalidf("src-redefine.2", "circular xs:redefine between schema documents")
-					}
-					if seen[cur] && cur != path {
-						continue
-					}
 					for _, nxt := range c.redefineEdges[cur] {
 						if nxt == selfPath {
 							return invalidf("src-redefine.2", "circular xs:redefine between schema documents")

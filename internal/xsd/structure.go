@@ -1403,9 +1403,7 @@ func (c *compiler) checkAllRestrictions() error {
 		// The restriction's own attribute wildcard may only narrow the base's
 		// (Schema Component Constraint: Attribute Wildcard Subset).
 		if rw := ct.attrWildcard; rw != nil {
-			if _, bw := c.sch.effectiveAttrs(base); bw == nil || !c.sch.nsSubset(rw, bw) ||
-				wcProcessRank(rw.process) < wcProcessRank(bw.process) ||
-				!wcNameSubsetOK(rw, bw) {
+			if _, bw := c.sch.effectiveAttrs(base); bw == nil || !c.sch.attrWildcardRestricts(rw, bw) {
 				return invalidf("", "attribute wildcard is not a valid restriction of base type %s", base.name)
 			}
 		}
@@ -1581,6 +1579,13 @@ func wcUnionExpressible10(a, b *wildcard) bool {
 		return containsStr(list.namespaces, "") && !containsStr(list.namespaces, other.targetNS)
 	}
 	return !inexpressible(a, b) && !inexpressible(b, a)
+}
+
+// attrWildcardRestricts reports whether an attribute wildcard may restrict
+// another (Derivation Valid (Restriction, Complex), clause 4 in 1.0): it admits
+// no more names and its {process contents} is not weaker.
+func (s *Schema) attrWildcardRestricts(r, b *wildcard) bool {
+	return s.nsSubset(r, b) && wcProcessRank(r.process) >= wcProcessRank(b.process) && wcNameSubsetOK(r, b)
 }
 
 func wcNameSubsetOK(a, b *wildcard) bool {

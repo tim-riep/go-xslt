@@ -192,6 +192,7 @@ func TestTypeReferenceRules(t *testing.T) {
 		cases = append(cases, schemaRule{n, ver10, el("xs:" + n), "src-resolve", nil}, schemaRule{n, ver11, el("xs:" + n), "", nil})
 	}
 	cases = append(cases, []schemaRule{
+		{"not-provided", verBoth, `<element name="r" vc:typeUnavailable="xs:precisionDecimal"/>`, "", []string{`+<t:r/>`}},
 		{"no-such-builtin", verBoth, el("xs:strong"), "!", nil},
 		{"not-imported", verBoth, el("u:T"), "!", nil},
 		{"duration", ver11, `<element name="r" type="xs:dayTimeDuration"/>`, "", []string{`+<t:r>P1DT2H</t:r>`, `-<t:r>P1M</t:r>`}},
