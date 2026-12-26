@@ -1,6 +1,7 @@
 package xsd
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -153,6 +154,8 @@ func TestSubstitutionConsistencyRules(t *testing.T) {
 	runSchemaRules(t, []schemaRule{
 		{"same", ver11, schema("xs:int"), "", nil},
 		{"other", ver11, schema("xs:byte"), "cos-element-consistent", nil},
+		{"other-before", ver11, `<element name="h" type="xs:decimal"/><element name="m1" type="xs:integer" substitutionGroup="t:h"/><element name="m2" type="xs:int" substitutionGroup="t:m1"/>` +
+			ruleRoot(ruleSeq(local("xs:byte")+`<element ref="t:h"/>`)), "cos-element-consistent", nil},
 	})
 }
 
@@ -197,5 +200,102 @@ func TestDefinitionStructureRules(t *testing.T) {
 		{"all-inside", verBoth, ruleRoot(ruleSeq(ruleAll(ruleA))), "!", nil},
 		{"all-twice", verBoth, ruleRoot(`<all maxOccurs="2">` + ruleA + `</all>`), "!", nil},
 		{"all-min-2", verBoth, ruleRoot(`<all minOccurs="2" maxOccurs="2">` + ruleA + `</all>`), "!", nil},
+	})
+}
+
+// References to components of a namespace that the document does not import
+// (src-resolve.4), though another document of the schema does.
+func TestReferencesToOtherNamespacesRules(t *testing.T) {
+	files := func(imports, body string) []string {
+		return []string{"a.xsd", `<include schemaLocation="b.xsd"/><import namespace="u" schemaLocation="u.xsd"/>`,
+			"b.xsd", imports + ruleRoot(body),
+			"u:u.xsd", `<group name="g">` + ruleSeq(`<element name="x"/>`) + `</group><attributeGroup name="g"><attribute name="x"/></attributeGroup><attribute name="g" type="xs:int"/><element name="g"/>`}
+	}
+	var cases []documentRule
+	for name, body := range map[string]string{
+		"group": ruleSeq(`<group ref="u:g"/>`), "attributeGroup": `<attributeGroup ref="u:g"/>`, "attribute": `<attribute ref="u:g"/>`, "element": ruleSeq(`<element ref="u:g"/>`),
+	} {
+		cases = append(cases, documentRule{name + "-not-imported", verBoth, files("", body), "src-resolve", nil},
+			documentRule{name + "-imported", verBoth, files(`<import namespace="u"/>`, body), "", nil})
+	}
+	other := func(ns string) string {
+		return `<attributeGroup name="w` + ns + `"><anyAttribute namespace="##other" processContents="lax"/></attributeGroup>`
+	}
+	two := []string{"a.xsd", `<import namespace="u" schemaLocation="u.xsd"/>` + other("t") + ruleRoot(`<attributeGroup ref="t:wt"/><attributeGroup ref="u:wu"/>`), "u:u.xsd", other("u")}
+	cases = append(cases,
+		// src-ct.4 of 1.0; 1.1 expresses the intersection (§3.10.6.4).
+		documentRule{"two-others", ver10, two, "src-ct.4", nil},
+		documentRule{"two-others", ver11, two, "", []string{`+<t:r v:a="" xmlns:v="v"/>`, `-<t:r u:a=""/>`, `-<t:r t:a=""/>`}},
+	)
+	runDocumentRules(t, cases)
+	xlink := func(attrs string) string {
+		return `<import namespace="http://www.w3.org/1999/xlink"/>` + ruleRoot(strings.ReplaceAll(attrs, "@", `<attribute xmlns:xlink="http://www.w3.org/1999/xlink" ref="xlink:`))
+	}
+	runSchemaRules(t, []schemaRule{
+		{"xlink", verBoth, xlink(`@href"/>@title"/>@type"/>@label"/>`), "", []string{
+			`+<t:r xmlns:x="http://www.w3.org/1999/xlink" x:href="a" x:title="any text" x:type="simple" x:label="n"/>`,
+			`-<t:r xmlns:x="http://www.w3.org/1999/xlink" x:label="1 2"/>`}},
+		{"xlink-other", verBoth, xlink(`@nothing"/>`), "!", nil},
+	})
+}
+
+// A restriction may give an element a type that is derived by restriction only
+// (rcase-NameAndTypeOK.3.2.5; 1.1 §3.4.6.4: validly substitutable as a restriction).
+func TestElementTypeInRestrictionRules(t *testing.T) {
+	restr := func(base, derived string) string {
+		return `<complexType name="X"><simpleContent><extension base="xs:decimal"><attribute name="p"/></extension></simpleContent></complexType>` +
+			`<complexType name="Y"><simpleContent><restriction base="t:X"><minInclusive value="0"/></restriction></simpleContent></complexType>` +
+			ruleCT("B", ruleSeq(`<element name="a" `+base+`/>`)) + ruleCT("R", ruleRestr("t:B", ruleSeq(`<element name="a" `+derived+`/>`)))
+	}
+	runSchemaRules(t, []schemaRule{
+		{"same", verBoth, restr(`type="t:X"`, `type="t:X"`), "", nil},
+		{"restricted", verBoth, restr(`type="t:X"`, `type="t:Y"`), "", nil},
+		{"base-restricted", verBoth, restr(`type="t:Y"`, `type="t:X"`), "!", nil},
+		{"extended-from-simple", verBoth, restr(`type="xs:decimal"`, `type="t:X"`), "!", nil},
+		{"restricted-extension-of-simple", verBoth, restr(`type="xs:decimal"`, `type="t:Y"`), "!", nil},
+		{"simple-for-complex", verBoth, restr(`type="t:X"`, `type="xs:decimal"`), "!", nil},
+		{"complex-for-other-simple", verBoth, restr(`type="xs:date"`, `type="t:X"`), "!", nil},
+		{"simple-for-anyType", verBoth, restr(``, `type="xs:decimal"`), "", nil},
+		{"complex-for-anyType", verBoth, restr(``, `type="t:X"`), "", nil},
+		{"complex-for-anySimpleType", verBoth, restr(`type="xs:anySimpleType"`, `type="t:X"`), "!", nil},
+		{"simple-for-anySimpleType", verBoth, restr(`type="xs:anySimpleType"`, `type="xs:decimal"`), "", nil},
+	})
+	alt := func(base, derived string) string {
+		return ruleCT("B", ruleSeq(`<element name="a" type="xs:decimal">`+base+`</element>`)) + ruleCT("R", ruleRestr("t:B", ruleSeq(`<element name="a" type="xs:decimal">`+derived+`</element>`)))
+	}
+	one, two := `<alternative test="@x" type="xs:int"/>`, `<alternative test="@y" type="xs:int"/>`
+	runSchemaRules(t, []schemaRule{
+		{"alternatives-same", ver11, alt(one, one), "", nil},
+		{"alternatives-dropped", ver11, alt(one, ""), "!", nil},
+		{"alternatives-other", ver11, alt(one, two), "!", nil},
+		{"alternatives-more", ver11, alt(one, one+two), "!", nil},
+		{"alternative-with-a-wrong-type", ver11, `<element name="e" type="xs:decimal"><alternative test="@x"><complexType><attribute name="a"/><attribute name="a"/></complexType></alternative></element>`, "!", nil},
+		{"alternative-with-a-wrong-simple-type", ver11, `<element name="e" type="xs:decimal"><alternative test="@x"><simpleType>` + ruleSTRestr("xs:decimal", ruleFacet("minInclusive", "x")) + `</simpleType></alternative></element>`, "!", nil},
+		{"alternative-with-a-wrong-test", ver11, `<element name="e" type="xs:decimal"><alternative test="@x +" type="xs:int"/></element>`, "!", nil},
+		{"alternative-not-derived", ver11, `<element name="e" type="xs:decimal"><alternative test="@x" type="xs:string"/></element>`, "!", nil},
+		{"alternative-error", ver11, `<element name="e"><alternative test="@x" type="xs:error"/><alternative type="xs:int"/></element>`, "", []string{`-<t:e x="1">1</t:e>`, `+<t:e>1</t:e>`, `-<t:e>x</t:e>`}},
+	})
+}
+
+// Components that are missing are no error of a 1.0 schema (Structures 1.0
+// §5.3), for as long as nothing needs them.
+func TestMissingComponentRules(t *testing.T) {
+	runSchemaRules(t, []schemaRule{
+		{"head-type", ver10, `<element name="h" type="t:nowhere"/><element name="m" type="xs:int" substitutionGroup="t:h"/>`, "", []string{`+<t:m>1</t:m>`}},
+		{"head-type", ver11, `<element name="h" type="t:nowhere"/><element name="m" type="xs:int" substitutionGroup="t:h"/>`, "!", nil},
+		{"head", ver10, `<element name="m" type="xs:int" substitutionGroup="t:h"/>`, "", []string{`+<t:m>1</t:m>`, `-<t:m>x</t:m>`}},
+	})
+}
+
+// One name for an identity constraint in the whole schema (c-props-correct.1),
+// however deep the elements that hold it are.
+func TestConstraintNameRules(t *testing.T) {
+	key := func(el, name string) string {
+		return `<element name="` + el + `"><key name="` + name + `"><selector xpath="x"/><field xpath="@y"/></key></element>`
+	}
+	runSchemaRules(t, []schemaRule{
+		{"different", verBoth, ruleRoot(ruleSeq(ruleSeq(key("a", "k")) + ruleSeq(key("b", "l")))), "", nil},
+		{"twice", verBoth, ruleRoot(ruleSeq(ruleSeq(key("a", "k")) + ruleSeq(key("b", "k")))), "!", nil},
+		{"twice-global", verBoth, key("a", "k") + key("b", "k"), "!", nil},
 	})
 }

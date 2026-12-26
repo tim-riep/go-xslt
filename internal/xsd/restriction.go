@@ -411,16 +411,8 @@ func (rc *restrictionChecker) elementRestrictsElement(re, bt *ElementDecl) bool 
 	// 1.1 NameAndTypeOK also demands the {type table}s be equivalent (bug
 	// 12185, cta0043): same alternative count, pairwise identical @test text
 	// and type (the trailing default alternative compares as rawTest "").
-	if rc.sch != nil && rc.sch.version == Version11 {
-		if len(re.alternatives) != len(bt.alternatives) {
-			return false
-		}
-		for i, a := range re.alternatives {
-			b := bt.alternatives[i]
-			if a.rawTest != b.rawTest || a.typ != b.typ {
-				return false
-			}
-		}
+	if rc.sch != nil && rc.sch.version == Version11 && !typeTablesEquivalent(re, bt) {
+		return false
 	}
 	return typeRestrictsFromStrict(re.typ, bt.typ)
 }

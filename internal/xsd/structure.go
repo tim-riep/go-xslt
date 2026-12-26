@@ -1669,6 +1669,9 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 				if v == nil || v.baseType == nil {
 					return false // reached the anyType root without meeting the base
 				}
+				if restrictionOnly && v.derivation == "extension" {
+					return false // Type Derivation OK (Complex) 1, as above
+				}
 				cur = v.baseType
 			case *SimpleType:
 				if v == nil {
