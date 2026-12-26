@@ -67,6 +67,9 @@ func runSchemaRule(t *testing.T, tc schemaRule, schema, dir string) {
 			case (err == nil) != (tc.want == ""):
 				t.Fatalf("want error %q, got %v", tc.want, err)
 			case err != nil:
+				if strings.HasPrefix(err.Error(), "schema not well-formed") {
+					t.Fatalf("the test's own schema: %v", err)
+				}
 				if tc.want != "!" && !strings.HasPrefix(errCode(err), tc.want) {
 					t.Errorf("want error %q, got %v (%s)", tc.want, err, errCode(err))
 				}

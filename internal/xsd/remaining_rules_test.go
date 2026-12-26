@@ -73,7 +73,7 @@ func TestLongEnumerationRules(t *testing.T) {
 // a declaration names no type that is not there, wherever it does.
 func TestMoreDefinitionRules(t *testing.T) {
 	avail := func(attr, name string) string {
-		return `[xmlns:vc='http://www.w3.org/2007/XMLSchema-versioning']<element name="r"/><element name="r" vc:` + attr + `="` + name + `"/>`
+		return `<element name="r"/><element name="r" vc:` + attr + `="` + name + `"/>`
 	}
 	runSchemaRules(t, []schemaRule{
 		{"error-available", ver11, avail("typeAvailable", "xs:error"), "!", nil},
