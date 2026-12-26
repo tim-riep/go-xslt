@@ -292,6 +292,7 @@ type Stylesheet struct {
 	// accumulators are the compiled xsl:accumulator declarations.
 	accumulators []*acc2Def
 	templates    []*Template
+	modeRules    modeRuleSet // the template rules by mode, filed as runs need them
 	named        map[string]*Template
 	namedClark   map[string]*Template // expanded-QName key, for XTSE0660 duplicate detection only
 	output       Output

@@ -2101,6 +2101,13 @@ Desktop GUI (**run from `desktop/`**):
   paths, never into the loop over tags. `restoreError` puts repaired 5th-edition
   names back into a message. `TestNamespaceWellFormed`,
   `engine/namespacewf_test.go`.
+- **The rules of a mode are filed once per stylesheet** (`Stylesheet.modeRules`,
+  modes.go, ruleindex.go): `modeRules` holds what `decide` and the rule index
+  find out about a mode, made under its `once` and never changed afterwards,
+  for concurrent runs read it. The first run files the rules after
+  `ruleIndexCalls` nodes, every later one uses the index from its first node.
+  What a run remembers of a node goes into its own `rulePicks`. It belongs to
+  the Stylesheet, never to a global map. `TestSharedRuleIndex`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change
