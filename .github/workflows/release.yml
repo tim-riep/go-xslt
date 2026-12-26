@@ -28,7 +28,7 @@ jobs:
     name: Test library
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # setup-go's go-version-file reads only the `go` directive (the minimum
       # for library users, 1.25.0), not the `toolchain` line, so it installed
@@ -46,7 +46,7 @@ jobs:
           test -n "$v" || { echo "no toolchain line in go.mod" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.gover.outputs.version }}
 
@@ -73,7 +73,7 @@ jobs:
       SIGN_MACOS: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
       APP: go-xslt-darwin-${{ matrix.arch }}.app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read the Go version from the toolchain line
         id: gover
@@ -83,7 +83,7 @@ jobs:
           test -n "$v" || { echo "no toolchain line in desktop/go.mod" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.gover.outputs.version }}
           # setup-go's own cache is keyed by go.sum alone, so both matrix jobs
@@ -92,7 +92,7 @@ jobs:
           cache: false
 
       - name: Cache the Go build and module caches (per architecture)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/Library/Caches/go-build
@@ -101,7 +101,7 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ matrix.arch }}-
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -109,7 +109,7 @@ jobs:
 
       - name: Cache the wails3 CLI
         id: wails3
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/go/bin/wails3
           key: wails3-go${{ steps.gover.outputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ env.WAILS3_VERSION }}
@@ -225,7 +225,7 @@ jobs:
         working-directory: desktop/build/bin
         run: zip -r -y "$APP.zip" "$APP"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-macos-${{ matrix.arch }}
           path: desktop/build/bin/go-xslt-darwin-${{ matrix.arch }}.app.zip
@@ -238,7 +238,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read the Go version from the toolchain line
         id: gover
@@ -248,11 +248,11 @@ jobs:
           test -n "$v" || { echo "no toolchain line in desktop/go.mod" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.gover.outputs.version }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -263,7 +263,7 @@ jobs:
       # key differs from the Linux job's, whose binary is linked against them.
       - name: Cache the wails3 CLI
         id: wails3
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/go/bin/wails3
           key: wails3-nocgo-go${{ steps.gover.outputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ env.WAILS3_VERSION }}
@@ -291,7 +291,7 @@ jobs:
         working-directory: desktop
         run: make build-win
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-windows
           path: |
@@ -304,7 +304,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read the Go version from the toolchain line
         id: gover
@@ -314,11 +314,11 @@ jobs:
           test -n "$v" || { echo "no toolchain line in desktop/go.mod" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.gover.outputs.version }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -341,7 +341,7 @@ jobs:
 
       - name: Cache the wails3 CLI
         id: wails3
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/go/bin/wails3
           key: wails3-go${{ steps.gover.outputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ env.WAILS3_VERSION }}
@@ -354,7 +354,7 @@ jobs:
         working-directory: desktop
         run: make build-linux
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-linux
           path: desktop/build/bin/go-xslt-linux-amd64
@@ -371,7 +371,7 @@ jobs:
     steps:
       # Only for the release notes: docs/release-notes/<tag>.md, when present.
       # Also the license files that go next to the binaries.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             docs/release-notes
@@ -392,7 +392,7 @@ jobs:
           printf 'Licensed under the Apache License 2.0 (`LICENSE`). Third-party licenses: `THIRD-PARTY-LICENSES.md` (`NOTICE` summarises them); both are attached.\n' >> release-body.md
           echo "path=release-body.md" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -414,7 +414,7 @@ jobs:
       # publishes the release. Drafts are invisible to users and to the
       # desktop app's update check.
       - name: Create/update the GitHub release for this tag (draft)
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: ${{ github.ref_name }}
           files: release/*

@@ -347,7 +347,8 @@ Desktop GUI (**run from `desktop/`**):
   `govulncheck` on push/PR to `main`. Both `go.mod` files keep `go 1.25.0`
   (the minimum for library users) plus a `toolchain` line, which is what
   CI and the release builds actually use: setup-go's `go-version-file`
-  reads only the `go` line, so each job first extracts the `toolchain`
+  read only the `go` line before its version 6, and the caches need the version
+  in their key, so each job first extracts the `toolchain`
   version with `sed` and passes it as `go-version` (otherwise 1.25.0 is
   installed, and tools built outside the module — the wails3 CLI,
   govulncheck — are compiled with it and warn "file requires newer Go

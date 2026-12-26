@@ -99,16 +99,21 @@ build-mac-amd64: stamp-version
 ## build-mac: both macOS architectures (Apple Silicon + Intel)
 build-mac: build-mac-arm64 build-mac-amd64
 
+# The bindings generator type-checks the app for the platform it is told, by
+# default the host: on Linux without GTK it warned about Wails' own Linux files,
+# which GitHub showed as errors of a build that had succeeded.
+WINENV := GOOS=windows CGO_ENABLED=0
+
 ## build-win-amd64: Windows x64 (pure Go, no CGo, CGO_ENABLED=0 -H=windowsgui)
 build-win-amd64: stamp-version
 	mkdir -p $(BIN)
-	$(TASKPATH) $(WAILS) task windows:build ARCH=amd64
+	$(WINENV) $(TASKPATH) $(WAILS) task windows:build ARCH=amd64
 	mv bin/$(APP).exe $(BIN)/$(APP)-windows-amd64.exe
 
 ## build-win-arm64: Windows ARM64 (pure Go, no CGo, CGO_ENABLED=0 -H=windowsgui)
 build-win-arm64: stamp-version
 	mkdir -p $(BIN)
-	$(TASKPATH) $(WAILS) task windows:build ARCH=arm64
+	$(WINENV) $(TASKPATH) $(WAILS) task windows:build ARCH=arm64
 	mv bin/$(APP).exe $(BIN)/$(APP)-windows-arm64.exe
 
 ## build-win: both Windows architectures (x64 + ARM64)
