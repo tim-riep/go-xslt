@@ -3,6 +3,7 @@ package xsd
 import (
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -95,6 +96,46 @@ var xsd11OnlyElements = map[string]bool{
 	"defaultOpenContent": true,
 	"assert":             true,
 	"alternative":        true,
+	"override":           true,
+}
+
+// xsd11OnlyAttrs are the attributes XSD 1.1 added, by element. notNamespace and
+// notQName are not among them: the W3C suite runs its cases of both (s3_10_*)
+// under 1.0 as well and wants them obeyed.
+var xsd11OnlyAttrs = map[string]map[string]bool{
+	"schema":      {"defaultAttributes": true, "xpathDefaultNamespace": true},
+	"element":     {"targetNamespace": true},
+	"attribute":   {"targetNamespace": true, "inheritable": true},
+	"complexType": {"defaultAttributesApply": true},
+	"key":         {"ref": true},
+	"keyref":      {"ref": true},
+	"unique":      {"ref": true},
+	"selector":    {"xpathDefaultNamespace": true},
+	"field":       {"xpathDefaultNamespace": true},
+}
+
+// qnameAttrs are the attributes of a schema document whose value is a QName or
+// a list of them.
+var qnameAttrs = map[string]bool{
+	"type": true, "ref": true, "base": true, "refer": true, "itemType": true,
+	"memberTypes": true, "substitutionGroup": true, "defaultAttributes": true,
+	"notQName": true,
+}
+
+// unboundPrefix returns the first name in the attribute a whose prefix is not
+// bound where it is written: no QName, so it names nothing (src-resolve).
+func unboundPrefix(el, a *xmltree.Node) (string, bool) {
+	if strings.IndexByte(a.Value, ':') < 0 {
+		return "", false
+	}
+	for _, q := range xmltree.Fields(a.Value) {
+		if i := strings.IndexByte(q, ':'); i > 0 {
+			if _, bound := el.LookupPrefix(q[:i]); !bound {
+				return q, true
+			}
+		}
+	}
+	return "", false
 }
 
 // xsdAllowedChildren gives the permitted child elements for XSD elements whose
@@ -247,7 +288,7 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 	val := func(a string) string { v, _ := el.AttrLocal(a); return v }
 	hasChild := func(local string) bool {
 		for _, ch := range el.Children {
-			if ch.Kind == xmltree.KindElement && ch.Name.Space == xsNS && ch.Name.Local == local {
+			if ch.Kind == xmltree.KindElement && ch.Space() == xsNS && ch.Local() == local {
 				return true
 			}
 		}
@@ -256,35 +297,35 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 	// An identity constraint is `annotation? selector field+` — exactly one
 	// selector, at least one field, selector before every field, and (for keyref)
 	// a @refer. A @name is required unless this is the 1.1 @ref form.
-	switch el.Name.Local {
+	switch el.Local() {
 	case "key", "keyref", "unique":
 		nSel, nField, sawSel := 0, 0, false
 		for _, ch := range el.Children {
-			if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+			if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 				continue
 			}
-			switch ch.Name.Local {
+			switch ch.Local() {
 			case "annotation":
 			case "selector":
 				if sawSel || nField > 0 {
-					return invalidf("", "xs:%s must have exactly one xs:selector, before its fields", el.Name.Local)
+					return invalidf("", "xs:%s must have exactly one xs:selector, before its fields", el.Local())
 				}
 				sawSel, nSel = true, nSel+1
 			case "field":
 				if !sawSel {
-					return invalidf("", "xs:%s: xs:field must follow the xs:selector", el.Name.Local)
+					return invalidf("", "xs:%s: xs:field must follow the xs:selector", el.Local())
 				}
 				nField++
 			}
 		}
 		if !has("ref") {
 			if nSel != 1 || nField == 0 {
-				return invalidf("", "xs:%s requires one xs:selector followed by at least one xs:field", el.Name.Local)
+				return invalidf("", "xs:%s requires one xs:selector followed by at least one xs:field", el.Local())
 			}
 			if !has("name") {
-				return invalidf("", "xs:%s requires a name", el.Name.Local)
+				return invalidf("", "xs:%s requires a name", el.Local())
 			}
-			if el.Name.Local == "keyref" && !has("refer") {
+			if el.Local() == "keyref" && !has("refer") {
 				return invalidf("", "xs:keyref requires a refer")
 			}
 		}
@@ -293,21 +334,21 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 	// Position-dependent attributes. A top-level declaration is named and has no
 	// occurrence or use of its own; a local one is the mirror image.
 	topLevel := el.Parent != nil && el.Parent.Kind == xmltree.KindElement &&
-		el.Parent.Name.Space == xsNS &&
-		(el.Parent.Name.Local == "schema" || el.Parent.Name.Local == "redefine" || el.Parent.Name.Local == "override")
-	switch el.Name.Local {
+		el.Parent.Space() == xsNS &&
+		(el.Parent.Local() == "schema" || el.Parent.Local() == "redefine" || el.Parent.Local() == "override")
+	switch el.Local() {
 	case "complexType", "group", "attributeGroup":
 		if topLevel && !has("name") {
-			return invalidf("", "a top-level xs:%s requires a name", el.Name.Local)
+			return invalidf("", "a top-level xs:%s requires a name", el.Local())
 		}
 	case "element", "attribute":
 		if topLevel {
 			if !has("name") {
-				return invalidf("", "a top-level xs:%s requires a name", el.Name.Local)
+				return invalidf("", "a top-level xs:%s requires a name", el.Local())
 			}
 			for _, a := range []string{"minOccurs", "maxOccurs", "use", "form", "ref"} {
 				if has(a) {
-					return invalidf("", "a top-level xs:%s must not have @%s", el.Name.Local, a)
+					return invalidf("", "a top-level xs:%s must not have @%s", el.Local(), a)
 				}
 			}
 		}
@@ -315,12 +356,12 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 
 	// The particle child of a NAMED model-group definition carries no occurrence
 	// of its own — the occurrence belongs to the group reference.
-	if el.Name.Local == "group" && has("name") {
+	if el.Local() == "group" && has("name") {
 		for _, ch := range el.Children {
-			if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+			if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 				continue
 			}
-			switch ch.Name.Local {
+			switch ch.Local() {
 			case "sequence", "choice", "all":
 				if _, ok := ch.AttrLocal("minOccurs"); ok {
 					return invalidf("", "the content of a named xs:group must not have minOccurs")
@@ -334,43 +375,43 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 
 	// A reference carries no content of its own: xs:element/xs:attribute/
 	// xs:group/xs:attributeGroup with a @ref may hold nothing but an annotation.
-	switch el.Name.Local {
+	switch el.Local() {
 	case "element", "attribute", "group", "attributeGroup":
 		if has("ref") {
 			for _, ch := range el.Children {
-				if ch.Kind == xmltree.KindElement && ch.Name.Space == xsNS && ch.Name.Local != "annotation" {
-					return invalidf("", "xs:%s with a ref must not have %s children", el.Name.Local, ch.Name.Local)
+				if ch.Kind == xmltree.KindElement && ch.Space() == xsNS && ch.Local() != "annotation" {
+					return invalidf("", "xs:%s with a ref must not have %s children", el.Local(), ch.Local())
 				}
 			}
 		}
 	}
 
 	// An element/attribute may hold at most one inline type definition.
-	if el.Name.Local == "attribute" || el.Name.Local == "element" {
+	if el.Local() == "attribute" || el.Local() == "element" {
 		types := 0
 		for _, ch := range el.Children {
-			if ch.Kind == xmltree.KindElement && ch.Name.Space == xsNS &&
-				(ch.Name.Local == "simpleType" || ch.Name.Local == "complexType") {
+			if ch.Kind == xmltree.KindElement && ch.Space() == xsNS &&
+				(ch.Local() == "simpleType" || ch.Local() == "complexType") {
 				types++
 			}
 		}
 		if types > 1 {
-			return invalidf("", "xs:%s may have at most one inline type definition", el.Name.Local)
+			return invalidf("", "xs:%s may have at most one inline type definition", el.Local())
 		}
 	}
-	switch el.Name.Local {
+	switch el.Local() {
 	case "complexType", "restriction", "extension", "group", "attributeGroup":
 		groups, anyAttrs, seenAttr, seenAnyAttr := 0, 0, false, false
 		for _, ch := range el.Children {
-			if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+			if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 				continue
 			}
-			switch ch.Name.Local {
+			switch ch.Local() {
 			case "group", "all", "choice", "sequence":
 				groups++
 				// The content model must precede attribute declarations.
 				if seenAttr {
-					return invalidf("", "model group must come before attributes in xs:%s", el.Name.Local)
+					return invalidf("", "model group must come before attributes in xs:%s", el.Local())
 				}
 			case "anyAttribute":
 				anyAttrs++
@@ -380,36 +421,36 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 				seenAttr = true
 				// The attribute wildcard must be the last of the attribute uses.
 				if seenAnyAttr {
-					return invalidf("", "anyAttribute must be the last attribute in xs:%s", el.Name.Local)
+					return invalidf("", "anyAttribute must be the last attribute in xs:%s", el.Local())
 				}
 			}
 		}
 		// A complex type / derivation body admits at most one model-group particle
 		// (the content model) and at most one attribute wildcard.
 		if groups > 1 {
-			return invalidf("", "xs:%s has more than one model-group child", el.Name.Local)
+			return invalidf("", "xs:%s has more than one model-group child", el.Local())
 		}
 		if anyAttrs > 1 {
-			return invalidf("", "xs:%s has more than one anyAttribute", el.Name.Local)
+			return invalidf("", "xs:%s has more than one anyAttribute", el.Local())
 		}
 	}
 	// Every named schema component's name must be a valid NCName. (Top-level names
 	// are re-checked in the loader; this also covers local/anonymous decls.)
-	if name, ok := el.AttrLocal("name"); ok && ncNameElems[el.Name.Local] {
+	if name, ok := el.AttrLocal("name"); ok && ncNameElems[el.Local()] {
 		if !isNCName(applyWhiteSpace("collapse", name)) {
-			return invalidf("", "invalid name %q for xs:%s", name, el.Name.Local)
+			return invalidf("", "invalid name %q for xs:%s", name, el.Local())
 		}
 	}
 	// An inline type definition (a simpleType nested in restriction/list/union, or a
 	// complexType nested in an element) must be anonymous.
-	if _, hasName := el.AttrLocal("name"); hasName && el.Parent != nil && el.Parent.Name.Space == xsNS {
-		pl := el.Parent.Name.Local
-		if el.Name.Local == "simpleType" && (pl == "restriction" || pl == "list" || pl == "union") ||
-			el.Name.Local == "complexType" && pl == "element" {
-			return invalidf("", "an inline xs:%s must not have a name", el.Name.Local)
+	if _, hasName := el.AttrLocal("name"); hasName && el.Parent != nil && el.Parent.Space() == xsNS {
+		pl := el.Parent.Local()
+		if el.Local() == "simpleType" && (pl == "restriction" || pl == "list" || pl == "union") ||
+			el.Local() == "complexType" && pl == "element" {
+			return invalidf("", "an inline xs:%s must not have a name", el.Local())
 		}
 	}
-	switch el.Name.Local {
+	switch el.Local() {
 	case "all":
 		// cos-all-limited: an xs:all has minOccurs 0/1, maxOccurs 1, and (1.0 only)
 		// each of its member particles has maxOccurs ≤ 1. XSD 1.1 drops the member
@@ -436,7 +477,7 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 		}
 		if v == Version10 {
 			for _, ch := range el.Children {
-				if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS || ch.Name.Local != "element" {
+				if ch.Kind != xmltree.KindElement || ch.Space() != xsNS || ch.Local() != "element" {
 					continue
 				}
 				if a, ok := ch.AttrLocal("maxOccurs"); ok {
@@ -476,9 +517,9 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 		switch mode {
 		case "none", "interleave", "suffix":
 		default:
-			return invalidf("", "invalid xs:%s mode %q", el.Name.Local, mode)
+			return invalidf("", "invalid xs:%s mode %q", el.Local(), mode)
 		}
-		if el.Name.Local == "defaultOpenContent" && mode == "none" {
+		if el.Local() == "defaultOpenContent" && mode == "none" {
 			return invalidf("", "xs:defaultOpenContent mode may not be \"none\"")
 		}
 		hasAny := false
@@ -491,12 +532,12 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 			return invalidf("", "xs:openContent with mode=\"none\" must not have an xs:any child")
 		}
 		if mode != "none" && !hasAny {
-			return invalidf("", "xs:%s with mode=%q requires an xs:any child", el.Name.Local, mode)
+			return invalidf("", "xs:%s with mode=%q requires an xs:any child", el.Local(), mode)
 		}
 		// Inside a complexContent RESTRICTION an openContent needs a particle
 		// sibling to attach to (spec bug 16786, complex018); extensions are
 		// exempt (s3_4_1si06 — the base supplies their particle).
-		if el.Name.Local == "openContent" && el.Parent != nil && isXS(el.Parent, "restriction") {
+		if el.Local() == "openContent" && el.Parent != nil && isXS(el.Parent, "restriction") {
 			hasParticle := false
 			for _, sib := range el.Parent.Children {
 				if isXS(sib, "group") || isXS(sib, "sequence") || isXS(sib, "choice") || isXS(sib, "all") {
@@ -536,7 +577,7 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 					// emptiable particle — when the restriction carries its
 					// own <simpleType> (XSD 1.0 src-ct.2.1.2/2.2; 1.1
 					// derivation-ok-restriction 2.1).
-					if el.Name.Local == "simpleContent" && firstXSChild(ch, "simpleType") != nil {
+					if el.Local() == "simpleContent" && firstXSChild(ch, "simpleType") != nil {
 						break
 					}
 					return invalidf("", "a simpleType cannot restrict %s", b)
@@ -560,10 +601,10 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 		// must precede every component declaration (s3_4_1si02s).
 		seenComponent := false
 		for _, ch := range el.Children {
-			if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+			if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 				continue
 			}
-			switch ch.Name.Local {
+			switch ch.Local() {
 			case "element", "attribute", "notation", "simpleType", "complexType", "group", "attributeGroup":
 				seenComponent = true
 			case "defaultOpenContent":
@@ -571,23 +612,23 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 					return invalidf("", "xs:defaultOpenContent must precede the schema's component declarations")
 				}
 			}
-			switch ch.Name.Local {
+			switch ch.Local() {
 			case "element", "attribute", "group", "attributeGroup":
 				if _, ok := ch.AttrLocal("ref"); ok {
-					return invalidf("", "a top-level xs:%s must be a definition, not a ref", ch.Name.Local)
+					return invalidf("", "a top-level xs:%s must be a definition, not a ref", ch.Local())
 				}
 				if _, ok := ch.AttrLocal("minOccurs"); ok {
-					return invalidf("", "minOccurs is not allowed on a top-level xs:%s", ch.Name.Local)
+					return invalidf("", "minOccurs is not allowed on a top-level xs:%s", ch.Local())
 				}
 				if _, ok := ch.AttrLocal("maxOccurs"); ok {
-					return invalidf("", "maxOccurs is not allowed on a top-level xs:%s", ch.Name.Local)
+					return invalidf("", "maxOccurs is not allowed on a top-level xs:%s", ch.Local())
 				}
-				if ch.Name.Local == "element" || ch.Name.Local == "attribute" {
+				if ch.Local() == "element" || ch.Local() == "attribute" {
 					if _, ok := ch.AttrLocal("form"); ok {
-						return invalidf("", "form is not allowed on a top-level xs:%s", ch.Name.Local)
+						return invalidf("", "form is not allowed on a top-level xs:%s", ch.Local())
 					}
 				}
-				if ch.Name.Local == "attribute" {
+				if ch.Local() == "attribute" {
 					if _, ok := ch.AttrLocal("use"); ok {
 						return invalidf("", "use is not allowed on a top-level attribute")
 					}
@@ -595,7 +636,7 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 			}
 		}
 	}
-	switch el.Name.Local {
+	switch el.Local() {
 	case "attribute":
 		hasRef := has("ref")
 		hasType := has("type")
@@ -615,10 +656,32 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 				return invalidf("", "xs:attribute default requires use=optional")
 			}
 		}
+		if has("targetNamespace") && has("form") {
+			return invalidf("src-attribute.6.2", "xs:attribute has both targetNamespace and form")
+		}
 		if n := val("name"); n == "xmlns" {
 			return invalidf("", "an attribute declaration must not be named xmlns")
 		}
+	case "alternative":
+		n := 0
+		for _, is := range []bool{has("type"), hasChild("simpleType"), hasChild("complexType")} {
+			if is {
+				n++
+			}
+		}
+		if n != 1 {
+			return invalidf("src-ta", "xs:alternative must have either a type attribute or one inline type")
+		}
+	case "whiteSpace":
+		switch applyWhiteSpace("collapse", val("value")) {
+		case "preserve", "replace", "collapse":
+		default:
+			return invalidf("", "facet xs:whiteSpace has an invalid value %q", val("value"))
+		}
 	case "element":
+		if has("targetNamespace") && has("form") {
+			return invalidf("src-element.4.2", "xs:element has both targetNamespace and form")
+		}
 		if has("default") && has("fixed") {
 			return invalidf("", "xs:element has both default and fixed")
 		}
@@ -652,10 +715,10 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 // isTopLevelParent reports whether p is an xs:schema/redefine/override element
 // (so a component directly under it is a global definition).
 func isTopLevelParent(p *xmltree.Node) bool {
-	if p == nil || p.Name.Space != xsNS {
+	if p == nil || p.Space() != xsNS {
 		return false
 	}
-	switch p.Name.Local {
+	switch p.Local() {
 	case "schema", "redefine", "override":
 		return true
 	}
@@ -682,7 +745,7 @@ const errElementContent = "s4s-elt-invalid-content.1"
 // xs:assert or xs:openContent beside xs:simpleContent used to be. XSD 1.0 has
 // no assert/openContent; they are refused before this runs.
 func checkContentGrammar(el *xmltree.Node) error {
-	switch el.Name.Local {
+	switch el.Local() {
 	case "complexType":
 		return checkComplexTypeContent(el)
 	case "simpleContent", "complexContent":
@@ -693,13 +756,13 @@ func checkContentGrammar(el *xmltree.Node) error {
 			}
 			if body != nil {
 				return invalidAt(ch, errElementContent,
-					"xs:%s must contain exactly one of xs:restriction and xs:extension (a second, xs:%s, is not allowed)", el.Name.Local, ch.Name.Local)
+					"xs:%s must contain exactly one of xs:restriction and xs:extension (a second, xs:%s, is not allowed)", el.Local(), ch.Local())
 			}
 			body = ch
 		}
 		if body == nil {
 			return invalidAt(el, errElementContent,
-				"xs:%s must contain xs:restriction or xs:extension", el.Name.Local)
+				"xs:%s must contain xs:restriction or xs:extension", el.Local())
 		}
 	}
 	return nil
@@ -711,11 +774,11 @@ func checkComplexTypeContent(el *xmltree.Node) error {
 		if !isXSElement(ch) {
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "simpleContent", "complexContent":
 			if model != nil {
 				return invalidAt(ch, errElementContent,
-					"xs:complexType may have only one of xs:simpleContent and xs:complexContent (a second, xs:%s, is not allowed)", ch.Name.Local)
+					"xs:complexType may have only one of xs:simpleContent and xs:complexContent (a second, xs:%s, is not allowed)", ch.Local())
 			}
 			model = ch
 		case "openContent":
@@ -725,7 +788,7 @@ func checkComplexTypeContent(el *xmltree.Node) error {
 			openContent = ch
 		case "group", "all", "choice", "sequence":
 			if particle != nil {
-				return invalidAt(ch, errElementContent, "xs:complexType may have at most one model group (a second, xs:%s, is not allowed)", ch.Name.Local)
+				return invalidAt(ch, errElementContent, "xs:complexType may have at most one model group (a second, xs:%s, is not allowed)", ch.Local())
 			}
 			particle = ch
 		}
@@ -734,11 +797,11 @@ func checkComplexTypeContent(el *xmltree.Node) error {
 		return nil
 	}
 	for _, ch := range el.Children {
-		if !isXSElement(ch) || ch == model || ch.Name.Local == "annotation" {
+		if !isXSElement(ch) || ch == model || ch.Local() == "annotation" {
 			continue
 		}
 		return invalidAt(ch, errElementContent,
-			"xs:%s is not allowed in an xs:complexType with xs:%s (put it inside the xs:restriction or xs:extension)", ch.Name.Local, model.Name.Local)
+			"xs:%s is not allowed in an xs:complexType with xs:%s (put it inside the xs:restriction or xs:extension)", ch.Local(), model.Local())
 	}
 	return nil
 }
@@ -752,8 +815,8 @@ func validateSchemaAttrs(el *xmltree.Node, v Version) error {
 	if err := checkSchemaElement(el, v); err != nil {
 		return locateSchemaError(err, el)
 	}
-	if el.Kind == xmltree.KindElement && el.Name.Space == xsNS &&
-		(el.Name.Local == "appinfo" || el.Name.Local == "documentation") {
+	if el.Kind == xmltree.KindElement && el.Space() == xsNS &&
+		(el.Local() == "appinfo" || el.Local() == "documentation") {
 		return nil // arbitrary content — nothing below is schema grammar
 	}
 	for _, ch := range el.Children {
@@ -783,14 +846,22 @@ func invalidAt(n *xmltree.Node, code, format string, args ...any) *Error {
 // checkSchemaElement runs the checks that concern el alone (its attributes and
 // its direct children).
 func checkSchemaElement(el *xmltree.Node, v Version) error {
-	if el.Kind == xmltree.KindElement && el.Name.Space == xsNS {
-		if allowed, known := xsdAllowedAttrs[el.Name.Local]; known {
+	if el.Kind == xmltree.KindElement && el.Space() == xsNS {
+		if allowed, known := xsdAllowedAttrs[el.Local()]; known {
 			for _, a := range el.Attrs {
-				if a.Name.Space != "" {
+				if a.Space() != "" {
 					continue // foreign / xsi:* attributes are permitted
 				}
-				if !allowed[a.Name.Local] {
-					return invalidf("", "attribute %q is not allowed on xs:%s", a.Name.Local, el.Name.Local)
+				if !allowed[a.Local()] {
+					return invalidf("", "attribute %q is not allowed on xs:%s", a.Local(), el.Local())
+				}
+				if v == Version10 && xsd11OnlyAttrs[el.Local()][a.Local()] {
+					return invalidAt(el, "", "attribute %q of xs:%s is not allowed in XSD 1.0", a.Local(), el.Local())
+				}
+				if qnameAttrs[a.Local()] {
+					if q, bad := unboundPrefix(el, a); bad {
+						return invalidAt(el, "src-resolve", "undefined namespace prefix in %q", q)
+					}
 				}
 			}
 		}
@@ -800,47 +871,47 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 		// The schema-for-schemas gives component elements element-only content:
 		// no character data and no foreign-namespace children anywhere except
 		// inside xs:appinfo / xs:documentation (notatG001/002/003).
-		if el.Name.Local != "appinfo" && el.Name.Local != "documentation" {
+		if el.Local() != "appinfo" && el.Local() != "documentation" {
 			for _, ch := range el.Children {
 				if ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "" {
-					return invalidf("", "character data is not allowed inside xs:%s", el.Name.Local)
+					return invalidf("", "character data is not allowed inside xs:%s", el.Local())
 				}
-				if ch.Kind == xmltree.KindElement && ch.Name.Space != xsNS {
-					return invalidf("", "element {%s}%s is not allowed inside xs:%s", ch.Name.Space, ch.Name.Local, el.Name.Local)
+				if ch.Kind == xmltree.KindElement && ch.Space() != xsNS {
+					return invalidf("", "element {%s}%s is not allowed inside xs:%s", ch.Space(), ch.Local(), el.Local())
 				}
 			}
 		}
-		if allowedCh, known := xsdAllowedChildren[el.Name.Local]; known {
+		if allowedCh, known := xsdAllowedChildren[el.Local()]; known {
 			for _, ch := range el.Children {
-				if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+				if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 					continue // text / foreign elements handled elsewhere
 				}
-				if v == Version10 && el.Name.Local == "all" && ch.Name.Local == "any" {
+				if v == Version10 && el.Local() == "all" && ch.Local() == "any" {
 					return invalidf("", "an XSD 1.0 xs:all group may contain only element declarations")
 				}
-				if v == Version10 && xsd11OnlyElements[ch.Name.Local] {
-					return invalidAt(ch, "", "xs:%s is an XSD 1.1 construct (not valid in a 1.0 schema)", ch.Name.Local)
+				if v == Version10 && xsd11OnlyElements[ch.Local()] {
+					return invalidAt(ch, "", "xs:%s is an XSD 1.1 construct (not valid in a 1.0 schema)", ch.Local())
 				}
-				if !allowedCh[ch.Name.Local] {
-					return invalidf("", "element xs:%s is not allowed inside xs:%s", ch.Name.Local, el.Name.Local)
+				if !allowedCh[ch.Local()] {
+					return invalidf("", "element xs:%s is not allowed inside xs:%s", ch.Local(), el.Local())
 				}
 			}
 		}
-		if el.Name.Local == "element" {
+		if el.Local() == "element" {
 			// Grammar order: annotation?, (simpleType|complexType)?, then the
 			// identity constraints — a type AFTER unique/key/keyref is invalid
 			// (idZ003).
 			seenIC := false
 			for _, ch := range el.Children {
-				if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+				if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 					continue
 				}
-				switch ch.Name.Local {
+				switch ch.Local() {
 				case "unique", "key", "keyref":
 					seenIC = true
 				case "simpleType", "complexType":
 					if seenIC {
-						return invalidf("", "xs:%s must precede the identity constraints of xs:element", ch.Name.Local)
+						return invalidf("", "xs:%s must precede the identity constraints of xs:element", ch.Local())
 					}
 				}
 			}
@@ -848,7 +919,7 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 		// Every component element admits at most one xs:annotation, and it must be
 		// the first child. Only xs:schema / xs:redefine / xs:override may carry
 		// several annotations interspersed with their other children.
-		switch el.Name.Local {
+		switch el.Local() {
 		case "schema", "redefine", "override":
 			// several annotations allowed, interspersed
 		case "appinfo", "documentation":
@@ -856,15 +927,15 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 		default:
 			seenOther, annots := false, 0
 			for _, ch := range el.Children {
-				if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+				if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 					continue
 				}
-				if ch.Name.Local == "annotation" {
+				if ch.Local() == "annotation" {
 					if annots++; annots > 1 {
-						return invalidf("", "xs:%s may have at most one xs:annotation", el.Name.Local)
+						return invalidf("", "xs:%s may have at most one xs:annotation", el.Local())
 					}
 					if seenOther {
-						return invalidf("", "xs:annotation must be the first child of xs:%s", el.Name.Local)
+						return invalidf("", "xs:annotation must be the first child of xs:%s", el.Local())
 					}
 				} else {
 					seenOther = true
@@ -882,18 +953,18 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 		}
 		// restriction/extension children depend on their context (simple type vs
 		// simpleContent vs complexContent), so validate them from the parent.
-		if allowedD, ok := derivChildrenByParent[el.Name.Local]; ok {
+		if allowedD, ok := derivChildrenByParent[el.Local()]; ok {
 			for _, body := range el.Children {
 				if !isXS(body, "restriction") && !isXS(body, "extension") {
 					continue
 				}
-				allowed := allowedD[body.Name.Local]
+				allowed := allowedD[body.Local()]
 				for _, ch := range body.Children {
-					if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+					if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 						continue
 					}
-					if !allowed[ch.Name.Local] {
-						return invalidf("", "element xs:%s is not allowed inside xs:%s", ch.Name.Local, body.Name.Local)
+					if !allowed[ch.Local()] {
+						return invalidf("", "element xs:%s is not allowed inside xs:%s", ch.Local(), body.Local())
 					}
 				}
 			}
@@ -904,5 +975,5 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 
 // isXSElement reports whether n is an element of the XSD namespace.
 func isXSElement(n *xmltree.Node) bool {
-	return n.Kind == xmltree.KindElement && n.Name.Space == xsNS
+	return n.Kind == xmltree.KindElement && n.Space() == xsNS
 }

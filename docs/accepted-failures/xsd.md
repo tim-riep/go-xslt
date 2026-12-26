@@ -1,7 +1,7 @@
 # XSD (`xsdtests`): failing cases
 
-XSD 1.0: 39,396 of 39,401 pass, 5 fail. XSD 1.1: 41,549 of 41,553 pass,
-4 fail. Nothing is reported as unsupported. The full investigation history
+XSD 1.0: 39,396 of 39,401 pass, 5 fail. XSD 1.1: 41,550 of 41,553 pass,
+3 fail. Nothing is reported as unsupported. The full investigation history
 is in `tools/xsd_results.txt` (sections M28 and M30).
 
 ## XSD 1.0
@@ -33,11 +33,6 @@ cross-document tests.
 ### `all308.xsd`
 **Status:** Accepted (disputed in the suite).
 Marked disputed in the suite (W3C bug 6202).
-
-### `particlesZ026`
-**Status:** Accepted.
-The test-suite task force declared the outcome implementation-determined
-(W3C bug 4071).
 
 ### `particlesZ033_g`
 **Status:** Accepted.

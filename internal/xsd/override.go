@@ -22,10 +22,10 @@ import (
 func overrideComponents(ov *xmltree.Node) []*xmltree.Node {
 	var out []*xmltree.Node
 	for _, ch := range ov.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
-		if _, ok := ch.AttrLocal("name"); ok && ch.Name.Local != "annotation" {
+		if _, ok := ch.AttrLocal("name"); ok && ch.Local() != "annotation" {
 			out = append(out, ch)
 		}
 	}
@@ -38,9 +38,9 @@ func checkOverrideUniqueness(ov *xmltree.Node) error {
 	seen := map[string]bool{}
 	for _, ch := range overrideComponents(ov) {
 		n, _ := ch.AttrLocal("name")
-		key := ch.Name.Local + " " + applyWhiteSpace("collapse", n)
+		key := ch.Local() + " " + applyWhiteSpace("collapse", n)
 		if seen[key] {
-			return invalidf("src-override", "duplicate %s %q in one xs:override", ch.Name.Local, n)
+			return invalidf("src-override", "duplicate %s %q in one xs:override", ch.Local(), n)
 		}
 		seen[key] = true
 	}
@@ -82,7 +82,7 @@ func transplantClone(src *xmltree.Node, parent *xmltree.Node) *xmltree.Node {
 	cp := cloneSchemaTree(src, parent)
 	have := map[string]bool{}
 	for _, ns := range cp.NSDecls() {
-		have[ns.Name.Local] = true
+		have[ns.Local()] = true
 	}
 	inscope := src.InScopeNamespaces()
 	if _, ok := inscope[""]; !ok {
@@ -93,8 +93,8 @@ func transplantClone(src *xmltree.Node, parent *xmltree.Node) *xmltree.Node {
 			continue
 		}
 		cp.AddNS(&xmltree.Node{
-			Kind: xmltree.KindNamespace,
-			Name: xmltree.Name{Local: pfx}, Value: uri, Parent: cp,
+			Kind:    xmltree.KindNamespace,
+			NameRef: &xmltree.Name{Local: pfx}, Value: uri, Parent: cp,
 		})
 	}
 	return cp
@@ -105,7 +105,7 @@ func transplantClone(src *xmltree.Node, parent *xmltree.Node) *xmltree.Node {
 // transform compares QName(tns, @name); the tns halves are already forced
 // equal-or-chameleon by directiveTnsOK.)
 func ovMatch(comps []*xmltree.Node, n *xmltree.Node) *xmltree.Node {
-	if n.Kind != xmltree.KindElement || n.Name.Space != xsNS {
+	if n.Kind != xmltree.KindElement || n.Space() != xsNS {
 		return nil
 	}
 	name, ok := n.AttrLocal("name")
@@ -114,7 +114,7 @@ func ovMatch(comps []*xmltree.Node, n *xmltree.Node) *xmltree.Node {
 	}
 	name = applyWhiteSpace("collapse", name)
 	for _, c := range comps {
-		if c.Name.Local != n.Name.Local {
+		if c.Local() != n.Local() {
 			continue
 		}
 		cn, _ := c.AttrLocal("name")
@@ -132,21 +132,21 @@ func applyOverride(target, ov *xmltree.Node) *xmltree.Node {
 	cp := cloneSchemaTree(target, target.Parent)
 	newKids := make([]*xmltree.Node, 0, len(cp.Children))
 	for _, ch := range cp.Children {
-		if ch.Kind != xmltree.KindElement || ch.Name.Space != xsNS {
+		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			newKids = append(newKids, ch)
 			continue
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "import":
 			newKids = append(newKids, ch) // verbatim
 		case "include":
 			// include → override carrying ALL of ov's children (over020's
 			// chameleon chain relies on this rewriting).
 			nov := &xmltree.Node{Kind: xmltree.KindElement,
-				Name: xmltree.Name{Space: xsNS, Local: "override"}, Parent: cp}
+				NameRef: &xmltree.Name{Space: xsNS, Local: "override"}, Parent: cp}
 			if loc, ok := ch.AttrLocal("schemaLocation"); ok {
 				nov.Attrs = append(nov.Attrs, &xmltree.Node{Kind: xmltree.KindAttribute,
-					Name: xmltree.Name{Local: "schemaLocation"}, Value: loc, Parent: nov})
+					NameRef: &xmltree.Name{Local: "schemaLocation"}, Value: loc, Parent: nov})
 			}
 			for _, oc := range ov.Children {
 				if oc.Kind == xmltree.KindElement {
@@ -159,10 +159,10 @@ func applyOverride(target, ov *xmltree.Node) *xmltree.Node {
 			// ov components matching none of the ORIGINAL children (over009;
 			// over009temp.xsd is the hand-computed expected output).
 			nov := &xmltree.Node{Kind: xmltree.KindElement,
-				Name: xmltree.Name{Space: xsNS, Local: "override"}, Parent: cp}
+				NameRef: &xmltree.Name{Space: xsNS, Local: "override"}, Parent: cp}
 			if loc, ok := ch.AttrLocal("schemaLocation"); ok {
 				nov.Attrs = append(nov.Attrs, &xmltree.Node{Kind: xmltree.KindAttribute,
-					Name: xmltree.Name{Local: "schemaLocation"}, Value: loc, Parent: nov})
+					NameRef: &xmltree.Name{Local: "schemaLocation"}, Value: loc, Parent: nov})
 			}
 			for _, sub := range ch.Children {
 				if m := ovMatch(comps, sub); m != nil {
@@ -227,12 +227,12 @@ func sigNode(b *strings.Builder, n *xmltree.Node) {
 		}
 	case xmltree.KindElement:
 		b.WriteString("e:")
-		b.WriteString(n.Name.Space)
+		b.WriteString(n.Space())
 		b.WriteByte('|')
-		b.WriteString(n.Name.Local)
+		b.WriteString(n.Local())
 		attrs := make([]string, 0, len(n.Attrs))
 		for _, a := range n.Attrs {
-			attrs = append(attrs, a.Name.Space+"|"+a.Name.Local+"="+a.Value)
+			attrs = append(attrs, a.Space()+"|"+a.Local()+"="+a.Value)
 		}
 		sort.Strings(attrs)
 		for _, a := range attrs {

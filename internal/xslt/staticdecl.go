@@ -92,13 +92,13 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 		}
 	}
 	for _, ch := range elementChildren(root) {
-		if ch.Name.Space != NS {
+		if ch.Space() != NS {
 			continue
 		}
 		if err := c.expandShadowAttrs(ch); err != nil {
 			return err
 		}
-		switch ch.Name.Local {
+		switch ch.Local() {
 		case "include", "import":
 			sub, subBase, abs, ok := c.loadStaticModule(ch, baseDir, seen)
 			if !ok {
@@ -107,7 +107,7 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 				continue
 			}
 			var err error
-			if ch.Name.Local == "import" {
+			if ch.Local() == "import" {
 				m := &staticModule{}
 				err = c.walkStatics(sub, subBase, m, true, counter, seen, false)
 			} else {
@@ -154,7 +154,7 @@ func (c *compiler) recordStaticDecl(ch *xmltree.Node, owner *staticModule) error
 	qn := resolveQName(ch, name)
 	key := clark(qn.Space, qn.Local)
 
-	rec := staticDeclRec{key: key, mod: owner, el: ch, kind: ch.Name.Local, name: name}
+	rec := staticDeclRec{key: key, mod: owner, el: ch, kind: ch.Local(), name: name}
 	if sel, ok := c.hostStaticSelect(ch, key); ok {
 		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
 		v, err := env.eval(sel)
@@ -166,7 +166,7 @@ func (c *compiler) recordStaticDecl(ch *xmltree.Node, owner *staticModule) error
 		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
 		v, err := env.eval(sel)
 		if err != nil {
-			return errAt(ch, "static %s %s: %v", ch.Name.Local, name, err)
+			return errAt(ch, "static %s %s: %v", ch.Local(), name, err)
 		}
 		rec.value = v
 	} else {
@@ -283,7 +283,7 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 	registerFeatures(doc, c.feat)
 	doc.SetBase(fileURI(abs))
 	sub := xmltree.RootElement(doc)
-	if sub == nil || sub.Name.Space != NS {
+	if sub == nil || sub.Space() != NS {
 		return nil, "", "", false
 	}
 	seen[abs] = true
@@ -304,7 +304,7 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 // extra parse — when there is more than one module.
 func hasSecondaryModules(root *xmltree.Node) bool {
 	for _, ch := range elementChildren(root) {
-		if ch.Name.Space == NS && (ch.Name.Local == "include" || ch.Name.Local == "import") {
+		if ch.Space() == NS && (ch.Local() == "include" || ch.Local() == "import") {
 			return true
 		}
 	}

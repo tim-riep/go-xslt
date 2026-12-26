@@ -75,14 +75,13 @@ dragging in the GUI's Wails/CGo dependencies:
   or it pins a window; `TestStreamReaderWindowBoundaries` runs every window
   size from one byte). A streamed element with up to three attributes is
   ONE allocation with its attribute nodes, their pointer list and the slot
-  for its first child (`streamElementSlab`): at 152 bytes a node each shape
-  ends exactly on a size class (160/320/480/640), which
+  for its first child (`streamElementSlab`): at 112 bytes a node each shape
+  ends on or close below a size class (128/240/384/480), which
   `TestNodeSizeStaysInItsAllocatorClass` pins — a field added to `Node`
-  moves every shape up a class. When the window shows character data right
+  moves every node up a class (Round 37). When the window shows character data right
   after the start tag, the shapes with up to two attributes also hold the
-  node for that first text child (`streamElem0T..2T`: 320/480/640, the
-  class the element and a separate 160-byte text node took together; three
-  attributes would land in 896 > 800, so that shape has none): a node and a
+  node for that first text child (`streamElem0T..2T`: 240/352/480;
+  the shape with three has none): a node and a
   child that keep each other alive may share an allocation, two RECORDS
   never may. `CopyTypeInfo(dst, src)` must be used at every
   node-rebuild/copy site to carry `TypeAnno`/`SchemaType`/`Nilled`/
@@ -141,8 +140,10 @@ dragging in the GUI's Wails/CGo dependencies:
   validate-**in-place** entry point for a tree that already exists (vs.
   `Validate`, which parses from text) — kept behaviorally identical to
   `Validate` via a standing differential test over the whole XSD conformance
-  corpus. Content-model matching: a memoized position-set NFA (`content.go`)
-  for ≤600 children; `bigmatch.go`'s linear counting matcher above that.
+  corpus. Content-model matching, linear for any model and any number of
+  children: `bigmatch.go`'s counting matcher where a name says which particle
+  takes a child, else (and for every "no") the automaton of `modelauto.go`
+  (Round 35).
   Per-call scratch (`validateScratch`, a field of the per-call Schema copy):
   the assertion tree of every element is carved from ONE `xmltree.TreeAlloc`
   that `Reset` reuses (so no node of an assertion tree may be kept past
@@ -158,8 +159,7 @@ dragging in the GUI's Wails/CGo dependencies:
   4.2.3 (`fieldOnNillable`, silent where the declaration cannot be told).
   A field that selects an element with neither element nor character children
   (white space is content), not nilled, takes its declaration's default/fixed
-  value (`defaultedContent`, §3.11.4), for a keyref too — unlike an ABSENT
-  attribute's default, which only key/unique use (idH015/016, idK004). Key
+  value (`defaultedContent`, §3.11.4). Key
   tables are built before the subtree is validated, so the declaration comes
   from `elementDeclOf`: by name in the parent's model like `elementTypeOf`
   (`declByName`), by position (`matchedDecls`, through `attributeDecls`) for a
@@ -193,8 +193,7 @@ dragging in the GUI's Wails/CGo dependencies:
   through a `collector` on the per-call Schema copy — nil on the `ValidateNode`
   path, which still stops at the first. Recording points are `soft()` calls
   (child errors, attributes, each assertion, content-model mismatch →
-  `errModelMismatch`); the skip-wildcard excuse withdraws what a child already
-  recorded (`uncollect`). After a first error an `ErrUnsupported`/panic ends
+  `errModelMismatch`). After a first error an `ErrUnsupported`/panic ends
   the list instead of replacing the invalid verdict.
   `explain.go`: when the matcher says "no" and a collecting `Validate` is
   running, a small position automaton (unrolled occurrence bounds, shortest
@@ -405,7 +404,7 @@ Desktop GUI (**run from `desktop/`**):
   In the serializer, `defURI`/`defOK` mirror `prefixes[""]`: `declare` and
   `undeclare` are the only writers of `prefixes` and keep the mirror.
   The serializer's output is gathered in `s.out` and reaches the writer
-  `s.b` only through `flush` (at `outFlushSize`, 16 KB, and at the end of
+  `s.b` only through `flush` (at `outFlushSize`, and at the end of
   `writeDoc`; the ChunkWriter flushes before its own `bufio` flush):
   `startTag` builds the whole start tag (indentation, `<`, name,
   declarations, attributes) in place at the END of `s.out`, its caller's
@@ -610,9 +609,9 @@ Desktop GUI (**run from `desktop/`**):
   stream still has the end tag, which `FuzzTokenizer` and the suites
   compare with encoding/xml. Both readers read a token from the tokenizer's own
   fields (`tz.name`, `tz.attrs`), which hold until its next call; nothing
-  may call `next` while a token is still being consumed. The stream
-  reader's `nameCache` in front of `nameIntern` holds interned strings
-  only, never a window substring. `normalizeIDAttr` is an inlinable test
+  may call `next` while a token is still being consumed. The
+  strings the stream reader keeps (`nameIntern`) are copies, never window
+  substrings. `normalizeIDAttr` is an inlinable test
   that hands the rare case to `normalizeIDValue`; keep its cost under the
   inlining budget (check `-gcflags=-m`).
 - **Optional features are per stylesheet** (`internal/xslt/features.go`,
@@ -686,6 +685,7 @@ Desktop GUI (**run from `desktop/`**):
   (`Limits` — MaxSteps 20 M, MaxDepth 10,000, lower only), which nested
   `fn:transform` runs SHARE. All limit errors are XPDY0130 (not XTDE0040,
   which means "no such initial template"). `engine/limits_test.go`'s
+  The regex backtracker keeps a stack of its own, bounded in steps and size.
   `TestNoStackOverflow` pins the crash inputs. A new recursive walk over
   input-controlled structure needs the same treatment.
   Entity expansion is bounded the same way: `expansionLimit` (8 × the
@@ -1375,7 +1375,7 @@ Desktop GUI (**run from `desktop/`**):
   nothing is indented, in one local slice (tail, escaped text, end tag)
   with one store of `s.out` and one flush test: the bytes are the child
   loop's — a change to the loop's text case (`escTextXML`,
-  `textXMLReplacer`) is made there too — and only the flush boundaries
+  `appendEscaped`) is made there too — and only the flush boundaries
   may differ.
 - **Round 20B's shortcuts and their contracts.** The serializer's escaper
   table has an `escC0` class (0x01–0x1F bar tab, LF and CR; not NUL, like
@@ -1482,7 +1482,7 @@ Desktop GUI (**run from `desktop/`**):
   (`wellKnownURI` in the parser; the stream reader's clone is skipped for
   it), so a node's `Name.Space` in that namespace IS the constant's string
   data, which is also `xslt.NS` (identical literals are one symbol): the
-  compiler's `el.Name.Space == NS` is the runtime's pointer test, never a
+  compiler's `el.Space() == NS` is the runtime's pointer test, never a
   byte comparison. `TestXSLTNamespaceIsTheConstant` pins the two constants
   as one string and both readers' handing it out; a new reader or a new
   place that binds a namespace URI hands a well-known one out the same way
@@ -1768,6 +1768,325 @@ Desktop GUI (**run from `desktop/`**):
   sides, and `lookupRing` keeps up to 16 sets of candidates per filter.
   `withTest` must not touch a step that `Step.Fuse` holds a copy of. Tests:
   `TestRunValuesMatchEvaluation`, `TestLookupSetsInTurns`.
+- **Round 34's shortcuts and their contracts** (single operations on short
+  values). `evalExprNode` is a type switch whose larger cases are functions of
+  their own (`evalNodeXxx`): a case with locals written into it grows the
+  frame of EVERY evaluation. `LiteralExpr.atom` is shared by all runs and never
+  changed. An inline function's frame (`inlineFrame`, two parameters) is used
+  again for the next call only while `ArgStack.captures` has not moved, no
+  error came and a stack is there; there is no defer. `Function.readArgs` says
+  that a function item only reads its argument slice during the call: then
+  `callArgs` (for-each, filter, folds, for-each-pair, sort) hands the same
+  slice to every call; a new kind of function item leaves it false until its
+  implementation has been read. "." as an operand or argument is read through
+  `selfScratch`, which takes a node focus only. `simpleContentJoin` joins its
+  parts once. `TestSingleOperationsMatchPlain` runs every operation over every
+  pair of values; `SINGLE_DUMP=file` writes the results, to be compared with
+  those of the version before.
+- **Round 35's shortcuts and their contracts** (internal/xsd). `modelauto.go`
+  decides every content model: a `cont` is what a model still wants after the
+  children read so far, hash-consed per `modelAuto` (one per particle and
+  validation, `Schema.autos`), and the set of conts after each child is all a
+  match needs. `takers` answers what
+  takes each child, an `*ElementDecl` or a `*wildcard` (open content's too); a
+  new question about "the ways of matching" goes there, never into a match per
+  child. `ErrUnsupported` remains
+  for more than `autoWork` steps only. `modelref_test.go` keeps the matcher it
+  replaced as the reference (`TestModelAutomatonMatchesReference`,
+  `MODEL_GEN=60000 MODEL_SEED=n`). `lexcompare.go` works on lexical forms: what
+  `lexicalCompare` decides must be `xpath.CompareAtomic`'s answer for the two
+  casts, what `lexicallyOut` rules out `checkPrimitiveLexical` must refuse, and
+  the short forms of `appendCanonLexical` are the general ones
+  (`lexcompare_test.go` compares each); a new primitive type declines there.
+  Bounds of durations use `xpath.CompareDurations` (four reference dates;
+  incomparable is out of bounds, XSD 1.0 Part 2 §3.2.6.3), which is NOT the
+  order of XPath's `CompareAtomic`. `elementTypeOf` applies `xs:alternative`.
+  A field's nodes are in `validateScratch.field` until the next evaluation.
+  `Schema.hasInheritable` must be set by whatever makes an attribute use
+  inheritable.
+- **Round 36's shortcuts and their contracts.** `cmd/go-xslt/gc.go`
+  (`expectTree`) is the ONE place that touches the garbage collector's
+  settings: the command line program puts its first collection off until the
+  heap has the size of the parsed tree, estimated from the markup, and the
+  finalizer of an object made then puts the usual rule back. The library must
+  never do so (GOGC belongs to the process); `website/performance.md` tells a
+  host program what it can choose. `roundFloatPlaces` holds f·10^p exactly as
+  product and FMA error, so it must stay within its bounds (|x| < 2^52,
+  places 0 to 22); it answers for fn:round (half up) and
+  fn:round-half-to-even. `shortestDecimal` gives format-number the digits
+  strconv prints, `renderPlain` writes them for a picture without explicit
+  grouping positions, and `ArgStack.pics` keeps the last two pictures taken
+  apart (never changed after `parsePicture`). The parser's FIRST slabs are
+  sized by the markup of a source under 16·292 bytes; a variable for the size
+  shared by its closures costs every parse 2 %. `fusedSelf` is
+  `evalFusedArg` for ".": keep the ends of the two the same. Tests:
+  `TestRoundFloatPlacesMatchesRat`, `TestFormatNumberPlainMatchesGeneral`,
+  `TestExpectTreeRestoresGC`.
+- **Round 37's shortcuts and their contracts.** A `Node` holds a POINTER to its
+  name (`NameRef *Name`, nil for a text node, a comment, a document): 112 bytes
+  instead of 152. The `Name` is shared — by the nodes of one name in a parsed
+  document, by copies with their originals (`NewElementRef`, `SetAttrRef`,
+  `AppendAttrFrom`…), by compiled literal elements with every result — so it is
+  NEVER changed in place, only replaced (`SetQName`). Read it with `Local()`,
+  `Space()`, `Prefix()`, `QName()`; in a loop take `NameRef` once and test it for
+  nil. Equal pointers mean equal names, different pointers say nothing. The
+  parser's and the stream reader's names come from the tokenizer's `nameTable`
+  (knownname.go): `expect` compares the input with the two names that came after
+  the last one before (a hit needs a byte behind it that is no name byte, so a
+  non-ASCII one goes the general way), `learn` files what `nsname` read; it
+  changes no token, offset or error. `t.tagAttrs` are the known names of
+  `t.attrs`, one for one; what `withNSDefaults` appends has none and is a
+  declaration always. A resolved name is remembered with the number of its
+  namespace scope: whoever clones a frame gives it a new number.
+  `knownName.inXML` spares `normalizeIDAttr` and the xml:space test for every
+  attribute that is not xml:…. Slabs of nodes or pointers leave room for the
+  allocator's 8-byte header (73 nodes, 1023 pointers): a power of two wastes an
+  eighth of the next class. `xsltElemSpecs` is taken apart in `init`; a list
+  changed later has no effect. `TestKnownNamesMatchDecoder`.
+- **Round 38's rules** (corrections found by comparing 100,000 generated
+  expressions with another processor, each settled by the W3C text).
+  An instruction that must look at what its body made before passing it on
+  (xsl:try, xsl:where-populated, the parts beside xsl:on-empty, the body of
+  xsl:perform-sort) builds it in `newValueFrag()` and hands it over with
+  `flushItems`: attributes and namespaces go to the element, atomics are joined
+  as §5.7.2 says, nodes keep their identity in a value. Never move `frag.Children`
+  by hand: the attributes were lost that way. In a collector every item that is
+  not a node has its `RealItem`, atomics too (`appendAtomicItem`,
+  `itemText`, the ONE maker of the text node that stands for an item), so a test for "a map, array or function" is not
+  `RealItem() != nil`; `vacuous` is §8.4.1's rule for on-empty/where-populated.
+  A sort key is compared by its type for groups as for items (`sortOrder`,
+  §13.1.2); `<xsl:sort/>` is `select="."`. current-merge-key() is absent in a
+  function CALLED from the merge-action (`funcDepth`, counted from the
+  xsl:merge). `quotient.go` gives `NewDecimal`'s digits for a quotient without an
+  end from 64-bit arithmetic, or declines (`TestQuotient…`). `pow` and `log10`
+  (exp.go) are used for math:pow, math:exp10 and math:log10: never math.Pow
+  there. Atomizing a function or map is FOTY0013. Tests: typed_items_test.go
+  (internal/xslt), corrections_test.go (internal/xpath).
+- **Round 39's rules** (constructed content, garbage in grouping and merging).
+  `xmltree.FinishContent` (nodeext.go) is the ONE place that brings the content
+  of a constructed element or document into its final form (XSLT 3.0 §5.7.1: no
+  zero-length text node, no two adjacent ones, no trace of atomic values);
+  whatever constructs one calls it, unless `Finished()` says there is nothing to
+  do. A document put into other content goes through `appendContent`
+  (transform.go): an EMPTY one leaves a zero-length text node behind, so that
+  the atomic values on both sides of it are not joined by a space (step 3 comes
+  before step 4; seqtor-017). `Node.Atomic` is a bit of `Node.flags`;
+  `NewItemText`, `NewCarrier` and `NewItemCollector` make a node and its extension
+  in one allocation. In instr_foreachgroup.go and instr_merge.go a group is a
+  capacity-cut part of the population or of one shared list: never written.
+  `patState.order` holds what `sortOrder` returned until its next call. An
+  `mrgKeyVal` with `text` stands for an untyped or string key without an atom
+  (`mrgCompare` must give what the atoms give). `tcCatch.uses` is a scan of the
+  catch's TEXT for the names of the err: variables: a name too many is
+  harmless, one missing is a bug. `applyValidation` and `topFrame` are small on
+  purpose: the test is inlined, the work is behind it. Tests:
+  `TestConstructedContentIsNormal`, `TestGroupsMatchReference`.
+- **Round 40's shortcuts and their contracts** (less garbage; trees of their own).
+  A tree a construct hands on as a value is NUMBERED before anything can see it
+  (`xmltree.AssignOrder`; `constructedValue` in instr_accumulator.go does it for
+  the frag of a body): an unnumbered one gives every node the same generate-id.
+  An accumulator rule's body is a sequence like any other (§18.2.2), never a
+  document around it. `emptySeq`/`xpath.EmptySequence` is the empty sequence
+  already boxed: return it instead of `Sequence{}`. `actionArgs` (ast.go) lists
+  the built-ins that only call their function argument and never hand it on: an
+  inline function written there (`InlineFunc.isAction`) is made without
+  `ctx.capture()`; a function goes into the list only after its implementation
+  was read (`TestActionFunctionsCapture`). `evalSequence` reads the paths of a
+  sequence in the scratch array and gathers their nodes as one node set; a set of
+  `growMin` nodes is copied out (`evalPart`), for joinSequence remembers it.
+  In internal/xsd, `accepts` asks a member of a union for a yes or no: what
+  `lexicallyOut` rules out needs no error value. `idLike` of a list or union says
+  whether any item or member can carry an ID. `validateScratch.nfas`, `effAttrs`,
+  `ctaEl`/`ctaCtx` and `nsNames` belong to ONE call of Validate: a ComplexType is
+  copied by value in loader.go, so it can hold no atomic field for a cache.
+- **Round 41's rules** (maps in one allocation, places in constructed content,
+  XSD rules compared with a second validator on random schemas).
+  `newMapBlock` (map.go) makes a small map with its log, its trie node and the
+  room for its entries in ONE allocation; `fill` puts entries in and only for
+  the maker (`MapBuilder` for the host). An xsl:map-entry goes to the xsl:map
+  whose content it is written in (`mpState`), never to one that is being built
+  further out. In content being constructed, `afterChild` is the ONE test for
+  XTDE0410/0420 (a zero-length text node is no child), `addNSItem` keeps the
+  place of a namespace node in a sequence, `apart` keeps the items of a typed
+  template from being joined. `Pattern.MatchKind`: no pattern of a node kind
+  matches a carrier of an atomic value.
+  In internal/xsd: *the validation-path* (Structures 1.1 §3.8.4.1). Where an
+  element particle and a wildcard compete, the element takes the child whatever
+  comes after, so `(any?, a)` does not take `a a`; open content takes only what
+  the model has no path for. `modelAuto.anyPath` is the old "any way of matching"
+  and exists for the reference test only. *Restriction of content*
+  (modelsubset.go): in 1.1 `contentSubset` reads the automata of both models side
+  by side and answers what §3.4.6.4 asks; `subsetUnknown` (too much work, or
+  clause 2 not plain) leaves it to the particles, which 1.0 always compares.
+  `subsetNames` must have a representative for every class of names that a term
+  can tell apart: a new property of `wildcard` goes in there.
+  `TestContentSubsetMatchesWords` checks both answers. particlesK006 is the one
+  case where the suite contradicts the text (`contentRestricts`).
+  A particle with maxOccurs="0" is no component: `parseModelGroup` drops it.
+  `SimpleType.builtinRef` is THE test for "a reference to a built-in type"; a
+  type a schema declares has `declared`, also an anonymous one without facets.
+  `contextType`/`contextTypeOK` are 1.1's locally declared type (dynamic EDC,
+  lax wildcards); `ElementDecl.undeclared` marks the declaration made up for an
+  element that only xsi:type governs. Checks of a schema that need complete
+  types run as post-passes (`checkElementValues`, `checkInlinedSimpleTypes`).
+  Tests: schema_rules_test.go, `localtests/xsd/content`, `…/datatypes`.
+- **Round 42's rules** (internal/xsd: schemas of several documents, compared
+  with a second validator). `adoptNamespace` (imports.go) is THE place for a
+  document without a target namespace: it rewrites every reference before the
+  document is collected (Structures 1.1 §F.1), so nothing later asks where a
+  name was written; a new attribute that names a component goes in there. Such
+  a document is collected once per namespace it is included into
+  (`contentKey`, `adopted`). A redefinition is applied right after its component
+  is built (`redefined` in compile), so components derived from it, and
+  literals checked against it, see the new one; the order in which types and
+  attribute groups are built follows what the redefinitions refer to as well,
+  and `simpleTypeDeps` the anonymous types inside. The original of a redefined
+  complex type stays in `allCTs`: it must be correct too. Two attribute uses
+  collide by name only if they are not the SAME `*attrUse` ({attribute uses} is
+  a set). `closeAttrGroups` gives circular groups (1.1) the uses of all.
+  `blockedMethod` is the one test for a derivation that is blocked.
+  `c.alternated` lists every declaration with type alternatives, local ones
+  too. Tests: multidoc_test.go, schema_rules_test.go.
+- **Round 43's rules** (serialization, compared with another processor on random
+  `xsl:output` definitions; Serialization 3.1 §5–§8). The serializer writes
+  UTF-8 text; `internal/xmltree/outenc.go` is THE place for output encodings:
+  what one can carry (`outEncoding.fits`), its name (an unknown one is UTF-8 for
+  the xml methods, SESU0007 for html and text) and its octets
+  (`NewOutputWriter`, used by TransformTo under `Request.EncodeOutput`, which the
+  command line program sets, and by `EncodeText`). A character the encoding lacks
+  and that is still in the finished text stands where no character reference can
+  be written: SERE0008, tested on the output (`CheckOutputEncoding`, the writer),
+  not in the serializer. `appendEscaped` is the ONE escaper: a class of `escapeClass` per method and
+  place, written straight into `s.out` (DEL, C1, NEL and U+2028 are references
+  for xml and xhtml, their first bytes in the classes); a new character goes into
+  the table AND its switch. The html method: `alien` is the ONE test for an
+  element that is written as XML (another namespace; the XHTML namespace too
+  below version 5); `rawText` is on below script and style, attributes included;
+  "<" and "&{" stay in attribute values; doctype-public or doctype-system gives
+  the DOCTYPE; the requested HTML version is html-version, else version. A
+  secondary result goes through `checkSerializationErrors` like the principal
+  one. Not taken over: a DOCTYPE when no version is asked for, and an error for
+  an XML version other than 1.0 and 1.1. Tests: `TestOutputSpecMarkup`,
+  `TestOutputSpecEncoding`, `TestOutputWriterOctets`,
+  `TestEscapersMatchDefinition`.
+- **Round 44's rules** (regular expressions, compared with another processor on
+  random patterns, flags and texts; F&O 3.1 §5.6, XSD 1.1 Part 2 appendix G).
+  A `Regex` (regex_backtrack.go) is RE2 where RE2 gives the right answer, else
+  the `backtracker`: back-references, repetitions RE2 does not count
+  (`beyondRE2`), and under "m" a match that reaches the end of a string ending in
+  a newline (`lineEnds`: neither "^" nor "$" matches behind that newline). Its
+  machine has a stack of its own; beyond `maxBacktrackSteps`/`maxBacktrackStack`
+  it is an ERROR (XPDY0130), never "no match", so every caller takes an error
+  from `MatchString`, `FindAll`, `Split`. A program without counted loops and
+  back-references is `plain` and remembers what it has tried, which makes it
+  linear. `classSet` (regex_set.go) works a class expression out as a set of
+  characters (subtractions nested to any depth, negation); "i" adds the case
+  variants of characters and ranges as WRITTEN, never of an escape
+  (`[\p{Lu}]` stays upper case), and a variant is what fn:lower-case and
+  fn:upper-case say (`caseVariantExceptions` holds where unicode.SimpleFold
+  differs). `FacetPattern` (regex_facet.go) is an XSD pattern facet: after
+  `patternWarm` matches it becomes a table of states (`patternDFA`), which has no
+  answer for patterns that need too many; its answer must stay RE2's
+  (`TestFacetPatternTableMatchesRE2`). The typed value of an element with a
+  complex type follows `SchemaTypeName.Content` (`schemaContent`, internal/xsd;
+  XDM 3.1 §6.2.2: empty content is the empty sequence, element-only FOTY0012,
+  mixed the string), never the children it happens to have: whoever makes a
+  `SchemaTypeName` for a complex type fills it in. Tests:
+  `TestBacktrackerMatchesRE2`, `TestClassSetMatchesReference`,
+  `TestCaseVariantsMatchDefinition`, `TestTypedValueByContentType`,
+  `localtests/xsd/datatypes/pattern.testSet`.
+- **Round 45's rules** (error codes, output definitions; each code from the W3C
+  text). A syntax error of an XPath expression carries XPST0003 (`syntaxError`,
+  parser.go), of a pattern XTSE0340 (`parsePatternFor`), of an attribute value
+  template XTSE0350/0370; inside xsl:evaluate every static error is XTDE3160.
+  `errCode` (internal/engine/run.go) finds a code also inside a message. A new
+  error without a code is a bug. A function's result that does not convert to its
+  @as is always XTTE0780, like a variable's and a template's. *Output definitions*:
+  `rdEffectiveOutput` gives an xsl:result-document its WHOLE definition (unnamed or
+  @format, then the attributes, then @parameter-document, which wins over the
+  attributes, §25.1/§26.1); the principal result takes it over as it is, so a "no"
+  counts too. A parameter document that does not exist is ignored, one that cannot
+  be read or is invalid is a serialization error
+  (`xpath.CheckSerializationParameters`). A conflict between declarations of one
+  import precedence goes into `compiler.conflicts` and is an error only if no
+  declaration of higher precedence settles it (XTSE1560, XTSE0810).
+  `sortAttrValue` is the ONE test of a computed value of an xsl:sort or
+  xsl:merge-key attribute (XTDE0030). In internal/xsd, `xsd11OnlyElements` and
+  `xsd11OnlyAttrs` (schemavalid.go) list what 1.0 refuses (not notNamespace and
+  notQName, which the W3C suite uses in 1.0 schemas), `qnameAttrs` the attributes
+  whose names need a bound prefix. Tests: `TestSpecFixedBugs`,
+  `TestLoaderSpecModules`, `localtests/xsd/documents`.
+  The suites' own error codes can be asked for strictly: `XSLT30_STRICTCODE=1`
+  and `QT3_STRICTCODE=1` fail a case that gives another code than the expected
+  one (what is left there are cases that name several rules, and XQuery
+  modules). An unknown function is reported by `unknownFunction`; `checkAs`
+  reports an @as that is no type when it is compiled; `constructorType` says
+  which atomic types have a constructor function (not xs:NOTATION and
+  xs:anyAtomicType). `focusNode` is THE way a function with an optional node
+  argument reads the context item: XPTY0004 for one that is no node, XPDY0002
+  for none. `abstractBody` stands for the body of an abstract component
+  (XTDE3052). A failed xsl:assert is an error with the code, the namespace and
+  `$err:value` of the assertion; an error in its test is a failure of it.
+- **Round 46's rules** (names; internal/xpath/names.go, internal/xslt/staticnames.go).
+  A variable, function, prefix or type that nothing declares is a static error,
+  also in a branch that is never evaluated (XPath 3.1 §2.3.1: XPST0008, XPST0017,
+  XPST0081, XPST0051). The parser notes what only the host can resolve in the
+  `NameUses` it was given (`ParseNames`, `ParsePatternNames`); a new grammar form
+  that names or BINDS something calls `useVar`/`useFunc`/`usePrefix`/`useType` or
+  `bind`/`unbind`. In the compiler an expression, template or pattern of the
+  stylesheet is parsed by the METHODS `c.parseXPathFor`, `c.parseAVTFor`,
+  `c.parsePatternFor` (the functions of the same names check nothing: xsl:evaluate,
+  use-when). `checkNames` decides what the element and its ancestors answer; the
+  rest waits in `openNames` for `checkOpenNames`, after the last module. Not
+  reported: under a version above 3.0 (forwards compatible), a function in a
+  namespace of its own with 1.0 behavior (an error only when called), and where a
+  schema may have the constructor. `nameMemo` holds answers and must never say
+  more than the look around does: `seesLocal` may miss a variable
+  (`declaredAround` then finds it before an error is reported), never invent one.
+  A `PathExpr` and a `Pattern` come with the room for their one step or
+  alternative; `vSpec` holds what the tables of validate.go say of an element,
+  taken apart once in `init`. Tests: `TestUndeclaredNamesAreStaticErrors`,
+  `TestSeesLocalMatchesWalk`, `TestStandaloneNamesAreChecked`.
+- **Round 47's rules** (identity constraints, compared with a second validator
+  on random schemas; Structures 1.1 §3.11.4 and §3.11.5). An absent attribute
+  whose use has a default or fixed value is an attribute of its element for every
+  field (keydefaults.go): for a keyref as for a key, in a union, under `@*` and
+  at the end of a path, and it counts for "at most one node" (`fieldAttrs`; `one`
+  marks the plain `@name`, the only form decided without looking for it when the
+  instance has the attribute). An element's node table also holds what its
+  children's tables hand up (keytables.go), so a keyref reaches a key declared
+  further down; a key-sequence two children have is left out. Tables are recorded
+  only while an element with a keyref is open (`icHost`) and read only when its
+  own table has no answer. `appendFieldKey` is a value's key: of a union the key
+  of the member that takes it, of a list the keys of its items (joined by U+0001,
+  which no value contains), of a zero always "0". Tests: `localtests/xsd/identity`
+  (key-tables, key-defaults, key-values).
+- **Round 48's shortcuts and their contracts** (typed values in assertions).
+  `castLexical` also answers for xs:string; `int64InRange` must agree with
+  `integerRanges` (`TestInt64InRange`). `dtParseDT` takes a date/time value as it
+  is stored where `asParsed` says that parsing its lexical form gives the same
+  (`TestAsParsedMatchesLexical`). A parameter declared xs:string takes a
+  `stringNode` (validated as xs:string, not as a built-in type derived from it,
+  whose white space is collapsed) as the bare node, like a plain one: an
+  implementation that asks for the KIND of its argument must know both
+  (`qnStringy`; fn:QName refused every node until then).
+  `TestStringNodeArguments` calls every function with nodes and with their typed
+  values: a new function with an xs:string parameter goes into its list.
+  `validateElementAgainstIn` keeps identity constraints in `openScope` and
+  `closeScope`: nothing for them belongs into the path of every element.
+- **Round 49's rules** (long durations; internal/xpath/durseconds.go). The
+  seconds of a duration are a float64 that stands for the shortest decimal
+  reading back as it. Whoever takes them apart uses `splitSecs`, whoever adds
+  two uses `addSecs`, whoever scales them `normSecs`: never `secs * 1e9`, which
+  is noise from 104 days on, and never one `time.Duration` for a whole duration,
+  which ends at 292 years. A date/time result beyond nine digits of a year is
+  FODT0001. `TestDurationSecondsAreDecimals`, `TestLongDurations`.
+  fn:serialize (fn_json.go) makes text nodes of atomic values and separators
+  (Serialization 3.1 §2) and leaves escaping, character maps, the DOCTYPE and
+  normalization to the serializer; the declaration and the DOCTYPE stand once.
+  `serCheckDocument` is SEPM0004. A new parameter goes into `serApply` AND into
+  the options `fnJSSerialize` hands on. `pow` takes halves, quarters, eighths
+  and sixteenths by way of square roots held to twice the precision.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change
@@ -2053,13 +2372,9 @@ Desktop GUI (**run from `desktop/`**):
     `fn:local-name-from-QName`/`namespace-uri-from-QName` enforce the
     `xs:QName?` argument's singleton cardinality (XPTY0004 on a multi-node
     selection) like every other optional-singleton argument already does;
-    a bounded-repeat regex quantifier too large for RE2 to compile
-    (`a{2147483647}`) is safely clamped to `len(input)+1` before compiling
-    — provably equivalent, not a behavior change, and specifically
-    engineered to introduce no path that could allocate proportional to
-    the raw count; the `m` flag's exact F&O 3.1 §5.6.2 carve-out (neither
-    `^` nor `$` may match right after a string's own trailing newline,
-    unlike Go's native `(?m)`) is implemented.
+    regular expressions beyond RE2 (back-references, repetitions over 1000,
+    the end of a string under the `m` flag) go to a backtracker of our own
+    (Round 44).
   - Collation: `caseFirst=upper`, `caseLevel=yes`, `backwards=yes` (and
     fr-CA's default backwards) are real, layered over x/text's collators in
     `collLayered` (x/text cannot express them); `reorder=` is not applied and
@@ -2092,8 +2407,8 @@ Desktop GUI (**run from `desktop/`**):
     that opt-in feature.
 - 🟡 **XSD 1.0 / 1.1 validation** (`internal/xsd`, `test/conformance/xsd_test.go`
   `TestXSD` vs the W3C `xsdtests` suite). **1.0: 99.99% (39,396/39,401). 1.1:
-  99.99% (41,549/41,553)** — `unsupported` is zero in both versions, so
-  of-ran and of-applicable coincide; the 9 remaining fails across both
+  99.99% (41,550/41,553)** — `unsupported` is zero in both versions, so
+  of-ran and of-applicable coincide; the 8 remaining fails across both
   versions are documented suite self-contradictions (disputed/`queried`
   status, TSTF-implementation-determined cases), not engine gaps.
   An EMPTY schema set compiles (built-ins only; `internal/xsd` `Compile(nil,

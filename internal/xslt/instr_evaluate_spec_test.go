@@ -10,9 +10,9 @@ func TestInstrSpecEvaluate(t *testing.T) {
 <xsl:template match="/"><xsl:evaluate xpath="'$x * 2'" with-params="map{QName('', 'x'): 5}"/></xsl:template>`},
 		{name: "with-param children", want: "2", sheet: `
 <xsl:template match="/"><xsl:evaluate xpath="'$p + 1'"><xsl:with-param name="p" select="1"/></xsl:evaluate></xsl:template>`},
-		{name: "with-params not a map", code: "XPTY0004", sheet: `
+		{name: "with-params not a map", code: "XTTE3165", sheet: `
 <xsl:template match="/"><xsl:evaluate xpath="'1'" with-params="1"/></xsl:template>`},
-		{name: "with-params key not a QName", code: "XPTY0004", sheet: `
+		{name: "with-params key not a QName", code: "XTTE3165", sheet: `
 <xsl:template match="/"><xsl:evaluate xpath="'1'" with-params="map{'x': 1}"/></xsl:template>`},
 		{name: "atomic context item", want: "6", sheet: `
 <xsl:template match="/"><xsl:evaluate xpath="'. + 1'" context-item="5"/></xsl:template>`},

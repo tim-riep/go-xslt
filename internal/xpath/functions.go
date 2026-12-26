@@ -1,9 +1,11 @@
 package xpath
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"regexp/syntax"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,6 +188,8 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 				keepScratch(ctx, ns)
 			}
 			done = inBuf
+		} else if _, self := a.(*ContextItemExpr); self {
+			return p.fusedSelf(a, ctx, bc)
 		} else {
 			// A path of several steps (scratchPath): its last step's set
 			// is built in the scratch array the same way.
@@ -194,6 +198,9 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 		}
 	}
 	if !done {
+		if _, self := a.(*ContextItemExpr); self {
+			return evalExpr(a, ctx)
+		}
 		ns, v, _, err = evalNodes(a, ctx)
 	}
 	if err != nil {
@@ -227,6 +234,27 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 	return ns, nil
 }
 
+// fusedSelf is evalFusedArg for the argument "." and a context with a stack
+// (written out: a third way into evalFusedArg cost the others a sixth).
+func (p *argSpec) fusedSelf(a Expr, ctx *Context, bc bool) (Object, error) {
+	ns := selfScratch(ctx)
+	if ns == nil {
+		return evalExpr(a, ctx) // an atomic item, or none
+	}
+	if !bc {
+		if c, ok := p.convertNodes(ns, ctx); ok {
+			return c, nil
+		}
+	}
+	if p.stringy && plainNode(ns[0]) && ns[0].RealItem() == nil {
+		if p.atom == XSstring && longText(ns[0]) {
+			return ctx.ArgStack.textOf(ns[0]), nil
+		}
+		return ns[0], nil
+	}
+	return detachNodes(ns), nil
+}
+
 // evalBareArgCall is the call of a bareArgCall (planBareArg) when the
 // context is the plain one: the path's set is built in the stack's scratch
 // array, one plain node passed as the bare node and any other result as a
@@ -250,6 +278,10 @@ func (n *FuncCall) evalBareArgCall(ctx *Context) (Object, bool, error) {
 			return nil, true, err
 		}
 		keepScratch(ctx, ns)
+	} else if _, self := n.Args[0].(*ContextItemExpr); self {
+		if ns = selfScratch(ctx); ns == nil {
+			return nil, false, nil
+		}
 	} else {
 		// A path of several steps (scratchPath): a postfix value or a
 		// pattern top leaves the call to the plain path.
@@ -399,10 +431,12 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 		}
 		var scratch, pass uint32
 		for i, a := range n.Args {
-			if _, isPath := a.(*PathExpr); isPath {
+			_, isPath := a.(*PathExpr)
+			_, self := a.(*ContextItemExpr)
+			if isPath || self {
 				if p := f.spec(i); p != nil && p.kind == akAtomic {
 					plan |= planFuseArgs | 1<<(planArgShift+i)
-					if unionStep(a) != nil || scratchPath(a) != nil {
+					if self || unionStep(a) != nil || scratchPath(a) != nil {
 						scratch |= 1 << i
 					}
 				}
@@ -427,7 +461,8 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 }
 
 // bareArgCall reports a call of fn:string, or of an atomic type's xs:
-// constructor, whose one argument is a one-step path (unionStep): evalFunc
+// constructor, whose one argument is a path (unionStep, scratchPath) or
+// ".": evalFunc
 // builds the path's set in the scratch array and passes one plain node as
 // the bare node — fn:string reads its item()? argument through the item
 // helpers and the constructors through itemCount/itemAt/Atomize, all of
@@ -435,7 +470,10 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 // detached set, as before. (An extension function named with the xs prefix
 // is never reached: dispatchFunc takes every xs: call to the constructors.)
 func (n *FuncCall) bareArgCall() bool {
-	if len(n.Args) != 1 || (unionStep(n.Args[0]) == nil && scratchPath(n.Args[0]) == nil) {
+	if len(n.Args) != 1 {
+		return false
+	}
+	if _, self := n.Args[0].(*ContextItemExpr); !self && unionStep(n.Args[0]) == nil && scratchPath(n.Args[0]) == nil {
 		return false
 	}
 	if n.Prefix == "xs" {
@@ -592,14 +630,14 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 	switch sw {
 	case "xs":
 		// Atomic-type constructors take exactly one argument.
-		if _, isType := AtomTypeByName(local); isType || local == "QName" {
+		if _, isType := constructorType(local); isType || local == "QName" {
 			if len(args) != 1 {
 				return nil, fmt.Errorf("err:XPST0017: xs:%s() requires exactly one argument", local)
 			}
 		}
 		if len(args) == 1 {
 			if n := itemCount(args[0]); n > 1 {
-				if _, isType := AtomTypeByName(local); isType || local == "QName" {
+				if _, isType := constructorType(local); isType || local == "QName" {
 					return nil, fmt.Errorf("err:XPTY0004: %s() requires a single atomic value, got %d items", local, n)
 				}
 			}
@@ -615,7 +653,7 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 				return nil, err
 			}
 			if len(items) == 0 {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			return castInContext(items[0], XSanyURI, ctx)
 		}
@@ -631,7 +669,7 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 				return nil, err
 			}
 			if len(items) == 0 {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			return castInContext(items[0], t, ctx)
 		}
@@ -684,7 +722,22 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 	if v, ok, err := schemaTypeConstructor(prefix, local, args, ctx); ok {
 		return v, err
 	}
-	return nil, fmt.Errorf("unknown function %s()", qn(prefix, local))
+	return nil, unknownFunction(prefix, local, ctx)
+}
+
+// unknownFunction is the error of a call that nothing answers.
+func unknownFunction(prefix, local string, ctx *Context) error {
+	if ctx.NS != nil && xmltree.IsNCName(prefix) { // else a URI (Q{uri}name)
+		if _, ok := ctx.NS.ResolveNS(prefix); !ok {
+			return fmt.Errorf("err:XPST0081: prefix %q of %s() has no namespace binding", prefix, qn(prefix, local))
+		}
+	}
+	if ctx.BC10 && prefix != "" {
+		// XSLT 3.0 §3.9.1: with 1.0 behaviour such a call is an error only when
+		// it is evaluated, and has a code of its own.
+		return fmt.Errorf("err:XTDE1425: extension function %s() is not available", qn(prefix, local))
+	}
+	return fmt.Errorf("err:XPST0017: unknown function %s()", qn(prefix, local))
 }
 
 // schemaTypeConstructor implements the constructor function of a user-defined
@@ -714,7 +767,7 @@ func schemaTypeConstructor(prefix, local string, args []Object, ctx *Context) (O
 	case 0:
 		// Every constructor's signature is ($arg as xs:anyAtomicType?) — the
 		// empty sequence in, the empty sequence out.
-		return Sequence{}, true, nil
+		return emptySeq, true, nil
 	case 1:
 	default:
 		return nil, true, fmt.Errorf("err:XPTY0004: %s() requires a single atomic value, got %d items",
@@ -755,7 +808,7 @@ func callListConstructor(local string, args []Object) (Object, bool, error) {
 		return nil, true, err
 	}
 	if len(items) == 0 {
-		return Sequence{}, true, nil
+		return emptySeq, true, nil
 	}
 	if len(items) > 1 {
 		return nil, true, fmt.Errorf("err:XPTY0004: xs:%s() requires a single atomic value", local)
@@ -773,6 +826,10 @@ func callListConstructor(local string, args []Object) (Object, bool, error) {
 // empty value is FORG0001 (castable-007: ” and ' ' are NOT castable as
 // xs:NMTOKENS, while ' a b c ' is).
 func castToXSList(it Item, itemT AtomType) (Object, error) {
+	if a, ok := it.(*Atomic); ok && !isStringType(a.T) && a.T != XSuntypedAtomic {
+		// F&O 3.1 §19.3.6: only a string or an untyped value casts to a list.
+		return nil, fmt.Errorf("err:XPTY0004: cannot cast %s to a list type", a.T)
+	}
 	tokens := xmltree.Fields(itemString(it))
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("err:FORG0001: a list value needs at least one item")
@@ -796,7 +853,7 @@ func constructQName(ctx *Context, a Object) (Object, error) {
 		return nil, err
 	}
 	if len(items) == 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	at, ok := items[0].(*Atomic)
 	if !ok {
@@ -805,10 +862,16 @@ func constructQName(ctx *Context, a Object) (Object, error) {
 	if at.T == XSqname {
 		return at, nil
 	}
+	if at.T == XSnotation {
+		return NewQName(at.qnv()), nil
+	}
+	if len(items) > 1 || !isStringType(at.T) && at.T != XSuntypedAtomic {
+		return nil, fmt.Errorf("err:XPTY0004: cannot cast %s to xs:QName", at.T)
+	}
 	lex := xmltree.TrimSpace(at.Lexical())
 	prefix, local, ok := qnValidLexical(lex)
 	if !ok {
-		return nil, fmt.Errorf("err:FOCA0002: %q is not a valid lexical QName", lex)
+		return nil, fmt.Errorf("err:FORG0001: %q is not a valid lexical QName", lex)
 	}
 	space := ""
 	if prefix != "" {
@@ -838,7 +901,7 @@ func firstArgOrEmpty(args []Object) Object {
 	if len(args) > 0 {
 		return args[0]
 	}
-	return Sequence{}
+	return emptySeq
 }
 
 type coreFunc func(ctx *Context, args []Object) (Object, error)
@@ -883,7 +946,7 @@ var coreFuncs = func() map[string]coreFunc {
 			if n == nil {
 				return NewAnyURI(""), nil
 			}
-			return NewAnyURI(n.Name.Space), nil
+			return NewAnyURI(n.Space()), nil
 		},
 		"id":              fnID,
 		"idref":           fnIdref,
@@ -946,7 +1009,7 @@ var coreFuncs = func() map[string]coreFunc {
 			// fn:tokenize on a zero-length input returns the empty sequence
 			// (not a single empty token, which is what re.Split would yield).
 			if input == "" {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			flags, err := flagsArg(a, 2)
 			if err != nil {
@@ -967,7 +1030,11 @@ var coreFuncs = func() map[string]coreFunc {
 			if matchesEmpty {
 				return nil, fmt.Errorf("err:FORX0003: the pattern matches a zero-length string")
 			}
-			return stringsToSeq(re.Split(input, -1)), nil
+			parts, err := re.Split(input)
+			if err != nil {
+				return nil, err
+			}
+			return stringsToSeq(parts), nil
 		},
 		"distinct-values": fnDistinctValues,
 		"reverse":         fnReverse,
@@ -976,7 +1043,7 @@ var coreFuncs = func() map[string]coreFunc {
 		"head": func(c *Context, a []Object) (Object, error) {
 			src := arg(a, 0)
 			if itemCount(src) == 0 {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			return itemRange(c, src, 0, 1), nil
 		},
@@ -984,7 +1051,7 @@ var coreFuncs = func() map[string]coreFunc {
 			src := arg(a, 0)
 			n := itemCount(src)
 			if n <= 1 {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			return itemRange(c, src, 1, n), nil
 		},
@@ -1106,7 +1173,7 @@ func plainStringArg(o Object) (string, bool) {
 	case string:
 		return v, true
 	case *xmltree.Node:
-		if plainNode(v) && v.RealItem() == nil {
+		if plainNode(v) && v.RealItem() == nil || v != nil && stringNode(v) {
 			return v.StringValue(), true
 		}
 	case NodeSet:
@@ -1210,7 +1277,7 @@ func fnLocalName(c *Context, a []Object) (Object, error) {
 	if n == nil {
 		return "", nil
 	}
-	return n.Name.Local, nil
+	return n.Local(), nil
 }
 
 func fnName(c *Context, a []Object) (Object, error) {
@@ -1221,7 +1288,7 @@ func fnName(c *Context, a []Object) (Object, error) {
 	if n == nil {
 		return "", nil
 	}
-	if n.Name.Prefix != "" {
+	if n.Prefix() != "" {
 		// Namespace fixup (XSLT §11.7 "Conflicting Namespace Prefixes") can
 		// let a later xsl:namespace instruction rebind an element's own
 		// name-derived prefix to a different URI (namespace-2615): the
@@ -1230,24 +1297,24 @@ func fnName(c *Context, a []Object) (Object, error) {
 		// bound, in scope, to some OTHER URI — an unbound prefix is the
 		// normal case for a constructed element with no explicit xmlns
 		// node, and must still report its compile-time prefix.
-		if uri, ok := n.LookupPrefix(n.Name.Prefix); ok && uri != n.Name.Space {
+		if uri, ok := n.LookupPrefix(n.Prefix()); ok && uri != n.Space() {
 			// The first of the prefixes bound to its namespace in the order
 			// of their names: a map's would differ from run to run. (An
 			// element may do with the default one, an attribute may not.)
 			best := ""
 			for p, u := range n.InScopeNamespaces() {
-				if u == n.Name.Space && p != "" && (best == "" || p < best) {
+				if u == n.Space() && p != "" && (best == "" || p < best) {
 					best = p
 				}
 			}
 			if best == "" {
-				return n.Name.Local, nil
+				return n.Local(), nil
 			}
-			return best + ":" + n.Name.Local, nil
+			return best + ":" + n.Local(), nil
 		}
-		return n.Name.Prefix + ":" + n.Name.Local, nil
+		return n.Prefix() + ":" + n.Local(), nil
 	}
-	return n.Name.Local, nil
+	return n.Local(), nil
 }
 
 // literalPattern reports whether a regular expression is a non-empty string
@@ -1727,8 +1794,8 @@ func idTokenSet(a []Object) map[string]bool {
 // "id".
 func isIDAttr(at *xmltree.Node) bool {
 	return at.IDKind() == xmltree.IDKindID || isIDTyped(at) ||
-		(at.Name.Space == "http://www.w3.org/XML/1998/namespace" && at.Name.Local == "id") ||
-		(at.Name.Space == "" && at.Name.Local == "id")
+		(at.Space() == "http://www.w3.org/XML/1998/namespace" && at.Local() == "id") ||
+		(at.Space() == "" && at.Local() == "id")
 }
 
 // isIDTyped reports whether schema validation annotated this node with xs:ID
@@ -1874,97 +1941,21 @@ func fnMatches(c *Context, a []Object) (Object, error) {
 	}
 	input := ToString(arg(a, 0))
 	re, err := compileRegexForXSDVersion(pattern, flags, xsdVersion)
-	if err != nil && isInvalidRepeatCountErr(err) {
-		// A bounded repeat quantifier {n}/{n,m} whose count is larger than
-		// Go's RE2 engine will even compile (cbcl-matches-038:
-		// 'a{2147483647}') can never be satisfied by THIS input anyway: no
-		// input longer than its own length + 1 could ever supply that many
-		// repetitions of a single-character atom, so clamping every such
-		// huge bound down to len(input)+1 is a provably-equivalent rewrite
-		// for this call — not a behavior change — while staying well under
-		// RE2's own repeat-count ceiling (no allocation/iteration
-		// proportional to the original, astronomically large count).
-		clamped := clampRegexRepeats(pattern, len([]rune(input))+1)
-		if re2, err2 := compileRegexForXSDVersion(clamped, flags, xsdVersion); err2 == nil {
-			re, err = re2, nil
-		}
-	}
 	if err != nil {
 		return nil, err
 	}
-	matchSubject := input
-	if strings.Contains(flags, "m") && strings.HasSuffix(matchSubject, "\n") {
-		// F&O 3.1 §5.6.2's 'm' flag gives '^'/'$' a narrower meaning at the
-		// SUBJECT STRING'S OWN trailing newline than Go's native (?m) does:
-		// '^' matches "the position immediately after a newline character
-		// other than a newline that appears as the last character in the
-		// string", and '$' matches "the position immediately before a
-		// newline character, and the end of the entire string if there is
-		// no newline character at the end of the string" — so neither
-		// anchor may ever match at position len(input) when input ends in
-		// a newline, while Go's (?m) always allows both there regardless
-		// (fn-matches-26: "abcd\ndefg\n" against "^$" must be false, not
-		// true). Dropping exactly the one trailing newline before matching
-		// removes precisely that one over-permitted position — every other
-		// position both engines already agree on (verified by hand against
-		// the spec text for several trailing-newline shapes, including
-		// fn-matches-27/28's siblings) — and stays sound for a
-		// BOOLEAN-only caller: fn:matches never reports offsets or
-		// substrings, so the dropped character can never leak into a
-		// result the way it would for fn:tokenize/fn:replace/
-		// fn:analyze-string (deliberately NOT touched here).
-		matchSubject = matchSubject[:len(matchSubject)-1]
+	ok, err := re.MatchString(input)
+	if err != nil {
+		return nil, err
 	}
-	return re.MatchString(matchSubject), nil
+	return ok, nil
 }
 
-// isInvalidRepeatCountErr reports whether err is Go's regexp/syntax error for
-// a {n}/{n,m} quantifier whose count exceeds RE2's own compiled-program size
-// limit — the specific, narrow failure clampRegexRepeats exists to recover
-// from, not a stand-in for "any regex compile error".
-func isInvalidRepeatCountErr(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "invalid repeat count")
-}
-
-// regexRepeatBound matches a bounded repeat quantifier {n} or {n,m} (with an
-// optional open upper bound {n,}). Used only by clampRegexRepeats, itself
-// only reached after the ORIGINAL pattern already failed to compile because
-// RE2 rejected an unreasonably large count outright.
-var regexRepeatBound = regexp.MustCompile(`\{(\d+)(,(\d*))?\}`)
-
-// clampRegexRepeats rewrites every {n}/{n,m} bound greater than maxReps down
-// to maxReps. Sound specifically as a same-call fallback: maxReps is the
-// caller's own input length (in runes) plus one, and no repeat count larger
-// than that can ever be satisfied by that same input, so the rewrite cannot
-// change the match outcome for THIS call, only make the pattern compilable.
-func clampRegexRepeats(pattern string, maxReps int) string {
-	return regexRepeatBound.ReplaceAllStringFunc(pattern, func(m string) string {
-		sub := regexRepeatBound.FindStringSubmatch(m)
-		n, err := strconv.Atoi(sub[1])
-		if err != nil {
-			return m
-		}
-		if n > maxReps {
-			n = maxReps
-		}
-		if sub[2] == "" {
-			return fmt.Sprintf("{%d}", n)
-		}
-		if sub[3] == "" {
-			return fmt.Sprintf("{%d,}", n)
-		}
-		mx, err := strconv.Atoi(sub[3])
-		if err != nil {
-			return m
-		}
-		if mx > maxReps {
-			mx = maxReps
-		}
-		if mx < n {
-			mx = n
-		}
-		return fmt.Sprintf("{%d,%d}", n, mx)
-	})
+// beyondRE2 reports whether err says that a pattern exceeds a limit of RE2's
+// own: a repeat count above 1000, or a program too large.
+func beyondRE2(err error) bool {
+	var e *syntax.Error
+	return errors.As(err, &e) && (e.Code == syntax.ErrInvalidRepeatSize || e.Code == syntax.ErrLarge)
 }
 
 // fnReplace implements replace(input, pattern, replacement [, flags]).
@@ -1999,7 +1990,7 @@ func fnReplace(c *Context, a []Object) (Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			return re.ReplaceAllString(in, strings.ReplaceAll(replStr, "$", "$$")), nil
+			return re.replaceAll(in, strings.ReplaceAll(replStr, "$", "$$"))
 		}
 		return strings.ReplaceAll(in, pat, replStr), nil
 	}
@@ -2013,7 +2004,7 @@ func fnReplace(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FORX0003: the pattern matches a zero-length string")
 	}
 	repl := xpathReplToGo(replStr, re.NumSubexp())
-	return re.ReplaceAllString(ToString(arg(a, 0)), repl), nil
+	return re.replaceAll(ToString(arg(a, 0)), repl)
 }
 
 // fnStringJoin implements string-join(seq [, sep]).
@@ -2138,8 +2129,8 @@ func CompileRegex(pattern, flags string) (*regexp.Regexp, error) {
 	if err != nil {
 		return nil, err
 	}
-	rx, ok := re.(*regexp.Regexp)
-	if !ok {
+	rx := re.re
+	if rx == nil {
 		return nil, fmt.Errorf("err:FORX0002: back-references are not allowed in this pattern")
 	}
 	return rx, nil
@@ -2148,7 +2139,7 @@ func CompileRegex(pattern, flags string) (*regexp.Regexp, error) {
 // CompileRegexStrict is the XPath-3.1 regex entry point for the host's
 // matches/replace/tokenize/analyze-string (xsl:analyze-string): a bare
 // '{' or '}' is a grammar error there (FORX0002 — analyze-string-097).
-func CompileRegexStrict(pattern, flags string) (Regex, error) {
+func CompileRegexStrict(pattern, flags string) (*Regex, error) {
 	return compileRegexOpts(pattern, flags, true, true, GrammarXPath)
 }
 
@@ -2156,7 +2147,7 @@ func CompileRegexStrict(pattern, flags string) (Regex, error) {
 // analyze-string): the XPath 3.1 regex grammar is XSD 1.1's, where a bare
 // '{' or '}' is not a NormalChar, so those are rejected here. The exported
 // CompileRegex stays lenient: XSD 1.0 patterns may still use them literally.
-func compileRegex(pattern, flags string) (Regex, error) {
+func compileRegex(pattern, flags string) (*Regex, error) {
 	return compileRegexOpts(pattern, flags, true, true, GrammarXPath)
 }
 
@@ -2167,7 +2158,7 @@ func compileRegex(pattern, flags string) (Regex, error) {
 // under 1.0, but legal under 1.1's rewritten charGroupPart production — see
 // RegexGrammar's own doc comment for why the engine defaults to the lenient
 // 1.1 reading absent this signal).
-func compileRegexForXSDVersion(pattern, flags, xsdVersion string) (Regex, error) {
+func compileRegexForXSDVersion(pattern, flags, xsdVersion string) (*Regex, error) {
 	g := GrammarXPath
 	if xsdVersion == "1.0" {
 		g = GrammarXSD10
@@ -2225,7 +2216,7 @@ func checkRegexBraces(p string) error {
 // RE2 regexp. Supported flags: i (case-insensitive), s (dot-all), m
 // (multiline), x (whitespace-insensitive), q (literal). strictBraces applies
 // checkRegexBraces.
-func compileRegexOpts(pattern, flags string, strictBraces, allowBackref bool, grammar RegexGrammar) (Regex, error) {
+func compileRegexOpts(pattern, flags string, strictBraces, allowBackref bool, grammar RegexGrammar) (*Regex, error) {
 	r := compileRegexCached(pattern, flags, strictBraces, allowBackref, grammar)
 	return r.re, r.err
 }
@@ -2234,7 +2225,7 @@ func compileRegexOpts(pattern, flags string, strictBraces, allowBackref bool, gr
 // matches a zero-length string (FORX0003 for fn:tokenize, fn:replace and
 // fn:analyze-string), which is decided once per cached pattern rather than
 // by a match per call.
-func compileRegexEmpty(pattern, flags string) (Regex, bool, error) {
+func compileRegexEmpty(pattern, flags string) (*Regex, bool, error) {
 	r := compileRegexCached(pattern, flags, true, true, GrammarXPath)
 	if r.err != nil {
 		return nil, false, r.err
@@ -2242,7 +2233,7 @@ func compileRegexEmpty(pattern, flags string) (Regex, bool, error) {
 	e := r.empty.Load()
 	if e == 0 {
 		e = 1
-		if r.re.MatchString("") {
+		if ok, _ := r.re.MatchString(""); ok {
 			e = 2
 		}
 		r.empty.Store(e)
@@ -2287,14 +2278,14 @@ type regexKey struct {
 }
 
 type regexResult struct {
-	re  Regex
+	re  *Regex
 	err error
 	// empty records, once asked, whether re matches a zero-length string:
 	// 0 not yet known, 1 no, 2 yes (see compileRegexEmpty).
 	empty *atomic.Int32
 }
 
-func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool, grammar RegexGrammar) (Regex, error) {
+func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool, grammar RegexGrammar) (*Regex, error) {
 	var goFlags string
 	literal := false
 	ignoreWS := false
@@ -2311,7 +2302,7 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 		}
 	}
 	if literal {
-		pattern = regexp.QuoteMeta(pattern)
+		pattern = quoteLiteral(regexp.QuoteMeta(pattern), strings.Contains(goFlags, "i"))
 	} else {
 		if ignoreWS {
 			// F&O 3.1 §5.6.2's own worked example: the 'x' flag strips every
@@ -2339,7 +2330,6 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 				return nil, fmt.Errorf("err:FORX0002: %v", err)
 			}
 		}
-		pattern = expandClassSubtraction(pattern)
 		var err error
 		var sawBackref bool
 		pattern, sawBackref, err = xsdRegexToGo(pattern, ignoreWS, strings.Contains(goFlags, "s"), strings.Contains(goFlags, "i"), allowBackref)
@@ -2349,7 +2339,7 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 		if sawBackref {
 			// RE2 has no back-references at all; this pattern gets the
 			// backtracking matcher instead (see regex_backref.go).
-			return compileBackref(pattern, goFlags)
+			return backrefRegex(pattern, goFlags)
 		}
 	}
 	goPattern := pattern
@@ -2357,20 +2347,33 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 		goPattern = "(?" + goFlags + ")" + pattern
 	}
 	re, err := regexp.Compile(goPattern)
-	if err != nil && !literal && allowBackref && isInvalidRepeatCountErr(err) {
+	if err != nil && !literal && allowBackref && beyondRE2(err) {
 		// XSD/XPath regular expressions put no limit on a {n,m} count; 1000 is
 		// RE2's own. The backtracking matcher counts repetitions instead of
 		// unrolling them (unicode90-Ll-021: \p{Ll}{2063}).
-		return compileBackref(pattern, goFlags)
+		return backrefRegex(pattern, goFlags)
 	}
-	return re, err
+	if err != nil {
+		return nil, fmt.Errorf("err:FORX0002: %v", err)
+	}
+	r := &Regex{re: re}
+	if strings.Contains(goFlags, "m") && !literal && hasAnchor(pattern) {
+		r.lineEnds = sync.OnceValue(func() *backtracker {
+			b, err := compileBackref(pattern, goFlags)
+			if err != nil {
+				return nil
+			}
+			return b
+		})
+	}
+	return r, nil
 }
 
 // xsdRegexToGo translates the XSD-regex-specific constructs our RE2 engine does
 // not understand natively: the multi-character escapes \i \I \c \C, and (under
 // the 'x' flag) whitespace removal that respects character classes and escapes.
-// Constructs RE2 cannot express at all (back-references, class subtraction) are
-// left for regexp.Compile to reject. Outside dot-all mode the XSD/XPath '.'
+// A class RE2 cannot say (a subtraction, any class under the "i" flag) is
+// written as its set (regex_set.go); back-references are reported to the caller. Outside dot-all mode the XSD/XPath '.'
 // excludes BOTH #xA and #xD (RE2's excludes only #xA), so it becomes [^\n\r]
 // (fn-replace-43).
 //
@@ -2385,8 +2388,21 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 	var b strings.Builder
 	inClass := false
 	rs := []rune(p)
+	// The escapes for a set of characters are "unaffected by the i flag"
+	// (F&O 3.1 §5.6.2).
+	exact, exactEnd := "", ""
+	if caseInsensitive {
+		exact, exactEnd = "(?-i:", ")"
+	}
 	for i := 0; i < len(rs); i++ {
 		r := rs[i]
+		if r == '[' && !inClass && (caseInsensitive || hasSubtraction(rs, i)) {
+			if set, end, ok := classSet(rs, i, caseInsensitive); ok {
+				b.WriteString(setToGo(set, caseInsensitive))
+				i = end
+				continue
+			}
+		}
 		if r == '\\' && i+1 < len(rs) {
 			n := rs[i+1]
 			switch n {
@@ -2411,9 +2427,9 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 						b.WriteString(cls)
 					}
 				} else if neg {
-					b.WriteString("[^" + cls + "]")
+					b.WriteString(exact + "[^" + cls + "]" + exactEnd)
 				} else {
-					b.WriteString("[" + cls + "]")
+					b.WriteString(exact + "[" + cls + "]" + exactEnd)
 				}
 				i++
 				continue
@@ -2444,14 +2460,14 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 					// \w = ¬(P∪Z∪C) = exactly L∪M∪N∪S — no underscore (reZ002)
 					b.WriteString(`\p{L}\p{M}\p{N}\p{S}`)
 				case n == 'w':
-					b.WriteString(`[\p{L}\p{M}\p{N}\p{S}]`)
+					b.WriteString(exact + `[\p{L}\p{M}\p{N}\p{S}]` + exactEnd)
 				case inClass && n == 'S':
 					// \S = ¬{space, tab, nl, cr}, emitted as explicit ranges (reG25)
 					b.WriteString(`\x00-\x08\x0B\x0C\x0E-\x1F\x{21}-\x{10FFFF}`)
 				case neg:
-					b.WriteString("[^" + body + "]")
+					b.WriteString(exact + "[^" + body + "]" + exactEnd)
 				default:
-					b.WriteString("[" + body + "]")
+					b.WriteString(exact + "[" + body + "]" + exactEnd)
 				}
 				i++
 				continue
@@ -2486,7 +2502,7 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 						if inClass {
 							b.WriteString(body)
 						} else {
-							b.WriteString("[" + body + "]")
+							b.WriteString(exact + "[" + body + "]" + exactEnd)
 						}
 						i = j
 						continue
@@ -2507,7 +2523,11 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 						if !ok {
 							return "", false, fmt.Errorf("err:FORX0002: unknown Unicode block %q", name)
 						}
-						b.WriteString(blockClass(body, neg, inClass))
+						if inClass {
+							b.WriteString(blockClass(body, neg, inClass))
+						} else {
+							b.WriteString(exact + blockClass(body, neg, inClass) + exactEnd)
+						}
 						i = j
 						continue
 					}
@@ -2584,6 +2604,12 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 		case ' ', '\t', '\n', '\r':
 			if ignoreWS && !inClass {
 				continue // 'x' flag: ignore whitespace outside classes
+			}
+		}
+		if caseInsensitive && !inClass {
+			if f := foldLiteral(r); f != "" {
+				b.WriteString(f)
+				continue
 			}
 		}
 		b.WriteRune(r)

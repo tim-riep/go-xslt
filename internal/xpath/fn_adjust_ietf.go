@@ -26,7 +26,7 @@ func dtAdjustToTimezone(def AtomType) coreFunc {
 	return func(c *Context, a []Object) (Object, error) {
 		o := arg(a, 0)
 		if dtIsEmpty(o) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		tm, hasTZ, typ, err := dtParseDT(o, def)
 		if err != nil {
@@ -110,7 +110,7 @@ var ietfZones = map[string]int{
 func fnParseIetfDate(c *Context, a []Object) (Object, error) {
 	o := arg(a, 0)
 	if dtIsEmpty(o) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	tm, err := parseIETF(itemString(firstItem(o)))
 	if err != nil {

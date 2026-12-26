@@ -218,7 +218,13 @@ func atomizeOne(o Object) (a Item, n int, err error) {
 		if x.Kind == xmltree.KindElement && x.Nilled() {
 			return nil, 0, nil
 		}
-		if x.ListTyped() || isElementOnlyCandidate(x) {
+		if x.ListTyped() {
+			return nil, 2, nil
+		}
+		switch complexContent(x) {
+		case xmltree.ContentEmpty:
+			return nil, 0, nil
+		case xmltree.ContentElementOnly:
 			return nil, 2, nil
 		}
 	}
@@ -282,6 +288,14 @@ func atomizeOperandNodes(v NodeSet) (Item, int, error) {
 	return items[0], 1, nil
 }
 
+// functionKind names a function item for a message.
+func functionKind(it Item) string {
+	if _, ok := it.(*Map); ok {
+		return "map"
+	}
+	return "function"
+}
+
 func atomizeItem(out []Item, it Item) ([]Item, error) {
 	switch v := it.(type) {
 	case *Array:
@@ -293,7 +307,7 @@ func atomizeItem(out []Item, it Item) ([]Item, error) {
 			out = append(out, sub...)
 		}
 	case *Map, *Function:
-		return out, fmt.Errorf("err:FOTY0012: cannot atomize a %T", it)
+		return out, fmt.Errorf("err:FOTY0013: cannot atomize a %s", functionKind(it))
 	default:
 		if nd, isNode := it.(*xmltree.Node); isNode {
 			// XDM 3.1 §5.3 dm:typed-value: a NILLED element's typed value
@@ -312,22 +326,11 @@ func atomizeItem(out []Item, it Item) ([]Item, error) {
 				out = append(out, items...)
 				return out, nil
 			}
-			// A validated element whose type has no simple content at
-			// all — element-only complex content, with TypeAnno left at
-			// zero because there is no built-in primitive to atomize
-			// through (see internal/xsd/bridge.go's typeAnnoFor) — has
-			// no typed value: F&O 3.1's atomization rule raises
-			// err:FOTY0012 rather than falling back to a lenient
-			// untypedAtomic reading (fn-normalize-space-24,
-			// fn-string-length-23). Scoped to a node with at least one
-			// ELEMENT child and no non-whitespace text of its own, so a
-			// genuinely MIXED-content type (whose typed value IS the
-			// untypedAtomic string value, not an error — this engine
-			// has no separate "mixed vs element-only" bit on
-			// SchemaTypeName to tell the two apart from the annotation
-			// alone) is not misclassified merely for lacking one.
-			if isElementOnlyCandidate(nd) {
-				return out, fmt.Errorf("err:FOTY0012: element %q has element-only content and no typed value", nd.Name.Local)
+			switch complexContent(nd) {
+			case xmltree.ContentEmpty:
+				return out, nil
+			case xmltree.ContentElementOnly:
+				return out, fmt.Errorf("err:FOTY0012: element %q has element-only content and no typed value", nd.Local())
 			}
 		}
 		a, err := toAtomic(it)
@@ -339,31 +342,19 @@ func atomizeItem(out []Item, it Item) ([]Item, error) {
 	return out, nil
 }
 
-// isElementOnlyCandidate reports whether a validated element's simple-content
-// facts (SchemaType.Complex true, no simple typed value at all — see the
-// caller in Atomize) make it a genuine element-only-content case rather than
-// a mixed-content one, which this engine cannot otherwise tell apart from the
-// annotation alone. An element with at least one ELEMENT child and no
-// non-whitespace text of its own is exactly what element-only content always
-// looks like (character data other than whitespace is not permitted there at
-// all); a mixed-content element, by contrast, ordinarily carries real text.
-func isElementOnlyCandidate(nd *xmltree.Node) bool {
-	if nd.Kind != xmltree.KindElement || nd.SchemaType() == nil || !nd.SchemaType().Complex ||
-		nd.TypeAnno() != 0 || nd.ListTyped() {
-		return false
+// complexContent is the content an element has by its type: ContentUnknown for
+// one that has a typed value of its own (not validated, a simple type, simple
+// content). XDM 3.1 §6.2.2 (dm:typed-value): the typed value is empty for empty
+// content, the string value for mixed content and does not exist for
+// element-only content.
+func complexContent(nd *xmltree.Node) xmltree.SchemaContent {
+	if nd.Kind != xmltree.KindElement {
+		return xmltree.ContentUnknown
 	}
-	hasElem := false
-	for _, c := range nd.Children {
-		switch c.Kind {
-		case xmltree.KindElement:
-			hasElem = true
-		case xmltree.KindText:
-			if xmltree.TrimSpace(c.Value) != "" {
-				return false
-			}
-		}
+	if st := nd.SchemaType(); st != nil && nd.TypeAnno() == 0 && !nd.ListTyped() {
+		return st.Content
 	}
-	return hasElem
+	return xmltree.ContentUnknown
 }
 
 // CastTo casts an atomic item to the target type, returning an *Atomic or an
@@ -400,6 +391,10 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 		if a.IsNumeric() {
 			return a, nil
 		}
+		if a.T != XSboolean && !isStringType(a.T) && a.T != XSuntypedAtomic {
+			// Castable to none of the member types (§19.3.5).
+			return nil, fmt.Errorf("err:FORG0001: cannot cast %s to xs:numeric", a.T)
+		}
 		target = XSdouble
 	}
 	// Numeric targets accept only numeric, boolean and string-like sources;
@@ -414,16 +409,14 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 	// "parse from string" target (anyURI, QName, gregorian, duration, binary,
 	// derived string types). Per the XSD casting table, those targets reject
 	// numeric/date/duration/binary sources.
-	stringSource := isStringType(a.T) || a.T == XSuntypedAtomic || a.T == XSanyURI
+	// (An xs:anyURI casts to nothing but strings and itself, F&O 3.1 §19.1.)
+	stringSource := isStringType(a.T) || a.T == XSuntypedAtomic || a.T == XSanyURI && target == XSanyURI
 
 	switch {
 	case isStringType(target): // derived string types (normalizedString/token/Name/NCName…)
-		// Any string source, plus boolean and numeric values, can cast to a
-		// (derived) string via their canonical lexical form; the lexical space
-		// is then checked below (K2-SeqExprCast-157/158: xs:language(true())).
-		if !(stringSource || a.T == XSboolean || a.IsNumeric()) {
-			return nil, fmt.Errorf("err:XPTY0004: cannot cast %s to %s", a.T, target)
-		}
+		// Every atomic value casts to a type derived from xs:string by way of
+		// xs:string (F&O 3.1 §19.3.4); the lexical space is then checked below
+		// (K2-SeqExprCast-157/158: xs:language(true())).
 		lex := whitespaceFacet(target, a.Lexical())
 		if !derivedStringValid(target, lex) {
 			return nil, fmt.Errorf("err:FORG0001: %q is not a valid %s", a.Lexical(), target)
@@ -483,7 +476,7 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 		}
 		d, err := parseDurationValue(target, a.Lexical())
 		if err != nil {
-			return nil, fmt.Errorf("err:FORG0001: %v", err)
+			return nil, castFailed(err)
 		}
 		if target == XSyearMonthDuration && d.Secs != 0 {
 			return nil, fmt.Errorf("err:FORG0001: yearMonthDuration with time component")
@@ -544,6 +537,9 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 			prefix, local = local[:i], local[i+1:]
 		}
 		return NewQName(xmltree.Name{Prefix: prefix, Local: local}), nil
+	}
+	if target == XSerror { // no value at all (F&O 3.1 §18.2, xs-error-009)
+		return nil, fmt.Errorf("err:FORG0001: %s cannot be cast to xs:error", a.T)
 	}
 	return nil, fmt.Errorf("err:XPST0080: cannot cast to %s", target)
 }
@@ -665,6 +661,10 @@ func castToBool(a *Atomic) (*Atomic, error) {
 		f := a.Float()
 		return NewBool(f != 0 && !math.IsNaN(f)), nil
 	}
+	if !isStringType(a.T) && a.T != XSuntypedAtomic {
+		// F&O 3.1 §19.1: from no other type, whatever its lexical form.
+		return nil, fmt.Errorf("err:XPTY0004: cannot cast %s to xs:boolean", a.T)
+	}
 	switch xmltree.TrimSpace(a.Lexical()) {
 	case "true", "1":
 		return NewBool(true), nil
@@ -723,6 +723,9 @@ func integerFromLexical(lex string, target AtomType) (*Atomic, error) {
 		if target == XSinteger {
 			return newIntFast(n), nil
 		}
+		if int64InRange(n, target) {
+			return &Atomic{T: target, f: math.Float64frombits(uint64(n))}, nil
+		}
 		z = big.NewInt(n)
 	} else {
 		var ok bool
@@ -738,11 +741,13 @@ func integerFromLexical(lex string, target AtomType) (*Atomic, error) {
 }
 
 // castLexical casts the string value of a plain node — which atomizes to
-// the xs:untypedAtomic of it — to a numeric or date/time target without
+// the xs:untypedAtomic of it — to xs:string, a numeric or date/time target without
 // that intermediate atom: the branches CastTo takes for such a source, and
 // nothing else (ok is false for any other target, which casts as before).
 func castLexical(s string, target AtomType) (*Atomic, bool, error) {
 	switch {
+	case target == XSstring:
+		return NewString(s), true, nil
 	case target == XSdecimal:
 		a, err := decimalFromLexical(s)
 		return a, true, err
@@ -759,12 +764,21 @@ func castLexical(s string, target AtomType) (*Atomic, bool, error) {
 	return nil, false, nil
 }
 
+// castFailed gives an error met in a cast its code: FORG0001 for a value that is
+// not in the lexical space, the code it has already for one beyond the limits.
+func castFailed(err error) error {
+	if strings.HasPrefix(err.Error(), "err:") {
+		return err
+	}
+	return fmt.Errorf("err:FORG0001: %v", err)
+}
+
 // dateTimeFromLexical casts a string or xs:untypedAtomic source's lexical
 // form to the date/time type target.
 func dateTimeFromLexical(lex string, target AtomType) (*Atomic, error) {
 	tm, hasTZ, err := parseDateTimeValue(target, lex)
 	if err != nil {
-		return nil, fmt.Errorf("err:FORG0001: %v", err)
+		return nil, castFailed(err)
 	}
 	res := NewDateTime(target, tm, hasTZ)
 	// xs:dateTimeStamp is an xs:dateTime whose timezone is REQUIRED
@@ -800,6 +814,36 @@ var integerRanges = func() map[AtomType]integerRange {
 		XSnegativeInteger:    {nil, big.NewInt(-1)},
 	}
 }()
+
+// int64InRange reports whether n is surely in the value range of the integer
+// type t; checkIntegerBounds has the last word where it is not.
+func int64InRange(n int64, t AtomType) bool {
+	switch t {
+	case XSbyte:
+		return n == int64(int8(n))
+	case XSshort:
+		return n == int64(int16(n))
+	case XSint:
+		return n == int64(int32(n))
+	case XSlong:
+		return true
+	case XSunsignedByte:
+		return n == int64(uint8(n))
+	case XSunsignedShort:
+		return n == int64(uint16(n))
+	case XSunsignedInt:
+		return n == int64(uint32(n))
+	case XSunsignedLong, XSnonNegativeInteger:
+		return n >= 0
+	case XSpositiveInteger:
+		return n > 0
+	case XSnonPositiveInteger:
+		return n <= 0
+	case XSnegativeInteger:
+		return n < 0
+	}
+	return false
+}
 
 // checkIntegerBounds enforces the value range of a derived integer type.
 func checkIntegerBounds(z *big.Int, target AtomType) error {
@@ -1002,18 +1046,61 @@ func Castable(it Item, target AtomType) bool {
 	return err == nil
 }
 
+// constructorType is AtomTypeByName for the types that have a constructor
+// function: the abstract ones have none (F&O 3.1 §18.1).
+func constructorType(local string) (AtomType, bool) {
+	t, ok := AtomTypeByName(local)
+	return t, ok && t != XSnotation && t != XSanyAtomicType
+}
+
 // CallConstructor implements an xs:T(arg) type-constructor function call.
 func CallConstructor(local string, arg Object) (Object, bool, error) {
-	t, ok := AtomTypeByName(local)
+	t, ok := constructorType(local)
 	if !ok {
 		return nil, false, nil
 	}
-	if itemCount(arg) == 0 {
-		return Sequence{}, true, nil
+	// A plain node (bareArgCall) is one untyped value.
+	if nd, ok := arg.(*xmltree.Node); ok && nd != nil && nd.Untyped() {
+		res, err := CastTo(nd, t)
+		if err != nil {
+			return nil, true, err
+		}
+		return res, true, nil
 	}
-	res, err := CastTo(itemAt(arg, 0), t)
+	if itemCount(arg) == 0 {
+		return emptySeq, true, nil
+	}
+	it := itemAt(arg, 0)
+	if nd, ok := it.(*xmltree.Node); ok && (nd.ListTyped() || nd.Nilled()) {
+		return constructorOfMany(local, t, arg)
+	}
+	res, err := CastTo(it, t)
 	if err != nil {
+		switch it.(type) {
+		case *Array, *Map, *Function:
+			return constructorOfMany(local, t, arg)
+		}
 		return nil, true, err
 	}
 	return res, true, nil
+}
+
+// constructorOfMany is CallConstructor for an argument that need not atomize to
+// one value by itself: the parameter is xs:anyAtomicType?.
+func constructorOfMany(local string, t AtomType, arg Object) (Object, bool, error) {
+	items, err := Atomize(arg)
+	if err != nil {
+		return nil, true, err
+	}
+	switch len(items) {
+	case 0:
+		return emptySeq, true, nil
+	case 1:
+		res, err := CastTo(items[0], t)
+		if err != nil {
+			return nil, true, err
+		}
+		return res, true, nil
+	}
+	return nil, true, fmt.Errorf("err:XPTY0004: xs:%s() requires a single atomic value, got %d items", local, len(items))
 }

@@ -1,7 +1,6 @@
 package xsd
 
 import (
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -38,13 +37,17 @@ func validateFacetValues(st *SimpleType, ver Version) error {
 			return invalidf("", "bound/digit facets are not applicable to a list type")
 		}
 	case vUnion:
-		if hasLen || hasBound || hasDigits {
-			return invalidf("", "length/bound/digit facets are not applicable to a union type")
+		if hasLen || hasBound || hasDigits || f.whiteSpace != "" {
+			return invalidf("", "length/bound/digit/whiteSpace facets are not applicable to a union type")
 		}
 	default: // atomic
 		prim := st.resolvePrim()
 		if hasLen && !lengthFacetAllowed(prim) {
 			return invalidf("", "length facets are not applicable to %s", prim)
+		}
+		if f.hasEnum && prim == xpath.XSboolean {
+			// Datatypes 1.0 §3.2.2.3, 1.1 §3.3.2.3: pattern (and assertions).
+			return invalidf("", "the enumeration facet is not applicable to %s", prim)
 		}
 		if hasBound && !boundsApplicable(prim) {
 			return invalidf("", "bound facets are not applicable to %s", prim)
@@ -128,14 +131,24 @@ func checkBoundOrder(f *facetSet, prim xpath.AtomType) error {
 	if e1 != nil || e2 != nil {
 		return nil
 	}
-	c, ok := xpath.CompareAtomic(lo, hi)
+	c, ok := compareBounds(lo, hi, prim)
 	if !ok {
 		return nil
 	}
-	if c > 0 || (c == 0 && (loExcl || hiExcl)) {
+	// (minExclusive may equal maxExclusive, Datatypes §4.3.8.4.)
+	if c > 0 || (c == 0 && loExcl != hiExcl) {
 		return invalidf("", "lower bound %q exceeds upper bound %q", loVal, hiVal)
 	}
 	return nil
+}
+
+// compareBounds compares two values of prim in the order its bounding facets
+// speak of.
+func compareBounds(a, b *xpath.Atomic, prim xpath.AtomType) (int, bool) {
+	if isDurationLike(prim) {
+		return xpath.CompareDurations(a, b)
+	}
+	return xpath.CompareAtomic(a, b)
 }
 
 // boundsApplicable reports whether min/max In/Exclusive apply to prim (the
@@ -214,10 +227,21 @@ func dateTimePrim(prim xpath.AtomType) bool {
 	return false
 }
 
-var reTZSuffix = regexp.MustCompile(`(Z|[+-][0-9]{2}:[0-9]{2})$`)
-
-// lexicalHasTZ reports whether a date/time lexical ends in a timezone part.
-func lexicalHasTZ(v string) bool { return reTZSuffix.MatchString(xmltree.TrimSpace(v)) }
+// lexicalHasTZ reports whether a date/time lexical ends in a timezone part:
+// (Z|[+-][0-9]{2}:[0-9]{2})$.
+func lexicalHasTZ(v string) bool {
+	v = xmltree.TrimSpace(v)
+	n := len(v)
+	if n > 0 && v[n-1] == 'Z' {
+		return true
+	}
+	if n < 6 || v[n-3] != ':' || v[n-6] != '+' && v[n-6] != '-' {
+		return false
+	}
+	_, ok1 := twoDigits(v, n-5)
+	_, ok2 := twoDigits(v, n-2)
+	return ok1 && ok2
+}
 
 func (f *facetSet) checkPatternEnum(v string, prim xpath.AtomType) error {
 	return f.checkPatternEnumIn(v, prim, nil)
@@ -229,7 +253,11 @@ func (f *facetSet) checkPatternEnumIn(v string, prim xpath.AtomType, at *xmltree
 	for _, group := range f.patterns {
 		ok := false
 		for _, re := range group {
-			if re.MatchString(v) {
+			m, err := re.Match(v)
+			if err != nil {
+				return ErrUnsupported // the matcher's bound: no verdict
+			}
+			if m {
 				ok = true
 				break
 			}
@@ -309,6 +337,9 @@ func (f *facetSet) checkBounds(v string, prim xpath.AtomType) error {
 	if !(f.hasMinIncl || f.hasMaxIncl || f.hasMinExcl || f.hasMaxExcl) {
 		return nil
 	}
+	if in, ok := f.plainBounds(v, prim); ok && in {
+		return nil
+	}
 	val, err := xpath.CastTo(xpath.NewString(v), prim)
 	if err != nil {
 		return invalidf("cvc-datatype-valid", "%q is not a valid %s", v, prim)
@@ -347,7 +378,12 @@ func (f *facetSet) checkBounds(v string, prim xpath.AtomType) error {
 				}
 			}
 		}
-		c, ok = xpath.CompareAtomic(val, b)
+		c, ok = compareBounds(val, b, prim)
+		if !ok && isDurationLike(prim) {
+			// "Indeterminate comparisons should be considered as false"
+			// (XSD 1.0 Datatypes §3.2.6.3): P30D is not at most P1M.
+			return 0, false, true
+		}
 		if !ok && isNumericLike(prim) {
 			// Only NaN leaves two numeric values unordered (Datatypes
 			// §3.3.5.4: "NaN is ·incomparable· with any value in the
@@ -379,6 +415,42 @@ func (f *facetSet) checkBounds(v string, prim xpath.AtomType) error {
 	return nil
 }
 
+// plainBounds decides the bounds from the lexical forms, where every one of
+// them can be compared that way (ok).
+func (f *facetSet) plainBounds(v string, prim xpath.AtomType) (in, ok bool) {
+	for _, b := range [...]struct {
+		has       bool
+		bound     string
+		sign      int // how v may differ from the bound
+		inclusive bool
+	}{
+		{f.hasMinIncl, f.minIncl, 1, true},
+		{f.hasMaxIncl, f.maxIncl, -1, true},
+		{f.hasMinExcl, f.minExcl, 1, false},
+		{f.hasMaxExcl, f.maxExcl, -1, false},
+	} {
+		if !b.has {
+			continue
+		}
+		c, ok := lexicalCompare(v, b.bound, prim)
+		if !ok {
+			return false, false
+		}
+		if c != b.sign && !(c == 0 && b.inclusive) {
+			return false, true
+		}
+	}
+	return true, true
+}
+
+// zoneDiffers reports whether one of two date/time values has a timezone and
+// the other none: the two are never equal (Datatypes §3.2.7.4: they are
+// incomparable, or one is less), while XPath gives the one without a timezone
+// an implicit one.
+func zoneDiffers(a, b string, prim xpath.AtomType) bool {
+	return isDateLike(prim) && lexicalHasTZ(a) != lexicalHasTZ(b)
+}
+
 // compareLexicals casts two lexicals to prim and compares them.
 func compareLexicals(a, b string, prim xpath.AtomType) (int, bool) {
 	x, err := xpath.CastTo(xpath.NewString(xmltree.TrimSpace(a)), prim)
@@ -408,13 +480,23 @@ func (f *facetSet) checkDigits(v string) error {
 
 // comparesByValue reports whether valueEqual casts values of prim.
 func comparesByValue(prim xpath.AtomType) bool {
-	return isNumericLike(prim) || isDateLike(prim) || isDurationLike(prim) || prim == xpath.XSboolean
+	return isNumericLike(prim) || isDateLike(prim) || isDurationLike(prim) || prim == xpath.XSboolean ||
+		prim == xpath.XShexBinary || prim == xpath.XSbase64Binary
 }
 
 // valueEqual compares two lexicals by *value* for value-based enumeration; for
 // non-comparable types it falls back to lexical equality.
 func valueEqual(v, e string, prim xpath.AtomType) bool {
+	if v == e {
+		return true
+	}
 	if comparesByValue(prim) {
+		if zoneDiffers(v, e, prim) {
+			return false
+		}
+		if c, ok := lexicalCompare(v, e, prim); ok {
+			return c == 0
+		}
 		a, ea := xpath.CastTo(xpath.NewString(v), prim)
 		b, eb := xpath.CastTo(xpath.NewString(e), prim)
 		if ea != nil || eb != nil {

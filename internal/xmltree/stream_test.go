@@ -72,14 +72,14 @@ func sameOrdering(got, want *Node) error {
 	last := -1
 	for i := range g {
 		if g[i].Order() != w[i].Order() {
-			return errors.New("order index differs at node " + g[i].Name.Local)
+			return errors.New("order index differs at node " + g[i].Local())
 		}
 		if g[i].Order() <= last {
-			return errors.New("order is not strictly increasing at " + g[i].Name.Local)
+			return errors.New("order is not strictly increasing at " + g[i].Local())
 		}
 		last = g[i].Order()
 		if g[i].Tree() == 0 {
-			return errors.New("tree stamp missing at " + g[i].Name.Local)
+			return errors.New("tree stamp missing at " + g[i].Local())
 		}
 	}
 	return nil
@@ -165,13 +165,13 @@ func TestStreamReaderSkipSubtree(t *testing.T) {
 		if ev.Kind == StreamEOF {
 			break
 		}
-		if ev.Kind == StreamEnter && ev.Node.Name.Local == "skip" {
+		if ev.Kind == StreamEnter && ev.Node.Local() == "skip" {
 			if err := s.SkipSubtree(); err != nil {
 				t.Fatalf("SkipSubtree: %v", err)
 			}
 			continue
 		}
-		if ev.Kind == StreamExit && ev.Node.Name.Local == "keep" {
+		if ev.Kind == StreamExit && ev.Node.Local() == "keep" {
 			kept = append(kept, ev.Node.StringValue())
 		}
 	}
@@ -193,14 +193,14 @@ func TestStreamReaderSkipSubtree(t *testing.T) {
 		if ev.Kind == StreamEOF {
 			break
 		}
-		if ev.Kind == StreamEnter && ev.Node.Name.Local == "skip" {
+		if ev.Kind == StreamEnter && ev.Node.Local() == "skip" {
 			if err := s.SkipSubtree(); err != nil {
 				t.Fatalf("SkipSubtree: %v", err)
 			}
 			continue
 		}
 		if ev.Kind == StreamEnter || ev.Kind == StreamExit {
-			events = append(events, fmt.Sprintf("%d:%s@%d", ev.Kind, ev.Node.Name.Local, ev.Depth))
+			events = append(events, fmt.Sprintf("%d:%s@%d", ev.Kind, ev.Node.Local(), ev.Depth))
 		}
 	}
 	want := fmt.Sprintf("%d:d@1,%d:keep@2,%d:keep@2,%d:d@1", StreamEnter, StreamEnter, StreamExit, StreamExit)

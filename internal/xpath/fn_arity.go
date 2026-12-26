@@ -32,7 +32,7 @@ func stdArity(ns, local string) (lo, hi int, known bool) {
 		}
 	case nsXS:
 		// Atomic (and built-in list) type constructors take exactly one argument.
-		if _, ok := AtomTypeByName(local); ok {
+		if _, ok := constructorType(local); ok {
 			return 1, 1, true
 		}
 		if _, ok := xsListItemType(local); ok {

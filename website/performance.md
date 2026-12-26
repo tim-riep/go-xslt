@@ -2041,15 +2041,165 @@ libxslt's time to where it is now:
   before (a lookup within a predicate of another one) that had not been
   released.
 
-The sixth to thirty-third rounds were each measured on Linux (a 4-core x86-64
+- a thirty-fourth round counted what a single small operation allocates,
+  since what is thrown away has to be collected. *A function handed to
+  `fold-left`, `for-each`, `filter`, `for-each-pair` or `sort`* no longer needs
+  a frame and an argument list per call (a fold over 10 items: 64 → 25
+  allocations), *comparisons with a literal or with `.`* (23 → 2 for a
+  predicate over 10 nodes), `!`, `||` and short ranges take room on the stack,
+  and an evaluation step takes a frame of 56 bytes instead of 1,632.
+
+- a thirty-fifth round was about XSD validation. *Content models* are matched
+  by one automaton in one pass, whatever they are made of: an element with
+  more than 600 children under XSD 1.1 open content, an `xs:all` or a
+  wildcard beside elements of its namespace had got no verdict at all, and
+  100 children under open content took 1.4 s (now 0.05 ms). *Values* are
+  compared as they are written where that is enough: a type with bounds
+  allocates nothing per value and takes half the time, a union a third,
+  *keys and references* a decimal or a date without a value being made
+  (8 allocations per item → 0), and *assertions* 8 → 1. Two errors came to
+  light and are corrected: a duration was compared with the bounds of its
+  type by average months (`P30D` passed as "at most `P1M`", which the
+  specification leaves undecided and so excludes), and the values of a key
+  below an element whose type an `xs:alternative` selects were compared in the
+  declared type.
+
+- a thirty-sixth round was about garbage. *The command line program* puts its
+  first garbage collection off until the heap has the size of the parsed
+  document, which it estimates from the markup: the collections on the way
+  there go through a tree that is entirely in use and free nothing. A large
+  document takes 10 to 25 % less time and 20 to 50 % less processor time, in
+  the same memory. *Small documents* are parsed into memory of their own size:
+  a stylesheet compiled once and run on a document of a few elements
+  takes 8 KB instead of 50 KB, and a sixth of the time. *fn:format-number*,
+  *fn:round* and *fn:round-half-to-even* of a double do without big rational
+  numbers: 38 allocations → 5, in a third of the time.
+
+- a thirty-seventh round made *the node of a document* smaller, 152 bytes
+  → 112: it points to its name, which all nodes of that name share, instead of
+  holding prefix, local name and namespace itself. The parser knows the names it
+  has read and usually takes the next one with a single comparison, since the
+  same names follow each other from record to record. An identity
+  transformation of 37 MB needs 830 MB instead of 1.1 GB at its peak and takes
+  15 to 20 % less time, validation of the same document 460 MB instead of 595.
+  *Dates, times and durations* are read and written without regular expressions
+  and format strings (adding a duration to a date: 14 allocations → 10).
+
+- a thirty-eighth round compared 100,000 generated expressions with a second
+  processor and settled every difference by the text of the W3C
+  specifications. It made results right rather than fast: *sorting of groups*
+  compares by type (totals came out as text, 98.21 before 1562.78), the items
+  made by `xsl:try`, `xsl:evaluate`, `xsl:perform-sort`, `xsl:where-populated`
+  and `xsl:on-empty` keep their type and nodes their identity, `math:pow`
+  and `math:log10` are exact where the result is, and several casts report
+  the error the specification names. *A quotient without an end* (`1 div 3`)
+  is worked out in 64-bit arithmetic, which takes a fifth of the allocations
+  out of a workload of decimal divisions.
+- a thirty-ninth round looked for *garbage*: `xsl:merge` makes 21 objects per
+  item instead of 54, `xsl:try` 10 instead of 27, a group of `xsl:for-each-group`
+  14 to 28 instead of 19 to 39. It also corrected the text of constructed
+  elements: adjacent text nodes are one node and empty ones are gone wherever an
+  element or a document is built, as XSLT 3.0 §5.7.1 asks.
+- a fortieth round went on with it: functions given to `for-each`, `filter` and
+  `fold-left` cost 14, 21 and 10 objects instead of 27, 30 and 25,
+  `sum((a, b))` 5 instead of 12, `analyze-string` 12 instead of 39. A value of
+  an XSD union, list or `xs:alternative` is validated without an object of its
+  own, and an error in a content model costs 42 instead of 101. The nodes made
+  by `analyze-string`, `xsl:map-entry`, an accumulator rule and `transform`
+  now have identities of their own: `generate-id` gave all nodes of one tree the
+  same id.
+- a forty-first round made a *map of a few entries* one object with everything
+  it holds. The rest of it was about results: random schemas and documents were
+  validated by two processors in both versions of XSD, and each difference was
+  settled by the text of the specification. The *content model of a
+  restriction* is now decided in XSD 1.1 by what the two models match, as the
+  specification defines it, and the error names children that the base type
+  does not allow.
+- a forty-second round did the same with schemas of several documents:
+  `xs:include` into another namespace, `xs:redefine` and `xs:override`. It is
+  about results alone.
+- a forty-third round went through *serialization* parameter by parameter: the
+  output encoding is a real one, the `html` method follows the rules of HTML 5
+  and writes foreign elements as XML, and secondary results report the same
+  errors as the principal one. Escaping goes straight into the output buffer in
+  one pass, which takes 3 % of the instructions and 4 % of the allocations out of
+  the `html` workload.
+- a forty-fourth round went through *regular expressions*. A pattern facet of a
+  schema that is used often becomes a table with one step per character: a
+  match takes 8 to 60 ns instead of 70 to 500. Patterns with back-references
+  no longer depend on the depth of the program's stack, repetitions have no upper
+  limit, in schemas either, and case-insensitive matching, nested class
+  subtraction and the anchors under the `m` flag follow the specification.
+- a forty-fifth round was about *errors*: every one carries the code the
+  specification gives it, more of them are found when the stylesheet is
+  compiled, and a result document can take back a serialization parameter of
+  `xsl:output`. No workload became slower.
+- a forty-sixth round made *undeclared names* an error of the compilation, and
+  paid for it there: a path of one step and a pattern of one alternative are one
+  object with what they hold, short numbers are read without big integers, and
+  what the tables say of an XSLT element is looked up once. DocBook compiles with
+  1 % fewer instructions and 15 % fewer allocations than before the check, a
+  stylesheet of 2,000 small templates with 10 % fewer instructions. JSON output
+  of integers and decimals makes no object of its own.
+
+- a forty-seventh round compared *identity constraints* (`xs:key`, `xs:keyref`,
+  `xs:unique`) of random schemas with a second validator. It is about results
+  alone; the validation workloads take the same time.
+- a forty-eighth round took the *typed values* that XSD 1.1 assertions read
+  apart. An attribute of type `xs:string` reaches a function without an object
+  of its own, a bounded integer is checked without a `big.Int`, and
+  `year-from-date` no longer writes the date out to read it again. Validating
+  the 200,000 orders with assertions executes 10 % fewer instructions and
+  allocates 130,000 objects instead of 393,000.
+- a forty-ninth round compared arithmetic on dates, times and durations,
+  strings, URIs, numbers and `fn:serialize` with another processor. It is about
+  results alone.
+
+The sixth to forty-ninth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
-at the top were measured after all of them.
+at the top were measured with version 0.5.1, after the thirty-third.
 
 An earlier version of this page put a third of the time into the operating
 system's memory calls. That came from the CPU profiler on macOS, which books
 kernel time to the wrong system call; measured directly, those calls take a
 few milliseconds. The garbage collector is the largest real share now.
 What remains is mostly the document and result trees themselves.
+
+## Memory against speed
+
+A transformation builds trees that stay alive until it ends. Go's garbage
+collector looks at all of them each time the heap has doubled, which is a
+large part of the processor time for a large document. How often it does so is
+up to your program, so the library never changes it. The command-line tool
+does: it waits with the first collection until the document is in memory.
+
+If a service of yours transforms large documents, set `GOGC` for the process,
+and `GOMEMLIMIT` with it, so that the heap cannot outgrow the machine:
+
+```bash
+GOGC=400 GOMEMLIMIT=3GiB ./your-service
+```
+
+Measured with single runs on Linux (4 cores), document of 37 MB unless noted:
+
+| | `GOGC=100` (Go's default) | `GOGC=200` | `GOGC=400` |
+|---|---|---|---|
+| Identity copy: time | 617 ms | 496 ms | 458 ms |
+| … processor time | 1,326 ms | 744 ms | 624 ms |
+| … peak memory | 826 MB | 834 MB | 838 MB |
+| Template rules: time | 759 ms | 650 ms | 613 ms |
+| … processor time | 1,415 ms | 880 ms | 772 ms |
+| … peak memory | 829 MB | 837 MB | 841 MB |
+| 200 runs on 50 KB in one process: time | 452 ms | 336 ms | 329 ms |
+| … processor time | 685 ms | 402 ms | 365 ms |
+| … peak memory | 20 MB | 24 MB | 32 MB |
+
+One run on a large document makes little more garbage than its trees take,
+so it hardly needs more memory. A process that runs one after the other
+collects less often, and its heap can then grow to three (`200`) or five
+(`400`) times what is alive at one time; `GOMEMLIMIT` is what bounds it.
+Validation without a transformation gains less (validating 37 MB: 473 to
+432 ms).
 
 ## Same results
 

@@ -74,7 +74,7 @@ func xmlconfCases(t *testing.T, root string) []xmlconfCase {
 					if b, ok := c.Attr("http://www.w3.org/XML/1998/namespace", "base"); ok {
 						d = filepath.Join(dir, filepath.FromSlash(b))
 					}
-					switch c.Name.Local {
+					switch c.Local() {
 					case "TESTCASES":
 						walk(c, d)
 					case "TEST":

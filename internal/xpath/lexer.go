@@ -228,7 +228,9 @@ func (l *lexer) run() error {
 			}
 		default:
 			if c == 'Q' && l.peek(1) == '{' {
-				l.bracedName()
+				if err := l.bracedName(); err != nil {
+					return err
+				}
 				continue
 			}
 			// A name token must begin with an XML NameStartChar. Anything
@@ -298,15 +300,19 @@ func (l *lexer) skipComment() error {
 }
 
 // bracedName reads a URIQualifiedName Q{uri}local as a single tName token.
-func (l *lexer) bracedName() {
+func (l *lexer) bracedName() error {
 	start := l.pos
 	l.pos += 2 // consume "Q{"
 	for l.pos < len(l.src) && l.src[l.pos] != '}' {
+		if l.src[l.pos] == '{' {
+			return fmt.Errorf("a namespace URI in braces cannot contain \"{\"")
+		}
 		l.pos++
 	}
-	if l.pos < len(l.src) {
-		l.pos++ // consume '}'
+	if l.pos == len(l.src) {
+		return fmt.Errorf("a namespace URI in braces lacks its \"}\"")
 	}
+	l.pos++ // consume '}'
 	for l.pos < len(l.src) {
 		r, sz := utf8.DecodeRuneInString(l.src[l.pos:])
 		// The local part is an NCName: a ':' after it is not part of it
@@ -318,6 +324,7 @@ func (l *lexer) bracedName() {
 		}
 	}
 	l.push(tName, l.src[start:l.pos])
+	return nil
 }
 
 func (l *lexer) literal(quote byte) error {

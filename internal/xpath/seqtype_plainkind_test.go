@@ -50,7 +50,7 @@ func TestPlainKindMatchesGeneral(t *testing.T) {
 				one := matchesItemType(st.Item, nd, ctx)
 				want = want && one
 				if got := matchesSeqType(st, NodeSet{nd}, ctx); got != one {
-					t.Errorf("dns=%q %s on %v %s: set %v, item %v", dns, src, nd.Kind, nd.Name.Local, got, one)
+					t.Errorf("dns=%q %s on %v %s: set %v, item %v", dns, src, nd.Kind, nd.Local(), got, one)
 				}
 			}
 			if got := matchesSeqType(st, all, ctx); got != want {
@@ -60,7 +60,7 @@ func TestPlainKindMatchesGeneral(t *testing.T) {
 			var elems NodeSet
 			wantE := true
 			for _, nd := range all {
-				if nd.Kind == xmltree.KindElement && nd.Name.Local == "a" {
+				if nd.Kind == xmltree.KindElement && nd.Local() == "a" {
 					elems = append(elems, nd)
 					wantE = wantE && matchesItemType(st.Item, nd, ctx)
 				}

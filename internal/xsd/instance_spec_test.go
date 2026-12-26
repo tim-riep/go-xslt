@@ -216,7 +216,6 @@ func TestInstanceValidation(t *testing.T) {
 // cvc-elt.4.1: xsi:type must be a valid QName, which includes a bound
 // prefix (QName value space, Datatypes §3.2.18).
 func TestXsiTypeUnboundPrefix(t *testing.T) {
-	t.Skip("BUG: xsi:type with an unbound prefix resolves as if the prefix were absent")
 	if instanceVerdict(t, instPrelude, `<eBase`+xsiDecl+` xsi:type="p:Ext"><a>x</a><b>1</b></eBase>`, Version10) {
 		t.Fatal("accepted")
 	}

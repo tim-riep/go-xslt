@@ -345,7 +345,7 @@ func readPkgIdentity(path string) (string, string, bool) {
 		return "", "", false
 	}
 	root := xmltree.RootElement(doc)
-	if root == nil || root.Name.Space != NS || root.Name.Local != "package" {
+	if root == nil || root.Space() != NS || root.Local() != "package" {
 		return "", "", false
 	}
 	name, _ := root.AttrLocal("name")

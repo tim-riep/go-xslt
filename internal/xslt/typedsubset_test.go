@@ -11,7 +11,7 @@ import (
 // findEl returns the first element named local (in the XSLT namespace) with
 // the given name attribute, or the first such element when name is "".
 func findEl(n *xmltree.Node, local, name string) *xmltree.Node {
-	if n.Kind == xmltree.KindElement && n.Name.Space == NS && n.Name.Local == local {
+	if n.Kind == xmltree.KindElement && n.Space() == NS && n.Local() == local {
 		if v, _ := n.AttrLocal("name"); name == "" || v == name {
 			return n
 		}

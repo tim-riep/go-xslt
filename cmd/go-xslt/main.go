@@ -25,6 +25,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/tim-riep/go-xslt/engine"
 )
@@ -240,6 +241,7 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		req.InitialTemplate = "xsl:initial-template"
 	}
 	req.Security = acc.security(sourceDir)
+	req.EncodeOutput = true
 
 	w := stdout
 	if *out != "" {
@@ -284,7 +286,11 @@ func writeSecondary(dir string, outs []engine.SecondaryOutput) error {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(p, []byte(o.Content), 0o644); err != nil {
+		content, err := engine.EncodeText(o.Content, o.Encoding)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, content, 0o644); err != nil {
 			return err
 		}
 	}
@@ -439,7 +445,9 @@ func readInput(name string, stdin io.Reader) (string, error) {
 		}
 		return "", err
 	}
-	return string(b), nil
+	source := unsafe.String(unsafe.SliceData(b), len(b)) // (b is not used again: no copy)
+	expectTree(source)
+	return source, nil
 }
 
 // report prints diagnostics as file:line:col: severity: [CODE] message.

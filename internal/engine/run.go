@@ -37,9 +37,9 @@ func run(ctx context.Context, req Request) Result {
 	if terr != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(terr, "run")}}
 	}
-	res := Result{Output: rr.Output, Method: rr.Method, Messages: rr.Messages}
+	res := Result{Output: rr.Output, Encoding: rr.Encoding, Method: rr.Method, Messages: rr.Messages}
 	for _, s := range rr.Secondary {
-		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: s.Href, Content: s.Content, Method: s.Method})
+		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: s.Href, Content: s.Content, Method: s.Method, Encoding: s.Encoding})
 	}
 	if err := req.Limits.checkOutputSize(0, res); err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
@@ -79,18 +79,21 @@ func diagFromErr(err error, phase string) Diagnostic {
 }
 
 // errCode extracts the W3C error code of a message of the form "err:CODE: ..."
-// (XPST0003, FORG0001, XTDE0040, ...); "" when the message does not carry one.
+// (XPST0003, FORG0001, XTDE0040, ...), or of the first such part of a message
+// that begins with where the error is; "" when there is none.
 func errCode(msg string) string {
-	rest, ok := strings.CutPrefix(msg, "err:")
-	if !ok {
-		return ""
+	for {
+		i := strings.Index(msg, "err:")
+		if i < 0 {
+			return ""
+		}
+		msg = msg[i+len("err:"):]
+		end := 0
+		for end < len(msg) && (msg[end] >= 'A' && msg[end] <= 'Z' || msg[end] >= '0' && msg[end] <= '9') {
+			end++
+		}
+		if end >= 6 && (i == 0 || end == 8 && strings.HasPrefix(msg[end:], ":")) {
+			return msg[:end]
+		}
 	}
-	end := 0
-	for end < len(rest) && (rest[end] >= 'A' && rest[end] <= 'Z' || rest[end] >= '0' && rest[end] <= '9') {
-		end++
-	}
-	if end < 6 {
-		return ""
-	}
-	return rest[:end]
 }

@@ -113,7 +113,7 @@ func TestSchemaComposition(t *testing.T) {
 		{"redefine-namespace-mismatch", verBoth, xsTNS + `<xs:redefine schemaLocation="wrongns.xsd"/></xs:schema>`, false, nil},
 		// Override (1.1 only): the overriding declaration replaces the
 		// overridden one, also in documents the target includes.
-		{"override-1.0", ver10 + skipBug, xsNoNS + `<xs:override schemaLocation="override-base.xsd"/></xs:schema>`, false, nil},
+		{"override-1.0", ver10, xsNoNS + `<xs:override schemaLocation="override-base.xsd"/></xs:schema>`, false, nil},
 		{"override", ver11, xsNoNS + `<xs:override schemaLocation="override-base.xsd">
 		    <xs:element name="e" type="xs:string"/>
 		    <xs:element name="f" type="xs:int"/>
@@ -190,11 +190,8 @@ func TestSchemaComposition(t *testing.T) {
 		    <xs:element name="e" vc:typeAvailable="q:int"/></xs:schema>`, false, nil},
 	}
 	for _, tc := range cases {
-		for _, v := range versionsOf(tc.ver % skipBug) {
+		for _, v := range versionsOf(tc.ver) {
 			t.Run(tc.name+"/"+v.String(), func(t *testing.T) {
-				if tc.ver >= skipBug {
-					t.Skip("BUG: engine verdict disagrees with the spec")
-				}
 				s, err := Compile([]string{tc.schema}, importsDir, v)
 				if errors.Is(err, ErrUnsupported) {
 					t.Fatalf("ErrUnsupported: %v", err)

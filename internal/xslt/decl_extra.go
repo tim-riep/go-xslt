@@ -12,7 +12,7 @@ func init() {
 	declRegistry["attribute-set"] = func(c *compiler, ss *Stylesheet, el *xmltree.Node) error {
 		name, ok := el.AttrLocal("name")
 		if !ok {
-			return errAt(el, "xsl:attribute-set requires a name")
+			return errAt(el, "err:XTSE0010: xsl:attribute-set requires a name")
 		}
 		// xsl:attribute-set's content model is (xsl:attribute)* only — any
 		// text-node children are stray whitespace kept around solely because
@@ -209,12 +209,15 @@ func checkStaticRefs(ss *Stylesheet, mods []modChildren) error {
 		if err := checkAttributeSetRefsAt(ss, el); err != nil {
 			return err
 		}
-		if tunnelErr == nil && el.Name.Space == NS && el.Name.Local == "call-template" {
+		if tunnelErr == nil && el.Space() == NS && el.Local() == "call-template" {
 			if name, ok := el.AttrLocal("name"); ok {
 				tunnelErr = checkOneCallTemplate(ss, el, name)
 			}
 		}
 		for _, ch := range el.Children {
+			if ch.Kind != xmltree.KindElement {
+				continue
+			}
 			if err := walk(ch); err != nil {
 				return err
 			}
@@ -240,8 +243,8 @@ func checkStaticRefs(ss *Stylesheet, mods []modChildren) error {
 func checkAttributeSetRefsAt(ss *Stylesheet, el *xmltree.Node) error {
 	var v string
 	var ok bool
-	if el.Name.Space == NS {
-		switch el.Name.Local {
+	if el.Space() == NS {
+		switch el.Local() {
 		case "copy", "element", "attribute-set":
 			v, ok = el.AttrLocal("use-attribute-sets")
 		}
@@ -254,13 +257,13 @@ func checkAttributeSetRefsAt(ss *Stylesheet, el *xmltree.Node) error {
 	// A streamable set may only reference streamable sets (XTSE0730):
 	// otherwise a caller's streamability would depend on a declaration
 	// it cannot see.
-	streamable := el.Name.Space == NS && el.Name.Local == "attribute-set"
+	streamable := el.Space() == NS && el.Local() == "attribute-set"
 	if streamable {
 		sv, has := el.AttrLocal("streamable")
 		streamable = has && isXSLTTrue(xmltree.TrimSpace(sv))
 	}
 	for _, name := range resolveAttrSetNames(el, xmltree.Fields(v)) {
-		if name == clark(NS, "original") && el.Name.Space == NS && el.Name.Local == "attribute-set" {
+		if name == clark(NS, "original") && el.Space() == NS && el.Local() == "attribute-set" {
 			continue // xsl:original in an overriding set: expanded at run time
 		}
 		decls, exists := ss.attrSets[name]
@@ -296,9 +299,8 @@ func checkOneCallTemplate(ss *Stylesheet, el *xmltree.Node, name string) error {
 	// Mirrors execCallTemplate's own resolution exactly (transform.go): an
 	// exact raw-lexical-name lookup first, then an expanded-name fallback
 	// for a call site using a different prefix bound to the same URI
-	// (call-template-1701). A name that resolves to NO template at all is a
-	// separate (currently unenforced) static error, out of scope here — if
-	// resolution fails, there is nothing to check against.
+	// (call-template-1701). A name that resolves to no template at all is
+	// XTSE0650.
 	tmpl, ok := ss.named[name]
 	if !ok {
 		target := clarkName(resolveQName(el, name))
@@ -313,10 +315,18 @@ func checkOneCallTemplate(ss *Stylesheet, el *xmltree.Node, name string) error {
 		}
 	}
 	if !ok {
-		return nil
+		if clarkName(resolveQName(el, name)) == clark(NS, "original") {
+			return nil // the template an xsl:override replaces, bound where the call is compiled
+		}
+		return errAt(el, "err:XTSE0650: no template named %q", name)
+	}
+	for _, p := range tmpl.params {
+		if p.requiredParam && !p.tunnel && xsltBool(attrOr(p.el, "required", "no")) && !suppliesParam(el, p.name) {
+			return errAt(el, "err:XTSE0690: xsl:call-template supplies no parameter %q, which template %q requires", p.name.Local, name)
+		}
 	}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space != NS || ch.Name.Local != "with-param" {
+		if ch.Space() != NS || ch.Local() != "with-param" {
 			continue
 		}
 		pname, ok := ch.AttrLocal("name")
@@ -346,6 +356,23 @@ func checkOneCallTemplate(ss *Stylesheet, el *xmltree.Node, name string) error {
 		}
 	}
 	return nil
+}
+
+// suppliesParam reports whether the xsl:call-template el has a non-tunnel
+// xsl:with-param of the given name.
+func suppliesParam(el *xmltree.Node, name xmltree.Name) bool {
+	for _, ch := range elementChildren(el) {
+		if ch.Space() != NS || ch.Local() != "with-param" {
+			continue
+		}
+		if v, ok := ch.AttrLocal("tunnel"); ok && xsltBool(v) {
+			continue
+		}
+		if pname, ok := ch.AttrLocal("name"); ok && clarkName(resolveQName(ch, pname)) == clarkName(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveAttrSetNames resolves each lexical QName in names to its expanded

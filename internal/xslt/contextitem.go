@@ -29,7 +29,7 @@ type contextItemDecl struct {
 func splitContextItem(el *xmltree.Node) (*contextItemDecl, []*xmltree.Node, error) {
 	idx := -1
 	for i, ch := range el.Children {
-		if ch.Kind == xmltree.KindElement && ch.Name.Space == NS && ch.Name.Local == "context-item" {
+		if ch.Kind == xmltree.KindElement && ch.Space() == NS && ch.Local() == "context-item" {
 			if idx >= 0 {
 				return nil, nil, errAt(ch, "err:XTSE0010: xsl:template allows at most one xsl:context-item")
 			}
@@ -59,8 +59,8 @@ func splitContextItem(el *xmltree.Node) (*contextItemDecl, []*xmltree.Node, erro
 	}
 	var body []*xmltree.Node
 	for _, ch := range el.Children[idx+1:] {
-		if ch.Kind == xmltree.KindElement && ch.Name.Space == NS {
-			switch ch.Name.Local {
+		if ch.Kind == xmltree.KindElement && ch.Space() == NS {
+			switch ch.Local() {
 			case "param", "sort", "with-param", "context-item":
 				continue
 			}
@@ -74,13 +74,13 @@ func splitContextItem(el *xmltree.Node) (*contextItemDecl, []*xmltree.Node, erro
 func compileContextItemDecl(el *xmltree.Node) (*contextItemDecl, error) {
 	d := &contextItemDecl{use: "optional", el: el}
 	for _, at := range el.Attrs {
-		if at.Name.Space != "" {
+		if at.Space() != "" {
 			continue // a foreign-namespaced attribute is always allowed
 		}
-		switch at.Name.Local {
+		switch at.Local() {
 		case "use", "as":
 		default:
-			return nil, errAt(el, "err:XTSE0090: attribute %s is not allowed on xsl:context-item", at.Name.Local)
+			return nil, errAt(el, "err:XTSE0090: attribute %s is not allowed on xsl:context-item", at.Local())
 		}
 	}
 	if v, ok := el.AttrLocal("use"); ok {
@@ -89,6 +89,14 @@ func compileContextItemDecl(el *xmltree.Node) (*contextItemDecl, error) {
 			d.use = u
 		default:
 			return nil, errAt(el, "err:XTSE0020: invalid value %q for xsl:context-item/@use", v)
+		}
+	}
+	if d.use != "required" && el.Parent != nil {
+		if _, named := el.Parent.AttrLocal("name"); !named {
+			if _, ok := el.AttrLocal("use"); ok {
+				// §10.1.1: a template rule always has a context item.
+				return nil, errAt(el, "err:XTSE0020: use=%q is not allowed on the xsl:context-item of a template without a name", d.use)
+			}
 		}
 	}
 	if v, ok := el.AttrLocal("as"); ok {

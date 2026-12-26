@@ -24,7 +24,7 @@ func TestAttlistDefaultsOrderAndFirstBinding(t *testing.T) {
 		for _, e := range r.Children {
 			var parts []string
 			for _, a := range e.Attrs {
-				parts = append(parts, a.Name.Local+"="+a.Value)
+				parts = append(parts, a.Local()+"="+a.Value)
 			}
 			got = append(got, strings.Join(parts, " "))
 		}

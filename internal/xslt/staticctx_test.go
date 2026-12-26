@@ -63,14 +63,14 @@ func TestUniformStaticContextMatchesFull(t *testing.T) {
 					eng.setStaticContext(fresh, el, evalOverride{})
 					got, want := sc.ctx, fresh.ctx
 					if reflect.ValueOf(got.DefaultCollation).Pointer() != reflect.ValueOf(want.DefaultCollation).Pointer() {
-						t.Errorf("sheet %d bc=%v el %s: DefaultCollation differs", i, bc, el.Name.Local)
+						t.Errorf("sheet %d bc=%v el %s: DefaultCollation differs", i, bc, el.Local())
 					}
 					got.DefaultCollation, want.DefaultCollation = nil, nil
 					if !reflect.DeepEqual(got.DecimalFormats, want.DecimalFormats) || got.DefaultElemNS != want.DefaultElemNS || got.BaseURI != want.BaseURI || got.BaseNode != want.BaseNode || got.HomeDoc != want.HomeDoc || got.SchemaTypes != want.SchemaTypes || got.BC10 != want.BC10 {
-						t.Errorf("sheet %d bc=%v el %s (uniform %v): reused static part differs from the fresh one:\n%+v\n%+v", i, bc, el.Name.Local, sc.uniform, got, want)
+						t.Errorf("sheet %d bc=%v el %s (uniform %v): reused static part differs from the fresh one:\n%+v\n%+v", i, bc, el.Local(), sc.uniform, got, want)
 					}
 					if sc.el != el {
-						t.Errorf("sheet %d el %s: sc.el not recorded", i, el.Name.Local)
+						t.Errorf("sheet %d el %s: sc.el not recorded", i, el.Local())
 					}
 				}
 			}

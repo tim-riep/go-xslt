@@ -19,7 +19,7 @@ func init() {
 // static base URI in scope (Context.BaseURI), or the empty sequence if unknown.
 func fnStaticBaseURI(c *Context, a []Object) (Object, error) {
 	if c.StaticBase() == "" {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	return NewAnyURI(c.BaseURI), nil
 }
@@ -45,7 +45,7 @@ func accHasName(n *xmltree.Node) bool {
 	case xmltree.KindElement, xmltree.KindAttribute, xmltree.KindPI:
 		return true
 	case xmltree.KindNamespace:
-		return n.Name.Local != ""
+		return n.Local() != ""
 	default:
 		return false
 	}
@@ -62,12 +62,12 @@ func fnNodeName(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	if n == nil || !accHasName(n) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
-	if n.Name.Local == "" && n.Name.Space == "" {
-		return Sequence{}, nil
+	if n.Local() == "" && n.Space() == "" {
+		return emptySeq, nil
 	}
-	return NewQName(n.Name), nil
+	return NewQName(n.QName()), nil
 }
 
 // fnNilled implements fn:nilled($arg as node()?) as xs:boolean?.
@@ -80,7 +80,7 @@ func fnNilled(c *Context, a []Object) (Object, error) {
 	if len(a) > 0 {
 		items := Items(a[0])
 		if len(items) == 0 {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		nd, ok := items[0].(*xmltree.Node)
 		if !ok || len(items) > 1 {
@@ -100,7 +100,7 @@ func fnNilled(c *Context, a []Object) (Object, error) {
 		}
 	}
 	if n.Kind != xmltree.KindElement {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	// F&O §5.3: [nilled] is true only for an element that validation accepted
 	// as empty under xsi:nil="true". An unvalidated element is xs:untyped and
@@ -138,7 +138,7 @@ func fnBaseURI(c *Context, a []Object) (Object, error) {
 		}
 	} else {
 		if numIsEmpty(arg(a, 0)) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		if ns, ok := ToNodeSet(arg(a, 0)); ok && len(ns) > 0 {
 			node = ns[0]
@@ -147,11 +147,11 @@ func fnBaseURI(c *Context, a []Object) (Object, error) {
 	if node == nil || node.Kind == xmltree.KindNamespace {
 		// XDM §6.5.3: the base-uri accessor of a namespace node is the empty
 		// sequence (XSLT base-uri-023).
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	b := NodeBaseURI(node, c.StaticBase())
 	if b == "" {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	return NewAnyURI(b), nil
 }
@@ -162,35 +162,38 @@ func fnBaseURI(c *Context, a []Object) (Object, error) {
 func fnDocumentURI(c *Context, a []Object) (Object, error) {
 	var n *xmltree.Node
 	if len(a) == 0 {
-		n = c.Node
+		var err error
+		if n, err = focusNode(c); err != nil {
+			return nil, err
+		}
 	} else {
 		items := Items(arg(a, 0))
 		if len(items) == 0 {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		nd, ok := items[0].(*xmltree.Node)
 		if !ok {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		n = nd
 	}
 	// document-uri returns () for anything that is not a DOCUMENT node
 	// (fn-document-uri-13/14: an element or attribute yields ()).
 	if n == nil || n.Kind != xmltree.KindDocument {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	// A constructed temporary tree (an RTF, an @as sequence collector, or a
 	// detached fn:copy-of/snapshot clone) is never a "retrieved" resource,
 	// even though its Document root carries a Base for fn:base-uri's sake
 	// (accessor-007) — that Base must not leak out as a document-uri.
 	if n.Ephemeral() {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	// A document parsed from text the host gave no location for has only the
 	// directory it is resolved against, which is not where it was retrieved
 	// from.
 	if n.NoDocURI() {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	// Prefer the node's own recorded retrieval location (set by the engine's
 	// resolver — internal/xslt's fileResolver, or a stylesheet module's own
@@ -202,7 +205,7 @@ func fnDocumentURI(c *Context, a []Object) (Object, error) {
 		base = c.StaticBase()
 	}
 	if base == "" {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	return NewAnyURI(base), nil
 }

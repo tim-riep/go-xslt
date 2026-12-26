@@ -294,7 +294,7 @@ func TestTyDocumentOrderUnnumbered(t *testing.T) {
 	}
 	for i := range want {
 		if ns[i] != want[i] {
-			t.Errorf("position %d: %s, want %s", i, ns[i].Name.Local, want[i].Name.Local)
+			t.Errorf("position %d: %s, want %s", i, ns[i].Local(), want[i].Local())
 		}
 	}
 	if ToString(NodeSet{b, c}) != c.StringValue() {
@@ -400,12 +400,13 @@ func TestTyAnnotatedNodes(t *testing.T) {
 	unEl.SetValueType(&hs)
 	eo := xmltree.NewElement(xmltree.Name{Local: "eo"})
 	base := tyT("Base")
+	base.Content = xmltree.ContentElementOnly
 	eo.SetSchemaType(&base)
 	eo.Append(xmltree.NewText("\n "))
 	eo.Append(xmltree.NewElement(xmltree.Name{Local: "child"}))
 	root.Append(eo)
 	qn := xmltree.NewElement(xmltree.Name{Local: "qn"})
-	qn.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, Name: xmltree.Name{Local: "p"}, Value: "urn:p"})
+	qn.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: "p"}, Value: "urn:p"})
 	qa := xmltree.NewAttribute(xmltree.Name{Local: "q"}, " p:local ")
 	qa.SetTypeAnno(int32(XSqname))
 	qn.Attrs = append(qn.Attrs, qa)

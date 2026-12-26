@@ -41,14 +41,14 @@ func assertMessages(a *xmltree.Node) []assertMsg {
 				continue
 			}
 			for _, m := range info.Children {
-				if m.Kind != xmltree.KindElement || m.Name.Space != MessagesNS || m.Name.Local != "message" {
+				if m.Kind != xmltree.KindElement || m.Space() != MessagesNS || m.Local() != "message" {
 					continue
 				}
 				am := assertMsg{text: xmltree.TrimSpace(m.StringValue())}
 				am.rule, _ = m.AttrLocal("rule")
 				am.on, _ = m.AttrLocal("on")
 				for _, at := range m.Attrs {
-					if at.Name.Space == xmlNS && at.Name.Local == "lang" {
+					if at.Space() == xmlNS && at.Local() == "lang" {
 						am.lang = xmltree.TrimSpace(at.Value)
 					}
 				}
@@ -111,7 +111,7 @@ func elementPath(el *xmltree.Node) string { return elementPathBy(el, countSameNa
 func countSameNamed(n *xmltree.Node) int {
 	idx := 0
 	for _, sib := range n.Parent.Children {
-		if sib.Kind == xmltree.KindElement && sib.Name == n.Name {
+		if sib.Kind == xmltree.KindElement && sib.QName() == n.QName() {
 			idx++
 		}
 		if sib == n {
@@ -128,7 +128,7 @@ func elementPathBy(el *xmltree.Node, place func(*xmltree.Node) int) string {
 		if n.Parent != nil {
 			idx = place(n)
 		}
-		segs = append(segs, n.Name.Local+"["+strconv.Itoa(idx)+"]")
+		segs = append(segs, n.Local()+"["+strconv.Itoa(idx)+"]")
 	}
 	var b strings.Builder
 	for i := len(segs) - 1; i >= 0; i-- {

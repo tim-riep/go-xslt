@@ -47,6 +47,19 @@ const (
 // equals for every node and context (TestKindOnlyPatternsMatchLikeTheSteps).
 func (p *Pattern) KindMask() (mask uint8, ok bool) { return p.kinds, p.kindOnly }
 
+// KindItem is the bit of KindMask for an item that is not a node, which the
+// pattern "." matches and node() and text() do not.
+const KindItem = xmltree.KindNamespace + 1
+
+// MatchKind is the kind of n for KindMask: KindItem when n stands for an atomic
+// value, a map, an array or a function.
+func MatchKind(n *xmltree.Node) xmltree.Kind {
+	if n.Kind == xmltree.KindText && n.SynthCtx() {
+		return KindItem
+	}
+	return n.Kind
+}
+
 // classify decides kindOnly and kinds for the pattern as it is now (see
 // Pattern): it must give Match's own answer for every node, which
 // TestKindOnlyPatternsMatchLikeTheSteps checks over every kind of node,
@@ -58,7 +71,7 @@ func (p *Pattern) classify() {
 	}
 	const (
 		childKinds = 1<<xmltree.KindElement | 1<<xmltree.KindText | 1<<xmltree.KindComment | 1<<xmltree.KindPI
-		allKinds   = childKinds | 1<<xmltree.KindDocument | 1<<xmltree.KindAttribute | 1<<xmltree.KindNamespace
+		allKinds   = childKinds | 1<<xmltree.KindDocument | 1<<xmltree.KindAttribute | 1<<xmltree.KindNamespace | 1<<KindItem
 	)
 	var kinds uint8
 	for _, pe := range p.alts {
@@ -263,8 +276,19 @@ func ParsePattern(src string) (*Pattern, error) { return parsePatternWithSchema(
 // parsePatternWithSchema is ParsePattern with schema component names resolved
 // through sn (nil for an ordinary parse) — see schema_names.go.
 func parsePatternWithSchema(src string, sn SchemaNameLookup) (*Pattern, error) {
-	pat := &Pattern{src: src}
-	alts := patternAlternatives(src)
+	return parsePatternNames(src, sn, nil)
+}
+
+func parsePatternNames(src string, sn SchemaNameLookup, names *NameUses) (*Pattern, error) {
+	// The room for the one alternative most patterns have comes with the pattern.
+	one := &struct {
+		Pattern
+		first [1]*PathExpr
+	}{}
+	pat := &one.Pattern
+	pat.src, pat.alts = src, one.first[:0]
+	var buf [4]string
+	alts := appendAlternatives(buf[:0], src)
 	// Pattern ::= PredicatePattern | UnionExprP, so the PredicatePattern form
 	// (". PredicateList") may only be the WHOLE pattern: it is not a
 	// UnionExprP operand and cannot be parenthesized. Both are ordinary XPath
@@ -283,7 +307,7 @@ func parsePatternWithSchema(src string, sn SchemaNameLookup) (*Pattern, error) {
 		}
 	}
 	for _, alt := range alts {
-		if err := parsePatternAlt(pat, alt, sn); err != nil {
+		if err := parsePatternAlt(pat, alt, sn, names); err != nil {
 			return nil, err
 		}
 	}
@@ -296,19 +320,19 @@ func parsePatternWithSchema(src string, sn SchemaNameLookup) (*Pattern, error) {
 
 // parsePatternAlt parses one alternative of a union pattern into pat: a path
 // pattern the step matcher walks, else an expression pattern.
-func parsePatternAlt(pat *Pattern, alt string, sn SchemaNameLookup) error {
+func parsePatternAlt(pat *Pattern, alt string, sn SchemaNameLookup, names *NameUses) error {
 	tp, err := lex(alt)
 	if err != nil {
 		return err
 	}
 	defer releaseTokens(tp)
-	pr := &parser{toks: *tp, schema: sn}
+	pr := &parser{toks: *tp, schema: sn, names: names}
 	e, err := pr.parsePath()
 	if err != nil || pr.cur().kind != tEOF {
 		// Not a plain path pattern: try the XSLT 3.0 expression-pattern
 		// forms ((a|b)[p], doc(...)/..., id(...), key(...), $var, union/
 		// except/intersect) as a full expression.
-		if ex, exErr := parseExprPattern(alt, sn); exErr == nil {
+		if ex, exErr := parseExprPattern(alt, sn, names); exErr == nil {
 			pat.exprAlts = append(pat.exprAlts, ex)
 			return nil
 		}
@@ -327,7 +351,7 @@ func parsePatternAlt(pat *Pattern, alt string, sn SchemaNameLookup) error {
 		}
 	}
 	if !ok {
-		if ex, exErr := parseExprPattern(alt, sn); exErr == nil {
+		if ex, exErr := parseExprPattern(alt, sn, names); exErr == nil {
 			pat.exprAlts = append(pat.exprAlts, ex)
 			return nil
 		}
@@ -342,7 +366,7 @@ func parsePatternAlt(pat *Pattern, alt string, sn SchemaNameLookup) error {
 		// "x[@id='1']/(descendant::a except child::a)") is not something
 		// the step-by-step path matcher can walk backwards; evaluate the
 		// whole alternative as an expression pattern instead.
-		if ex, exErr := parseExprPattern(alt, sn); exErr == nil {
+		if ex, exErr := parseExprPattern(alt, sn, names); exErr == nil {
 			pat.exprAlts = append(pat.exprAlts, ex)
 			return nil
 		}
@@ -411,14 +435,14 @@ func altIsPredicatePattern(alt string) bool {
 
 // parseExprPattern parses a pattern alternative as a full XPath expression
 // (the XSLT 3.0 expression-based pattern forms).
-func parseExprPattern(alt string, sn SchemaNameLookup) (Expr, error) {
+func parseExprPattern(alt string, sn SchemaNameLookup, names *NameUses) (Expr, error) {
 	tp, err := lex(alt)
 	if err != nil {
 		return nil, err
 	}
 	defer releaseTokens(tp)
 	toks := *tp
-	pr := &parser{toks: toks, schema: sn}
+	pr := &parser{toks: toks, schema: sn, names: names}
 	e, err := pr.parseExpr()
 	if err != nil {
 		return nil, err
@@ -571,11 +595,13 @@ func contextItemPattern(e Expr) (*PathExpr, bool) {
 // "(doc|cod)" as a pattern, and it is exactly equivalent to the union
 // "doc|cod" — same alternatives, each with its OWN default priority, not the
 // 0.5 an expression pattern would get (match-082a/b/c).
-func patternAlternatives(src string) []string {
-	var out []string
-	for _, alt := range splitTopLevelUnion(src) {
+func patternAlternatives(src string) []string { return appendAlternatives(nil, src) }
+
+func appendAlternatives(out []string, src string) []string {
+	var buf [4]string
+	for _, alt := range appendTopLevelUnion(buf[:0], src) {
 		if inner, ok := stripOuterParens(alt); ok {
-			out = append(out, patternAlternatives(inner)...)
+			out = appendAlternatives(out, inner)
 			continue
 		}
 		out = append(out, alt)
@@ -610,12 +636,13 @@ func stripOuterParens(s string) (string, bool) {
 }
 
 // splitTopLevelUnion splits a pattern on '|' that are not inside brackets.
-func splitTopLevelUnion(s string) []string {
+func splitTopLevelUnion(s string) []string { return appendTopLevelUnion(nil, s) }
+
+func appendTopLevelUnion(parts []string, s string) []string {
 	if strings.IndexByte(s, '|') < 0 {
 		// No '|' at any depth: the walk below would append the one part.
-		return []string{xmltree.TrimSpace(s)}
+		return append(parts, xmltree.TrimSpace(s))
 	}
-	var parts []string
 	depth := 0
 	start := 0
 	for i := 0; i < len(s); i++ {
@@ -935,7 +962,9 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 		}
 	case "child", "descendant", "descendant-or-self":
 		if n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace ||
-			n.Kind == xmltree.KindDocument {
+			n.Kind == xmltree.KindDocument || n.SynthCtx() {
+			// (SynthCtx: the text node that stands for an item that is no
+			// node, which "." alone can match, §5.5.3.)
 			return false, nil
 		}
 	}

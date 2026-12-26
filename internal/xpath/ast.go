@@ -10,7 +10,10 @@ import (
 type Expr interface{ expr() }
 
 // LiteralExpr is a string or number literal (Val is string or float64).
-type LiteralExpr struct{ Val Object }
+type LiteralExpr struct {
+	Val  Object
+	atom atomic.Pointer[Atomic] // of a string: see stringAtom
+}
 
 // VarRef is a variable reference $name (Prefix optional).
 type VarRef struct {
@@ -56,7 +59,19 @@ func newFuncCall(prefix, local string, args []Expr) *FuncCall {
 			n.Holes++
 		}
 	}
+	if i, ok := actionArgs[local]; ok && i < len(args) && n.Holes == 0 {
+		if f, ok := args[i].(*InlineFunc); ok {
+			f.action, f.actionPrefix = true, prefix
+		}
+	}
 	return n
+}
+
+// actionArgs gives, for each built-in that calls a function item during its
+// own call only and never hands it on, which argument that is. The map: and
+// array: functions of these names take it in the same place.
+var actionArgs = map[string]int{
+	"for-each": 1, "filter": 1, "fold-left": 2, "fold-right": 2, "for-each-pair": 2, "sort": 2,
 }
 
 // BinaryExpr is an infix operation: and, or, =, !=, <, <=, >, >=, +, -, *, div, mod.
@@ -103,7 +118,7 @@ type FilterExpr struct {
 }
 
 // testKind classifies a node test.
-type testKind int
+type testKind uint8
 
 const (
 	testName          testKind = iota // element/attribute name test (possibly wildcard)
@@ -121,24 +136,10 @@ const (
 
 // NodeTest is the node test of a step (and the node ItemType of a SequenceType).
 type NodeTest struct {
-	Kind     testKind
-	AnyName  bool      // '*' (wildcard, incl. prefix:* / *:local when combined with Prefix/Local)
-	WildNS   bool      // '*:local' (any namespace, specific local)
-	Prefix   string    // namespace prefix (unresolved); "" if none
-	URI      string    // explicit namespace URI (from Q{uri}local); "" if none
-	Braced   bool      // the name was written as Q{uri}local: URI is authoritative even when ""
-	Local    string    // local name for a name test
-	PITarget string    // optional literal target for processing-instruction()
-	Inner    *NodeTest // nested element test for document-node(element(...))
-	TypeName string    // optional element/attribute type name
-	// SchemaType is TypeName RESOLVED against an imported schema — the
-	// declared type of a schema-element()/schema-attribute() test, or the
-	// named type of element(N,T)/attribute(N,T) when T is a user-defined
-	// component rather than a built-in. It is filled in at PARSE time by the
-	// host-supplied SchemaNameLookup (see schema_names.go) and is nil for
-	// every ordinary, schema-unaware parse, so matching falls back to the
-	// built-in-only reading exactly as before.
-	SchemaType *xmltree.SchemaTypeName
+	Kind    testKind
+	AnyName bool // '*' (wildcard, incl. prefix:* / *:local when combined with Prefix/Local)
+	WildNS  bool // '*:local' (any namespace, specific local)
+	Braced  bool // the name was written as Q{uri}local: URI is authoritative even when ""
 	// TypedElem marks a plain element NAME test that xsl:mode/@typed=
 	// "strict"/"lax" has additionally bound to a global element declaration
 	// (see Pattern.TypedModeRewrite): the test then matches like
@@ -151,6 +152,21 @@ type NodeTest struct {
 	// §2.5.5.3 clause 3). It is meaningless without a TypeName, exactly as the
 	// grammar has it.
 	Nillable bool
+
+	Prefix   string    // namespace prefix (unresolved); "" if none
+	URI      string    // explicit namespace URI (from Q{uri}local); "" if none
+	Local    string    // local name for a name test
+	PITarget string    // optional literal target for processing-instruction()
+	Inner    *NodeTest // nested element test for document-node(element(...))
+	TypeName string    // optional element/attribute type name
+	// SchemaType is TypeName RESOLVED against an imported schema — the
+	// declared type of a schema-element()/schema-attribute() test, or the
+	// named type of element(N,T)/attribute(N,T) when T is a user-defined
+	// component rather than a built-in. It is filled in at PARSE time by the
+	// host-supplied SchemaNameLookup (see schema_names.go) and is nil for
+	// every ordinary, schema-unaware parse, so matching falls back to the
+	// built-in-only reading exactly as before.
+	SchemaType *xmltree.SchemaTypeName
 }
 
 // Step is one location step: axis + node test + predicates.
@@ -248,6 +264,32 @@ type InlineFunc struct {
 	ParamTypes []*SeqType // declared param types (nil element = untyped)
 	RetType    *SeqType   // declared "as" return type (nil = none)
 	Body       Expr
+	// action: the expression is written as the function argument of one of
+	// actionArgs, called as actionPrefix says (isAction).
+	action       bool
+	actionPrefix string
+}
+
+// isAction reports whether the function item lives no longer than the call of
+// the built-in it is an argument of: then it need not capture ctx, which stays
+// as it is during that call.
+func (n *InlineFunc) isAction(ctx *Context) bool {
+	if !n.action || ctx.ArgStack == nil {
+		return false
+	}
+	switch n.actionPrefix {
+	case "":
+		return true
+	case "fn", "map", "array":
+		want, _ := nsForKnownPrefix(n.actionPrefix)
+		if ctx.NS != nil {
+			if uri, ok := ctx.NS.ResolveNS(n.actionPrefix); ok {
+				return uri == want
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // LookupExpr is the postfix lookup operator: base?key (maps/arrays).

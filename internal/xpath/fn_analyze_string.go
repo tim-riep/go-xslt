@@ -11,18 +11,65 @@ func init() {
 	coreFuncs["analyze-string"] = fnAnalyzeString
 }
 
-// asTyped marks an element of the analyze-string result tree with the type the
-// fn:analyze-string-result schema (F&O 3.1 §5.6.5) gives it. All of them are
-// declared with anonymous complex types, so none is xs:untyped; the closest
-// named type for them is xs:anyType.
-func asTyped(el *xmltree.Node) *xmltree.Node {
-	el.SetSchemaType(&xmltree.SchemaTypeName{Namespace: nsXS, Local: "anyType", Complex: true})
+// The names of the analyze-string result tree and the type the
+// fn:analyze-string-result schema (F&O 3.1 §5.6.5) gives its elements, shared
+// by all such trees. The elements are declared with anonymous complex types, so
+// none is xs:untyped; the closest named type for them is xs:anyType.
+var (
+	asResult   = asName("analyze-string-result")
+	asMatch    = asName("match")
+	asNonMatch = asName("non-match")
+	asGroup    = asName("group")
+	asNr       = &xmltree.Name{Local: "nr"}
+	asAnyType  = &xmltree.SchemaTypeName{Namespace: nsXS, Local: "anyType", Complex: true, Content: xmltree.ContentMixed}
+)
+
+// asName builds a name in the fn namespace.
+func asName(local string) *xmltree.Name {
+	return &xmltree.Name{Space: jsXFNS, Local: local, Prefix: "fn"}
+}
+
+// asBuilder makes the nodes of one result tree out of a few slabs.
+type asBuilder struct{ xmltree.TreeAlloc }
+
+// size makes room for the tree of the matches locs of a text of n bytes. For a
+// match with groups it is an estimate: what is over is allocated by itself.
+func (b *asBuilder) size(locs [][]int, n int) {
+	nodes, kids, exts, pos := 2, 1+len(locs), 1+len(locs), 0
+	gap := func(to int) {
+		if to > pos {
+			nodes, kids, exts = nodes+2, kids+2, exts+1
+		}
+	}
+	for _, loc := range locs {
+		gap(loc[0])
+		pos = loc[1]
+		nodes, kids = nodes+2, kids+1
+		for g := 2; g < len(loc); g += 2 {
+			if loc[g] >= 0 {
+				nodes, kids, exts = nodes+2, kids+2, exts+2
+			}
+		}
+	}
+	gap(n)
+	b.Reset(nodes, kids, exts)
+}
+
+// element adds a typed element of the given name to parent, with room for n
+// children.
+func (b *asBuilder) element(parent *xmltree.Node, name *xmltree.Name, n int) *xmltree.Node {
+	el := b.Node()
+	el.Kind, el.NameRef, el.Children = xmltree.KindElement, name, b.Ptrs(n)
+	b.Ext(el)
+	el.SetSchemaType(asAnyType)
+	parent.Append(el)
 	return el
 }
 
-// asName builds a name in the fn namespace for the analyze-string result tree.
-func asName(local string) xmltree.Name {
-	return xmltree.Name{Space: jsXFNS, Local: local, Prefix: "fn"}
+func (b *asBuilder) text(parent *xmltree.Node, s string) {
+	t := b.Node()
+	t.Kind, t.Value = xmltree.KindText, s
+	parent.Append(t)
 }
 
 // fnAnalyzeString implements fn:analyze-string($input, $pattern[, $flags]): an
@@ -47,31 +94,50 @@ func fnAnalyzeString(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FORX0003: the pattern matches a zero-length string")
 	}
 	parents := asGroupParents(ToString(arg(a, 1)), flags)
-	root := asTyped(xmltree.NewElement(asName("analyze-string-result")))
-	doc := &xmltree.Node{Kind: xmltree.KindDocument}
-	doc.Append(root)
+	locs, err := re.FindAll(input)
+	if err != nil {
+		return nil, err
+	}
+	var b asBuilder
+	b.size(locs, len(input))
+	doc := b.Node()
+	doc.Kind, doc.Children = xmltree.KindDocument, b.Ptrs(1)
+	top := len(locs)
 	pos := 0
-	for _, loc := range re.FindAllStringSubmatchIndex(input, -1) {
+	for _, loc := range locs {
 		if loc[0] > pos {
-			nm := asTyped(xmltree.NewElement(asName("non-match")))
-			nm.Append(xmltree.NewText(input[pos:loc[0]]))
-			root.Append(nm)
+			top++
 		}
-		m := asTyped(xmltree.NewElement(asName("match")))
-		g := 1
-		asGroups(m, input, loc, parents, &g, 0, loc[0], loc[1])
-		root.Append(m)
 		pos = loc[1]
 	}
 	if pos < len(input) {
-		nm := asTyped(xmltree.NewElement(asName("non-match")))
-		nm.Append(xmltree.NewText(input[pos:]))
-		root.Append(nm)
+		top++
 	}
+	root := b.element(doc, asResult, top)
+	pos = 0
+	for _, loc := range locs {
+		if loc[0] > pos {
+			b.text(b.element(root, asNonMatch, 1), input[pos:loc[0]])
+		}
+		kids := 0
+		if len(loc) == 2 {
+			kids = 1
+		}
+		g := 1
+		b.groups(b.element(root, asMatch, kids), input, loc, parents, &g, 0, loc[0], loc[1])
+		pos = loc[1]
+	}
+	if pos < len(input) {
+		b.text(b.element(root, asNonMatch, 1), input[pos:])
+	}
+	// The nodes are told apart, and put in document order, by their numbers
+	// (generate-id, <<, union).
+	doc.SetEphemeral(true)
+	xmltree.AssignOrder(doc)
 	return NodeSet{root}, nil
 }
 
-// asGroups fills parent (capturing group cur, 0 for the match itself) with
+// groups fills parent (capturing group cur, 0 for the match itself) with
 // input[from:to], wrapping every capturing group nested directly in cur that
 // took part in the match in an fn:group element. *g is the next group number
 // to consider; groups are numbered by opening parenthesis, so the groups
@@ -80,7 +146,7 @@ func fnAnalyzeString(c *Context, a []Object) (Object, error) {
 // repeated outer group) is skipped. Nesting comes from the pattern
 // (parents), not from the positions: (a)(b?) and (a(b?)) capture the same
 // spans of "a", but only in the second is the empty group 2 inside group 1.
-func asGroups(parent *xmltree.Node, input string, loc, parents []int, g *int, cur, from, to int) {
+func (b *asBuilder) groups(parent *xmltree.Node, input string, loc, parents []int, g *int, cur, from, to int) {
 	pos := from
 	n := len(loc) / 2
 	for *g < n && asWithin(parents, *g, cur) {
@@ -90,21 +156,21 @@ func asGroups(parent *xmltree.Node, input string, loc, parents []int, g *int, cu
 			continue
 		}
 		if gs > pos {
-			parent.Append(xmltree.NewText(input[pos:gs]))
+			b.text(parent, input[pos:gs])
 		}
-		grp := asTyped(xmltree.NewElement(asName("group")))
-		grp.SetAttr(xmltree.Name{Local: "nr"}, strconv.Itoa(*g))
-		for _, at := range grp.Attrs {
-			at.SetTypeAnno(int32(XSpositiveInteger)) // nr is xs:positiveInteger in the schema
-		}
+		grp := b.element(parent, asGroup, 0)
+		nr := b.Node()
+		nr.Kind, nr.NameRef, nr.Value, nr.Parent = xmltree.KindAttribute, asNr, strconv.Itoa(*g), grp
+		b.Ext(nr)
+		nr.SetTypeAnno(int32(XSpositiveInteger)) // as in the schema
+		grp.Attrs = append(b.Ptrs(1), nr)
 		self := *g
 		*g++
-		asGroups(grp, input, loc, parents, g, self, gs, ge)
-		parent.Append(grp)
+		b.groups(grp, input, loc, parents, g, self, gs, ge)
 		pos = ge
 	}
 	if to > pos {
-		parent.Append(xmltree.NewText(input[pos:to]))
+		b.text(parent, input[pos:to])
 	}
 }
 

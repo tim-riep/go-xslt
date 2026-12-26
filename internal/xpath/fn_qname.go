@@ -156,12 +156,15 @@ func qnFnQName(c *Context, a []Object) (Object, error) {
 // qnStringy reports whether an item is usable as an xs:string argument: a bare
 // Go string, or an xs:string/xs:untypedAtomic/xs:anyURI atomic. Numeric,
 // boolean, QName and other atomics are rejected (ExpandedQNameConstructFunc015/016).
+// A node is one the argument check has passed on as it is (argSpec.fast).
 func qnStringy(it Item) bool {
 	switch v := it.(type) {
 	case string:
 		return true
 	case *Atomic:
 		return v.T == XSstring || v.T == XSuntypedAtomic || v.T == XSanyURI
+	case *xmltree.Node:
+		return v != nil && (plainNode(v) || stringNode(v))
 	}
 	return false
 }
@@ -190,11 +193,11 @@ func qnFnPrefixFromQName(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	if q == nil {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	pre, _ := qnSplit(q.Lexical())
 	if pre == "" {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	return qnNCName(pre), nil
 }
@@ -206,7 +209,7 @@ func qnFnLocalNameFromQName(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	if q == nil {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	_, loc := qnSplit(q.Lexical())
 	return qnNCName(loc), nil
@@ -221,7 +224,7 @@ func qnFnNamespaceURIFromQName(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	if q == nil {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	return NewAnyURI(qnURIOf(q)), nil
 }
@@ -243,7 +246,7 @@ func qnFnNamespaceURIForPrefix(c *Context, a []Object) (Object, error) {
 		// An undeclaration (xmlns="", or xmlns:p="" in XML 1.1) leaves no
 		// in-scope namespace for the prefix, so the result is the empty
 		// sequence (F&O 3.1 §10.2.5), never a zero-length URI.
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	return NewAnyURI(uri), nil
 }
@@ -280,7 +283,7 @@ func qnFnInScopePrefixes(c *Context, a []Object) (Object, error) {
 // empty sequence when $qname is the empty sequence.
 func qnFnResolveQName(c *Context, a []Object) (Object, error) {
 	if qnIsEmpty(arg(a, 0)) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	lexical := xmltree.TrimSpace(ToString(arg(a, 0)))
 	elem, err := qnElement(arg(a, 1))

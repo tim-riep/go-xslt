@@ -1,6 +1,8 @@
 package xslt
 
 import (
+	"strings"
+
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -37,40 +39,43 @@ func init() {
 }
 
 func evCompile(c *compiler, el *xmltree.Node) (instruction, error) {
-	xp, err := requireExpr(el, "xpath")
+	xp, err := c.requireExpr(el, "xpath")
 	if err != nil {
 		return nil, err
 	}
 	n := &evEvaluate{xpath: xp, el: el}
 	if v, ok := el.AttrLocal("context-item"); ok {
-		p, perr := parseXPathFor(el, v)
+		p, perr := c.parseXPathFor(el, v)
 		if perr != nil {
 			return nil, errAt(el, "bad context-item %q: %v", v, perr)
 		}
 		n.ctx, n.hasCtx = p, true
 	}
 	if v, ok := el.AttrLocal("namespace-context"); ok {
-		p, perr := parseXPathFor(el, v)
+		p, perr := c.parseXPathFor(el, v)
 		if perr != nil {
 			return nil, errAt(el, "bad namespace-context %q: %v", v, perr)
 		}
 		n.nsCtx = p
 	}
 	if v, ok := el.AttrLocal("with-params"); ok {
-		p, perr := parseXPathFor(el, v)
+		p, perr := c.parseXPathFor(el, v)
 		if perr != nil {
 			return nil, errAt(el, "bad with-params %q: %v", v, perr)
 		}
 		n.withParams = p
 	}
 	if v, ok := el.AttrLocal("base-uri"); ok {
-		a, perr := parseAVTFor(el, v)
+		a, perr := c.parseAVTFor(el, v)
 		if perr != nil {
 			return nil, errAt(el, "bad base-uri %q: %v", v, perr)
 		}
 		n.baseURI = a
 	}
 	if v, ok := el.AttrLocal("as"); ok {
+		if err := c.checkAs(el, v); err != nil {
+			return nil, err
+		}
 		n.as = v
 	}
 	_, params, err := c.compileSortsAndParams(el)
@@ -93,18 +98,19 @@ func (n *evEvaluate) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// An ATTRIBUTE or NAMESPACE node attaches to the element being constructed,
 	// as it would from xsl:sequence (evaluate-004 wraps xsl:evaluate xpath="'@id'"
 	// in an <item> element and expects <item id="..."/>). Only when there is no
-	// element to attach to — the result is being collected into a document/RTF
-	// or a discrete-sequence collector — does it fall back to contributing its
+	// element to attach to — the result becomes the content of a document node —
+	// does it fall back to contributing its
 	// string value, which is this instruction's long-standing behavior and what
 	// the common "use xsl:evaluate to fetch an attribute's value" idiom relies on.
+	if out.NoAtomicMerge() || out.KeepDocItems() || out.Kind == xmltree.KindElement {
+		return emitSequenceValueRef(v, out)
+	}
 	for _, it := range xpath.Flatten(xpath.Items(v)) {
-		if nd, ok := it.(*xmltree.Node); ok &&
-			(nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) &&
-			out.Kind != xmltree.KindElement {
+		if nd, ok := it.(*xmltree.Node); ok && (nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) {
 			out.Append(xmltree.NewText(nd.Value))
 			continue
 		}
-		if err := emitSequenceValue(xpath.FromItems([]xpath.Item{it}), out); err != nil {
+		if err := emitSequenceValueRef(xpath.FromItems([]xpath.Item{it}), out); err != nil {
 			return err
 		}
 	}
@@ -143,7 +149,7 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 		parsed, err = eng.evParse(n, exprStr)
 	}
 	if err != nil {
-		return nil, errAt(n.el, "xsl:evaluate could not parse xpath %q: %v", exprStr, err)
+		return nil, evStaticError(n.el, err)
 	}
 
 	// 2. Determine the context item for the evaluated expression: a node is
@@ -227,16 +233,16 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 			m, _ = wits[0].(*xpath.Map)
 		}
 		if m == nil {
-			return nil, errAt(n.el, "err:XPTY0004: xsl:evaluate/@with-params must be a map")
+			return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate/@with-params must be a map")
 		}
 		for _, k := range m.Keys() {
 			a, aerr := xpath.AtomicFromItem(k)
 			if aerr != nil {
-				return nil, errAt(n.el, "err:XPTY0004: xsl:evaluate/@with-params keys must be xs:QName values")
+				return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate/@with-params keys must be xs:QName values")
 			}
 			qn, qok := a.QNameValue()
 			if !qok {
-				return nil, errAt(n.el, "err:XPTY0004: xsl:evaluate/@with-params keys must be xs:QName values")
+				return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate/@with-params keys must be xs:QName values")
 			}
 			v := m.Get(k)
 			eng.bindVar(qn, v)
@@ -251,6 +257,10 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 	v, err := eng.evalWith(parsed, nsEl, er, ov)
 	eng.evaluateDepth--
 	if err != nil {
+		if strings.HasPrefix(tcExtractCode(err.Error()), "XPST") {
+			// A name that means nothing is found out only now.
+			return nil, evStaticError(n.el, err)
+		}
 		return nil, err
 	}
 	if n.as != "" {
@@ -261,6 +271,13 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 		v = cv
 	}
 	return v, nil
+}
+
+// evStaticError is XTDE3160, the dynamic error of an xsl:evaluate whose target
+// expression has the static error err (XSLT 3.0 §10.4.1).
+func evStaticError(el *xmltree.Node, err error) error {
+	return errAt(el, "err:XTDE3160: the target expression of xsl:evaluate is not valid: %s",
+		strings.Replace(err.Error(), "err:", "", 1))
 }
 
 // maxEvParsed bounds the expressions kept for one instruction.
@@ -311,13 +328,7 @@ func evContextNode(v xpath.Object, def *xmltree.Node) *xmltree.Node {
 	// simpleContentJoin's doc comment documents (seqtor-007 was xsl:for-
 	// each's version of the bug omitting this causes: a re-emitted "."
 	// silently losing its single-space join with an adjacent atomic value).
-	nd := &xmltree.Node{Kind: xmltree.KindText, Value: xpath.ToString(xpath.FromItems([]xpath.Item{items[0]}))}
-	nd.SetAtomic(true)
-	if tag, ok := xpath.ItemAtomTypeTag(items[0]); ok {
-		nd.SetTypeAnno(tag)
-	}
-	attachRealItem(nd, items[0])
-	return nd
+	return itemText(items[0], false)
 }
 
 // evNotAvailable lists the XSLT-defined functions whose meaning depends on the

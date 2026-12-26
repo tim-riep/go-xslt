@@ -18,12 +18,18 @@ func init() {
 
 // ndNodeArg returns the node argument at index i, defaulting to the context
 // node when the argument is absent.
-func ndNodeArg(c *Context, a []Object, i int) *xmltree.Node {
+func ndNodeArg(c *Context, a []Object, i int) (*xmltree.Node, error) {
 	if i < len(a) {
 		ns, _ := ToNodeSet(a[i])
-		return ns.first()
+		return ns.first(), nil
 	}
-	return c.Node
+	return focusNode(c)
+}
+
+// focusNode is the node a function without its argument works on: XPDY0002
+// without a context item, XPTY0004 where that is no node.
+func focusNode(c *Context) (*xmltree.Node, error) {
+	return firstNodeOrContextErr(c, nil)
 }
 
 // ndNodes flattens an Object argument into the list of *xmltree.Node items it
@@ -76,10 +82,11 @@ func fnHasChildren(c *Context, a []Object) (Object, error) {
 		if _, ok := items[0].(*xmltree.Node); !ok || len(items) > 1 {
 			return nil, fmt.Errorf("err:XPTY0004: fn:has-children requires a single node")
 		}
-	} else if c.Node == nil {
-		return nil, fmt.Errorf("err:XPDY0002: fn:has-children has no context node")
 	}
-	n := ndNodeArg(c, a, 0)
+	n, err := ndNodeArg(c, a, 0)
+	if err != nil {
+		return nil, err
+	}
 	if n == nil {
 		return NewBool(false), nil
 	}
@@ -213,9 +220,9 @@ func ndSameStep(a, b *xmltree.Node) bool {
 	}
 	switch a.Kind {
 	case xmltree.KindElement:
-		return a.Name.Local == b.Name.Local && a.Name.Space == b.Name.Space
+		return a.Local() == b.Local() && a.Space() == b.Space()
 	case xmltree.KindPI:
-		return a.Name.Local == b.Name.Local
+		return a.Local() == b.Local()
 	default:
 		return true
 	}
@@ -226,24 +233,24 @@ func ndSameStep(a, b *xmltree.Node) bool {
 func ndStepLabel(n *xmltree.Node) string {
 	switch n.Kind {
 	case xmltree.KindElement:
-		return "Q{" + n.Name.Space + "}" + n.Name.Local
+		return "Q{" + n.Space() + "}" + n.Local()
 	case xmltree.KindAttribute:
-		if n.Name.Space == "" {
-			return "@" + n.Name.Local // no-namespace attributes are written @local (path005)
+		if n.Space() == "" {
+			return "@" + n.Local() // no-namespace attributes are written @local (path005)
 		}
-		return "@Q{" + n.Name.Space + "}" + n.Name.Local
+		return "@Q{" + n.Space() + "}" + n.Local()
 	case xmltree.KindText:
 		return "text()"
 	case xmltree.KindComment:
 		return "comment()"
 	case xmltree.KindPI:
-		return "processing-instruction(" + n.Name.Local + ")"
+		return "processing-instruction(" + n.Local() + ")"
 	case xmltree.KindNamespace:
-		if n.Name.Local == "" {
+		if n.Local() == "" {
 			// The default-namespace node has no name (path013).
 			return `namespace::*[Q{http://www.w3.org/2005/xpath-functions}local-name()=""]`
 		}
-		return "namespace::" + n.Name.Local
+		return "namespace::" + n.Local()
 	default:
 		return ""
 	}
@@ -254,9 +261,12 @@ func ndStepLabel(n *xmltree.Node) string {
 // with "@". Positional predicates ([n]) are always emitted for element/text/
 // comment/PI steps.
 func fnPath(c *Context, a []Object) (Object, error) {
-	n := ndNodeArg(c, a, 0)
+	n, err := ndNodeArg(c, a, 0)
+	if err != nil {
+		return nil, err
+	}
 	if n == nil {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	if n.Kind == xmltree.KindDocument {
 		return NewString("/"), nil

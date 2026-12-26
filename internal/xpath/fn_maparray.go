@@ -217,8 +217,9 @@ func maArrayFilter(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	var out []Object
+	call := callArgs{fn: fn}
 	for _, m := range ar.Members() {
-		r, err := fn.Call([]Object{m})
+		r, err := call.call(m)
 		if err != nil {
 			return nil, err
 		}
@@ -246,9 +247,9 @@ func maArrayFoldLeft(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	acc := arg(a, 1)
+	acc, call := arg(a, 1), callArgs{fn: fn}
 	for _, m := range ar.Members() {
-		acc, err = fn.Call([]Object{acc, m})
+		acc, err = call.call2(acc, m)
 		if err != nil {
 			return nil, err
 		}
@@ -266,10 +267,10 @@ func maArrayFoldRight(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	acc := arg(a, 1)
+	acc, call := arg(a, 1), callArgs{fn: fn}
 	m := ar.Members()
 	for i := len(m) - 1; i >= 0; i-- {
-		acc, err = fn.Call([]Object{m[i], acc})
+		acc, err = call.call2(m[i], acc)
 		if err != nil {
 			return nil, err
 		}
@@ -298,8 +299,9 @@ func maArrayForEachPair(c *Context, a []Object) (Object, error) {
 		n = br.Size()
 	}
 	out := make([]Object, 0, n)
+	call := callArgs{fn: fn}
 	for i := 0; i < n; i++ {
-		r, err := fn.Call([]Object{ar.Members()[i], br.Members()[i]})
+		r, err := call.call2(ar.Members()[i], br.Members()[i])
 		if err != nil {
 			return nil, err
 		}
@@ -334,10 +336,11 @@ func maArraySort(c *Context, a []Object) (Object, error) {
 	// Precompute each member's atomized sort key, propagating any key-function
 	// error (array-sort-005/009).
 	keys := make([][]Item, len(members))
+	call := callArgs{fn: keyFn}
 	for i, m := range members {
 		k := Object(m)
 		if keyFn != nil {
-			r, err := keyFn.Call([]Object{m})
+			r, err := call.call(m)
 			if err != nil {
 				return nil, err
 			}

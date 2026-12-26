@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="composition">
+  <annotation><documentation>Schemas put together from several documents, and components reached in more than one way.</documentation></annotation>
+  <testGroup name="local-chameleon-keyref">
+    <annotation><documentation>The references of a document without a target namespace, that of a keyref too, get the one it is included into (Part 1, 4.2.1; 1.1 F.1).</documentation></annotation>
+    <schemaTest name="local-chameleon-keyref.s">
+      <schemaDocument xlink:href="chameleon-keyref.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-chameleon-keyref.v1">
+      <instanceDocument xlink:href="chameleon-keyref.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-chameleon-keyref.i1">
+      <instanceDocument xlink:href="chameleon-keyref.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-chameleon-substitution">
+    <annotation><documentation>So does a substitutionGroup.</documentation></annotation>
+    <schemaTest name="local-chameleon-substitution.s">
+      <schemaDocument xlink:href="chameleon-substitution.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-chameleon-substitution.v1">
+      <instanceDocument xlink:href="chameleon-substitution.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-chameleon-substitution.i1">
+      <instanceDocument xlink:href="chameleon-substitution.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-redefine-default">
+    <annotation><documentation>A reference in the redefined document is to the redefined type (4.2.4), so its default value has four characters where three are allowed.</documentation></annotation>
+    <schemaTest name="local-redefine-default.s">
+      <schemaDocument xlink:href="redefine-default.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-redefine-default-short">
+    <annotation><documentation>Control.</documentation></annotation>
+    <schemaTest name="local-redefine-default-short.s">
+      <schemaDocument xlink:href="redefine-default-short.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-attribute-group-two-ways">
+    <annotation><documentation>{attribute uses} is a union of sets (3.4.2.4), and ct-props-correct.4 is about distinct ones: one use reached in two ways is no collision.</documentation></annotation>
+    <schemaTest name="local-attribute-group-two-ways.s">
+      <schemaDocument xlink:href="attribute-group-two-ways.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-attribute-group-two-ways.v1">
+      <instanceDocument xlink:href="attribute-group-two-ways.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-attribute-group-two-ways.i1">
+      <instanceDocument xlink:href="attribute-group-two-ways.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-attribute-group-two-uses">
+    <annotation><documentation>Control: two uses of one name are.</documentation></annotation>
+    <schemaTest name="local-attribute-group-two-uses.s">
+      <schemaDocument xlink:href="attribute-group-two-uses.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-alternative-local" version="1.1">
+    <annotation><documentation>The type of an alternative is derived from the declared one, for a local element too (e-props-correct.7).</documentation></annotation>
+    <schemaTest name="local-alternative-local.s">
+      <schemaDocument xlink:href="alternative-local.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-alternative-local-derived" version="1.1">
+    <annotation><documentation>Control.</documentation></annotation>
+    <schemaTest name="local-alternative-local-derived.s">
+      <schemaDocument xlink:href="alternative-local-derived.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+</testSet>

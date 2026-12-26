@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="key-alternative">
+  <annotation><documentation>The type an xs:alternative selects is the governing type of the element (XSD 1.1
+    Part 1, 3.3.4: "4 The selected type definition of E"), so what lies below it is typed by its
+    content model, and the values of an identity constraint are compared in those types.</documentation></annotation>
+  <testGroup name="local-key-alternative-type" version="1.1">
+    <annotation><documentation>"1" and "01" are one integer below a selected type, and two values elsewhere.</documentation></annotation>
+    <schemaTest name="local-key-alternative-type.s">
+      <schemaDocument xlink:href="key-alternative-type.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-alternative-type.v1">
+      <instanceDocument xlink:href="key-alternative-type.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-alternative-type.i1">
+      <instanceDocument xlink:href="key-alternative-type.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-key-instance-type">
+    <annotation><documentation>Control: the same types, chosen by xsi:type.</documentation></annotation>
+    <schemaTest name="local-key-instance-type.s">
+      <schemaDocument xlink:href="key-instance-type.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-key-instance-type.v1">
+      <instanceDocument xlink:href="key-alternative-type.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-key-instance-type.i1">
+      <instanceDocument xlink:href="key-instance-type.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+</testSet>

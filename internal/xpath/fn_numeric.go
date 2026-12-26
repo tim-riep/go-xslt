@@ -89,10 +89,54 @@ func numFormatNumber(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FODF1280: no decimal format named %q", name)
 	}
 	picture := ToString(arg(a, 1))
-	if err := validatePicture(picture, df); err != nil {
+	var st *ArgStack
+	if c != nil {
+		st = c.ArgStack
+	}
+	pic, err := st.picture(picture, df)
+	if err != nil {
 		return nil, err
 	}
-	return formatNumberValue(fmtNumInput(arg(a, 0)), picture, df), nil
+	return pic.format(fmtNumInput(arg(a, 0))), nil
+}
+
+// numPicture is a valid picture of fn:format-number, taken apart.
+type numPicture struct {
+	text string
+	df   DecimalFormat
+	subs [2]subPicture // the second one of a picture with two sub-pictures
+	two  bool
+}
+
+func parsePicture(picture string, df DecimalFormat) *numPicture {
+	p := &numPicture{text: picture, df: df}
+	subs := splitOnRune(picture, df.PatternSep)
+	p.subs[0] = parseSubPicture(subs[0], df)
+	if len(subs) == 2 {
+		p.subs[1], p.two = parseSubPicture(subs[1], df), true
+	}
+	return p
+}
+
+// picture checks and parses a picture, or finds it among the last two.
+func (st *ArgStack) picture(text string, df DecimalFormat) (*numPicture, error) {
+	if st != nil {
+		if p := st.pics[0]; p != nil && p.text == text && p.df == df {
+			return p, nil
+		}
+		if p := st.pics[1]; p != nil && p.text == text && p.df == df {
+			st.pics[0], st.pics[1] = p, st.pics[0]
+			return p, nil
+		}
+	}
+	if err := validatePicture(text, df); err != nil {
+		return nil, err
+	}
+	p := parsePicture(text, df)
+	if st != nil {
+		st.pics[0], st.pics[1] = p, st.pics[0]
+	}
+	return p, nil
 }
 
 // expandDFName resolves a decimal-format name (a lexical QName, a Q{uri}local
@@ -156,12 +200,52 @@ func fmtNumFromFloat(f float64, bits int) fmtNum {
 		return fmtNum{inf: true, neg: f < 0}
 	}
 	n := fmtNum{neg: math.Signbit(f), isFloat: true, f: math.Abs(f), bits: bits}
+	if cm, cs, ok := shortestDecimal(n.f, bits); ok {
+		n.compact, n.cm, n.cs = true, cm, cs
+		return n
+	}
 	r, ok := new(big.Rat).SetString(strconv.FormatFloat(n.f, 'e', -1, bits))
 	if !ok {
 		r = new(big.Rat)
 	}
 	n.abs = r
 	return n
+}
+
+// shortestDecimal gives the decimal cm / 10^cs with the fewest digits that
+// reads back as f (finite, not negative), for the magnitudes in common use.
+func shortestDecimal(f float64, bits int) (cm uint64, cs int, ok bool) {
+	if f == 0 {
+		return 0, 0, true
+	}
+	if f < 1e-15 || f >= 1e18 {
+		return 0, 0, false
+	}
+	var buf [32]byte
+	text := strconv.AppendFloat(buf[:0], f, 'e', -1, bits) // d.ddde±xx, at most 17 digits
+	i, frac := 0, -1
+	for ; text[i] != 'e'; i++ {
+		if text[i] == '.' {
+			frac = 0
+			continue
+		}
+		cm = cm*10 + uint64(text[i]-'0')
+		if frac >= 0 {
+			frac++
+		}
+	}
+	exp := 0
+	for _, c := range text[i+2:] {
+		exp = exp*10 + int(c-'0')
+	}
+	if text[i+1] == '-' {
+		exp = -exp
+	}
+	cs = max(frac, 0) - exp
+	if cs < 0 { // (f < 1e18: at most 18 digits)
+		cm, cs = cm*uint64(pow10i64[-cs]), 0
+	}
+	return cm, cs, cs <= decMaxScale
 }
 
 // fmtNumInput derives the format-number input from the $value argument:
@@ -580,15 +664,19 @@ func formatNumberPic(v float64, picture string, df DecimalFormat) string {
 // formatNumberValue is F&O §4.7.5: pick the sub-picture by sign, scale for
 // percent/per-mille, and render the mantissa (plain or scientific).
 func formatNumberValue(n fmtNum, picture string, df DecimalFormat) string {
+	return parsePicture(picture, df).format(n)
+}
+
+func (p *numPicture) format(n fmtNum) string {
+	df := &p.df
 	if n.nan {
 		return df.NaN
 	}
-	subs := splitOnRune(picture, df.PatternSep)
-	sp := parseSubPicture(subs[0], df)
+	sp := &p.subs[0]
 	soleNeg := false
 	if n.neg {
-		if len(subs) == 2 {
-			sp = parseSubPicture(subs[1], df)
+		if p.two {
+			sp = &p.subs[1]
 		} else {
 			soleNeg = true // negative reuses positive picture with a leading minus
 		}
@@ -599,6 +687,7 @@ func formatNumberValue(n fmtNum, picture string, df DecimalFormat) string {
 	if !n.inf && n.isFloat && sp.mult != 1 {
 		scaled := fmtNumFromFloat(n.f*float64(sp.mult), n.bits)
 		n.abs, n.inf = scaled.abs, scaled.inf
+		n.compact, n.cm, n.cs = scaled.compact, scaled.cm, scaled.cs
 	}
 	if n.inf {
 		out := sp.prefix + df.Infinity + sp.suffix
@@ -608,7 +697,14 @@ func formatNumberValue(n fmtNum, picture string, df DecimalFormat) string {
 		return out
 	}
 	if n.compact {
-		if body, ok := renderMantissaCompact(n.cm, n.cs, sp, df); ok {
+		mult := sp.mult
+		if n.isFloat {
+			mult = 1 // (scaled above)
+		}
+		if out, ok := renderPlain(n.cm, n.cs, mult, soleNeg, sp, df); ok {
+			return out
+		}
+		if body, ok := renderMantissaCompact(n.cm, n.cs, mult, *sp, *df); ok {
 			out := sp.prefix + body + sp.suffix
 			if soleNeg {
 				out = string(df.MinusSign) + out
@@ -626,9 +722,9 @@ func formatNumberValue(n fmtNum, picture string, df DecimalFormat) string {
 	}
 	var body string
 	if sp.hasExp {
-		body = renderScientific(av, sp, df)
+		body = renderScientific(av, *sp, *df)
 	} else {
-		body = renderMantissa(av, sp, df)
+		body = renderMantissa(av, *sp, *df)
 	}
 	out := sp.prefix + body + sp.suffix
 	if soleNeg {
@@ -728,26 +824,10 @@ func renderMantissa(av *big.Rat, sp subPicture, df DecimalFormat) string {
 // at maxFrac places, the integer and fraction digits taken apart. ok is
 // false where int64 does not suffice or the picture is scientific, and the
 // Rat path renders the same value.
-func renderMantissaCompact(cm uint64, cs int, sp subPicture, df DecimalFormat) (string, bool) {
-	if sp.hasExp || cs > decMaxScale || sp.maxFrac > decMaxScale {
+func renderMantissaCompact(cm uint64, cs, mult int, sp subPicture, df DecimalFormat) (string, bool) {
+	cm, cs, ok := compactMantissa(cm, cs, mult, &sp)
+	if !ok {
 		return "", false
-	}
-	if sp.mult != 1 {
-		hi, lo := bits.Mul64(cm, uint64(sp.mult))
-		if hi != 0 {
-			return "", false
-		}
-		cm = lo
-	}
-	if cs > sp.maxFrac {
-		// Drop cs-maxFrac digits, rounding half to even as
-		// numRatRoundToEvenInt does.
-		div := uint64(pow10i64[cs-sp.maxFrac])
-		q, rem := cm/div, cm%div
-		if rem > div/2 || (rem == div/2 && q%2 == 1) { // div is even: div/2 is exact
-			q++
-		}
-		cm, cs = q, sp.maxFrac
 	}
 	var buf [20]byte
 	digits := strconv.AppendUint(buf[:0], cm, 10)
@@ -776,6 +856,93 @@ func renderMantissaCompact(cm uint64, cs int, sp subPicture, df DecimalFormat) (
 		}
 	}
 	return finishMantissa(intPart, fracPart, sp, df), true
+}
+
+// compactMantissa scales cm / 10^cs and rounds it to the picture's places; ok
+// is false where that leaves uint64 or the picture has an exponent.
+func compactMantissa(cm uint64, cs, mult int, sp *subPicture) (uint64, int, bool) {
+	if sp.hasExp || cs > decMaxScale || sp.maxFrac > decMaxScale {
+		return 0, 0, false
+	}
+	if mult != 1 {
+		hi, lo := bits.Mul64(cm, uint64(mult))
+		if hi != 0 {
+			return 0, 0, false
+		}
+		cm = lo
+	}
+	if cs > sp.maxFrac {
+		// Drop cs-maxFrac digits, rounding half to even as
+		// numRatRoundToEvenInt does.
+		div := uint64(pow10i64[cs-sp.maxFrac])
+		q, rem := cm/div, cm%div
+		if rem > div/2 || (rem == div/2 && q%2 == 1) { // div is even: div/2 is exact
+			q++
+		}
+		cm, cs = q, sp.maxFrac
+	}
+	return cm, cs, true
+}
+
+// renderPlain writes the whole result into one buffer, for the digits 0 to 9
+// and a regular grouping of the integer part at most: what
+// renderMantissaCompact and finishMantissa give, with prefix, suffix and sign
+// (TestFormatNumberPlainMatchesGeneral).
+func renderPlain(cm uint64, cs, mult int, minus bool, sp *subPicture, df *DecimalFormat) (string, bool) {
+	if df.ZeroDigit != '0' || len(sp.groupSeps) > 0 || len(sp.fracSeps) > 0 {
+		return "", false
+	}
+	cm, cs, ok := compactMantissa(cm, cs, mult, sp)
+	if !ok {
+		return "", false
+	}
+	var num [20]byte
+	digits := strconv.AppendUint(num[:0], cm, 10)
+	ip, fp, lead := digits, []byte(nil), 0 // lead zeros stand before fp
+	if cs > 0 {
+		if len(digits) > cs {
+			ip, fp = digits[:len(digits)-cs], digits[len(digits)-cs:]
+		} else {
+			ip, fp, lead = nil, digits, cs-len(digits)
+		}
+		for len(fp) > 0 && fp[len(fp)-1] == '0' {
+			fp = fp[:len(fp)-1]
+		}
+		if len(fp) == 0 {
+			lead = 0
+		}
+	}
+	if len(ip) == 1 && ip[0] == '0' {
+		ip = nil
+	}
+	var buf [64]byte
+	out := buf[:0]
+	if minus {
+		out = utf8.AppendRune(out, df.MinusSign)
+	}
+	out = append(out, sp.prefix...)
+	n := max(len(ip), sp.minInt)
+	for i := range n {
+		if i > 0 && sp.groupInt > 0 && (n-i)%sp.groupInt == 0 {
+			out = utf8.AppendRune(out, df.GroupingSep)
+		}
+		if at := i - (n - len(ip)); at >= 0 {
+			out = append(out, ip[at])
+		} else {
+			out = append(out, '0')
+		}
+	}
+	if have := lead + len(fp); have > 0 || sp.minFrac > 0 {
+		out = utf8.AppendRune(out, df.DecimalSep)
+		for range lead {
+			out = append(out, '0')
+		}
+		out = append(out, fp...)
+		for ; have < sp.minFrac; have++ {
+			out = append(out, '0')
+		}
+	}
+	return string(append(out, sp.suffix...)), true
 }
 
 // finishMantissa pads the digit strings to the picture's minimum sizes,
@@ -962,8 +1129,46 @@ func roundFloatPrec(f float64, p int) float64 {
 		}
 		return signedZero(fl, f)
 	}
+	if out, ok := roundFloatPlaces(f, p, false); ok {
+		return signedZero(out, f)
+	}
 	return roundFloatPrecExact(f, p)
 }
+
+// roundFloatPlaces rounds the exact value of f to p decimal places, 0 to 22, a
+// tie to the even neighbour or upward. f·10^p is held exactly as x+e, the
+// rounded product and its error (which FMA gives without error, on every
+// platform), so the comparison with the middle is exact; the result is an
+// integer below 2^52 divided by an exact power of ten, one correctly rounded
+// operation, as Rat.Float64 is. ok is false outside those bounds
+// (TestRoundFloatPlacesMatchesRat).
+func roundFloatPlaces(f float64, p int, even bool) (float64, bool) {
+	if p < 0 || p > 22 {
+		return 0, false
+	}
+	scale := pow10f[p]
+	x := float64(f * scale)
+	if a := math.Abs(x); !(a < 1<<52) || a < 1e-200 {
+		return 0, false
+	}
+	e := math.FMA(f, scale, -x)
+	k := math.Floor(x)
+	// The fraction x-k is exact, and e is far below 1/4: only near the middle
+	// does it matter, where the fraction less 1/2 is exact too.
+	if d := x - k; d > 0.75 {
+		k++
+	} else if d >= 0.25 {
+		switch d -= 0.5; {
+		case d > -e, d == -e && (!even || math.Mod(k, 2) != 0):
+			k++
+		}
+	}
+	return k / scale, true
+}
+
+// pow10f holds the powers of ten a double represents exactly.
+var pow10f = [...]float64{1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+	1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22}
 
 // roundFloatPrecExact is roundFloatPrec's general path, on the exact value.
 func roundFloatPrecExact(f float64, p int) float64 {
@@ -1096,7 +1301,7 @@ func emptyOr(err error) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Sequence{}, nil
+	return emptySeq, nil
 }
 
 func init() {
@@ -1142,7 +1347,7 @@ func numRoundHalfToEven(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	if !ok {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 
 	precision := int(0)
@@ -1174,6 +1379,11 @@ func numRoundHalfToEven(c *Context, a []Object) (Object, error) {
 
 	// Decimal input: round exactly using big.Rat.
 	if at != nil && at.T == XSdecimal {
+		if m, s, ok := at.decFast(); ok {
+			if r, ok := decRoundHalfEven(m, s, precision); ok {
+				return r, nil
+			}
+		}
 		r := toRat(at)
 		return NewDecimal(numRoundRatToEven(r, precision)), nil
 	}
@@ -1216,6 +1426,9 @@ func numRoundFloatToEven(f float64, precision int) float64 {
 	}
 	if precision < -308 {
 		return math.Copysign(0, f)
+	}
+	if out, ok := roundFloatPlaces(f, precision, true); ok {
+		return signedZero(out, f)
 	}
 	r := new(big.Rat).SetFloat64(f)
 	if r == nil { // f is ±0: SetFloat64 only fails for NaN/Inf, already handled above.

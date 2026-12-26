@@ -63,6 +63,15 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 			l.nodes, l.v, err = evalPathCounted(p, ctx)
 			l.isNodes = l.v == nil
 		}
+	} else if _, self := n.L.(*ContextItemExpr); self && scratch {
+		if _, lit := n.R.(*LiteralExpr); lit {
+			l.nodes = selfScratch(ctx)
+		}
+		if l.nodes != nil {
+			l.isNodes, l.scratch = true, true
+		} else {
+			l.v, err = evalExpr(n.L, ctx)
+		}
 	} else {
 		l.v, err = evalExpr(n.L, ctx)
 	}
@@ -88,6 +97,8 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 			r.nodes, r.v, err = evalPathCounted(p, ctx)
 			r.isNodes = r.v == nil
 		}
+	} else if lit, ok := n.R.(*LiteralExpr); ok {
+		r.v = lit.Val
 	} else {
 		r.v, err = evalExpr(n.R, ctx)
 	}
@@ -98,6 +109,15 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 	case compNode:
 		return nodeComparison(n.Op, l.object(), r.object())
 	case compValue:
+		if n.Op == "eq" || n.Op == "ne" {
+			// @k eq 'x': one plain node and a string.
+			if l.isNodes && len(l.nodes) == 1 || r.isNodes && len(r.nodes) == 1 {
+				if v, ok := plainStringGeneral(valueOpToSym(n.Op), &l, &r, ctx); ok {
+					return v, nil
+				}
+			}
+		}
+		n.literalAtoms(&l, &r)
 		var la, ra Item
 		var ln, rn int
 		if l.isNodes {
@@ -128,6 +148,21 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		}
 		if v, ok := plainStringGeneral(n.Op, &l, &r, ctx); ok {
 			return v, nil
+		}
+		n.literalAtoms(&l, &r)
+		if l.count() == 1 && r.count() == 1 {
+			// One item on either side: no lists of them.
+			var la, ra [1]Item
+			var ln, rn int
+			if la[0], ln, err = l.atom(); err == nil && ln < 2 {
+				ra[0], rn, err = r.atom()
+			}
+			if err != nil {
+				return nil, err
+			}
+			if ln == 1 && rn == 1 {
+				return generalComparisonItems(n.Op, la[:], ra[:], ctx)
+			}
 		}
 		var la, ra []Item
 		if l.isNodes {
@@ -201,6 +236,40 @@ func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
 		}
 	}
 	return false, true
+}
+
+// literalAtoms puts the atom of a string literal in the place of the string,
+// which would be atomized anew by every comparison.
+func (n *CompareExpr) literalAtoms(l, r *operand) {
+	if lit, ok := n.R.(*LiteralExpr); ok {
+		r.v = lit.stringAtom()
+	}
+	if lit, ok := n.L.(*LiteralExpr); ok {
+		l.v = lit.stringAtom()
+	}
+}
+
+// stringAtom is the literal's value, of a string literal the atom it
+// atomizes to: made when a comparison first asks and kept.
+func (l *LiteralExpr) stringAtom() Object {
+	s, ok := l.Val.(string)
+	if !ok {
+		return l.Val
+	}
+	a := l.atom.Load()
+	if a == nil {
+		a = NewString(s)
+		l.atom.Store(a)
+	}
+	return a
+}
+
+// atom is atomizeOperand of an operand.
+func (o *operand) atom() (Item, int, error) {
+	if o.isNodes {
+		return atomizeOperandNodes(o.nodes)
+	}
+	return atomizeOperand(o.v)
 }
 
 // plainStringItem is the one string a general comparison's operand compares
@@ -455,7 +524,7 @@ func nodeComparison(op string, l, r Object) (Object, error) {
 		return nil, fmt.Errorf("err:XPTY0004: node comparison %s requires node operands", op)
 	}
 	if len(ln) == 0 || len(rn) == 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	if len(ln) > 1 || len(rn) > 1 {
 		return nil, fmt.Errorf("err:XPTY0004: node comparison %s requires singleton operands", op)
@@ -505,7 +574,7 @@ func valueComparison(op string, l, r Object, ctx *Context) (Object, error) {
 // ln items (0, 1, or more than one), ra with rn.
 func valueComparisonAtoms(op string, la Item, ln int, ra Item, rn int, ctx *Context) (Object, error) {
 	if ln == 0 || rn == 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	if ln > 1 || rn > 1 {
 		return nil, fmt.Errorf("err:XPTY0004: value comparison operand is not a singleton")
@@ -1254,5 +1323,5 @@ func sameGenerateID(a, b *xmltree.Node) bool {
 	if aNS != bNS {
 		return false
 	}
-	return !aNS || a.Name.Local == b.Name.Local
+	return !aNS || a.Local() == b.Local()
 }

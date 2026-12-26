@@ -87,9 +87,9 @@ func (s *ArgStack) pathPosition(n *xmltree.Node) int {
 		k := step{kind: c.Kind}
 		switch c.Kind {
 		case xmltree.KindElement:
-			k.name = xmltree.Name{Space: c.Name.Space, Local: c.Name.Local}
+			k.name = xmltree.Name{Space: c.Space(), Local: c.Local()}
 		case xmltree.KindPI:
-			k.name.Local = c.Name.Local
+			k.name.Local = c.Local()
 		}
 		counts[k]++
 		t.pos[c] = counts[k]

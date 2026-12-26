@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="pattern">
+  <annotation><documentation>The regular expressions of the pattern facet (XSD 1.1 Part 2, appendix G; 1.0, appendix F): a
+    quantity has no upper limit, and a class subtraction may hold another one.</documentation></annotation>
+  <testGroup name="local-pattern-counts">
+    <annotation><documentation>m is left in the class by the inner subtraction.</documentation></annotation>
+    <schemaTest name="local-pattern-counts.s">
+      <schemaDocument xlink:href="pattern-counts.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-pattern-counts.v1">
+      <instanceDocument xlink:href="pattern-counts.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-pattern-counts.i1">
+      <instanceDocument xlink:href="pattern-counts.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-pattern-counts.i2">
+      <instanceDocument xlink:href="pattern-counts.i2.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-pattern-counts.i3">
+      <instanceDocument xlink:href="pattern-counts.i3.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+</testSet>

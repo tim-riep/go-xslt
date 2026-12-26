@@ -210,7 +210,7 @@ func (a *Array) Size() int { return len(a.members) }
 // Get returns member i (1-based); empty sequence if out of range.
 func (a *Array) Get(i int) Object {
 	if i < 1 || i > len(a.members) {
-		return Sequence{}
+		return emptySeq
 	}
 	return a.members[i-1]
 }
@@ -338,4 +338,32 @@ type Function struct {
 	Typed  bool
 	Params []*SeqType
 	Ret    *SeqType
+	// readArgs: Call reads the argument slice during the call only, so a
+	// caller may use one slice for many calls (callArgs).
+	readArgs bool
+}
+
+// callArgs gives a function called in a loop its argument slices: one for
+// all calls when it only reads them (Function.readArgs), else one each.
+type callArgs struct {
+	fn  *Function
+	buf []Object
+}
+
+func (c *callArgs) call(a Object) (Object, error) {
+	if c.buf == nil || !c.fn.readArgs {
+		c.buf = make([]Object, 1, 2)
+	}
+	b := c.buf[:1]
+	b[0] = a
+	return c.fn.Call(b)
+}
+
+func (c *callArgs) call2(a, b Object) (Object, error) {
+	if c.buf == nil || !c.fn.readArgs {
+		c.buf = make([]Object, 2)
+	}
+	s := c.buf[:2]
+	s[0], s[1] = a, b
+	return c.fn.Call(s)
 }

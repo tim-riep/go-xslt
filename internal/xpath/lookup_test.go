@@ -112,7 +112,7 @@ func typedTree(t *testing.T, src string, types map[string]AtomType) *xmltree.Nod
 	}
 	for _, n := range lazyAllNodes(doc) {
 		for _, x := range append([]*xmltree.Node{n}, n.Attrs...) {
-			if ty, ok := types[x.Name.Local]; ok {
+			if ty, ok := types[x.Local()]; ok {
 				if _, err := CastTo(NewUntyped(x.StringValue()), ty); err == nil {
 					x.SetTypeAnno(int32(ty))
 				}

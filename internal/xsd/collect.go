@@ -55,9 +55,9 @@ func (c *collector) sameNamed(n *xmltree.Node) int {
 	}
 	for i := p.upto; i < len(kids); i++ {
 		if k := kids[i]; k.Kind == xmltree.KindElement {
-			p.counts[k.Name]++
+			p.counts[k.QName()]++
 			if k == n {
-				p.upto, p.last, p.idx = i+1, n, p.counts[n.Name]
+				p.upto, p.last, p.idx = i+1, n, p.counts[n.QName()]
 				return p.idx
 			}
 		}
@@ -169,18 +169,10 @@ func (s *Schema) failAssert(a *assertion, el *xmltree.Node) (bool, error) {
 	return s.soft(s.assertionFailed(a, el), el)
 }
 
-// collected is the number of errors recorded so far; uncollect withdraws
-// those recorded after a collected() reading (see validateChildren's skip-
-// wildcard excuse).
+// collected is the number of errors recorded so far.
 func (s *Schema) collected() int {
 	if s.coll == nil {
 		return 0
 	}
 	return len(s.coll.errs)
-}
-
-func (s *Schema) uncollect(n int) {
-	if s.coll != nil && len(s.coll.errs) > n {
-		s.coll.errs = s.coll.errs[:n]
-	}
 }

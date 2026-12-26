@@ -94,23 +94,26 @@ type itrBreak struct{}
 func (itrBreak) Error() string { return "xsl:break" }
 
 func itrCompileIterate(c *compiler, el *xmltree.Node) (instruction, error) {
-	sel, err := requireExpr(el, "select")
+	sel, err := c.requireExpr(el, "select")
 	if err != nil {
 		return nil, err
 	}
 	it := &itrIterate{sel: sel, el: el}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space == NS && ch.Name.Local == "param" {
+		if ch.Space() == NS && ch.Local() == "param" {
 			vd, err := c.compileVarDef(ch, true)
 			if err != nil {
 				return nil, err
 			}
+			if vd.requiredParam {
+				return nil, errAt(ch, "err:XTSE3520: parameter $%s of xsl:iterate has neither a value to begin with nor a type that allows the empty sequence", vd.name.Local)
+			}
 			it.params = append(it.params, vd)
 			continue
 		}
-		if ch.Name.Space == NS && ch.Name.Local == "on-completion" {
+		if ch.Space() == NS && ch.Local() == "on-completion" {
 			if v, ok := ch.AttrLocal("select"); ok {
-				sel, err := parseXPathFor(ch, v)
+				sel, err := c.parseXPathFor(ch, v)
 				if err != nil {
 					return nil, errAt(ch, "bad select %q: %v", v, err)
 				}
@@ -163,20 +166,20 @@ func checkIterateTailPositions(nodes []*xmltree.Node, parentTail bool) error {
 		// must not count as "something after" for tail-position purposes
 		// (iterate-016/017: xsl:choose containing a tail xsl:next-iteration,
 		// immediately followed by a sibling xsl:fallback, is still valid).
-		if n.Name.Space == NS && n.Name.Local == "fallback" {
+		if n.Space() == NS && n.Local() == "fallback" {
 			continue
 		}
 		elems = append(elems, n)
 	}
 	for i, el := range elems {
 		tail := parentTail && i == len(elems)-1
-		if el.Name.Space != NS {
+		if el.Space() != NS {
 			continue
 		}
-		switch el.Name.Local {
+		switch el.Local() {
 		case "break", "next-iteration":
 			if !tail {
-				return errAt(el, "err:XTSE3120: xsl:%s is not in tail position within xsl:iterate", el.Name.Local)
+				return errAt(el, "err:XTSE3120: xsl:%s is not in tail position within xsl:iterate", el.Local())
 			}
 		case "if":
 			if err := checkIterateTailPositions(childNodesForBody(el), tail); err != nil {
@@ -184,7 +187,7 @@ func checkIterateTailPositions(nodes []*xmltree.Node, parentTail bool) error {
 			}
 		case "choose":
 			for _, ch := range elementChildren(el) {
-				if ch.Name.Space == NS && (ch.Name.Local == "when" || ch.Name.Local == "otherwise") {
+				if ch.Space() == NS && (ch.Local() == "when" || ch.Local() == "otherwise") {
 					if err := checkIterateTailPositions(childNodesForBody(ch), tail); err != nil {
 						return err
 					}
@@ -200,8 +203,8 @@ func checkIterateTailPositions(nodes []*xmltree.Node, parentTail bool) error {
 func itrBodyChildren(el *xmltree.Node) []*xmltree.Node {
 	var out []*xmltree.Node
 	for _, c := range el.Children {
-		if c.Kind == xmltree.KindElement && c.Name.Space == NS {
-			switch c.Name.Local {
+		if c.Kind == xmltree.KindElement && c.Space() == NS {
+			switch c.Local() {
 			case "param", "on-completion":
 				continue
 			}
@@ -214,7 +217,7 @@ func itrBodyChildren(el *xmltree.Node) []*xmltree.Node {
 func itrCompileNext(c *compiler, el *xmltree.Node) (instruction, error) {
 	n := &itrNextInstr{el: el}
 	for _, ch := range elementChildren(el) {
-		if ch.Name.Space == NS && ch.Name.Local == "with-param" {
+		if ch.Space() == NS && ch.Local() == "with-param" {
 			vd, err := c.compileVarDef(ch, false)
 			if err != nil {
 				return nil, err
@@ -229,7 +232,7 @@ func itrCompileNext(c *compiler, el *xmltree.Node) (instruction, error) {
 func itrCompileBreak(c *compiler, el *xmltree.Node) (instruction, error) {
 	b := &itrBreakInstr{el: el}
 	if sel, ok := el.AttrLocal("select"); ok {
-		p, err := parseXPathFor(el, sel)
+		p, err := c.parseXPathFor(el, sel)
 		if err != nil {
 			return nil, errAt(el, "bad select %q: %v", sel, err)
 		}
@@ -410,12 +413,7 @@ func itrItemsToNodes(v xpath.Object) []*xmltree.Node {
 			// xsl:sequence select=".") silently loses the "adjacent atomics
 			// join with a single space" treatment (simpleContentJoin's doc
 			// comment; seqtor-007 is xsl:for-each's version of this same bug).
-			nd := &xmltree.Node{Kind: xmltree.KindText, Value: xpath.ToString(xpath.FromItems([]xpath.Item{it}))}
-			nd.SetAtomic(true)
-			if tag, ok := xpath.ItemAtomTypeTag(it); ok {
-				nd.SetTypeAnno(tag)
-			}
-			attachRealItem(nd, it)
+			nd := itemText(it, false)
 			nodes[i] = nd
 		}
 	}

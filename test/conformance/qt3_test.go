@@ -1477,6 +1477,12 @@ func checkAssert(a fotsAssert, env assertEnv, result xpath.Object, resErr error,
 		return "skip", "not"
 
 	case "error":
+		// QT3_STRICTCODE=1 asks for the catalog's code instead of any error.
+		if resErr != nil && os.Getenv("QT3_STRICTCODE") != "" {
+			if want := a.attr("code"); want != "" && want != "*" && !strings.Contains(resErr.Error(), "err:"+want) {
+				return "fail", "error-code, want " + want + ": " + resErr.Error()
+			}
+		}
 		return pass(resErr != nil)
 
 	case "assert-true":
@@ -1588,7 +1594,8 @@ func checkAssert(a fotsAssert, env assertEnv, result xpath.Object, resErr error,
 		if err != nil {
 			return "fail", "regex"
 		}
-		return pass(re.MatchString(got))
+		ok, err = re.MatchString(got)
+		return pass(ok && err == nil)
 	case "assert-serialization-error":
 		// The query must run without error; only serializing its result fails.
 		if resErr != nil {
@@ -1650,13 +1657,13 @@ func qt3NodeEqual(a, b *xmltree.Node, ignorePrefixes bool) bool {
 	}
 	switch a.Kind {
 	case xmltree.KindElement:
-		if !sameName(a.Name, b.Name) || len(a.Attrs) != len(b.Attrs) {
+		if !sameName(a.QName(), b.QName()) || len(a.Attrs) != len(b.Attrs) {
 			return false
 		}
 		for _, aa := range a.Attrs {
 			found := false
 			for _, ba := range b.Attrs {
-				if sameName(aa.Name, ba.Name) && aa.Value == ba.Value {
+				if sameName(aa.QName(), ba.QName()) && aa.Value == ba.Value {
 					found = true
 					break
 				}
@@ -1677,7 +1684,7 @@ func qt3NodeEqual(a, b *xmltree.Node, ignorePrefixes bool) bool {
 		}
 		return true
 	case xmltree.KindPI:
-		return a.Name.Local == b.Name.Local && a.Value == b.Value
+		return a.Local() == b.Local() && a.Value == b.Value
 	default: // text, comment
 		return a.Value == b.Value
 	}

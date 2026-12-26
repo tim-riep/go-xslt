@@ -155,7 +155,7 @@ func TestXSLTFuncAvailability(t *testing.T) {
 			sheet: `<xsl:template match="/"><xsl:value-of select="function-available(concat(':x',''))"/></xsl:template>`},
 		{name: "type-available", want: "true true true false",
 			sheet: `<xsl:template match="/"><xsl:value-of select="type-available('xs:integer'), type-available('xs:untypedAtomic'), type-available('xs:anyType'), type-available('xs:no-such-type')"/></xsl:template>`},
-		{name: "type-available invalid QName", code: "XTDE1450",
+		{name: "type-available invalid QName", code: "XTDE1428",
 			sheet: `<xsl:template match="/"><xsl:value-of select="type-available(concat('1',''))"/></xsl:template>`},
 	})
 }

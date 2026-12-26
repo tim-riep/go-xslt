@@ -132,8 +132,7 @@ func TestAttributionMatchesCounting(t *testing.T) {
 		try = func(names string) {
 			kids := make([]*xmltree.Node, len(names))
 			for i := range kids {
-				kids[i] = &xmltree.Node{Kind: xmltree.KindElement}
-				kids[i].Name.Local = names[i : i+1]
+				kids[i] = &xmltree.Node{Kind: xmltree.KindElement, NameRef: &xmltree.Name{Local: names[i : i+1]}}
 			}
 			r := &bigRun{s: s, kids: kids, decls: make([]*ElementDecl, len(kids))}
 			if pos, ok := r.particle(cm.p, 0); ok && pos == len(kids) {

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns="t" targetNamespace="t">
+  <xs:redefine schemaLocation="redefine-default-short-part.xsd">
+    <xs:simpleType name="s">
+      <xs:restriction base="s"><xs:maxLength value="3"/></xs:restriction>
+    </xs:simpleType>
+  </xs:redefine>
+</xs:schema>

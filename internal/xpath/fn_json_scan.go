@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -60,13 +61,21 @@ func (t *jsTokenizer) skipClose() {
 	t.pos++
 }
 
-// trailing reports FOJS0001 when anything but whitespace follows the value
-// (jsCheckTrailing); json.Valid has already ruled that out in fast mode.
+// trailing reports FOJS0001 when the text is not one JSON value: something but
+// whitespace follows it (jsCheckTrailing), or it ends within an array or an
+// object, which the Decoder's tokens do not tell. jsValid has already ruled both
+// out in fast mode.
 func (t *jsTokenizer) trailing() error {
 	if t.fast {
 		return nil
 	}
-	return jsCheckTrailing(t.src, t.dec)
+	if err := jsCheckTrailing(t.src, t.dec); err != nil {
+		return err
+	}
+	if !jsValid(t.src) {
+		return fmt.Errorf("err:FOJS0001: invalid JSON: unexpected end of the text")
+	}
+	return nil
 }
 
 // fastToken is token for a document jsValid accepted: the same tokens

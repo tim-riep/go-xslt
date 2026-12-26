@@ -202,6 +202,13 @@ export interface Result {
     "method": string;
 
     /**
+     * Encoding is the output encoding (xsl:output/@encoding, else UTF-8).
+     * Output is a Go string whatever it says; see EncodeText and
+     * Request.EncodeOutput.
+     */
+    "encoding": string;
+
+    /**
      * Messages holds text emitted by xsl:message.
      */
     "messages": string[] | null;
@@ -219,6 +226,12 @@ export interface SecondaryOutput {
     "href": string;
     "content": string;
     "method": string;
+
+    /**
+     * Encoding is the document's output encoding (xsl:output/@encoding);
+     * Content is a Go string whatever it says. EncodeText makes the octets.
+     */
+    "encoding": string;
 }
 
 /**

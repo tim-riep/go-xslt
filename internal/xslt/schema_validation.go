@@ -142,7 +142,7 @@ type valRequest struct {
 // is xs:untypedAtomic, which this engine represents as an ABSENT annotation
 // (TypeAnno 0, SchemaType nil) — the same representation an unvalidated node
 // has always had.
-var anyTypeName = xmltree.SchemaTypeName{Namespace: xsdNS, Local: "anyType", Complex: true}
+var anyTypeName = xmltree.SchemaTypeName{Namespace: xsdNS, Local: "anyType", Complex: true, Content: xmltree.ContentMixed}
 
 // --- compile time -----------------------------------------------------------
 
@@ -151,7 +151,7 @@ var anyTypeName = xmltree.SchemaTypeName{Namespace: xsdNS, Local: "anyType", Com
 // element, xsl:-prefixed on a literal result element. Both spellings name the
 // same attribute (§24.4), so exactly one of the two is ever present.
 func validationAttrsOf(el *xmltree.Node) (val string, hasVal bool, typ string, hasTyp bool) {
-	if el.Name.Space == NS {
+	if el.Space() == NS {
 		val, hasVal = el.AttrLocal("validation")
 		typ, hasTyp = el.AttrLocal("type")
 		return
@@ -184,7 +184,7 @@ func defaultValidationWalk(el *xmltree.Node) string {
 			v  string
 			ok bool
 		)
-		if cur.Name.Space == NS {
+		if cur.Space() == NS {
 			v, ok = cur.AttrLocal("default-validation")
 		} else {
 			v, ok = cur.Attr(NS, "default-validation")
@@ -384,6 +384,13 @@ func nsSensitiveTree(n *xmltree.Node) bool {
 // finished constructing. It is the single entry point every hook calls, so the
 // per-mode rules live in exactly one place.
 func (eng *engine) applyValidation(req *valRequest, n *xmltree.Node) error {
+	if req == nil { // nearly every node; inlined
+		return nil
+	}
+	return eng.validateRequested(req, n)
+}
+
+func (eng *engine) validateRequested(req *valRequest, n *xmltree.Node) error {
 	return eng.applyValidationScoped(req, n, isDocumentScope(req, n))
 }
 
@@ -609,7 +616,7 @@ func (eng *engine) validateNodeAgainst(req *valRequest, n *xmltree.Node, docScop
 	}
 	if strict && !declaredTopLevel(sch, target) {
 		return errAt(req.el, "err:XTTE1512: no matching top-level declaration for %s in the in-scope schema components",
-			clarkName(target.Name))
+			clarkName(target.QName()))
 	}
 	if !strict && !declaredTopLevel(sch, target) {
 		// LAX with no matching top-level declaration: no validation episode
@@ -635,9 +642,9 @@ func (eng *engine) validateNodeAgainst(req *valRequest, n *xmltree.Node, docScop
 			return errAt(req.el, "err:XTTE1555: document-level constraints are not satisfied: %v", err)
 		}
 		if strict {
-			return errAt(req.el, "err:XTTE1510: strict validation of %s failed: %v", clarkName(target.Name), err)
+			return errAt(req.el, "err:XTTE1510: strict validation of %s failed: %v", clarkName(target.QName()), err)
 		}
-		return errAt(req.el, "err:XTTE1515: lax validation of %s failed: %v", clarkName(target.Name), err)
+		return errAt(req.el, "err:XTTE1515: lax validation of %s failed: %v", clarkName(target.QName()), err)
 	}
 	markUnassessed(target)
 	return nil
@@ -711,7 +718,7 @@ func (eng *engine) validateAgainstType(req *valRequest, n *xmltree.Node, docScop
 	typ := *req.typ
 	if err := sch.ValidateNode(target, xsd.NodeValidateOptions{Type: &typ, Document: docScope, LenientEntities: true}); err != nil {
 		return errAt(req.el, "err:XTTE1540: validation of %s against type %s failed: %v",
-			clarkName(target.Name), clark(typ.Namespace, typ.Local), err)
+			clarkName(target.QName()), clark(typ.Namespace, typ.Local), err)
 	}
 	markUnassessed(target)
 	return nil
@@ -790,10 +797,10 @@ func validationTarget(n *xmltree.Node) *xmltree.Node {
 func declaredTopLevel(sch *xsd.Schema, n *xmltree.Node) bool {
 	switch n.Kind {
 	case xmltree.KindAttribute:
-		_, ok := sch.AttributeDeclared(n.Name.Space, n.Name.Local)
+		_, ok := sch.AttributeDeclared(n.Space(), n.Local())
 		return ok
 	case xmltree.KindElement:
-		_, ok := sch.ElementDeclared(n.Name.Space, n.Name.Local)
+		_, ok := sch.ElementDeclared(n.Space(), n.Local())
 		return ok
 	}
 	return false
@@ -841,9 +848,9 @@ func (ss *Stylesheet) validateSourceDocument(doc *xmltree.Node, mode string, sch
 		// declaration for that name — strip-space-009's <doc xsi:type="t">
 		// against a schema declaring only the complex type t. Demanding a
 		// declaration as well would reject a document XSD itself calls valid.
-		if _, ok := sch.ElementDeclared(root.Name.Space, root.Name.Local); !ok {
+		if _, ok := sch.ElementDeclared(root.Space(), root.Local()); !ok {
 			return fmt.Errorf("err:XTTE1512: the source document's element %s has no top-level declaration in the schema",
-				clarkName(root.Name))
+				clarkName(root.QName()))
 		}
 	}
 	if err := sch.ValidateNode(root, xsd.NodeValidateOptions{Strict: strict, Document: true,
@@ -897,7 +904,7 @@ func (ss *Stylesheet) sourceValidationSchema(schemas []string, root *xmltree.Nod
 		own = ss.schema.sch
 	}
 	if own != nil {
-		if _, ok := own.ElementDeclared(root.Name.Space, root.Name.Local); ok {
+		if _, ok := own.ElementDeclared(root.Space(), root.Local()); ok {
 			return own
 		}
 	}
@@ -905,7 +912,7 @@ func (ss *Stylesheet) sourceValidationSchema(schemas []string, root *xmltree.Nod
 		if len(schemas) < 2 {
 			return host
 		}
-		if _, ok := host.ElementDeclared(root.Name.Space, root.Name.Local); ok {
+		if _, ok := host.ElementDeclared(root.Space(), root.Local()); ok {
 			return host
 		}
 	}
@@ -920,7 +927,7 @@ func (ss *Stylesheet) sourceValidationSchema(schemas []string, root *xmltree.Nod
 	// this document.
 	for _, p := range schemas {
 		if one := sourceSchema([]string{p}); one != nil {
-			if _, ok := one.ElementDeclared(root.Name.Space, root.Name.Local); ok {
+			if _, ok := one.ElementDeclared(root.Space(), root.Local()); ok {
 				return one
 			}
 		}

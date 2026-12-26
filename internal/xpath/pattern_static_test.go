@@ -57,11 +57,11 @@ func TestEvalStaticStepUnion(t *testing.T) {
 				}
 				want, _ := ToNodeSet(v)
 				if len(got) != len(want) {
-					t.Fatalf("%q (default ns %q) on %q: %d nodes, Eval gives %d", src, dns, n.Name.Local, len(got), len(want))
+					t.Fatalf("%q (default ns %q) on %q: %d nodes, Eval gives %d", src, dns, n.Local(), len(got), len(want))
 				}
 				for i := range got {
 					if got[i] != want[i] {
-						t.Fatalf("%q (default ns %q) on %q: node %d differs", src, dns, n.Name.Local, i)
+						t.Fatalf("%q (default ns %q) on %q: node %d differs", src, dns, n.Local(), i)
 					}
 				}
 			}
@@ -131,7 +131,7 @@ func TestNeedsOnlyDefaultNS(t *testing.T) {
 				want, werr := p.Match(n, full)
 				got, gerr := p.Match(n, &Context{DefaultElemNS: dns})
 				if got != want || (werr == nil) != (gerr == nil) {
-					t.Errorf("%q (default ns %q) on %v %q: minimal context says %v/%v, full %v/%v", src, dns, n.Kind, n.Name.Local, got, gerr, want, werr)
+					t.Errorf("%q (default ns %q) on %v %q: minimal context says %v/%v, full %v/%v", src, dns, n.Kind, n.Local(), got, gerr, want, werr)
 				}
 			}
 		}
