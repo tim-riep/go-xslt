@@ -1293,19 +1293,19 @@ func (eng *engine) lookupInitialFunction(name string, arity int) *FuncDef {
 	return nil
 }
 
+// autoMethod is the default output method of a result (XSLT 3.0 §26.1): that of
+// its first element child, if no more than white space precedes it.
 func autoMethod(root *xmltree.Node) string {
 	for _, c := range root.Children {
-		if c.Kind == xmltree.KindElement {
-			if strings.EqualFold(c.Local(), "html") {
-				switch c.Space() {
-				case "":
-					return "html"
-				case "http://www.w3.org/1999/xhtml":
-					// output-0130: a root html element in the XHTML namespace
-					// defaults to the xhtml output method, not xml.
-					return "xhtml"
-				}
-			}
+		switch {
+		case c.Kind == xmltree.KindText && xmltree.TrimSpace(c.Value) != "":
+			return "xml"
+		case c.Kind != xmltree.KindElement:
+		case c.Space() == "" && strings.EqualFold(c.Local(), "html"):
+			return "html"
+		case c.Space() == "http://www.w3.org/1999/xhtml" && c.Local() == "html":
+			return "xhtml"
+		default:
 			return "xml"
 		}
 	}

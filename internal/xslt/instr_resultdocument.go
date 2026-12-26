@@ -399,7 +399,7 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 	}
 	method := cfg.Method
 	if method == "" {
-		method = "xml"
+		method = autoMethod(frag)
 	}
 	if method == "json" || method == "adaptive" {
 		content, err := eng.sheet.serializeRawResult(cfg, method, frag)
