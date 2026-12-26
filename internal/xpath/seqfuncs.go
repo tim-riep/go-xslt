@@ -88,6 +88,10 @@ func isXMLSpaceByte(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
+// distinctFew is the number of values up to which fn:distinct-values compares
+// each with every one kept.
+const distinctFew = 8
+
 // fnDistinctValues implements fn:distinct-values under eq semantics: values
 // are atomized, two values are duplicates when they compare equal with eq
 // (NaN equals NaN, a numeric and a string never compare equal —
@@ -107,6 +111,19 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 		}
 	} else {
 		coll = ctxCollation(c)
+	}
+	if len(atoms) <= distinctFew {
+		out := make([]Item, 0, len(atoms))
+	next:
+		for _, it := range atoms {
+			for _, y := range out {
+				if dvEqual(it.(*Atomic), y.(*Atomic), coll) {
+					continue next
+				}
+			}
+			out = append(out, it)
+		}
+		return FromItems(out), nil
 	}
 	// The kept values are BUCKETED so the pairwise eq scan only ever visits
 	// candidates that could actually match. Without it a large input with many
@@ -1057,12 +1074,12 @@ var mathFuncs = map[string]coreFunc{
 	"cos":   math1(math.Cos),
 	"exp":   math1(exactExp),
 	"log":   math1(math.Log),
-	"log10": math1(math.Log10),
+	"log10": math1(log10),
 	"pow": func(c *Context, a []Object) (Object, error) {
 		if numIsEmpty(arg(a, 0)) {
 			return Sequence{}, nil
 		}
-		return NewDouble(math.Pow(ToNumber(arg(a, 0)), ToNumber(arg(a, 1)))), nil
+		return NewDouble(pow(ToNumber(arg(a, 0)), ToNumber(arg(a, 1)))), nil
 	},
 }
 

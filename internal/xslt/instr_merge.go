@@ -1,8 +1,8 @@
 package xslt
 
 import (
+	"math"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -25,6 +25,7 @@ type mrgInstr struct {
 // mrgSource is one xsl:merge-source: a select expression yielding nodes and the
 // merge keys used to order/merge them.
 type mrgSource struct {
+	name            string // @name, "" without
 	sel             *xpath.Parsed
 	keys            []*mrgKey
 	el              *xmltree.Node
@@ -205,6 +206,7 @@ func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
 		}
 	}
 	src := &mrgSource{sel: sel, el: el}
+	src.name, _ = el.AttrLocal("name")
 	if v, ok := el.AttrLocal("streamable"); ok {
 		src.streamable = isXSLTTrue(xmltree.TrimSpace(v))
 	}
@@ -313,32 +315,155 @@ func mrgKeysConsistent(a, b *mrgKey) bool {
 	return true
 }
 
-// mrgItem is one merged item: a node from some source together with its
-// computed (stringified) merge-key values and the original key Objects.
+// mrgItem is one merged item: a node from some source together with its merge
+// keys.
 type mrgItem struct {
-	node    *xmltree.Node
-	keys    []string       // stringified key values, one per merge-key
-	keyObjs []xpath.Object // raw key values
-	// typed holds each merge key's atomized value (nil when the key is the
-	// empty sequence), xs:untypedAtomic cast to xs:string — XSLT 3.0 §13.1.2
-	// ("Any values of type xs:untypedAtomic are cast to xs:string"), which
-	// §15.5 applies to merge keys. It decides the default comparison (by
-	// type, not by lexical shape) and is what current-merge-key() returns
-	// (§15.6.2).
-	typed  []xpath.Item
+	node   *xmltree.Node
 	source *mrgSource
-	nums   []float64 // keys as numbers, once compared as such (num)
+	keys   []mrgKeyVal // one per merge-key
+	first  bool        // the first item of its group
 }
 
-// num is key ki as a number.
-func (it *mrgItem) num(ki int) float64 {
-	if it.nums == nil {
-		it.nums = make([]float64, len(it.keys))
-		for i, k := range it.keys {
-			it.nums[i] = xpath.ToNumber(k)
+// mrgKeyVal is the value of one merge key of one item: atomized, with
+// xs:untypedAtomic cast to xs:string — XSLT 3.0 §13.1.2 ("Any values of type
+// xs:untypedAtomic are cast to xs:string"), which §15.5 applies to merge keys.
+// Its type decides the default comparison (not its lexical shape), and it is
+// what current-merge-key() returns (§15.6.2).
+type mrgKeyVal struct {
+	s      string     // the value as a string
+	item   xpath.Item // the value; nil for the empty sequence and for text
+	text   bool       // the value is the xs:string s
+	hasNum bool
+	n      float64 // s as a number, once compared as such (num)
+}
+
+func (k *mrgKeyVal) num() float64 {
+	if !k.hasNum {
+		k.n, k.hasNum = xpath.ToNumber(k.s), true
+	}
+	return k.n
+}
+
+// value is k as a value: an atomic one, or the empty sequence.
+func (k *mrgKeyVal) value() xpath.Object {
+	switch a := k.item.(type) {
+	case nil:
+		if k.text {
+			return xpath.NewString(k.s)
+		}
+	case *xpath.Atomic:
+		return a
+	default:
+		return xpath.FromItems([]xpath.Item{a})
+	}
+	return noItems
+}
+
+// noItems is the empty sequence as a value.
+var noItems xpath.Object = xpath.Sequence{}
+
+// mrgOrder says how the keys of one position are compared: the effective
+// attributes of its xsl:merge-key.
+type mrgOrder struct {
+	dataType   string
+	descending bool
+	coll       func(a, b string) int
+	caseOrder  string
+}
+
+// mrgKeyValueOf evaluates merge key k for the item node; orig is the atomic
+// value node stands for, if it stands for one.
+func (eng *engine) mrgKeyValueOf(k *mrgKey, node *xmltree.Node, orig xpath.Item) (mrgKeyVal, error) {
+	// XSLT 3.0 §15.1: an xsl:merge-key is evaluated with a SINGLETON focus —
+	// the item itself, at position 1 of 1 (merge-092: select="position()" must
+	// give 1 for every item, collapsing every source into a single group).
+	r := rt{node: node, pos: 1, size: 1}
+	switch {
+	case k.sel != nil:
+		ns, kv, isNodes, err := eng.evalNodesScratch(k.sel, k.el, r)
+		if err != nil {
+			return mrgKeyVal{}, err
+		}
+		if isNodes && len(ns) == 1 {
+			return mrgNodeKey(ns[0], node, orig)
+		}
+		if isNodes {
+			kv = ns
+		}
+		// A merge key must be a SINGLETON (XSLT 3.0 §15.1): xsl:merge-key's
+		// declared type is xs:anyAtomicType?, so a multi-item selection is a
+		// type error rather than silently taking the first item (merge-038's
+		// select="country" picks five elements).
+		if a, ok := kv.(*xpath.Atomic); ok && a != nil {
+			return mrgItemKey(a, xpath.ToString(a))
+		}
+		its := xpath.Items(kv)
+		if n := len(its); n > 1 {
+			return mrgKeyVal{}, errAt(k.el, "err:XTTE2230: xsl:merge-key selects %d items, but a merge key must be a single atomic value", n)
+		}
+		if len(its) == 0 {
+			return mrgKeyVal{s: xpath.ToString(kv)}, nil
+		}
+		if nd, ok := its[0].(*xmltree.Node); ok {
+			return mrgNodeKey(nd, node, orig)
+		}
+		return mrgItemKey(its[0], xpath.ToString(kv))
+	case k.body != nil:
+		// No @select: the key value is "constructed simple content" from the
+		// xsl:merge-key body — XSLT 3.0 "temporary output state" (5.7.1)
+		// forbids xsl:result-document there (err:XTDE1480 —
+		// result-document-1143).
+		frag := &xmltree.Node{Kind: xmltree.KindDocument}
+		eng.tempOutputDepth++
+		err := eng.execSequence(k.body, r, frag)
+		eng.tempOutputDepth--
+		if err != nil {
+			return mrgKeyVal{}, err
+		}
+		return mrgKeyVal{s: frag.StringValue(), text: true}, nil
+	default:
+		return mrgNodeKey(node, node, orig)
+	}
+}
+
+// mrgNodeKey is the merge key a node gives. The item itself, when it is a
+// synthetic stand-in for an atomic value (mrgToNodesOrig), gives that value:
+// "." keeps the item's own type rather than atomizing the stand-in to text.
+func mrgNodeKey(nd, node *xmltree.Node, orig xpath.Item) (mrgKeyVal, error) {
+	if orig != nil && nd == node {
+		if a, ok := orig.(*xpath.Atomic); ok {
+			return mrgItemKey(a, nd.Value)
 		}
 	}
-	return it.nums[ki]
+	if xpath.NodeAtomizesUntyped(nd) {
+		return mrgKeyVal{s: nd.StringValue(), text: true}, nil
+	}
+	return mrgItemKey(nd, xpath.ToString(xpath.NodeSet{nd}))
+}
+
+// mrgItemKey is the merge key an item gives, s being its string.
+func mrgItemKey(it xpath.Item, s string) (mrgKeyVal, error) {
+	a, ok := it.(*xpath.Atomic)
+	if !ok {
+		atoms, err := xpath.Atomize(xpath.FromItems([]xpath.Item{it}))
+		if err != nil {
+			return mrgKeyVal{}, err
+		}
+		if len(atoms) == 0 {
+			return mrgKeyVal{s: s}, nil
+		}
+		if a, ok = atoms[0].(*xpath.Atomic); !ok {
+			return mrgKeyVal{s: s, item: atoms[0]}, nil
+		}
+	}
+	if a.T == xpath.XSuntypedAtomic {
+		if t := xpath.ToString(a); t == s {
+			return mrgKeyVal{s: s, text: true}, nil
+		} else {
+			return mrgKeyVal{s: s, item: xpath.NewString(t)}, nil
+		}
+	}
+	return mrgKeyVal{s: s, item: a}, nil
 }
 
 func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
@@ -352,6 +477,7 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		eng.mrgUndo = eng.mrgUndo[:mark]
 	}()
 	var items []*mrgItem
+	nk := len(m.sources[0].keys) // every source has as many (compile)
 	type srcRange struct {
 		src        *mrgSource
 		start, end int
@@ -359,17 +485,25 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	var srcRanges []srcRange
 
 	// Evaluate every merge source, computing each item's key values.
+	var self [1]rt
 	for _, src := range m.sources {
-		anchors, err := eng.mrgAnchors(src, r)
-		if err != nil {
-			return err
+		self[0] = r
+		anchors := self[:]
+		if src.forEachItem != nil || src.forEachSource != nil {
+			var err error
+			if anchors, err = eng.mrgAnchors(src, r); err != nil {
+				return err
+			}
 		}
 		for _, anchor := range anchors {
-			v, err := eng.eval(src.sel, src.el, anchor)
+			nodes, v, isNodes, err := eng.evalNodes(src.sel, src.el, anchor)
 			if err != nil {
 				return err
 			}
-			nodes, origs := mrgToNodesOrig(v)
+			var origs []xpath.Item
+			if !isNodes {
+				nodes, origs = mrgToNodesOrig(v)
+			}
 			if src.streamable {
 				snap := make([]*xmltree.Node, len(nodes))
 				for i, n := range nodes {
@@ -384,58 +518,20 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 				nodes = snap
 			}
 			srcStart := len(items)
+			items = slices.Grow(items, len(nodes))
+			slab, keys := make([]mrgItem, len(nodes)), make([]mrgKeyVal, len(nodes)*nk)
 			for i, node := range nodes {
-				it := &mrgItem{node: node, source: src}
-				// XSLT 3.0 §15.1: an xsl:merge-key is evaluated with a
-				// SINGLETON focus — the item itself, at position 1 of 1
-				// (merge-092: select="position()" must give 1 for every item,
-				// collapsing every source into a single group).
-				_ = i
-				nr := rt{node: node, pos: 1, size: 1}
+				it := &slab[i]
+				it.node, it.source = node, src
+				it.keys, keys = keys[:nk:nk], keys[nk:]
 				var orig xpath.Item
 				if i < len(origs) {
 					orig = origs[i]
 				}
-				for _, k := range src.keys {
-					var kv xpath.Object
-					switch {
-					case k.sel != nil:
-						kv, err = eng.eval(k.sel, k.el, nr)
-						if err != nil {
-							return err
-						}
-						// A merge key must be a SINGLETON (XSLT 3.0 §15.1):
-						// xsl:merge-key's declared type is xs:anyAtomicType?,
-						// so a multi-item selection is a type error rather
-						// than silently taking the first item (merge-038's
-						// select="country" picks five elements).
-						if n := len(xpath.Items(kv)); n > 1 {
-							return errAt(k.el, "err:XTTE2230: xsl:merge-key selects %d items, but a merge key must be a single atomic value", n)
-						}
-					case k.body != nil:
-						// No @select: the key value is "constructed simple
-						// content" from the xsl:merge-key body — XSLT 3.0
-						// "temporary output state" (5.7.1) forbids
-						// xsl:result-document there (err:XTDE1480 —
-						// result-document-1143).
-						frag := &xmltree.Node{Kind: xmltree.KindDocument}
-						eng.tempOutputDepth++
-						err = eng.execSequence(k.body, nr, frag)
-						eng.tempOutputDepth--
-						if err != nil {
-							return err
-						}
-						kv = xpath.NodeSet{frag}
-					default:
-						kv = xpath.NodeSet{node}
-					}
-					it.keyObjs = append(it.keyObjs, kv)
-					it.keys = append(it.keys, xpath.ToString(kv))
-					tk, err := mrgTypedKey(kv, node, orig)
-					if err != nil {
+				for ki, k := range src.keys {
+					if it.keys[ki], err = eng.mrgKeyValueOf(k, node, orig); err != nil {
 						return err
 					}
-					it.typed = append(it.typed, tk)
 				}
 				items = append(items, it)
 			}
@@ -447,28 +543,27 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// required to have the same number of merge keys; ordering/data-type for
 	// comparison comes from the first source's keys).
 	keySpecs := m.sources[0].keys
-	effDataType := mrgEffectiveDataTypes(items, keySpecs)
-	// @order (and @data-type) on xsl:merge-key are ATTRIBUTE VALUE TEMPLATES:
-	// evaluate them once, in the focus of the xsl:merge instruction itself
+	orders := make([]mrgOrder, nk)
+	// Every attribute of xsl:merge-key but @select is an ATTRIBUTE VALUE
+	// TEMPLATE, evaluated once, in the focus of the xsl:merge instruction itself
 	// (merge-028 computes order="{if(position() lt 2) then 'ascending' else
-	// 'descending'}" from the enclosing xsl:for-each's position).
-	effOrder := make([]string, len(keySpecs))
-	// @collation, @case-order and @lang are attribute value templates too —
-	// the REC's own syntax summary for xsl:merge-key writes every one of
-	// lang/order/collation/case-order/data-type in { } braces — so they are
-	// resolved HERE, in the xsl:merge instruction's focus, rather than from
-	// the raw compile-time text. merge-071/072 run the identical stylesheet
-	// with collation="{$collation}" bound to two different UCA tailorings,
-	// and the whole point of the pair is that inputs sorted for one of them
-	// are NOT sorted for the other.
-	effColl := make([]func(a, b string) int, len(keySpecs))
-	effCase := make([]string, len(keySpecs))
+	// 'descending'}" from the enclosing xsl:for-each's position; merge-071/072
+	// run the identical stylesheet with collation="{$collation}" bound to two
+	// different UCA tailorings, and inputs sorted for one of them are NOT sorted
+	// for the other).
+	effOrder := func(k *mrgKey) string { return eng.mrgKeyAttr(k, k.order, r) }
+	effDataType := func(k *mrgKey) string { return eng.mrgKeyAttr(k, k.dataType, r) }
 	for ki, k := range keySpecs {
-		effOrder[ki] = eng.mrgKeyAttr(k, k.order, r)
+		o := &orders[ki]
+		o.descending = effOrder(k) == "descending"
+		o.dataType = mrgEffectiveDataType(items, ki, k)
 		if strings.Contains(k.dataType, "{") {
-			effDataType[ki] = eng.mrgKeyAttr(k, k.dataType, r)
+			o.dataType = effDataType(k)
 		}
-		effColl[ki], effCase[ki] = eng.mrgCollatorFor(k, r)
+		if o.dataType == "" {
+			o.dataType = k.dataType
+		}
+		o.coll, o.caseOrder = eng.mrgCollatorFor(k, r)
 	}
 	// XTDE2210: corresponding merge-keys of different sources must have the
 	// same EFFECTIVE order/data-type/collation/lang/case-order. The static
@@ -477,18 +572,10 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// is caught here instead (merge-011).
 	for _, src := range m.sources[1:] {
 		for ki, k := range src.keys {
-			if ki >= len(keySpecs) {
-				break
-			}
-			if eng.mrgKeyAttr(k, k.order, r) != effOrder[ki] {
+			if effOrder(k) != effOrder(keySpecs[ki]) {
 				return errAt(k.el, "err:XTDE2210: corresponding xsl:merge-key elements have different effective order")
 			}
-			dt := eng.mrgKeyAttr(k, k.dataType, r)
-			want := effDataType[ki]
-			if want == "" {
-				want = keySpecs[ki].dataType
-			}
-			if _, explicit := k.el.AttrLocal("data-type"); explicit && dt != want {
+			if _, explicit := k.el.AttrLocal("data-type"); explicit && effDataType(k) != orders[ki].dataType {
 				return errAt(k.el, "err:XTDE2210: corresponding xsl:merge-key elements have different effective data-type")
 			}
 		}
@@ -508,7 +595,7 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		srcItems := items[sr.start:sr.end]
 		for i := 1; i < len(srcItems); i++ {
-			if mrgLess(srcItems[i], srcItems[i-1], sr.src.keys, effDataType, effOrder, effColl, effCase) {
+			if mrgCompare(srcItems[i], srcItems[i-1], orders) < 0 {
 				return errAt(sr.src.el, "err:XTDE2220: xsl:merge-source input is not correctly sorted by its merge keys")
 			}
 		}
@@ -520,9 +607,7 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 
 	// Sort all items by their merge keys (stable, so equal-key items keep
 	// document/source order). This yields the merged ordering.
-	sort.SliceStable(items, func(a, b int) bool {
-		return mrgLess(items[a], items[b], keySpecs, effDataType, effOrder, effColl, effCase)
-	})
+	slices.SortStableFunc(items, func(a, b *mrgItem) int { return mrgCompare(a, b, orders) })
 
 	// Group consecutive items that share the same key tuple, then run the
 	// merge-action body once per group.
@@ -530,49 +615,79 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	prevInMerge, prevSources := eng.inMerge, eng.curMergeSources
 	prevBySource := eng.curMergeGroupBySource
 	eng.inMerge = true
-	eng.curMergeSources = map[string]bool{}
+	// Counted from here: the merge may itself stand in a function (§15.2).
+	prevFuncDepth := eng.funcDepth
+	eng.funcDepth = 0
+	eng.curMergeSources = nil
 	for _, src := range m.sources {
-		if name, ok := src.el.AttrLocal("name"); ok {
-			eng.curMergeSources[name] = true
+		if src.name != "" {
+			if eng.curMergeSources == nil {
+				eng.curMergeSources = make(map[string]bool, len(m.sources))
+			}
+			eng.curMergeSources[src.name] = true
 		}
 	}
 	defer func() {
 		eng.curMergeGroup, eng.curMergeKey = prevMergeGroup, prevMergeKey
 		eng.inMerge, eng.curMergeSources = prevInMerge, prevSources
+		eng.funcDepth = prevFuncDepth
 		eng.curMergeGroupBySource = prevBySource
 	}()
 
 	// Group boundaries are computed up front because the merge-action's focus
 	// is (first item of the group, POSITION OF THE GROUP, NUMBER OF GROUPS) —
 	// XSLT 3.0 §15.2, merge-047's "position() mod 2".
-	var groups [][]*mrgItem
-	for i, n := 0, len(items); i < n; {
-		j := i + 1
-		for j < n && mrgSameKey(items[i], items[j], keySpecs, effDataType, effOrder, effColl, effCase) {
-			j++
+	//
+	// The groups' nodes are cuts of one list.
+	all := make(xpath.NodeSet, len(items))
+	groups := 0
+	for i, it := range items {
+		all[i] = it.node
+		if it.first = i == 0 || mrgCompare(items[i-1], it, orders) != 0; it.first {
+			groups++
 		}
-		groups = append(groups, items[i:j])
-		i = j
 	}
-	for gi, group := range groups {
-		ns := make(xpath.NodeSet, 0, len(group))
-		bySource := map[string]xpath.NodeSet{}
-		for _, it := range group {
-			ns = append(ns, it.node)
-			if name, ok := it.source.el.AttrLocal("name"); ok {
-				bySource[name] = append(bySource[name], it.node)
-			}
+	for start, pos := 0, 1; start < len(items); pos++ {
+		end := start + 1
+		for end < len(items) && !items[end].first {
+			end++
 		}
-		eng.curMergeGroup = ns
-		eng.curMergeGroupBySource = bySource
-		eng.curMergeKey = mrgKeyValue(group[0])
+		eng.curMergeGroup = all[start:end:end]
+		eng.curMergeGroupBySource = nil
+		if eng.curMergeSources != nil {
+			eng.curMergeGroupBySource = mrgBySource(items[start:end], eng.curMergeGroup)
+		}
+		eng.curMergeKey = mrgKeyValue(items[start])
 
-		gr := rt{node: group[0].node, pos: gi + 1, size: len(groups)}
+		gr := rt{node: items[start].node, pos: pos, size: groups}
 		if err := eng.execSequence(m.action, gr, out); err != nil {
 			return err
 		}
+		start = end
 	}
 	return nil
+}
+
+// mrgBySource divides the nodes of a group among the names of their sources.
+func mrgBySource(group []*mrgItem, nodes xpath.NodeSet) map[string]xpath.NodeSet {
+	m := make(map[string]xpath.NodeSet)
+	for i := 0; i < len(group); {
+		// Items of one source mostly stand side by side: the first run of a
+		// name is a cut of the group.
+		j, name := i+1, group[i].source.name
+		for j < len(group) && group[j].source.name == name {
+			j++
+		}
+		if name != "" {
+			if have, ok := m[name]; ok {
+				m[name] = append(have, nodes[i:j]...)
+			} else {
+				m[name] = nodes[i:j:j]
+			}
+		}
+		i = j
+	}
+	return m
 }
 
 // mrgAnchors returns the contexts in which one xsl:merge-source's @select is
@@ -703,15 +818,14 @@ func mrgCheckComparable(items []*mrgItem) error {
 		class byte
 		ok    bool
 	}
+	if mrgOneClass(items) {
+		return nil
+	}
 	classes := map[at][]found{} // at most a handful each
 	for _, it := range items {
-		for ki, obj := range it.keyObjs {
-			vals := xpath.Items(obj)
-			if len(vals) != 1 {
-				continue
-			}
-			a, err := xpath.AtomicFromItem(vals[0])
-			if err != nil {
+		for ki := range it.keys {
+			a, ok := it.keys[ki].value().(*xpath.Atomic)
+			if !ok {
 				continue
 			}
 			var f found
@@ -739,6 +853,35 @@ func mrgCheckComparable(items []*mrgItem) error {
 	return nil
 }
 
+// mrgOneClass reports that every two values of each key position can be compared.
+func mrgOneClass(items []*mrgItem) bool {
+	if len(items) == 0 {
+		return true
+	}
+	for ki := range items[0].keys {
+		var class byte
+		for _, it := range items {
+			k := &it.keys[ki]
+			c, ok := byte('s'), true // text, as ComparableClass has it
+			if !k.text {
+				if k.item == nil {
+					continue
+				}
+				a, isAtomic := k.item.(*xpath.Atomic)
+				if !isAtomic {
+					return false
+				}
+				c, ok = xpath.ComparableClass(a)
+			}
+			if !ok || class != 0 && c != class {
+				return false
+			}
+			class = c
+		}
+	}
+	return true
+}
+
 // mrgKeyValue returns the merge-key value reported by current-merge-key(): the
 // single key value when there is one merge key, otherwise the sequence of key
 // values.
@@ -747,50 +890,14 @@ func mrgCheckComparable(items []*mrgItem) error {
 // casting of xs:untypedAtomic values to xs:string" (XSLT 3.0 §15.6.2), so
 // the typed keys, not the selected nodes.
 func mrgKeyValue(it *mrgItem) xpath.Object {
-	var items []xpath.Item
-	for _, k := range it.typed {
-		if k != nil {
-			items = append(items, k)
-		}
+	if len(it.keys) == 1 {
+		return it.keys[0].value()
+	}
+	items := make([]xpath.Item, 0, len(it.keys))
+	for i := range it.keys {
+		items = append(items, xpath.Items(it.keys[i].value())...)
 	}
 	return xpath.FromItems(items)
-}
-
-// mrgTypedKey atomizes one merge key value (at most one item: the caller has
-// already rejected more) and casts xs:untypedAtomic to xs:string (§13.1.2).
-// A key that is the merge item itself, when that item is a synthetic stand-in
-// for an atomic value (mrgToNodesOrig), is that atomic value — "." keeps the
-// item's own type rather than re-atomizing the stand-in to untyped text.
-func mrgTypedKey(kv xpath.Object, node *xmltree.Node, orig xpath.Item) (xpath.Item, error) {
-	its := xpath.Items(kv)
-	if len(its) == 0 {
-		return nil, nil
-	}
-	if nd, ok := its[0].(*xmltree.Node); ok && orig != nil && nd == node {
-		if a, ok := orig.(*xpath.Atomic); ok {
-			return a, nil
-		}
-	}
-	atoms, err := xpath.Atomize(xpath.FromItems(its[:1]))
-	if err != nil {
-		return nil, err
-	}
-	if len(atoms) == 0 {
-		return nil, nil
-	}
-	a := atoms[0]
-	if at, ok := a.(*xpath.Atomic); ok && at.T == xpath.XSuntypedAtomic {
-		return xpath.NewString(xpath.ToString(at)), nil
-	}
-	return a, nil
-}
-
-// mrgTypedObj wraps one typed key (nil = empty) as an Object.
-func mrgTypedObj(it xpath.Item) xpath.Object {
-	if it == nil {
-		return xpath.Sequence{}
-	}
-	return xpath.FromItems([]xpath.Item{it})
 }
 
 func mrgToNodes(v xpath.Object) []*xmltree.Node {
@@ -828,121 +935,82 @@ func mrgToNodesOrig(v xpath.Object) ([]*xmltree.Node, []xpath.Item) {
 		// currently passes only BECAUSE of that spurious error — its other
 		// alternative needs a host base output URI, which this engine does not
 		// have. Add the annotation together with base-output-uri support.
-		nd := &xmltree.Node{
-			Kind:  xmltree.KindText,
-			Value: xpath.ToString(xpath.FromItems([]xpath.Item{it})),
-		}
-		nd.SetSynthCtx(true)
-		nd.SetAtomic(true)
-		attachRealItem(nd, it)
+		nd := itemText(it, true)
+		nd.SetTypeAnno(0)
 		nodes = append(nodes, nd)
 		origs = append(origs, it)
 	}
 	return nodes, origs
 }
 
-// mrgLess orders two merged items by their key tuples per the merge-key specs.
-func mrgLess(a, b *mrgItem, keys []*mrgKey, effDataType, effOrder []string, effColl []func(a, b string) int, effCase []string) bool {
-	n := len(a.keys)
-	if len(b.keys) < n {
-		n = len(b.keys)
-	}
-	for ki := 0; ki < n; ki++ {
-		dataType, order := "text", "ascending"
-		if ki < len(keys) {
-			dataType, order = keys[ki].dataType, keys[ki].order
-		}
-		if ki < len(effDataType) && effDataType[ki] != "" {
-			dataType = effDataType[ki]
-		}
-		if ki < len(effOrder) && effOrder[ki] != "" {
-			order = effOrder[ki]
-		}
-		// The effective collation and case-order were resolved by
-		// mrgCollatorFor in the xsl:merge instruction's own focus, since all
-		// five xsl:merge-key attributes are attribute value templates. An
-		// unresolvable collation URI falls back to the default comparator
-		// rather than raising XTDE1035 here: mrgLess has no error return, and
-		// every call site is a boolean sort/pre-sort-check predicate.
-		var caseOrder string
-		var coll func(a, b string) int
-		if ki < len(effColl) {
-			coll = effColl[ki]
-		}
-		if ki < len(effCase) {
-			caseOrder = effCase[ki]
-		}
+// mrgCompare orders two merged items by their keys.
+//
+// An unresolvable collation URI falls back to the default comparator rather
+// than raising XTDE1035 (mrgCollatorFor): there is no error return here.
+func mrgCompare(a, b *mrgItem, orders []mrgOrder) int {
+	for ki := range orders {
+		o, x, y := &orders[ki], &a.keys[ki], &b.keys[ki]
 		var cmp int
-		if dataType == sortValueDataType && ki < len(a.typed) && ki < len(b.typed) {
-			cmp = compareAtomicKey(mrgTypedObj(a.typed[ki]), mrgTypedObj(b.typed[ki]))
-		} else if dataType == "number" {
-			cmp = compareNumberKey(a.num(ki), b.num(ki))
-		} else if dataType == sortExactDataType && ki < len(a.typed) && ki < len(b.typed) {
-			cmp = compareExactKey(a.num(ki), b.num(ki), mrgTypedObj(a.typed[ki]), mrgTypedObj(b.typed[ki]))
-		} else {
-			cmp = compareKey(a.keys[ki], b.keys[ki], dataType, caseOrder, coll)
+		switch o.dataType {
+		case sortValueDataType:
+			cmp = compareAtomicKey(x.value(), y.value())
+		case "number":
+			cmp = compareNumberKey(x.num(), y.num())
+		case sortExactDataType:
+			cmp = compareNumberKey(x.num(), y.num())
+			if cmp == 0 && !math.IsNaN(x.num()) {
+				cmp = compareAtomicKey(x.value(), y.value())
+			}
+		default:
+			cmp = compareKey(x.s, y.s, o.dataType, o.caseOrder, o.coll)
 		}
-		if cmp == 0 {
+		if cmp != 0 {
+			if o.descending {
+				return -cmp
+			}
+			return cmp
+		}
+	}
+	return 0
+}
+
+// mrgEffectiveDataType decides how the keys of position ki are compared when k
+// gives no data-type. Sort keys are then "compared using the rules appropriate
+// to their datatype" after xs:untypedAtomic is cast to xs:string (XSLT 3.0
+// §13.1.2, which §15.5 makes the merge-key rule), so the decision rests on the
+// keys' TYPES, as in sortNodes: "number" when every non-empty key is numeric,
+// value comparison when every one is a date/time/duration, otherwise text. A
+// numeric-looking string or untyped key ("10", "9") is text.
+func mrgEffectiveDataType(items []*mrgItem, ki int, k *mrgKey) string {
+	if _, ok := k.el.AttrLocal("data-type"); ok {
+		return "" // explicit (including AVT) — leave as-is
+	}
+	allNum, allOrd, anySeen := true, true, false
+	allDecimal, allExact := true, true
+	for _, it := range items {
+		key := &it.keys[ki]
+		if key.text {
+			return ""
+		}
+		if key.item == nil {
 			continue
 		}
-		if order == "descending" {
-			return cmp > 0
+		anySeen = true
+		a, ok := key.item.(*xpath.Atomic)
+		if !ok || !a.IsNumeric() {
+			allNum = false
+		} else if decimal, exact := xpath.DecimalKey(a); !decimal || !exact {
+			allDecimal, allExact = allDecimal && decimal, false
 		}
-		return cmp < 0
-	}
-	return false
-}
-
-// mrgEffectiveDataTypes decides, for each merge-key position whose data-type
-// was not given, how the keys are compared. With no data-type, sort keys are
-// "compared using the rules appropriate to their datatype" after
-// xs:untypedAtomic is cast to xs:string (XSLT 3.0 §13.1.2, which §15.5 makes
-// the merge-key rule), so the decision rests on the keys' TYPES, as in
-// sortNodes: "number" when every non-empty key is numeric, value comparison
-// when every one is a date/time/duration, otherwise text. A numeric-looking
-// string or untyped key ("10", "9") is text. A data-type given as an
-// attribute value template is left alone.
-func mrgEffectiveDataTypes(items []*mrgItem, keySpecs []*mrgKey) []string {
-	eff := make([]string, len(keySpecs))
-	for ki, k := range keySpecs {
-		if _, ok := k.el.AttrLocal("data-type"); ok {
-			continue // explicit (including AVT) — leave as-is
-		}
-		allNum, allOrd, anySeen := true, true, false
-		allDecimal, allExact := true, true
-		for _, it := range items {
-			if ki >= len(it.typed) || it.typed[ki] == nil {
-				continue
-			}
-			anySeen = true
-			a, ok := it.typed[ki].(*xpath.Atomic)
-			if !ok || !a.IsNumeric() {
-				allNum = false
-			} else if decimal, exact := xpath.DecimalKey(a); !decimal || !exact {
-				allDecimal, allExact = allDecimal && decimal, false
-			}
-			if !ok || !a.IsOrderableNonString() {
-				allOrd = false
-			}
-		}
-		switch {
-		case anySeen && allNum:
-			eff[ki] = inferredNumeric(allDecimal, allExact)
-		case anySeen && allOrd:
-			eff[ki] = sortValueDataType
+		if !ok || !a.IsOrderableNonString() {
+			allOrd = false
 		}
 	}
-	return eff
-}
-
-// mrgSameKey reports whether two items share the same merge-key tuple: keys
-// that "compare equal ... under the collating rules for the corresponding
-// merge key definition" form one group (XSLT 3.0 §15.7), so the comparison
-// is the ordering comparator's (collation, data-type), not string identity.
-func mrgSameKey(a, b *mrgItem, keys []*mrgKey, effDataType, effOrder []string, effColl []func(a, b string) int, effCase []string) bool {
-	if len(a.keys) != len(b.keys) {
-		return false
+	switch {
+	case anySeen && allNum:
+		return inferredNumeric(allDecimal, allExact)
+	case anySeen && allOrd:
+		return sortValueDataType
 	}
-	return !mrgLess(a, b, keys, effDataType, effOrder, effColl, effCase) &&
-		!mrgLess(b, a, keys, effDataType, effOrder, effColl, effCase)
+	return ""
 }

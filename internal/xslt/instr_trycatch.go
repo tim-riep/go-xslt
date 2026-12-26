@@ -34,6 +34,33 @@ type tcCatch struct {
 	sel   *xpath.Parsed  // @select — the catch value, used INSTEAD of the body
 	body  []instruction
 	el    *xmltree.Node
+	uses  [len(tcVars)]bool // which of tcVars it may refer to
+}
+
+// tcVars are the variables xsl:catch supplies (§8.3), by Clark name.
+var tcVars = [...]string{
+	"{" + tcErrNS + "}code", "{" + tcErrNS + "}description", "{" + tcErrNS + "}value",
+	"{" + tcErrNS + "}module", "{" + tcErrNS + "}line-number", "{" + tcErrNS + "}column-number",
+}
+
+// tcUses notes in uses the variables of tcVars whose names stand anywhere in
+// the text of n: whatever does not is not referred to, and is not made.
+func tcUses(n *xmltree.Node, uses *[len(tcVars)]bool) {
+	note := func(text string) {
+		for i, v := range tcVars {
+			uses[i] = uses[i] || strings.Contains(text, v[len("{"+tcErrNS+"}"):])
+		}
+	}
+	for _, a := range n.Attrs {
+		note(a.Value)
+	}
+	for _, c := range n.Children {
+		if c.Kind == xmltree.KindText {
+			note(c.Value)
+		} else {
+			tcUses(c, uses)
+		}
+	}
 }
 
 func (*tryCatch) instr() {}
@@ -106,6 +133,7 @@ func tcCompileCatch(c *compiler, el *xmltree.Node) (*tcCatch, error) {
 	} else {
 		cat.all = true
 	}
+	tcUses(el, &cat.uses)
 	if sel, ok := el.AttrLocal("select"); ok {
 		p, err := parseXPathFor(el, sel)
 		if err != nil {
@@ -148,20 +176,11 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// Run the try part into a temporary fragment so partial output is discarded
 	// on failure. Variables declared in the try body are NOT in scope in
 	// xsl:catch (try-011/039/040), so the body gets its own scope.
-	// The scratch fragment must carry the DESTINATION's sequence flags: a try
-	// body feeding an @as-typed collector is building a discrete sequence, not
-	// element content, so adjacent atomic items must not be space-merged
-	// (NoAtomicMerge) and a document node must survive as one item rather than
-	// flattening into its children (KeepDocItems). Dropping them here made
-	// <xsl:variable as="document-node()?"><xsl:try>... yield elements
-	// (catalog-006), space-joined strings (catalog-007), and an xsl:function
-	// whose whole body is an xsl:try return xs:untypedAtomic "false" — whose
-	// effective boolean value is TRUE — instead of the xs:boolean false() the
-	// body produced (higher-order-functions-067). With an ordinary element/RTF
-	// destination both flags are false and behaviour is unchanged.
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
-	frag.SetNoAtomicMerge(out.NoAtomicMerge())
-	frag.SetKeepDocItems(out.KeepDocItems())
+	// The scratch fragment is a collector of items, whatever the destination
+	// is: the items keep their types, their places and their identity, and
+	// flushItems makes of them what the destination makes of such a sequence
+	// (catalog-006/007, higher-order-functions-067).
+	frag := newValueFrag()
 	var tryErr error
 	savedErrEl := eng.errEl
 	eng.errEl = nil
@@ -170,10 +189,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			tryErr = err
 		} else {
-			// emitSequenceValue (the same path xsl:catch below already uses)
-			// preserves each item's type annotation and carried identity;
-			// tcAppendObject stringified everything.
-			emitSequenceValue(obj, frag)
+			tryErr = emitSequenceValueRef(obj, frag)
 		}
 	} else {
 		eng.pushScope()
@@ -189,8 +205,8 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		// subject to the rollback-output check (iterate-035 builds <pos> and
 		// then breaks, and expects the <pos> to survive).
 		eng.errEl = savedErrEl
-		for _, ch := range frag.Children {
-			out.Append(ch)
+		if err := flushItems(frag, out); err != nil {
+			return err
 		}
 		return tryErr
 	}
@@ -211,19 +227,28 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 
 	eng.pushScope()
 	defer eng.popScope()
-	eng.bindVar(xmltree.Name{Space: tcErrNS, Local: "code", Prefix: "err"}, xpath.NewQName(code))
-	eng.bindVar(xmltree.Name{Space: tcErrNS, Local: "description", Prefix: "err"}, xpath.NewString(tcErrorDescription(tryErr)))
-	eng.bindVar(xmltree.Name{Space: tcErrNS, Local: "value", Prefix: "err"}, value)
-	module, line, col := tcErrorLocation(tryErr, errEl, t.el)
-	eng.bindVar(xmltree.Name{Space: tcErrNS, Local: "module", Prefix: "err"}, module)
-	eng.bindVar(xmltree.Name{Space: tcErrNS, Local: "line-number", Prefix: "err"}, line)
-	eng.bindVar(xmltree.Name{Space: tcErrNS, Local: "column-number", Prefix: "err"}, col)
+	bind := func(i int, v xpath.Object) { eng.topFrame().bind(tcVars[i], v) }
+	if cat.uses[0] {
+		bind(0, xpath.NewQName(code))
+	}
+	if cat.uses[1] {
+		bind(1, xpath.NewString(tcErrorDescription(tryErr)))
+	}
+	if cat.uses[2] {
+		bind(2, value)
+	}
+	if cat.uses[3] || cat.uses[4] || cat.uses[5] {
+		module, line, col := tcErrorLocation(tryErr, errEl, t.el)
+		bind(3, module)
+		bind(4, line)
+		bind(5, col)
+	}
 	if cat.sel != nil {
 		v, err := eng.eval(cat.sel, cat.el, r)
 		if err != nil {
 			return err
 		}
-		return emitSequenceValue(v, out)
+		return emitSequenceValueRef(v, out)
 	}
 	return eng.execSequence(cat.body, r, out)
 }

@@ -809,6 +809,10 @@ func callListConstructor(local string, args []Object) (Object, bool, error) {
 // empty value is FORG0001 (castable-007: ” and ' ' are NOT castable as
 // xs:NMTOKENS, while ' a b c ' is).
 func castToXSList(it Item, itemT AtomType) (Object, error) {
+	if a, ok := it.(*Atomic); ok && !isStringType(a.T) && a.T != XSuntypedAtomic {
+		// F&O 3.1 §19.3.6: only a string or an untyped value casts to a list.
+		return nil, fmt.Errorf("err:XPTY0004: cannot cast %s to a list type", a.T)
+	}
 	tokens := xmltree.Fields(itemString(it))
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("err:FORG0001: a list value needs at least one item")
@@ -841,10 +845,16 @@ func constructQName(ctx *Context, a Object) (Object, error) {
 	if at.T == XSqname {
 		return at, nil
 	}
+	if at.T == XSnotation {
+		return NewQName(at.qnv()), nil
+	}
+	if len(items) > 1 || !isStringType(at.T) && at.T != XSuntypedAtomic {
+		return nil, fmt.Errorf("err:XPTY0004: cannot cast %s to xs:QName", at.T)
+	}
 	lex := xmltree.TrimSpace(at.Lexical())
 	prefix, local, ok := qnValidLexical(lex)
 	if !ok {
-		return nil, fmt.Errorf("err:FOCA0002: %q is not a valid lexical QName", lex)
+		return nil, fmt.Errorf("err:FORG0001: %q is not a valid lexical QName", lex)
 	}
 	space := ""
 	if prefix != "" {

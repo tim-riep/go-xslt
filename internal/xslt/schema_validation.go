@@ -384,6 +384,13 @@ func nsSensitiveTree(n *xmltree.Node) bool {
 // finished constructing. It is the single entry point every hook calls, so the
 // per-mode rules live in exactly one place.
 func (eng *engine) applyValidation(req *valRequest, n *xmltree.Node) error {
+	if req == nil { // nearly every node; inlined
+		return nil
+	}
+	return eng.validateRequested(req, n)
+}
+
+func (eng *engine) validateRequested(req *valRequest, n *xmltree.Node) error {
 	return eng.applyValidationScoped(req, n, isDocumentScope(req, n))
 }
 

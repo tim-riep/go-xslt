@@ -282,6 +282,14 @@ func atomizeOperandNodes(v NodeSet) (Item, int, error) {
 	return items[0], 1, nil
 }
 
+// functionKind names a function item for a message.
+func functionKind(it Item) string {
+	if _, ok := it.(*Map); ok {
+		return "map"
+	}
+	return "function"
+}
+
 func atomizeItem(out []Item, it Item) ([]Item, error) {
 	switch v := it.(type) {
 	case *Array:
@@ -293,7 +301,7 @@ func atomizeItem(out []Item, it Item) ([]Item, error) {
 			out = append(out, sub...)
 		}
 	case *Map, *Function:
-		return out, fmt.Errorf("err:FOTY0012: cannot atomize a %T", it)
+		return out, fmt.Errorf("err:FOTY0013: cannot atomize a %s", functionKind(it))
 	default:
 		if nd, isNode := it.(*xmltree.Node); isNode {
 			// XDM 3.1 §5.3 dm:typed-value: a NILLED element's typed value
@@ -400,6 +408,10 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 		if a.IsNumeric() {
 			return a, nil
 		}
+		if a.T != XSboolean && !isStringType(a.T) && a.T != XSuntypedAtomic {
+			// Castable to none of the member types (§19.3.5).
+			return nil, fmt.Errorf("err:FORG0001: cannot cast %s to xs:numeric", a.T)
+		}
 		target = XSdouble
 	}
 	// Numeric targets accept only numeric, boolean and string-like sources;
@@ -414,16 +426,14 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 	// "parse from string" target (anyURI, QName, gregorian, duration, binary,
 	// derived string types). Per the XSD casting table, those targets reject
 	// numeric/date/duration/binary sources.
-	stringSource := isStringType(a.T) || a.T == XSuntypedAtomic || a.T == XSanyURI
+	// (An xs:anyURI casts to nothing but strings and itself, F&O 3.1 §19.1.)
+	stringSource := isStringType(a.T) || a.T == XSuntypedAtomic || a.T == XSanyURI && target == XSanyURI
 
 	switch {
 	case isStringType(target): // derived string types (normalizedString/token/Name/NCName…)
-		// Any string source, plus boolean and numeric values, can cast to a
-		// (derived) string via their canonical lexical form; the lexical space
-		// is then checked below (K2-SeqExprCast-157/158: xs:language(true())).
-		if !(stringSource || a.T == XSboolean || a.IsNumeric()) {
-			return nil, fmt.Errorf("err:XPTY0004: cannot cast %s to %s", a.T, target)
-		}
+		// Every atomic value casts to a type derived from xs:string by way of
+		// xs:string (F&O 3.1 §19.3.4); the lexical space is then checked below
+		// (K2-SeqExprCast-157/158: xs:language(true())).
 		lex := whitespaceFacet(target, a.Lexical())
 		if !derivedStringValid(target, lex) {
 			return nil, fmt.Errorf("err:FORG0001: %q is not a valid %s", a.Lexical(), target)
@@ -1010,6 +1020,31 @@ func CallConstructor(local string, arg Object) (Object, bool, error) {
 	}
 	if itemCount(arg) == 0 {
 		return Sequence{}, true, nil
+	}
+	it := itemAt(arg, 0)
+	switch v := it.(type) {
+	case *Array, *Map, *Function:
+	case *xmltree.Node:
+		if !v.ListTyped() && !v.Nilled() {
+			it = nil
+		}
+	default:
+		it = nil
+	}
+	if it != nil {
+		// The parameter is xs:anyAtomicType?: what does not atomize to one
+		// value by itself goes the whole way.
+		items, err := Atomize(arg)
+		if err != nil {
+			return nil, true, err
+		}
+		if len(items) == 0 {
+			return Sequence{}, true, nil
+		}
+		if len(items) > 1 {
+			return nil, true, fmt.Errorf("err:XPTY0004: xs:%s() requires a single atomic value, got %d items", local, len(items))
+		}
+		arg = FromItems(items)
 	}
 	res, err := CastTo(itemAt(arg, 0), t)
 	if err != nil {

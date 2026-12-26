@@ -338,6 +338,11 @@ func ratRoundScaledDec(r *big.Rat, p int) (*Atomic, bool) {
 	if p < -decMaxScale || p > decMaxScale {
 		return nil, false
 	}
+	if p >= 0 {
+		if k, ok := roundQuotient(r, p); ok {
+			return newDecFast(k, p), true
+		}
+	}
 	n, d := r.Num(), r.Denom()
 	var t, den big.Int
 	if p >= 0 {

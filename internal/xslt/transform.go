@@ -1216,14 +1216,7 @@ entryKind:
 				}
 				// Same synthetic-node modelling as xsl:apply-templates over an
 				// atomic sequence (see execApplyTemplates).
-				nd := &xmltree.Node{Kind: xmltree.KindText,
-					Value: xpath.ToString(xpath.FromItems([]xpath.Item{it}))}
-				nd.SetSynthCtx(true)
-				nd.SetAtomic(true)
-				if tag, ok := xpath.ItemAtomTypeTag(it); ok {
-					nd.SetTypeAnno(tag)
-				}
-				sel = append(sel, nd)
+				sel = append(sel, itemText(it, true))
 			}
 		default:
 			if ctxNode == nil {
@@ -2062,6 +2055,11 @@ func (f *scopeFrame) lookup(key string) (xpath.Object, bool) {
 }
 
 func (eng *engine) bindVar(name xmltree.Name, v xpath.Object) {
+	eng.topFrame().bind(clark(name.Space, name.Local), v)
+}
+
+// topFrame is the innermost frame of local variables, made if there is none.
+func (eng *engine) topFrame() *scopeFrame {
 	if len(eng.scopes) == 0 {
 		eng.pushScope()
 	}
@@ -2075,7 +2073,7 @@ func (eng *engine) bindVar(name xmltree.Name, v xpath.Object) {
 			eng.scopes[top] = new(scopeFrame)
 		}
 	}
-	eng.scopes[top].bind(clark(name.Space, name.Local), v)
+	return eng.scopes[top]
 }
 
 func (eng *engine) lookupVar(key string) (xpath.Object, bool) {
@@ -2699,7 +2697,7 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	// r.item (xsl:for-each directly over a map/array/function item, r.node
 	// left nil — see forEachItems) or Node.RealItem (a non-node item attached
 	// to a synthetic node wrapper elsewhere, e.g. for-each-group/xsl:map —
-	// see attachRealItem). The two are mutually exclusive in practice (r.item
+	// see itemText). The two are mutually exclusive in practice (r.item
 	// is only ever set together with r.node == nil, so realItemOf(r.node) is
 	// nil whenever r.item is), but check r.item first regardless.
 	ctxItem := r.item
@@ -3128,6 +3126,9 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 	eng.tempOutputDepth--
 	if err != nil {
 		return nil, err
+	}
+	if vd.as == "" {
+		xmltree.FinishContent(frag)
 	}
 	// Give this now-finalized temporary tree real document-order numbering
 	// (xmltree.AssignOrder's doc comment) — a variable's value is reachable
@@ -3673,7 +3674,7 @@ func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error 
 	if err != nil {
 		return err
 	}
-	stripEmptyLiteralText(el)
+	xmltree.FinishContent(el)
 	if n.noInheritNS {
 		markNSBarrier(el, 0)
 	}
@@ -3696,56 +3697,6 @@ func litAttrsNoNS(el *xmltree.Node) bool {
 		}
 	}
 	return true
-}
-
-// stripEmptyLiteralText removes any zero-length, NON-ATOMIC text-node child
-// of el — the trace an xsl:text/xsl:value-of/literal text contribution
-// leaves when it evaluates to the empty string — now that el's ENTIRE
-// content has finished constructing, so no further adjacency merge can
-// still depend on that node being present (element-0303: <xsl:text/> alone
-// in an element must leave it childless, serializing as <x_2/> not
-// <x_2></x_2>; element-0304: such a contribution must not be counted by
-// text()). This runs as a one-time cleanup AFTER construction rather than
-// suppressing the node's creation during it, precisely because an ATOMIC
-// empty text node (from xsl:sequence or another computed-value instruction —
-// left untouched here) can still be the anchor a LATER adjacent atomic
-// value's separating space merges into while content is still being built
-// (on-empty-113b/114a: xsl:sequence select="”" followed by xsl:on-empty
-// select="'|'" must read "... |", the space coming from exactly that
-// empty-but-present atomic node) — removing it only once everything is
-// already finalized cannot perturb those merge decisions.
-func stripEmptyLiteralText(el *xmltree.Node) {
-	if len(el.Children) == 0 {
-		return
-	}
-	// Nothing to strip (the usual case) leaves the children as they are: the
-	// rebuild below allocates a new list.
-	strip := false
-	for _, c := range el.Children {
-		if c.Kind == xmltree.KindText && !c.Atomic() && c.Value == "" {
-			strip = true
-			break
-		}
-	}
-	if !strip {
-		return
-	}
-	// Three-index, not el.Children[:0]: that would keep the ORIGINAL backing
-	// array (same capacity), so the append below would overwrite el.Children's
-	// own storage in place — harmless only because nothing retains an
-	// uncopied alias to it across this call today, but xpath.axisNodes' child
-	// axis now hands out exactly such an alias to its own two (currently
-	// careful) callers. Forcing cap==0 makes append allocate fresh, so this
-	// rebuild can never corrupt anyone else's outstanding reference to the
-	// pre-strip slice.
-	kept := el.Children[:0:0]
-	for _, c := range el.Children {
-		if c.Kind == xmltree.KindText && !c.Atomic() && c.Value == "" {
-			continue
-		}
-		kept = append(kept, c)
-	}
-	el.Children = kept
 }
 
 // evalTest is the boolean of an xsl:if or xsl:when test expression
@@ -3784,17 +3735,103 @@ func realItemOf(n *xmltree.Node) xpath.Item {
 	return n.RealItem()
 }
 
-// attachRealItem records it on nd.RealItem when it is a map, array, or
-// function — the item kinds with no meaningful string value, so a synthetic
-// context-item wrapper (built from xpath.ToString(it) elsewhere) would
-// otherwise silently lose the item's identity entirely. See RealItem's own
-// doc comment on xmltree.Node for the full invariant and why ordinary atomic
-// items are deliberately left alone (nd.RealItem stays nil for them).
-func attachRealItem(nd *xmltree.Node, it xpath.Item) {
-	switch it.(type) {
-	case *xpath.Map, *xpath.Array, *xpath.Function:
-		nd.SetRealItem(it)
+// itemText is the text node that stands for it, an item that is not a node, as
+// a context item or in a sequence being built. It holds the item it stands for,
+// so that it comes back as that (xpath.Items): a map, an array or a function has
+// no string value to be made from again, a number, a date or a QName would come
+// back as a text node wherever the sequence, not one value of it, is asked for.
+// It is an atomic value (Node.Atomic), so that two next to each other keep
+// their space, and has its type for a sort key or a grouping key.
+func itemText(it xpath.Item, synth bool) *xmltree.Node {
+	tag, _ := xpath.ItemAtomTypeTag(it)
+	return xmltree.NewItemText(xpath.ToString(it), tag, it, synth)
+}
+
+// appendAtomicNode appends the atomic value that the text node nd stands for
+// (Node.Atomic).
+func appendAtomicNode(out *xmltree.Node, nd *xmltree.Node) {
+	if it := nd.RealItem(); it != nil {
+		_ = appendAtomicItem(out, it) // no error for an atomic value
+		return
 	}
+	appendAtomicText(out, nd.Value)
+}
+
+// appendContent puts the children of d, a constructed document node, in its
+// place (§5.7.1, step 4). An empty one leaves a zero-length text node until the
+// content is finished: the atomic values before and after it are not next to
+// each other (step 3 comes first), so no space separates them.
+func appendContent(out, d *xmltree.Node) {
+	if len(d.Children) == 0 {
+		out.Append(xmltree.NewText(""))
+	}
+	for _, c := range d.Children {
+		out.Append(c)
+	}
+}
+
+// flushItems moves what a scratch collector (newValueFrag) holds to the
+// destination it was made for, as if it had been written there at once: the
+// attributes and namespaces at their places among the other items (XSLT 3.0
+// §5.7.1: none after a child), atomic values joined with their neighbours,
+// nodes contributed by reference copied into a tree.
+func flushItems(frag, out *xmltree.Node) error {
+	late := func(n *xmltree.Node) bool {
+		return out.Kind == xmltree.KindElement && !out.NoAtomicMerge() && (n.SeqIndex() > 0 || len(out.Children) > 0)
+	}
+	at := 0 // attributes written so far
+	attrs := func(upTo int) error {
+		for ; at < len(frag.Attrs) && frag.Attrs[at].SeqIndex() <= upTo; at++ {
+			a := frag.Attrs[at]
+			if late(a) {
+				return errAt(nil, "err:XTDE0410: an attribute or namespace node cannot be added to an element after its children")
+			}
+			xmltree.CopyTypeInfo(appendAttrItem(out, a.NameRef, a.Value), a)
+		}
+		return nil
+	}
+	if ns := frag.NSDecls(); len(ns) > 0 {
+		out.AddNS(ns...)
+	}
+	for i, ch := range frag.Children {
+		if err := attrs(i); err != nil {
+			return err
+		}
+		switch nd, isRef := ch.RealItem().(*xmltree.Node); {
+		case isRef && !out.KeepDocItems():
+			deepCopyInto(nd, out)
+		case isRef:
+			out.Append(ch)
+		case ch.Kind == xmltree.KindText && ch.Atomic():
+			appendAtomicNode(out, ch)
+		case ch.Kind == xmltree.KindText && ch.RealItem() != nil:
+			if err := appendAtomicItem(out, ch.RealItem()); err != nil {
+				return err
+			}
+		case ch.Kind == xmltree.KindDocument && !out.KeepDocItems():
+			if len(ch.Children) == 0 {
+				appendContent(out, ch)
+			}
+			for _, gc := range ch.Children {
+				appendBuilt(out, gc)
+			}
+		default:
+			appendBuilt(out, ch)
+		}
+	}
+	return attrs(len(frag.Children))
+}
+
+// appendBuilt appends a node no one else holds; a text node becomes part of the
+// text before it, as appendLiteralText has it.
+func appendBuilt(out, nd *xmltree.Node) {
+	if n := len(out.Children); n > 0 && nd.Kind == xmltree.KindText && !nd.Atomic() && !out.NoAtomicMerge() {
+		if last := out.Children[n-1]; last.Kind == xmltree.KindText && !last.Atomic() && last.Raw() == nd.Raw() {
+			last.AppendText(nd.Value)
+			return
+		}
+	}
+	out.Append(nd)
 }
 
 func (eng *engine) execForEach(n *forEach, r rt, out *xmltree.Node) error {
@@ -3876,16 +3913,7 @@ func (eng *engine) forEachNodes(n *forEach, v xpath.Object, out *xmltree.Node) (
 			// NO separator at all (seqtor-007/011/012 and others: several
 			// xsl:sequence select="." contributions across for-each
 			// iterations must still join "1 2 | 3 4 |", not "12|34|").
-			nd := &xmltree.Node{Kind: xmltree.KindText, Value: xpath.ToString(xpath.FromItems([]xpath.Item{it}))}
-			nd.SetSynthCtx(true)
-			nd.SetAtomic(true)
-			// Preserve the item's exact original atomic type through
-			// atomization (position-0102: "." + 1 over an xs:integer item
-			// must stay integer arithmetic, not untypedAtomic->xs:double).
-			if tag, ok := xpath.ItemAtomTypeTag(it); ok {
-				nd.SetTypeAnno(tag)
-			}
-			attachRealItem(nd, it)
+			nd := itemText(it, true)
 			nodes[i] = nd
 		}
 	}
@@ -4039,7 +4067,7 @@ func (eng *engine) staticSelect(p *xpath.Parsed, el *xmltree.Node, r rt, buf xpa
 // node stamped with its ORIGINAL atomic type so a match pattern such as
 // ".[. instance of xs:integer]" can see the real value (match-127..135) and
 // the built-in text-only-copy rule still emits its string value;
-// attachRealItem additionally carries a map/array/function item's real
+// itemText additionally carries a map/array/function item's real
 // identity through (see its doc comment) so it survives re-emission via
 // RealItem, exactly like xsl:for-each's own identical wrapper (seqtor-007).
 // A function item is NOT rejected here: a template rule whose pattern is
@@ -4055,13 +4083,7 @@ func itemsAsNodes(items []xpath.Item) xpath.NodeSet {
 			ns = append(ns, nd)
 			continue
 		}
-		nd := &xmltree.Node{Kind: xmltree.KindText, Value: xpath.ToString(xpath.FromItems([]xpath.Item{it}))}
-		nd.SetSynthCtx(true)
-		nd.SetAtomic(true)
-		if tag, ok := xpath.ItemAtomTypeTag(it); ok {
-			nd.SetTypeAnno(tag)
-		}
-		attachRealItem(nd, it)
+		nd := itemText(it, true)
 		ns = append(ns, nd)
 	}
 	return ns
@@ -4635,11 +4657,7 @@ func (eng *engine) instrValue(in instruction, r rt) (xpath.Object, error) {
 // discrete-sequence collector (NoAtomicMerge, KeepDocItems) that is read
 // back by fragAsSequence.
 func newValueFrag() *xmltree.Node {
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
-	frag.SetNoAtomicMerge(true)
-	frag.SetKeepDocItems(true)
-	frag.SetEphemeral(true)
-	return frag
+	return xmltree.NewItemCollector()
 }
 
 // bodyValueTree is bodyValue's general case: the body executed into a
@@ -4942,7 +4960,7 @@ func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return err
 	}
-	stripEmptyLiteralText(el)
+	xmltree.FinishContent(el)
 	if n.noInheritNS {
 		markNSBarrier(el, 0)
 	}
@@ -5144,6 +5162,9 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		if err := eng.execSequence(n.body, r, el); err != nil {
 			return err
 		}
+		if ch := el.Children; len(ch) > 1 || len(ch) == 1 && !ch[0].Finished() {
+			xmltree.FinishContent(el)
+		}
 		if n.noCopyNS {
 			// XSLT 3.0 §11.9.1: with copy-namespaces="no" the copy keeps only
 			// the bindings namespace fixup demands. It is pruned AFTER the body
@@ -5164,7 +5185,7 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 			// atomics get a space between them" rule of §5.7.1, exactly as
 			// deepCopyInto does (si-copy-002/007/010: xsl:copy over
 			// "data(@value), 101, 102" must separate the copies).
-			appendAtomicText(out, node.Value)
+			appendAtomicNode(out, node)
 			return nil
 		}
 		t := eng.nodes.New()
@@ -5217,6 +5238,7 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 			if err := eng.execSequence(n.body, r, d); err != nil {
 				return err
 			}
+			xmltree.FinishContent(d)
 			// §24.4.2: a document node's own validation request governs its
 			// single element child, not the document node itself.
 			if err := eng.applyValidation(n.val, d); err != nil {
@@ -5235,6 +5257,7 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		if err := eng.execSequence(n.body, r, d); err != nil {
 			return err
 		}
+		xmltree.FinishContent(d)
 		if len(d.Attrs) > 0 || len(d.NSDecls()) > 0 {
 			return errAt(n.el, "err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
 		}
@@ -5245,10 +5268,7 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		if err := eng.applyValidation(n.val, d); err != nil {
 			return err
 		}
-		for _, c := range d.Children {
-			c.Parent = out
-			out.Children = append(out.Children, c)
-		}
+		appendContent(out, d)
 		return nil
 	}
 	return nil
@@ -5698,9 +5718,7 @@ func appendAtomicText(out *xmltree.Node, s string) {
 			}
 		}
 	}
-	t := xmltree.NewText(s)
-	t.SetAtomic(true)
-	out.Append(t)
+	out.Append(xmltree.NewAtomicText(s))
 }
 
 // appendLiteralText appends genuine literal text (a literal result-element
@@ -5729,7 +5747,7 @@ func appendAtomicText(out *xmltree.Node, s string) {
 // must still block them from merging into each other). The complementary
 // "a zero-length string contributes nothing at all" rule (element-0303/0304)
 // is instead applied as a POST-CONSTRUCTION cleanup once a whole element's
-// content is finalized — see stripEmptyLiteralText — precisely so it cannot
+// content is finalized — see xmltree.FinishContent — precisely so it cannot
 // perturb adjacency decisions made while content is still being built.
 func appendLiteralText(out *xmltree.Node, s string, doe bool) {
 	if !out.NoAtomicMerge() {
@@ -5793,6 +5811,14 @@ func emitSequenceValueRef(v xpath.Object, out *xmltree.Node) error {
 // false for xsl:copy-of and friends, where the node is a COPY of one captured
 // in a temporary tree and d-o-e does not survive (doe-0183..0186).
 func emitSequenceValueOpts(v xpath.Object, out *xmltree.Node, keepRaw, byRef bool) error {
+	if ns, ok := v.(xpath.NodeSet); ok && !hasCarrier(ns) {
+		for _, nd := range ns {
+			if err := emitNode(nd, out, keepRaw, byRef); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	items := xpath.Items(v)
 	if !out.NoAtomicMerge() {
 		// Constructing tree CONTENT (element/RTF): arrays flatten into their
@@ -5808,53 +5834,12 @@ func emitSequenceValueOpts(v xpath.Object, out *xmltree.Node, keepRaw, byRef boo
 	}
 	for _, it := range items {
 		if nd, ok := it.(*xmltree.Node); ok {
-			if keepRaw && nd.Kind == xmltree.KindText && nd.Raw() && !nd.Atomic() {
-				t := xmltree.NewText(nd.Value)
-				t.SetRaw(true)
-				out.Append(t)
-				continue
+			if err := emitNode(nd, out, keepRaw, byRef); err != nil {
+				return err
 			}
-			// XTDE0410: an attribute or namespace node in the sequence used to
-			// construct an ELEMENT's content must not be preceded there by a
-			// node of any other kind (copy-4702: xsl:copy-of of @* after a
-			// literal <child/>). A discrete-sequence collector
-			// (out.NoAtomicMerge — an @as-typed body or xsl:sequence result)
-			// is not element content and legitimately holds attribute items
-			// in any position.
-			if (nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) &&
-				!out.NoAtomicMerge() && out.Kind == xmltree.KindElement && len(out.Children) > 0 {
-				return errAt(nil, "err:XTDE0410: an attribute or namespace node cannot be added to an element after its children")
-			}
-			if byRef && out.KeepDocItems() && out.Kind == xmltree.KindDocument && !nd.SynthCtx() &&
-				(out.NoAtomicMerge() || nd.Kind != xmltree.KindText || nd.Parent != nil) {
-				// xsl:sequence (byRef) into a discrete-sequence collector
-				// contributes the node ITSELF — it never copies — so the node
-				// keeps its identity (function-1025 counts the distinct nodes
-				// a deterministic function returned across an xsl:for-each).
-				// It rides through the tree as a carrier exactly like a
-				// map/array item does (RealItem; fragAsSequence unwraps it).
-				// Every other route — element content, xsl:copy-of, coerced
-				// @as results — keeps deep-copying, as construction must
-				// (seqtor-036a: a copy-of'd document node flattens to its
-				// text child, which then merges with adjacent text). A
-				// collector whose declared type wants nodes (an xsl:function
-				// as="node()*", NoAtomicMerge off so its atomics merge) still
-				// takes elements/attributes/comments/PIs by reference — a
-				// copied @author would lose its parent (function-1201's
-				// $vSorted/../@title) — and likewise a TEXT node that belongs
-				// to a tree (snapshot-0102a's f:graft-to-parent, as="node()",
-				// returns a text child whose root() must stay its document);
-				// only a fresh parentless text node keeps copying, so adjacent
-				// constructed text merges as before.
-				c := &xmltree.Node{Kind: xmltree.KindText}
-				c.SetSynthCtx(true)
-				c.SetRealItem(nd)
-				out.Append(c)
-				continue
-			}
-			deepCopyInto(nd, out)
 			continue
 		}
+
 		// A function item (which includes maps and arrays in the XDM
 		// model — maps-006) directly inside the CONTENT OF AN ELEMENT NODE is
 		// XTDE0450 (error-0450a); at the top level of the overall result
@@ -5868,6 +5853,53 @@ func emitSequenceValueOpts(v xpath.Object, out *xmltree.Node, keepRaw, byRef boo
 			return err
 		}
 	}
+	return nil
+}
+
+// emitNode is emitSequenceValueOpts for one node.
+func emitNode(nd, out *xmltree.Node, keepRaw, byRef bool) error {
+	if keepRaw && nd.Kind == xmltree.KindText && nd.Raw() && !nd.Atomic() {
+		t := xmltree.NewText(nd.Value)
+		t.SetRaw(true)
+		out.Append(t)
+		return nil
+	}
+	// XTDE0410: an attribute or namespace node in the sequence used to
+	// construct an ELEMENT's content must not be preceded there by a
+	// node of any other kind (copy-4702: xsl:copy-of of @* after a
+	// literal <child/>). A discrete-sequence collector
+	// (out.NoAtomicMerge — an @as-typed body or xsl:sequence result)
+	// is not element content and legitimately holds attribute items
+	// in any position.
+	if (nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) &&
+		!out.NoAtomicMerge() && out.Kind == xmltree.KindElement && len(out.Children) > 0 {
+		return errAt(nil, "err:XTDE0410: an attribute or namespace node cannot be added to an element after its children")
+	}
+	if byRef && out.KeepDocItems() && out.Kind == xmltree.KindDocument && !nd.SynthCtx() &&
+		(out.NoAtomicMerge() || nd.Kind != xmltree.KindText || nd.Parent != nil) {
+		// xsl:sequence (byRef) into a discrete-sequence collector
+		// contributes the node ITSELF — it never copies — so the node
+		// keeps its identity (function-1025 counts the distinct nodes
+		// a deterministic function returned across an xsl:for-each).
+		// It rides through the tree as a carrier exactly like a
+		// map/array item does (RealItem; fragAsSequence unwraps it).
+		// Every other route — element content, xsl:copy-of, coerced
+		// @as results — keeps deep-copying, as construction must
+		// (seqtor-036a: a copy-of'd document node flattens to its
+		// text child, which then merges with adjacent text). A
+		// collector whose declared type wants nodes (an xsl:function
+		// as="node()*", NoAtomicMerge off so its atomics merge) still
+		// takes elements/attributes/comments/PIs by reference — a
+		// copied @author would lose its parent (function-1201's
+		// $vSorted/../@title) — and likewise a TEXT node that belongs
+		// to a tree (snapshot-0102a's f:graft-to-parent, as="node()",
+		// returns a text child whose root() must stay its document);
+		// only a fresh parentless text node keeps copying, so adjacent
+		// constructed text merges as before.
+		out.Append(xmltree.NewCarrier(nd))
+		return nil
+	}
+	deepCopyInto(nd, out)
 	return nil
 }
 
@@ -5897,10 +5929,7 @@ func appendAtomicItem(out *xmltree.Node, it xpath.Item) error {
 		if out.Kind == xmltree.KindElement {
 			return errAt(nil, "err:XTDE0450: a function item cannot appear in the constructed content of an element")
 		}
-		nd := &xmltree.Node{Kind: xmltree.KindText}
-		nd.SetSynthCtx(true)
-		attachRealItem(nd, it)
-		out.Append(nd)
+		out.Append(xmltree.NewCarrier(it))
 		return nil
 	}
 	s := xpath.ToString(xpath.FromItems([]xpath.Item{it}))
@@ -5913,12 +5942,18 @@ func appendAtomicItem(out *xmltree.Node, it xpath.Item) error {
 			}
 		}
 	}
-	t := xmltree.NewText(s)
-	t.SetAtomic(true)
-	if tag, ok := xpath.ItemAtomTypeTag(it); ok {
-		t.SetTypeAnno(tag)
+	if out.Kind == xmltree.KindElement && !out.NoAtomicMerge() {
+		out.Append(xmltree.NewAtomicText(s))
+		return nil
 	}
-	out.Append(t)
+	tag, ok := xpath.ItemAtomTypeTag(it)
+	if !ok || !out.NoAtomicMerge() {
+		// A collector's children are read back as the items they are
+		// (fragAsSequence): an xs:double among them is one, not a text
+		// node, and a QName keeps its namespace. In a tree it is a text.
+		it = nil
+	}
+	out.Append(xmltree.NewItemText(s, tag, it, false))
 	return nil
 }
 
@@ -5975,6 +6010,9 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 			return
 		}
 		mergeUnparsed(out, node)
+		if len(node.Children) == 0 {
+			appendContent(out, node)
+		}
 		for _, c := range node.Children {
 			deepCopyNodes(c, out, alloc)
 		}
@@ -6043,7 +6081,7 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		// executions each copying their single-char "." must still join with
 		// spaces, exactly as if they were 6 items of one xsl:sequence).
 		if node.Atomic() {
-			appendAtomicText(out, node.Value)
+			appendAtomicNode(out, node)
 		} else {
 			// NOTE: disable-output-escaping is deliberately NOT carried over
 			// by a copy. XSLT §20: the d-o-e request applies only to the text
@@ -6265,8 +6303,8 @@ func (eng *engine) execAnalyzeString(n *analyzeString, r rt, out *xmltree.Node) 
 		matching bool
 		groups   []string
 	}
-	var segs []segment
 	matches := re.FindAllStringSubmatchIndex(input, -1)
+	segs := make([]segment, 0, 2*len(matches)+1)
 	last := 0
 	for _, m := range matches {
 		s, e := m[0], m[1]
@@ -6300,9 +6338,7 @@ func (eng *engine) execAnalyzeString(n *analyzeString, r rt, out *xmltree.Node) 
 		// with a space against an adjacent atomic from another iteration,
 		// like any other sequence-constructor-contributed atomic value
 		// (analyze-string-091b).
-		synthetic := &xmltree.Node{Kind: xmltree.KindText, Value: sg.text}
-		synthetic.SetAtomic(true)
-		synthetic.SetSynthCtx(true)
+		synthetic := itemText(xpath.NewString(sg.text), true) // an xs:string (§17.1)
 		err := eng.execSequence(body, rt{node: synthetic, pos: i + 1, size: size}, out)
 		if sg.matching {
 			eng.regexGroups = eng.regexGroups[:len(eng.regexGroups)-1]
@@ -6444,9 +6480,7 @@ func (eng *engine) evalKeyUse(kd *KeyDef, r rt) (xpath.Object, error) {
 	if kd.use != nil {
 		return eng.eval(kd.use, kd.el, r)
 	}
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
-	frag.SetNoAtomicMerge(true)
-	frag.SetKeepDocItems(true)
+	frag := newValueFrag()
 	if err := eng.execSequence(kd.body, r, frag); err != nil {
 		return nil, err
 	}
@@ -6855,10 +6889,7 @@ func (eng *engine) stringFromBody(body []instruction, r rt, sep string) (string,
 // adjacent atomic values must be joined by the instruction's separator, not
 // pre-merged with the single space that building element content would use.
 func (eng *engine) sequenceFromBody(body []instruction, r rt) ([]xpath.Item, error) {
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
-	frag.SetNoAtomicMerge(true)
-	frag.SetKeepDocItems(true)
-	frag.SetEphemeral(true)
+	frag := newValueFrag()
 	if err := eng.execSequence(body, r, frag); err != nil {
 		return nil, err
 	}
@@ -7077,16 +7108,21 @@ func (eng *engine) sortKeyValue(sk sortKey, outerEl *xmltree.Node, ctx rt, pre x
 				return v, xpath.ToString(v), nil
 			}
 		}
-		frag := &xmltree.Node{Kind: xmltree.KindDocument}
-		frag.SetNoAtomicMerge(true)
-		frag.SetKeepDocItems(true)
+		frag := newValueFrag()
 		if err := eng.execSequence(sk.body, ctx, frag); err != nil {
 			return nil, "", err
 		}
 		v := fragAsSequence(frag)
 		return v, xpath.ToString(v), nil
-	default:
-		return nil, ctx.node.StringValue(), nil
+	default: // select="."
+		if ctx.node == nil {
+			return nil, "", nil
+		}
+		v := xpath.Object(xpath.NodeSet{ctx.node})
+		if it := realItemOf(ctx.node); it != nil {
+			v = it
+		}
+		return v, xpath.ToString(v), nil
 	}
 }
 
@@ -7199,8 +7235,23 @@ func compareAtomicKey(a, b xpath.Object) int {
 }
 
 func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree.Node, ctx rt) ([]*xmltree.Node, error) {
+	order, err := eng.sortOrder(nodes, nil, sorts, el, ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*xmltree.Node, len(order))
+	for i, ix := range order {
+		out[i] = nodes[ix]
+	}
+	return out, nil
+}
+
+// sortOrder is the order the sort keys put nodes in, as indexes into it. With
+// groups, nodes are the first items of these groups, and each key is evaluated
+// with the group's own current-group() and current-grouping-key(). The next call
+// writes over it.
+func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []sortKey, el *xmltree.Node, ctx rt) ([]int, error) {
 	type keyed struct {
-		node *xmltree.Node
 		keys []string
 		vals []xpath.Object
 		nums []float64 // keys[ki] as a number, for the data-type="number" columns
@@ -7265,7 +7316,10 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 	var pre xpath.Object
 	havePre := false
 	for i, node := range nodes {
-		k := keyed{node: node, keys: keysFlat[i*nk : (i+1)*nk : (i+1)*nk], vals: valsFlat[i*nk : (i+1)*nk : (i+1)*nk]}
+		if groups != nil {
+			eng.enterGroup(groups[i])
+		}
+		k := keyed{keys: keysFlat[i*nk : (i+1)*nk : (i+1)*nk], vals: valsFlat[i*nk : (i+1)*nk : (i+1)*nk]}
 		for si, sk := range sorts {
 			if sk.sel != nil {
 				// The usual key, a path to one unannotated node (or to none):
@@ -7306,6 +7360,20 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 				}
 				pre = vv
 				havePre = true
+			} else if len(sk.body) == 0 && node != nil && xpath.NodeAtomizesUntyped(node) {
+				// No @select and no body: select="." (XSLT 3.0 §13.1.1), here
+				// of a plain node, as above.
+				if sk.dataType == nil {
+					if allNumeric[si] {
+						anyNumericSeen[si], allNumeric[si] = true, false
+					}
+					if allOrderable[si] {
+						anyOrderableSeen[si], allOrderable[si] = true, false
+					}
+					sawUntypedKey[si] = true
+				}
+				k.keys[si] = node.StringValue()
+				continue
 			}
 			v, s, err := eng.sortKeyValue(sk, el, rt{node: node, pos: i + 1, size: n}, pre, havePre)
 			pre, havePre = nil, false
@@ -7422,7 +7490,14 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 	// arrives at the same permutation, but every move it makes is one word
 	// instead of a record (a stable sort of 200k records spent longer moving
 	// records than comparing keys).
-	order := make([]int, n)
+	st := eng.patState() // the caller reads the order before anything is evaluated
+	if cap(st.order) < n {
+		st.order = make([]int, n)
+	}
+	order := st.order[:n]
+	if n > 1<<16 {
+		st.order = nil
+	}
 	for i := range order {
 		order[i] = i
 	}
@@ -7481,11 +7556,7 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 	} else {
 		slices.SortStableFunc(order, cmpItems)
 	}
-	out := make([]*xmltree.Node, n)
-	for i, ix := range order {
-		out[i] = items[ix].node
-	}
-	return out, nil
+	return order, nil
 }
 
 // sortKeysTotal reports whether sortNodes compares every key column by a

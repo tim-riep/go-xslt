@@ -80,3 +80,68 @@ func expmulti(hi, lo float64, k int) float64 {
 	y := 1 - ((lo - float64(r*c)/(2-c)) - hi)
 	return math.Ldexp(y, k)
 }
+
+// log10 is the logarithm to base 10 as FreeBSD's e_log10.c takes it apart:
+// x = 2^k * m, so that log10(10^n) is n and nothing is lost to a product with
+// a rounded constant. math.Log10 gives -0.9999999999999999 for 0.1.
+func log10(x float64) float64 {
+	if !(x > 0) || math.IsInf(x, 1) {
+		return math.Log10(x)
+	}
+	const (
+		ivln10    = 4.34294481903251816668e-01
+		log10of2h = 3.01029995663611771306e-01 // 41 bits
+		log10of2l = 3.69423907715893078616e-13
+	)
+	m, k := math.Frexp(x) // m in [1/2, 1)
+	if k > 0 {
+		m, k = 2*m, k-1
+	}
+	y := float64(k)
+	z := float64(y*log10of2l) + float64(ivln10*math.Log(m))
+	return z + float64(y*log10of2h)
+}
+
+// pow is math.Pow, with the powers to a whole exponent worked out in twice the
+// precision: math.Pow rounds after every step, 10^255 is off by three units.
+func pow(x, y float64) float64 {
+	n := int(math.Abs(math.Min(math.Max(y, -2000), 2000)))
+	if n < 2 || y == 2 || float64(n) != math.Abs(y) {
+		return math.Pow(x, y)
+	}
+	mul := func(ah, al, bh, bl float64) (float64, float64) {
+		p := float64(ah * bh)
+		e := math.FMA(ah, bh, -p) + float64(float64(ah*bl)+float64(al*bh))
+		s := p + e
+		return s, e - float64(s-p)
+	}
+	rh, rl, bh, bl := 1.0, 0.0, x, 0.0
+	for {
+		if n&1 != 0 {
+			rh, rl = mul(rh, rl, bh, bl)
+		}
+		if n >>= 1; n == 0 {
+			break
+		}
+		bh, bl = mul(bh, bl, bh, bl)
+	}
+	// Below 1e-280 the errors of the products are lost.
+	if a := math.Abs(rh); !(a > 1e-280 && a < math.MaxFloat64) || math.IsNaN(rl) {
+		return math.Pow(x, y)
+	}
+	if y < 0 {
+		k := 0
+		if math.Abs(rh) > 0x1p900 { // keep the quotient away from the subnormal numbers
+			k = -100
+			rh, rl = float64(rh*0x1p-100), float64(rl*0x1p-100)
+		}
+		// 1/(rh+rl): one step of correction of the quotient.
+		q := 1 / rh
+		q += float64(q * (math.FMA(-q, rh, 1) - float64(q*rl)))
+		rh = q
+		if k != 0 {
+			rh = math.Ldexp(q, k)
+		}
+	}
+	return rh
+}

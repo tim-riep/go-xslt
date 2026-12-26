@@ -61,6 +61,17 @@ func evalArith(ctx *Context, op string, l, r Object) (Object, error) {
 		return Sequence{}, nil
 	}
 
+	// Only numeric, date/time and duration values take part in arithmetic
+	// (XPath 3.1 §3.5 and B.2 Operator Mapping); anything else is a type
+	// error — a typed string ("3" + "3", K-NumericAdd-43/44), a boolean
+	// (1 + true(), issue #10), a QName, a binary value — unless the other
+	// operand is empty, which makes the result empty first.
+	for _, a := range [2]*Atomic{la, ra} {
+		if !a.IsNumeric() && !isDateTimeType(a.T) && !isDurationType(a.T) {
+			return nil, fmt.Errorf("err:XPTY0004: %s is not a valid arithmetic operand", a.T)
+		}
+	}
+
 	// date/time and duration arithmetic
 	if isDateTimeType(la.T) || isDurationType(la.T) || isDateTimeType(ra.T) || isDurationType(ra.T) {
 		return dateDurationArith(op, la, ra)
@@ -96,15 +107,9 @@ func arithOperand(ctx *Context, o Object) (*Atomic, error) {
 	if a.T == XSuntypedAtomic {
 		return castToDouble(a, XSdouble)
 	}
-	// Only numeric, date/time and duration values take part in arithmetic
-	// (XPath 3.1 §3.5 and B.2 Operator Mapping); anything else is a type
-	// error — a typed string ("3" + "3", K-NumericAdd-43/44), a boolean
-	// (1 + true(), issue #10), a QName, a binary value. Only untypedAtomic
-	// coerces, above. XSLT values arrive coerced to their @as type
+	// Only untypedAtomic coerces, above; evalArith and unaryArith reject what
+	// is no arithmetic operand. XSLT values arrive coerced to their @as type
 	// (evalVarDef), and XSLT 1.0 processing takes bc10ArithOperand instead.
-	if !a.IsNumeric() && !isDateTimeType(a.T) && !isDurationType(a.T) {
-		return nil, fmt.Errorf("err:XPTY0004: %s is not a valid arithmetic operand", a.T)
-	}
 	return a, nil
 }
 
@@ -156,12 +161,26 @@ func numericArith(op string, a, b *Atomic) (Object, error) {
 		if r, ok := decimalArithFast(op, a, b); ok {
 			return r, nil
 		}
+		if op == "div" {
+			if ma, sa, ok := decOperand(a); ok {
+				if mb, sb, ok := decOperand(b); ok {
+					if r := quoRat(ma, sa, mb, sb); r != nil {
+						return NewDecimal(r), nil
+					}
+				}
+			}
+		}
 		return decimalArith(op, toRat(a), toRat(b))
 	case isIntegerType(a.T) && isIntegerType(b.T):
 		if x, ok := a.intFast(); ok {
 			if y, ok := b.intFast(); ok {
 				if v, ok, err := integerArithFast(op, x, y); ok {
 					return v, err
+				}
+				if op == "div" {
+					if r := quoRat(x, 0, y, 0); r != nil {
+						return NewDecimal(r), nil
+					}
 				}
 			}
 		}
@@ -377,9 +396,9 @@ func dateDurationArith(op string, a, b *Atomic) (Object, error) {
 		}
 		switch op {
 		case "+":
-			return NewDuration(a.T, Duration{Months: a.durv().Months + b.durv().Months, Secs: normDurSecs(a.durv().Secs + b.durv().Secs)}), nil
+			return durationResult(a.T, float64(a.durv().Months)+float64(b.durv().Months), a.durv().Secs+b.durv().Secs)
 		case "-":
-			return NewDuration(a.T, Duration{Months: a.durv().Months - b.durv().Months, Secs: normDurSecs(a.durv().Secs - b.durv().Secs)}), nil
+			return durationResult(a.T, float64(a.durv().Months)-float64(b.durv().Months), a.durv().Secs-b.durv().Secs)
 		case "div":
 			// duration div duration → xs:decimal ratio (same duration subtype),
 			// computed EXACTLY: a float64 quotient rounded back to a decimal
@@ -418,9 +437,6 @@ func dateDurationArith(op string, a, b *Atomic) (Object, error) {
 			}
 			return scaleDuration(a, f, true)
 		}
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, fmt.Errorf("err:FODT0002: duration arithmetic overflow")
-		}
 		return scaleDuration(a, f, false)
 	case a.IsNumeric() && isDurationType(b.T) && op == "*":
 		// number * duration (multiplication is commutative).
@@ -455,14 +471,19 @@ func scaleDuration(d *Atomic, f float64, divide bool) (Object, error) {
 	} else {
 		mf, sf = float64(d.durv().Months)*f, d.durv().Secs*f
 	}
-	months := math.Floor(float64(mf) + 0.5)
-	if math.Abs(months) > 1e15 {
+	return durationResult(d.T, math.Floor(float64(mf)+0.5), sf)
+}
+
+// durationResult is the duration of so many months and seconds, or FODT0002
+// when it is beyond what the engine can represent and write (F&O 3.1 §9.7.1).
+func durationResult(t AtomType, months, secs float64) (Object, error) {
+	if math.Abs(months) > 1e15 || math.Abs(secs) >= 1<<63 {
 		return nil, fmt.Errorf("err:FODT0002: duration arithmetic overflow")
 	}
 	if months == 0 {
 		months = 0 // never -0
 	}
-	return NewDuration(d.T, Duration{Months: int(months), Secs: normDurSecs(sf)}), nil
+	return NewDuration(t, Duration{Months: int(months), Secs: normDurSecs(secs)}), nil
 }
 
 // normDurSecs rounds a seconds value to whole nanoseconds, removing the

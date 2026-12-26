@@ -204,7 +204,8 @@ func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (Object,
 				i++
 				continue
 			}
-			b.WriteByte(']')
+			// §9.8.4.1: a bracket in a literal substring must be doubled.
+			return nil, fmt.Errorf("err:FOFD1340: unmatched ']' in date/time picture %q", picture)
 		default:
 			b.WriteByte(picture[i])
 		}
@@ -280,8 +281,10 @@ func formatComponent(at *Atomic, tm time.Time, marker string, opts *dtOptions) (
 		if tm.Hour() >= 12 {
 			name = "pm"
 		}
-		if mod == "" {
-			mod = "n" // default presentation of P is lower case (format-dateTime-en142)
+		if m := strings.TrimRight(mod, "atco"); m != "N" && m != "Nn" {
+			// The default (format-dateTime-en142), also for a format token
+			// that is of no use for a name (§9.8.4.1).
+			mod = "n"
 		}
 		// Fall through to presentNumberOrName below (same as M/F) instead of
 		// returning early: a width modifier must be honored too — [PNn,1-1]
@@ -622,6 +625,9 @@ func parseFracPattern(p string) (fracPattern, bool) {
 // (no trailing zeros) truncated to the maximum width and zero-filled on the
 // right to the minimum ([f] → 123, [f99] → 12, [f,6-*] → 135000).
 func formatFractional(nanos int, mod string, wmin, wmax int) (string, error) {
+	if n := len(mod); n > 1 && strings.IndexByte("atco", mod[n-1]) >= 0 {
+		mod = mod[:n-1] // a second presentation modifier says nothing about a fraction
+	}
 	if mod == "" {
 		mod = "1"
 	}

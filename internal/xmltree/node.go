@@ -165,6 +165,8 @@ const (
 	// nodeFlagNSCover and nodeFlagNSAbove: see NSCover.
 	nodeFlagNSCover
 	nodeFlagNSAbove
+	// nodeFlagAtomic: see Node.Atomic.
+	nodeFlagAtomic
 )
 
 // XSINS is the XML Schema instance namespace.

@@ -2085,7 +2085,23 @@ libxslt's time to where it is now:
   *Dates, times and durations* are read and written without regular expressions
   and format strings (adding a duration to a date: 14 allocations → 10).
 
-The sixth to thirty-seventh rounds were each measured on Linux (a 4-core x86-64
+- a thirty-eighth round compared 100,000 generated expressions with a second
+  processor and settled every difference by the text of the W3C
+  specifications. It made results right rather than fast: *sorting of groups*
+  compares by type (totals came out as text, 98.21 before 1562.78), the items
+  made by `xsl:try`, `xsl:evaluate`, `xsl:perform-sort`, `xsl:where-populated`
+  and `xsl:on-empty` keep their type and nodes their identity, `math:pow`
+  and `math:log10` are exact where the result is, and several casts report
+  the error the specification names. *A quotient without an end* (`1 div 3`)
+  is worked out in 64-bit arithmetic, which takes a fifth of the allocations
+  out of a workload of decimal divisions.
+- a thirty-ninth round looked for *garbage*: `xsl:merge` makes 21 objects per
+  item instead of 54, `xsl:try` 10 instead of 27, a group of `xsl:for-each-group`
+  14 to 28 instead of 19 to 39. It also corrected the text of constructed
+  elements: adjacent text nodes are one node and empty ones are gone wherever an
+  element or a document is built, as XSLT 3.0 §5.7.1 asks.
+
+The sixth to thirty-ninth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured with version 0.5.1, after the thirty-third.
 

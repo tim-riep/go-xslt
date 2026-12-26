@@ -490,6 +490,8 @@ type patState struct {
 	// copied is copiedScope's memo (nothing to do with patterns: the
 	// engine struct is full).
 	copied copiedNS
+	// order is sortOrder's array.
+	order []int
 }
 
 // patArgs is the run's argument stack for matching patterns: besides the

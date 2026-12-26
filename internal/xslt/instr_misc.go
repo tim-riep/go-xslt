@@ -129,6 +129,7 @@ func (n *docInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	if err := eng.execSequence(n.body, r, d); err != nil {
 		return err
 	}
+	xmltree.FinishContent(d)
 	if len(d.Attrs) > 0 || len(d.NSDecls()) > 0 {
 		// XTDE0420: the sequence used to construct a DOCUMENT node's content
 		// may not contain an attribute or namespace node at all (copy-4601:
@@ -153,9 +154,7 @@ func (n *docInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		out.Append(d)
 		return nil
 	}
-	for _, ch := range d.Children {
-		out.Append(ch)
-	}
+	appendContent(out, d)
 	return nil
 }
 
@@ -178,22 +177,32 @@ func (n *wherePopulated) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// re-appended to `out` (appendIfPopulated) — coco-003/coco-018 need
 	// exactly one space between two SURVIVING atomics even when an empty one
 	// used to sit between them in the original sequence.
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
-	frag.SetNoAtomicMerge(true)
-	frag.SetKeepDocItems(true)
+	frag := newValueFrag()
 	if err := eng.execSequence(n.body, r, frag); err != nil {
 		return err
 	}
+	attrs := frag.Attrs[:0]
 	for _, a := range frag.Attrs {
 		if a.Value != "" {
-			appendAttrItem(out, a.NameRef, a.Value)
+			attrs = append(attrs, a)
 		}
 	}
-	out.AddNS(frag.NSDecls()...)
-	for _, ch := range frag.Children {
-		appendIfPopulated(out, ch)
+	frag.Attrs = attrs
+	kept := frag.Children[:0]
+	for i, ch := range frag.Children {
+		for len(attrs) > 0 && attrs[0].SeqIndex() <= i {
+			attrs[0].SetSeqIndex(len(kept))
+			attrs = attrs[1:]
+		}
+		if itemPopulated(ch) {
+			kept = append(kept, ch)
+		}
 	}
-	return nil
+	for _, a := range attrs {
+		a.SetSeqIndex(len(kept))
+	}
+	frag.Children = kept
+	return flushItems(frag, out)
 }
 
 // itemPopulated reports whether n survives xsl:where-populated's filtering
@@ -244,7 +253,7 @@ func itemPopulated(n *xmltree.Node) bool {
 			// document node is deemed empty).
 			return itemPopulated(v)
 		}
-		return true
+		return !n.Atomic() || n.Value != ""
 	}
 	switch n.Kind {
 	case xmltree.KindText:
@@ -327,50 +336,6 @@ func valuePopulated(it xpath.Item) bool {
 		// text item (coco-103's ['']  member, and z's [42]).
 		return xpath.ToString(xpath.FromItems([]xpath.Item{it})) != ""
 	}
-}
-
-// appendIfPopulated appends ch to out when it survives itemPopulated, merging
-// an atomic text item into an immediately preceding SURVIVING atomic text
-// item exactly as ordinary sequence-constructor content does
-// (appendAtomicItem) — so dropping an empty item from between two populated
-// atomic values still joins the survivors with a single space, not a
-// doubled one (coco-003/coco-018).
-func appendIfPopulated(out *xmltree.Node, ch *xmltree.Node) {
-	if !itemPopulated(ch) {
-		return
-	}
-	if ch.Kind == xmltree.KindDocument && !out.KeepDocItems() {
-		// xsl:where-populated collects its body with KeepDocItems so an
-		// xsl:document in it survives as one document-node ITEM to be tested
-		// as a whole. Once it has survived, it is written on to the REAL
-		// destination — and a document node can never be a child of an
-		// element, so there it flattens into its children exactly as
-		// xsl:document itself does outside a discrete-sequence collector.
-		// Leaving it un-flattened put a document node inside the constructed
-		// element, which any enclosing xsl:where-populated then did not count
-		// as a child at all (element-0106/0107: the <name> element built
-		// around such a document was wrongly judged empty and dropped).
-		// The filter applies to the top-level item only: the document survived
-		// as a whole, so its content is copied through unfiltered (an empty
-		// <e/> inside it is not separately re-tested).
-		for _, gc := range ch.Children {
-			out.Append(gc)
-		}
-		return
-	}
-	// A discrete-sequence destination (an xsl:function or @as-typed body)
-	// keeps each surviving atomic value its own item (XSLT 3.0 §8.4: the
-	// result is $R[not(deemed-empty(.))], a filter, not a join).
-	if ch.Kind == xmltree.KindText && ch.Atomic() && ch.RealItem() == nil && !out.NoAtomicMerge() {
-		if n := len(out.Children); n > 0 {
-			if last := out.Children[n-1]; last.Kind == xmltree.KindText && last.Atomic() {
-				last.AppendSpaced(ch.Value)
-				last.SetTypeAnno(0)
-				return
-			}
-		}
-	}
-	out.Append(ch)
 }
 
 // --- xsl:fork -----------------------------------------------------------
@@ -526,7 +491,7 @@ func (n *onEmptyInstr) emit(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return err
 	}
-	return emitSequenceValue(v, out)
+	return emitSequenceValueRef(v, out)
 }
 
 func compileOnEmpty(c *compiler, el *xmltree.Node, nonEmpty bool) (instruction, error) {
@@ -573,8 +538,7 @@ func (n *condContent) exec(eng *engine, r rt, out *xmltree.Node) error {
 		// spaces behind and make six empty strings look like content
 		// (si-on-non-empty-044). transferContent re-joins them on the way out,
 		// so the emitted text is unchanged.
-		frag := &xmltree.Node{Kind: xmltree.KindDocument}
-		frag.SetNoAtomicMerge(true)
+		frag := newValueFrag()
 		if m, ok := p.(*onEmptyInstr); ok {
 			// Evaluate eagerly so the marker sees the variable bindings at its
 			// position; its content never counts toward the emptiness test.
@@ -603,25 +567,11 @@ func (n *condContent) exec(eng *engine, r rt, out *xmltree.Node) error {
 			// BETWEEN them, which is content the sequence never had.
 			continue
 		}
-		transferContent(s.frag, out)
+		if err := flushItems(s.frag, out); err != nil {
+			return err
+		}
 	}
 	return nil
-}
-
-// transferContent moves a scratch fragment's attributes/namespaces/children to
-// out, preserving atomic-value space separation across fragment boundaries.
-func transferContent(frag, out *xmltree.Node) {
-	for _, a := range frag.Attrs {
-		out.SetAttrRef(a.NameRef, a.Value)
-	}
-	out.AddNS(frag.NSDecls()...)
-	for _, ch := range frag.Children {
-		if ch.Kind == xmltree.KindText && ch.Atomic() {
-			appendAtomicText(out, ch.Value)
-			continue
-		}
-		out.Append(ch)
-	}
 }
 
 // fragEmptyContent reports whether a scratch fragment counts as empty for
@@ -631,9 +581,33 @@ func fragEmptyContent(frag *xmltree.Node) bool {
 		return false
 	}
 	for _, c := range frag.Children {
-		if c.Kind != xmltree.KindText || c.Value != "" {
+		if !vacuous(c) {
 			return false
 		}
 	}
 	return true
+}
+
+// vacuous reports whether an item does not count as content (§8.4.1): a text
+// node or an atomic value of no characters, a document node without children,
+// an array that flattens to nothing but such items.
+func vacuous(n *xmltree.Node) bool {
+	switch v := n.RealItem().(type) {
+	case *xmltree.Node:
+		return vacuous(v)
+	case *xpath.Array:
+		for _, it := range xpath.Flatten([]xpath.Item{v}) {
+			if nd, ok := it.(*xmltree.Node); ok {
+				if !vacuous(nd) {
+					return false
+				}
+			} else if a, ok := it.(*xpath.Atomic); !ok || a.Lexical() != "" {
+				return false
+			}
+		}
+		return true
+	case *xpath.Map, *xpath.Function:
+		return false
+	}
+	return n.Kind == xmltree.KindText && n.Value == "" || n.Kind == xmltree.KindDocument && len(n.Children) == 0
 }

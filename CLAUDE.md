@@ -1843,6 +1843,44 @@ Desktop GUI (**run from `desktop/`**):
   allocator's 8-byte header (73 nodes, 1023 pointers): a power of two wastes an
   eighth of the next class. `xsltElemSpecs` is taken apart in `init`; a list
   changed later has no effect. `TestKnownNamesMatchDecoder`.
+- **Round 38's rules** (corrections found by comparing 100,000 generated
+  expressions with another processor, each settled by the W3C text).
+  An instruction that must look at what its body made before passing it on
+  (xsl:try, xsl:where-populated, the parts beside xsl:on-empty, the body of
+  xsl:perform-sort) builds it in `newValueFrag()` and hands it over with
+  `flushItems`: attributes and namespaces go to the element, atomics are joined
+  as §5.7.2 says, nodes keep their identity in a value. Never move `frag.Children`
+  by hand: the attributes were lost that way. In a collector every item that is
+  not a node has its `RealItem`, atomics too (`appendAtomicItem`,
+  `itemText`, the ONE maker of the text node that stands for an item), so a test for "a map, array or function" is not
+  `RealItem() != nil`; `vacuous` is §8.4.1's rule for on-empty/where-populated.
+  A sort key is compared by its type for groups as for items (`sortOrder`,
+  §13.1.2); `<xsl:sort/>` is `select="."`. current-merge-key() is absent in a
+  function CALLED from the merge-action (`funcDepth`, counted from the
+  xsl:merge). `quotient.go` gives `NewDecimal`'s digits for a quotient without an
+  end from 64-bit arithmetic, or declines (`TestQuotient…`). `pow` and `log10`
+  (exp.go) are used for math:pow, math:exp10 and math:log10: never math.Pow
+  there. Atomizing a function or map is FOTY0013. Tests: typed_items_test.go
+  (internal/xslt), corrections_test.go (internal/xpath).
+- **Round 39's rules** (constructed content, garbage in grouping and merging).
+  `xmltree.FinishContent` (nodeext.go) is the ONE place that brings the content
+  of a constructed element or document into its final form (XSLT 3.0 §5.7.1: no
+  zero-length text node, no two adjacent ones, no trace of atomic values);
+  whatever constructs one calls it, unless `Finished()` says there is nothing to
+  do. A document put into other content goes through `appendContent`
+  (transform.go): an EMPTY one leaves a zero-length text node behind, so that
+  the atomic values on both sides of it are not joined by a space (step 3 comes
+  before step 4; seqtor-017). `Node.Atomic` is a bit of `Node.flags`;
+  `NewItemText`, `NewCarrier` and `NewItemCollector` make a node and its extension
+  in one allocation. In instr_foreachgroup.go and instr_merge.go a group is a
+  capacity-cut part of the population or of one shared list: never written.
+  `patState.order` holds what `sortOrder` returned until its next call. An
+  `mrgKeyVal` with `text` stands for an untyped or string key without an atom
+  (`mrgCompare` must give what the atoms give). `tcCatch.uses` is a scan of the
+  catch's TEXT for the names of the err: variables: a name too many is
+  harmless, one missing is a bug. `applyValidation` and `topFrame` are small on
+  purpose: the test is inlined, the work is behind it. Tests:
+  `TestConstructedContentIsNormal`, `TestGroupsMatchReference`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

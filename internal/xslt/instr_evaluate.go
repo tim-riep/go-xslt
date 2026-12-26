@@ -93,18 +93,19 @@ func (n *evEvaluate) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// An ATTRIBUTE or NAMESPACE node attaches to the element being constructed,
 	// as it would from xsl:sequence (evaluate-004 wraps xsl:evaluate xpath="'@id'"
 	// in an <item> element and expects <item id="..."/>). Only when there is no
-	// element to attach to — the result is being collected into a document/RTF
-	// or a discrete-sequence collector — does it fall back to contributing its
+	// element to attach to — the result becomes the content of a document node —
+	// does it fall back to contributing its
 	// string value, which is this instruction's long-standing behavior and what
 	// the common "use xsl:evaluate to fetch an attribute's value" idiom relies on.
+	if out.NoAtomicMerge() || out.KeepDocItems() || out.Kind == xmltree.KindElement {
+		return emitSequenceValueRef(v, out)
+	}
 	for _, it := range xpath.Flatten(xpath.Items(v)) {
-		if nd, ok := it.(*xmltree.Node); ok &&
-			(nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) &&
-			out.Kind != xmltree.KindElement {
+		if nd, ok := it.(*xmltree.Node); ok && (nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) {
 			out.Append(xmltree.NewText(nd.Value))
 			continue
 		}
-		if err := emitSequenceValue(xpath.FromItems([]xpath.Item{it}), out); err != nil {
+		if err := emitSequenceValueRef(xpath.FromItems([]xpath.Item{it}), out); err != nil {
 			return err
 		}
 	}
@@ -311,13 +312,7 @@ func evContextNode(v xpath.Object, def *xmltree.Node) *xmltree.Node {
 	// simpleContentJoin's doc comment documents (seqtor-007 was xsl:for-
 	// each's version of the bug omitting this causes: a re-emitted "."
 	// silently losing its single-space join with an adjacent atomic value).
-	nd := &xmltree.Node{Kind: xmltree.KindText, Value: xpath.ToString(xpath.FromItems([]xpath.Item{items[0]}))}
-	nd.SetAtomic(true)
-	if tag, ok := xpath.ItemAtomTypeTag(items[0]); ok {
-		nd.SetTypeAnno(tag)
-	}
-	attachRealItem(nd, items[0])
-	return nd
+	return itemText(items[0], false)
 }
 
 // evNotAvailable lists the XSLT-defined functions whose meaning depends on the

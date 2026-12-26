@@ -352,14 +352,9 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	// XSLT 3.0 §5.7.1 "sequence normalization" merges adjacent text nodes
-	// produced by constructing complex content into one — e.g. three
-	// consecutive xsl:value-of instructions with nothing between them make
-	// ONE text node, not three (fn-transform-54..58 read it back via
-	// "//out/text() = '…'", which only a single merged node can equal). The
-	// engine's own node-construction path does not merge these — Node.Append
-	// deliberately never does, by design, for its OTHER callers — so it is
-	// done here instead, once, on fn:transform's own returned trees only.
+	// The result documents themselves are still as their instructions left
+	// them: what stands side by side in one is one text node (§5.7.1). The
+	// content of every element below was finished when the element was.
 	xfMergeAdjacentText(res.Root)
 	for _, sd := range res.Secondary {
 		xfMergeAdjacentText(sd.Root)
@@ -649,14 +644,9 @@ func xfPathOf(uri string) string {
 	return u
 }
 
-// xfMergeAdjacentText merges consecutive plain-text element/document children
-// into one, matching XSLT 3.0 §5.7.1's sequence-normalization rule for
-// constructed complex content ("adjacent text nodes are merged into a single
-// text node") — see the call site's own comment for why this runs here
-// rather than in the engine's general node-construction path. Nodes that are
-// not plain constructed text — an atomic-sequence item (Atomic, which gets
-// its own space-separator handling elsewhere) or a non-string RealItem
-// carrier (a map/array/function riding through the tree) — are left alone.
+// xfMergeAdjacentText merges text nodes side by side below a result document.
+// An atomic value and the carrier of a map, array or function, which a raw
+// result may hold, are left alone.
 func xfMergeAdjacentText(n *xmltree.Node) {
 	if n == nil || len(n.Children) == 0 {
 		return
@@ -673,9 +663,6 @@ func xfMergeAdjacentText(n *xmltree.Node) {
 		merged = append(merged, c)
 	}
 	n.Children = merged
-	for _, c := range n.Children {
-		xfMergeAdjacentText(c)
-	}
 }
 
 // xfDeliver shapes one output document per the delivery-format option:

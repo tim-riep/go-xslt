@@ -2,7 +2,6 @@ package xpath
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"strings"
 
@@ -95,5 +94,5 @@ func mathExp10(_ *Context, args []Object) (Object, error) {
 	if numIsEmpty(arg(args, 0)) {
 		return Sequence{}, nil
 	}
-	return NewDouble(math.Pow(10, ToNumber(arg(args, 0)))), nil
+	return NewDouble(pow(10, ToNumber(arg(args, 0)))), nil
 }

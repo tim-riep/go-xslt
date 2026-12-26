@@ -2,7 +2,6 @@ package xslt
 
 import (
 	"slices"
-	"sort"
 	"strconv"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -149,11 +148,49 @@ func fegHasAttr(el *xmltree.Node, name string) bool {
 type fegGroup struct {
 	nodes []*xmltree.Node
 	key   xpath.Object // nil for starting/ending-with
-	// atoms are the key's component atomic values: exactly one for an
-	// ordinary group-by/group-adjacent key, the whole (possibly empty,
-	// possibly variable-length) sequence for a composite key.
+	// atoms are a composite key's component atomic values, the whole
+	// (possibly empty) sequence. The key of any other group is one atomic.
 	atoms  []*xpath.Atomic
 	hasKey bool
+	ord    int32     // its place among the groups as they were made
+	size   int32     // members counted while group-by groups are formed (fegGroups)
+	next   *fegGroup // the next group of the same bucket, in creation order (fegIndex)
+}
+
+// fegGroups gathers the groups of one xsl:for-each-group. The groups are
+// carved from slabs. A group-by group's nodes are laid out at the end, all in
+// one array: a list per group grown by append made up to twice its size in
+// garbage.
+type fegGroups struct {
+	list  []*fegGroup
+	slab  []fegGroup
+	joins []fegJoin // which item joined which group, in population order
+}
+
+type fegJoin struct{ item, group int32 }
+
+func (b *fegGroups) add() *fegGroup {
+	if len(b.slab) == 0 {
+		b.slab = make([]fegGroup, min(max(4, len(b.list)), 64))
+	}
+	g := &b.slab[0]
+	b.slab = b.slab[1:]
+	g.ord = int32(len(b.list))
+	b.list = append(b.list, g)
+	return g
+}
+
+// layOut gives every group of b its nodes.
+func (b *fegGroups) layOut(pop []*xmltree.Node) []*fegGroup {
+	all := make([]*xmltree.Node, len(b.joins))
+	for _, g := range b.list {
+		g.nodes, all = all[:0:g.size], all[g.size:]
+	}
+	for _, j := range b.joins {
+		g := b.list[j.group]
+		g.nodes = append(g.nodes, pop[j.item])
+	}
+	return b.list
 }
 
 // sameFegKey compares two (possibly composite) grouping keys: same length and
@@ -184,13 +221,20 @@ func fegKeyObject(atoms []*xpath.Atomic, composite bool) xpath.Object {
 	return xpath.FromItems(items)
 }
 
-func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
-	v, err := eng.eval(n.sel, n.el, r)
+// population is the selected sequence, a synthetic text node standing for each
+// atomic item so that "." inside the body yields its value. The list is only
+// read: it may be the evaluator's own.
+func (n *fegInstr) population(eng *engine, r rt) ([]*xmltree.Node, error) {
+	ns, v, isNodes, err := eng.evalNodes(n.sel, n.el, r)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// The population is a sequence; atomic items become synthetic text nodes so
-	// "." inside the body yields their value.
+	if isNodes {
+		if !hasCarrier(ns) {
+			return ns, nil
+		}
+		v = ns
+	}
 	items := xpath.Items(v)
 	pop := make([]*xmltree.Node, len(items))
 	for i, it := range items {
@@ -206,21 +250,17 @@ func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 			// comment documents as the intended behavior for this kind of
 			// wrapper (the same fix xsl:for-each's identical wrapper needed
 			// in execForEach).
-			nd := &xmltree.Node{Kind: xmltree.KindText, Value: xpath.ToString(xpath.FromItems([]xpath.Item{it}))}
-			nd.SetSynthCtx(true)
-			nd.SetAtomic(true)
-			// Preserve the item's exact original atomic type through
-			// atomization, same as xsl:for-each (for-each-group-068: a
-			// group-by="." key over an atomic population must see the real
-			// xs:float/xs:decimal/xs:double value, not a degraded
-			// xs:untypedAtomic string that erases the type distinctions the
-			// non-transitive-comparison test depends on).
-			if tag, ok := xpath.ItemAtomTypeTag(it); ok {
-				nd.SetTypeAnno(tag)
-			}
-			attachRealItem(nd, it)
+			nd := itemText(it, true)
 			pop[i] = nd
 		}
+	}
+	return pop, nil
+}
+
+func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
+	pop, err := n.population(eng, r)
+	if err != nil {
+		return err
 	}
 
 	// The @collation AVT (group-by/group-adjacent only, XTSE1090) is resolved
@@ -268,14 +308,7 @@ func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 
 	total := len(groups)
 	for i, g := range groups {
-		eng.curGroup = xpath.NodeSet(g.nodes)
-		eng.curGroupOK = true
-		eng.curKeyOK = g.hasKey
-		if g.hasKey {
-			eng.curKey = g.key
-		} else {
-			eng.curKey = nil
-		}
+		eng.enterGroup(g)
 		var first *xmltree.Node
 		if len(g.nodes) > 0 {
 			first = g.nodes[0]
@@ -330,74 +363,50 @@ func atomsOf(v xpath.Object) ([]*xpath.Atomic, error) {
 // the probed bucket (or, for a class with no bucket key, on the unbucketed
 // list), so the first match found is the one the full scan found.
 func (n *fegInstr) fegFormBy(eng *engine, pop []*xmltree.Node, coll func(a, b string) int) ([]*fegGroup, error) {
-	var groups []*fegGroup
-	var idx fegIndex
-	idx.coll = coll
-	var composite map[string][]*fegGroup // by tupleKey
+	idx := fegIndex{coll: coll}
+	idx.joins = make([]fegJoin, 0, len(pop))
 	size := len(pop)
+	var one [1]*xpath.Atomic
 	for i, node := range pop {
-		var atoms []*xpath.Atomic
 		if n.composite {
-			var err error
-			if atoms, err = n.fegKeyAtoms(eng, node, i+1, size); err != nil {
-				return nil, err
-			}
-		} else {
-			// The key is read as a node set when it is one, in the
-			// evaluation's scratch array: one plain node under the
-			// codepoint collation — group-by="customer" — is the lexical
-			// form it atomizes to, and its group is the first in that
-			// string's bucket (GroupingBucketClass); no atomic value, key
-			// string or candidate scan is needed to find it. Anything else
-			// is atomized as before.
-			ns, v, isNodes, err := eng.evalNodesScratch(n.key, n.el, rt{node: node, pos: i + 1, size: size})
+			atoms, err := n.fegKeyAtoms(eng, node, i+1, size)
 			if err != nil {
 				return nil, err
 			}
-			if isNodes && coll == nil && len(ns) == 1 && xpath.NodeAtomizesUntyped(ns[0]) {
-				s := ns[0].StringValue()
-				target := idx.firstString(s)
-				if target == nil {
-					a := xpath.NewUntyped(s)
-					target = &fegGroup{key: a, atoms: []*xpath.Atomic{a}, hasKey: true}
-					groups = append(groups, target)
-					idx.add(target)
-				}
-				target.nodes = append(target.nodes, node)
-				continue
-			}
-			if isNodes {
-				v = ns
-			}
-			if atoms, err = atomsOf(v); err != nil {
-				return nil, err
-			}
-		}
-		if n.composite {
-			// One composite key per item: the item joins exactly one group,
-			// even when its key sequence is empty or of varying length.
-			if !idx.narrow && slices.ContainsFunc(atoms, func(a *xpath.Atomic) bool { return a.T == xpath.XSfloat }) {
-				idx.narrow, composite = true, nil // as rebuild
-				for _, g := range groups {
-					composite = idx.addTuple(composite, g)
-				}
-			}
-			var target *fegGroup
-			for _, g := range composite[idx.tupleKey(atoms)] {
-				if sameFegKey(atoms, g.atoms, coll) {
-					target = g
-					break
-				}
-			}
-			if target == nil {
-				target = &fegGroup{atoms: atoms, key: fegKeyObject(atoms, true), hasKey: true}
-				groups = append(groups, target)
-				composite = idx.addTuple(composite, target)
-			}
-			target.nodes = append(target.nodes, node)
+			idx.join(i, idx.composite(atoms))
 			continue
 		}
-		var joined []*fegGroup // groups this item already joined, this iteration
+		// The key is read as a node set when it is one, in the
+		// evaluation's scratch array: one plain node under the
+		// codepoint collation — group-by="customer" — is the lexical
+		// form it atomizes to, and its group is the first in that
+		// string's bucket (GroupingBucketClass); no atomic value, key
+		// string or candidate scan is needed to find it. Anything else
+		// is atomized.
+		ns, v, isNodes, err := eng.evalNodesScratch(n.key, n.el, rt{node: node, pos: i + 1, size: size})
+		if err != nil {
+			return nil, err
+		}
+		if isNodes && coll == nil && len(ns) == 1 && xpath.NodeAtomizesUntyped(ns[0]) {
+			s := ns[0].StringValue()
+			target := idx.buckets[1][s]
+			if target == nil {
+				target = idx.newGroup(xpath.NewUntyped(s))
+			}
+			idx.join(i, target)
+			continue
+		}
+		if isNodes {
+			v = ns
+		}
+		var atoms []*xpath.Atomic
+		if a, ok := v.(*xpath.Atomic); ok {
+			one[0] = a
+			atoms = one[:]
+		} else if atoms, err = atomsOf(v); err != nil {
+			return nil, err
+		}
+		var joined []*fegGroup // groups this item already joined
 	valueLoop:
 		for _, a := range atoms {
 			for _, g := range joined {
@@ -406,30 +415,31 @@ func (n *fegInstr) fegFormBy(eng *engine, pop []*xmltree.Node, coll func(a, b st
 				}
 			}
 			if a.T == xpath.XSfloat && !idx.narrow {
-				idx.rebuild(groups) // a float compares in float space: coarser buckets
+				idx.rebuild() // a float compares in float space: coarser buckets
 			}
 			target := idx.find(a)
 			if target == nil {
-				target = &fegGroup{key: a, atoms: []*xpath.Atomic{a}, hasKey: true}
-				groups = append(groups, target) // preserve first-appearance order of keys
-				idx.add(target)
+				target = idx.newGroup(a)
 			}
-			target.nodes = append(target.nodes, node)
+			idx.join(i, target)
 			if len(atoms) > 1 {
 				joined = append(joined, target)
 			}
 		}
 	}
-	return groups, nil
+	return idx.layOut(pop), nil
 }
 
-// fegIndex files group-by groups by the bucket class and key of their
-// (single, atomic) grouping key; see fegFormBy.
+// fegIndex makes the group-by groups and files them by the bucket class and
+// key of their (single, atomic) grouping key; see fegFormBy. A bucket is a
+// chain of groups in creation order.
 type fegIndex struct {
+	fegGroups
 	coll    func(a, b string) int
 	narrow  bool
-	buckets [3]map[string][]*fegGroup // numeric keys, string-family ones, others
-	other   []*fegGroup               // keys of a class with no bucket key
+	buckets [3]map[string]*fegGroup // numeric keys, string-family ones, others
+	other   *fegGroup               // keys of a class with no bucket key
+	tuples  map[string]*fegGroup    // composite keys, by tupleKey
 	// collated files the string-family keys under a collation.
 	collated *xpath.CollatedIndex[*fegGroup]
 }
@@ -445,13 +455,57 @@ func bucketOf(class byte) int {
 	return 2
 }
 
-func (x *fegIndex) cands(a *xpath.Atomic) ([]*fegGroup, int, string, bool) {
-	class, k, ok := xpath.GroupingBucketClass(a, x.coll, x.narrow)
-	if !ok {
-		return x.other, 0, "", false
+func (x *fegIndex) join(item int, g *fegGroup) {
+	g.size++
+	x.joins = append(x.joins, fegJoin{int32(item), g.ord})
+}
+
+// newGroup makes the group of the key a.
+func (x *fegIndex) newGroup(a *xpath.Atomic) *fegGroup {
+	g := x.add()
+	g.key, g.hasKey = a, true
+	x.file(g)
+	return g
+}
+
+// composite is the group of the composite key atoms: an item joins exactly
+// one, even when its key sequence is empty or of varying length.
+func (x *fegIndex) composite(atoms []*xpath.Atomic) *fegGroup {
+	if !x.narrow && slices.ContainsFunc(atoms, func(a *xpath.Atomic) bool { return a.T == xpath.XSfloat }) {
+		x.narrow, x.tuples = true, nil // as rebuild
+		for _, g := range x.list {
+			x.fileTuple(g)
+		}
 	}
-	b := bucketOf(class)
-	return x.buckets[b][k], b, k, true
+	for g := x.tuples[x.tupleKey(atoms)]; g != nil; g = g.next {
+		if sameFegKey(atoms, g.atoms, x.coll) {
+			return g
+		}
+	}
+	g := x.add()
+	g.atoms, g.key, g.hasKey = atoms, fegKeyObject(atoms, true), true
+	x.fileTuple(g)
+	return g
+}
+
+// fileIn puts g at the end of the chain of the bucket k.
+func fileIn(m *map[string]*fegGroup, k string, g *fegGroup) {
+	g.next = nil
+	if *m == nil {
+		*m = map[string]*fegGroup{}
+	}
+	if at := (*m)[k]; at != nil {
+		at.append(g)
+		return
+	}
+	(*m)[k] = g
+}
+
+func (g *fegGroup) append(h *fegGroup) {
+	for g.next != nil {
+		g = g.next
+	}
+	g.next = h
 }
 
 func (x *fegIndex) find(a *xpath.Atomic) *fegGroup {
@@ -462,8 +516,11 @@ func (x *fegIndex) find(a *xpath.Atomic) *fegGroup {
 		g, _, _ := x.collated.Find(a.Lexical())
 		return g
 	}
-	cs, _, _, _ := x.cands(a)
-	for _, g := range cs {
+	g := x.other
+	if class, k, ok := xpath.GroupingBucketClass(a, x.coll, x.narrow); ok {
+		g = x.buckets[bucketOf(class)][k]
+	}
+	for ; g != nil; g = g.next {
 		if xpath.SameGroupingKey(a, g.key.(*xpath.Atomic), x.coll) {
 			return g
 		}
@@ -491,27 +548,14 @@ func (x *fegIndex) tupleKey(atoms []*xpath.Atomic) string {
 	return string(b)
 }
 
-func (x *fegIndex) addTuple(m map[string][]*fegGroup, g *fegGroup) map[string][]*fegGroup {
-	if m == nil {
-		m = map[string][]*fegGroup{}
-	}
-	k := x.tupleKey(g.atoms)
-	m[k] = append(m[k], g)
-	return m
-}
+func (x *fegIndex) fileTuple(g *fegGroup) { fileIn(&x.tuples, x.tupleKey(g.atoms), g) }
 
-// firstString is the group of a string-family key of lexical form s under
-// the codepoint collation: the first of its bucket, which find would return
-// (every candidate there is the same grouping key), or nil.
-func (x *fegIndex) firstString(s string) *fegGroup {
-	if cs := x.buckets[1][s]; len(cs) > 0 {
-		return cs[0]
-	}
-	return nil
-}
-
-func (x *fegIndex) add(g *fegGroup) {
-	if a := g.key.(*xpath.Atomic); x.coll != nil && xpath.GroupedAsString(a) {
+// file puts g into the bucket of its key. Under the codepoint collation every
+// string-family key of one bucket is the same grouping key, so such a bucket
+// holds one group.
+func (x *fegIndex) file(g *fegGroup) {
+	a := g.key.(*xpath.Atomic)
+	if x.coll != nil && xpath.GroupedAsString(a) {
 		if x.collated == nil {
 			x.collated = xpath.NewCollatedIndex[*fegGroup](x.coll)
 		}
@@ -520,30 +564,48 @@ func (x *fegIndex) add(g *fegGroup) {
 		}
 		return
 	}
-	cs, b, k, ok := x.cands(g.key.(*xpath.Atomic))
-	if !ok {
-		x.other = append(x.other, g)
-		return
+	class, k, ok := xpath.GroupingBucketClass(a, x.coll, x.narrow)
+	switch {
+	case ok:
+		fileIn(&x.buckets[bucketOf(class)], k, g)
+	case x.other == nil:
+		g.next, x.other = nil, g
+	default:
+		g.next = nil
+		x.other.append(g)
 	}
-	if x.buckets[b] == nil {
-		x.buckets[b] = map[string][]*fegGroup{}
-	}
-	x.buckets[b][k] = append(cs, g)
 }
 
 // rebuild switches to float-precision buckets and refiles the groups made so
 // far, in their creation order.
-func (x *fegIndex) rebuild(groups []*fegGroup) {
+func (x *fegIndex) rebuild() {
 	x.narrow = true
-	x.buckets, x.other = [3]map[string][]*fegGroup{}, nil
-	for _, g := range groups {
-		x.add(g)
+	x.buckets, x.other = [3]map[string]*fegGroup{}, nil
+	for _, g := range x.list {
+		x.file(g)
+	}
+}
+
+// The groups of the other three modes are runs of the population: each is a
+// part of its list, cut so that an append to it copies.
+func (b *fegGroups) run(pop []*xmltree.Node, from int) *fegGroup {
+	b.end(pop, from)
+	g := b.add()
+	g.nodes = pop[from:]
+	return g
+}
+
+// end closes the group being formed before item to.
+func (b *fegGroups) end(pop []*xmltree.Node, to int) {
+	if len(b.list) > 0 {
+		g := b.list[len(b.list)-1]
+		n := len(g.nodes) - (len(pop) - to)
+		g.nodes = g.nodes[:n:n]
 	}
 }
 
 func (n *fegInstr) fegFormAdjacent(eng *engine, pop []*xmltree.Node, coll func(a, b string) int) ([]*fegGroup, error) {
-	var groups []*fegGroup
-	var cur *fegGroup
+	var gs fegGroups
 	var curKey []*xpath.Atomic
 	size := len(pop)
 	for i, node := range pop {
@@ -556,15 +618,14 @@ func (n *fegInstr) fegFormAdjacent(eng *engine, pop []*xmltree.Node, coll func(a
 		if !n.composite && len(atoms) != 1 {
 			return nil, errAt(n.el, "err:XTTE1100: group-adjacent key must be a single item (got %d)", len(atoms))
 		}
-		if cur == nil || !sameFegKey(atoms, curKey, coll) {
-			cur = &fegGroup{nodes: []*xmltree.Node{node}, atoms: atoms, key: fegKeyObject(atoms, n.composite), hasKey: true}
+		if i == 0 || !sameFegKey(atoms, curKey, coll) {
+			cur := gs.run(pop, i)
+			cur.key, cur.hasKey = fegKeyObject(atoms, n.composite), true
 			curKey = atoms
-			groups = append(groups, cur)
-			continue
 		}
-		cur.nodes = append(cur.nodes, node)
 	}
-	return groups, nil
+	gs.end(pop, size)
+	return gs.list, nil
 }
 
 func (n *fegInstr) fegMatches(eng *engine, node *xmltree.Node) (bool, error) {
@@ -584,114 +645,65 @@ func (n *fegInstr) fegMatches(eng *engine, node *xmltree.Node) (bool, error) {
 }
 
 func (n *fegInstr) fegFormStartingWith(eng *engine, pop []*xmltree.Node) ([]*fegGroup, error) {
-	var groups []*fegGroup
-	var cur *fegGroup
-	for _, node := range pop {
+	var gs fegGroups
+	for i, node := range pop {
 		match, err := n.fegMatches(eng, node)
 		if err != nil {
 			return nil, err
 		}
-		if cur == nil || match {
-			cur = &fegGroup{nodes: []*xmltree.Node{node}}
-			groups = append(groups, cur)
-			continue
+		if i == 0 || match {
+			gs.run(pop, i)
 		}
-		cur.nodes = append(cur.nodes, node)
 	}
-	return groups, nil
+	gs.end(pop, len(pop))
+	return gs.list, nil
 }
 
 func (n *fegInstr) fegFormEndingWith(eng *engine, pop []*xmltree.Node) ([]*fegGroup, error) {
-	var groups []*fegGroup
-	var cur *fegGroup
-	for _, node := range pop {
-		if cur == nil {
-			cur = &fegGroup{}
-			groups = append(groups, cur)
+	var gs fegGroups
+	match := true // the next item starts a group
+	for i, node := range pop {
+		if match {
+			gs.run(pop, i)
 		}
-		cur.nodes = append(cur.nodes, node)
-		match, err := n.fegMatches(eng, node)
-		if err != nil {
+		var err error
+		if match, err = n.fegMatches(eng, node); err != nil {
 			return nil, err
 		}
-		if match {
-			cur = nil // close the group; next item starts a fresh one
-		}
 	}
-	return groups, nil
+	gs.end(pop, len(pop))
+	return gs.list, nil
 }
 
 // fegSortGroups orders the groups by the xsl:sort keys, evaluated in the
-// group context (current node = first item, current-group/key available).
+// group context (current node = first item, current-group/key available) and
+// compared as those of any other sorted instruction (XSLT 3.0 §13.1.2: by their
+// typed values, unless @data-type says otherwise).
 func (n *fegInstr) fegSortGroups(eng *engine, groups []*fegGroup, ctx rt) ([]*fegGroup, error) {
-	type keyed struct {
-		g    *fegGroup
-		keys []string
-	}
 	prevGroup, prevOK, prevKey, prevKeyOK := eng.curGroup, eng.curGroupOK, eng.curKey, eng.curKeyOK
-	defer func() {
-		eng.curGroup, eng.curGroupOK, eng.curKey, eng.curKeyOK = prevGroup, prevOK, prevKey, prevKeyOK
-	}()
-
-	dataTypes := make([]string, len(n.sorts))
-	orders := make([]string, len(n.sorts))
-	caseOrders := make([]string, len(n.sorts))
-	colls := make([]func(a, b string) int, len(n.sorts))
-	for si, sk := range n.sorts {
-		dt, ord, co, coll, err := eng.resolveSortAttrs(sk, n.el, ctx)
-		if err != nil {
-			return nil, err
-		}
-		dataTypes[si], orders[si], caseOrders[si], colls[si] = dt, ord, co, coll
-	}
-
-	items := make([]keyed, len(groups))
-	total := len(groups)
+	firsts := make([]*xmltree.Node, len(groups))
 	for i, g := range groups {
-		eng.curGroup = xpath.NodeSet(g.nodes)
-		eng.curGroupOK = true
-		eng.curKeyOK = g.hasKey
-		if g.hasKey {
-			eng.curKey = g.key
-		} else {
-			eng.curKey = nil
-		}
-		var first *xmltree.Node
 		if len(g.nodes) > 0 {
-			first = g.nodes[0]
+			firsts[i] = g.nodes[0]
 		}
-		k := keyed{g: g}
-		for _, sk := range n.sorts {
-			var s string
-			if sk.sel != nil {
-				v, err := eng.evalString(sk.sel, n.el, rt{node: first, pos: i + 1, size: total})
-				if err != nil {
-					return nil, err
-				}
-				s = v
-			} else if first != nil {
-				s = first.StringValue()
-			}
-			k.keys = append(k.keys, s)
-		}
-		items[i] = k
 	}
-	sort.SliceStable(items, func(a, b int) bool {
-		for ki := range n.sorts {
-			cmp := compareKey(items[a].keys[ki], items[b].keys[ki], dataTypes[ki], caseOrders[ki], colls[ki])
-			if cmp == 0 {
-				continue
-			}
-			if orders[ki] == "descending" {
-				return cmp > 0
-			}
-			return cmp < 0
-		}
-		return false
-	})
-	out := make([]*fegGroup, len(items))
-	for i, it := range items {
-		out[i] = it.g
+	order, err := eng.sortOrder(firsts, groups, n.sorts, n.el, ctx)
+	eng.curGroup, eng.curGroupOK, eng.curKey, eng.curKeyOK = prevGroup, prevOK, prevKey, prevKeyOK
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*fegGroup, len(order))
+	for i, ix := range order {
+		out[i] = groups[ix]
 	}
 	return out, nil
+}
+
+// enterGroup makes g the current group, with its key the current grouping key.
+func (eng *engine) enterGroup(g *fegGroup) {
+	eng.curGroup, eng.curGroupOK = xpath.NodeSet(g.nodes), true
+	eng.curKey, eng.curKeyOK = nil, g.hasKey
+	if g.hasKey {
+		eng.curKey = g.key
+	}
 }

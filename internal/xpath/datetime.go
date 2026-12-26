@@ -28,7 +28,8 @@ func stripWS(s string) string {
 	}, s)
 }
 
-func hexDecode(s string) ([]byte, error) { return hex.DecodeString(stripWS(s)) }
+func hexDecode(s string) ([]byte, error) { return hex.DecodeString(xmltree.TrimSpace(s)) }
+
 func base64Decode(s string) ([]byte, error) {
 	c := stripWS(s)
 	b, err := base64.StdEncoding.DecodeString(c)
