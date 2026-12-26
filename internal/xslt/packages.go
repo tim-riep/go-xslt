@@ -52,23 +52,15 @@ type pkgVersion struct {
 
 // parsePkgVersion parses the PackageVersion production:
 //
-//	PackageVersion ::= (DecimalPart ".")* DecimalPart NamePart*
-//	DecimalPart    ::= [0-9]+
-//	NamePart       ::= "-" NCName
+//	PackageVersion ::= NumericPart ( "-" NamePart )?
+//	NumericPart    ::= IntegerLiteral ( "." IntegerLiteral )*
+//	NamePart       ::= NCName
 //
-// The suffix is kept as one string ("arable-environment.27" rather than the
-// two NameParts it lexically is) since comparison between two suffixes is
-// lexical either way; each hyphen-separated piece is still validated as an
-// NCName, which is what rejects "2.0.0-alpha:beta" (use-package-291).
+// Everything after the first hyphen is ONE name: 1-alpha-2 has the portions 1
+// and alpha-2 (§3.5.1, note).
 func parsePkgVersion(s string) (pkgVersion, bool) {
 	var v pkgVersion
-	num, suffix := s, ""
-	if i := strings.IndexByte(s, '-'); i >= 0 {
-		num, suffix = s[:i], s[i+1:]
-	}
-	if num == "" {
-		return v, false
-	}
+	num, suffix, named := strings.Cut(s, "-")
 	for _, part := range strings.Split(num, ".") {
 		if part == "" {
 			return v, false
@@ -84,12 +76,8 @@ func parsePkgVersion(s string) (pkgVersion, bool) {
 		}
 		v.parts = append(v.parts, n)
 	}
-	if suffix != "" {
-		for _, piece := range strings.Split(suffix, "-") {
-			if !reXMLNCName.MatchString(piece) {
-				return v, false
-			}
-		}
+	if named && !reXMLNCName.MatchString(suffix) {
+		return v, false
 	}
 	v.suffix = suffix
 	return v, true
@@ -193,36 +181,35 @@ func parsePkgRange(tok string) (pkgRange, error) {
 		if f != "to" {
 			continue
 		}
+		// No other white space is allowed than that around the keyword, and
+		// a version must follow it.
+		if i > 1 || len(fields) != i+2 {
+			return bad()
+		}
 		r.ranged = true
-		lo := strings.Join(fields[:i], "")
-		hi := strings.Join(fields[i+1:], "")
-		if lo != "" {
-			v, ok := parsePkgVersion(lo)
+		if i == 1 {
+			v, ok := parsePkgVersion(fields[0])
 			if !ok {
 				return bad()
 			}
 			r.lo = &v
 		}
-		if hi != "" {
-			// XSLT 3.0 §3.5.1: VersionTo ::= "to" S (PackageVersion |
-			// VersionPrefix), and the same for VersionFromTo. A prefix with an
-			// NCName part is refused here as it is on its own (below).
-			if strings.HasSuffix(hi, ".*") {
-				v, ok := parsePkgVersion(strings.TrimSuffix(hi, ".*"))
-				if !ok || v.suffix != "" {
-					return bad()
-				}
-				r.hi, r.hiPrefix = &v, true
-			} else {
-				v, ok := parsePkgVersion(hi)
-				if !ok {
-					return bad()
-				}
-				r.hi = &v
+		hi := fields[i+1]
+		// XSLT 3.0 §3.5.1: VersionTo ::= "to" S (PackageVersion |
+		// VersionPrefix), and the same for VersionFromTo. A prefix with an
+		// NCName part is refused here as it is on its own (below).
+		if strings.HasSuffix(hi, ".*") {
+			v, ok := parsePkgVersion(strings.TrimSuffix(hi, ".*"))
+			if !ok || v.suffix != "" {
+				return bad()
 			}
-		}
-		if r.lo == nil && r.hi == nil {
-			return bad()
+			r.hi, r.hiPrefix = &v, true
+		} else {
+			v, ok := parsePkgVersion(hi)
+			if !ok {
+				return bad()
+			}
+			r.hi = &v
 		}
 		return r, nil
 	}

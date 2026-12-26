@@ -444,6 +444,9 @@ func (c *compiler) finishHidden(root *xmltree.Node, own, incRoots []*xmltree.Nod
 	// have the symbolic name of a component it accepts from a used package —
 	// overriding is only done with xsl:override. A template rule joins a mode
 	// the same way (override-m-018).
+	if err := c.checkOverridesAlone(own, incRoots); err != nil {
+		return err
+	}
 	for _, ch := range own {
 		if c.overrideNodes[ch] {
 			continue
@@ -503,6 +506,46 @@ func (c *compiler) finishHidden(root *xmltree.Node, own, incRoots []*xmltree.Nod
 	c.hiddenAt[root] = final
 	for _, r := range incRoots {
 		c.hiddenAt[r] = final
+	}
+	return nil
+}
+
+// checkOverridesAlone is XTSE3055: a component declared in an xsl:override has
+// the name of no other declaration in the package, whatever its import
+// precedence, another override included. own are the declarations of the
+// module that uses the package, incRoots the roots of the other modules.
+func (c *compiler) checkOverridesAlone(own, incRoots []*xmltree.Node) error {
+	overriding := map[string]*xmltree.Node{}
+	for _, ch := range own {
+		if !c.overrideNodes[ch] {
+			continue
+		}
+		if comp, ok := componentOf(ch); ok {
+			sym := comp.symbolic()
+			if overriding[sym] != nil {
+				return errAt(ch, "err:XTSE3055: %s %q is overridden twice", comp.kind, comp.name)
+			}
+			overriding[sym] = ch
+		}
+	}
+	if len(overriding) == 0 {
+		return nil
+	}
+	check := func(decls []*xmltree.Node) error {
+		for _, ch := range decls {
+			if comp, ok := componentOf(ch); ok && !c.overrideNodes[ch] && overriding[comp.symbolic()] != nil {
+				return errAt(ch, "err:XTSE3055: %s %q is also declared in an xsl:override", comp.kind, comp.name)
+			}
+		}
+		return nil
+	}
+	if err := check(own); err != nil {
+		return err
+	}
+	for _, r := range incRoots {
+		if err := check(elementChildren(r)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

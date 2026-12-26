@@ -380,6 +380,9 @@ func checkUsePackage(el *xmltree.Node, usedAbs string, exports, private []pkgCom
 				continue
 			}
 			allWild = false
+			if xmltree.TrimSpace(attrOr(ac, "component", "")) == "*" {
+				return errAt(ac, "err:XTSE3032: xsl:accept component=\"*\" requires a wildcard in @names, not %q", tok)
+			}
 			// XTSE3051: a non-wildcard token naming a component that this same
 			// xsl:use-package overrides.
 			hit := false
@@ -484,12 +487,13 @@ func checkOverrideDecl(d *xmltree.Node, byName map[string]pkgComponent, overridd
 		}
 		// XTSE3060: the mode a template rule is added to must be public or
 		// abstract in the used package — not final, not private (byName holds
-		// only what the used package exposes at all).
-		for _, tok := range xmltree.Fields(attrOr(d, "mode", "")) {
-			if strings.HasPrefix(tok, "#") {
-				continue
+		// only what the used package exposes at all). The default mode is one
+		// that checkOverrideRuleMode has found to have a name.
+		for _, tok := range xmltree.Fields(attrOr(d, "mode", "#default")) {
+			sym := "mode#" + defaultModeWalk(d)
+			if tok != "#default" {
+				sym = "mode#" + clarkName(resolveQName(d, tok))
 			}
-			sym := "mode#" + clarkName(resolveQName(d, tok))
 			if target, found := byName[sym]; !found || (target.visibility != "public" && target.visibility != "abstract") {
 				return errAt(d, "err:XTSE3060: mode %q cannot be overridden: it is not public or abstract in the used package", tok)
 			}
@@ -553,6 +557,12 @@ func refersToOriginal(el *xmltree.Node) bool {
 	return false
 }
 
+// declaredAs is the declared type of a component or parameter as it is written,
+// without white space; an absent one is item()* (XSLT 3.0 §3.5.3.3).
+func declaredAs(el *xmltree.Node) string {
+	return strings.Join(xmltree.Fields(attrOr(el, "as", "item()*")), "")
+}
+
 // checkOverrideSignature implements XTSE3070: an overriding component's
 // signature must be compatible with the overridden one's. Compared here are
 // the declared result type (@as) and, for a function, its parameter types —
@@ -564,19 +574,18 @@ func checkOverrideSignature(d *xmltree.Node, target pkgComponent) error {
 	if target.el == nil {
 		return nil
 	}
-	norm := func(n *xmltree.Node) string {
-		v, ok := n.AttrLocal("as")
-		if !ok {
-			return ""
-		}
-		return strings.Join(xmltree.Fields(v), " ")
-	}
-	if a, b := norm(d), norm(target.el); a != b && a != "" && b != "" && typesDiffer(d, a, target.el, b) {
+	if a, b := declaredAs(d), declaredAs(target.el); a != b && typesDiffer(d, a, target.el, b) {
 		return errAt(d, "err:XTSE3070: overriding %s %q declares as=%q but the overridden component declares as=%q",
 			d.Local(), target.name, a, b)
 	}
 	if d.Local() == "template" {
 		return checkTemplateOverrideSignature(d, target)
+	}
+	if d.Local() == "attribute-set" {
+		if xsltBool(attrOr(target.el, "streamable", "no")) && !xsltBool(attrOr(d, "streamable", "no")) {
+			return errAt(d, "err:XTSE3070: the overridden attribute set %q is streamable, the overriding one is not", target.name)
+		}
+		return nil
 	}
 	if d.Local() != "function" {
 		return nil
@@ -609,8 +618,8 @@ func checkOverrideSignature(d *xmltree.Node, target pkgComponent) error {
 		return errAt(d, "err:XTSE3070: overriding function %q has a different arity", target.name)
 	}
 	for i := range pa {
-		a, b := norm(pa[i]), norm(pb[i])
-		if a != b && a != "" && b != "" && !typesSame(pa[i], a, pb[i], b) {
+		a, b := declaredAs(pa[i]), declaredAs(pb[i])
+		if a != b && !typesSame(pa[i], a, pb[i], b) {
 			return errAt(d, "err:XTSE3070: overriding function %q declares parameter %d as %q but the overridden component declares %q",
 				target.name, i+1, a, b)
 		}
@@ -673,13 +682,6 @@ func checkNoApplyImports(d *xmltree.Node) error {
 // the same declared type and the same required-ness; any additional parameter
 // must be optional; and the context-item declaration (use, as) must agree.
 func checkTemplateOverrideSignature(d *xmltree.Node, target pkgComponent) error {
-	typ := func(n *xmltree.Node) string {
-		v, ok := n.AttrLocal("as")
-		if !ok {
-			return "item()*"
-		}
-		return strings.Join(xmltree.Fields(v), " ")
-	}
 	flag := func(n *xmltree.Node, name string) bool {
 		v, ok := n.AttrLocal(name)
 		return ok && isXSLTTrue(xmltree.TrimSpace(v))
@@ -705,8 +707,8 @@ func checkTemplateOverrideSignature(d *xmltree.Node, target pkgComponent) error 
 		if flag(np, "tunnel") != flag(op, "tunnel") {
 			return errAt(np, "err:XTSE3070: parameter %q of overriding template %q differs in tunnel", name, target.name)
 		}
-		if typ(np) != typ(op) {
-			return errAt(np, "err:XTSE3070: parameter %q of overriding template %q is declared as=%q, overridden as=%q", name, target.name, typ(np), typ(op))
+		if declaredAs(np) != declaredAs(op) {
+			return errAt(np, "err:XTSE3070: parameter %q of overriding template %q is declared as=%q, overridden as=%q", name, target.name, declaredAs(np), declaredAs(op))
 		}
 		if flag(np, "required") != flag(op, "required") {
 			return errAt(np, "err:XTSE3070: parameter %q of overriding template %q differs in required", name, target.name)

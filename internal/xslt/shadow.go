@@ -30,19 +30,15 @@ func checkPackageAttrs(root *xmltree.Node) error {
 
 // isPackageVersion implements
 //
-//	PackageVersion ::= NumericPart ("-" NamePart)*
+//	PackageVersion ::= NumericPart ("-" NamePart)?
 //	NumericPart    ::= Digits ("." Digits)*
 //	NamePart       ::= NCName
 //
-// (XSLT 3.0 §3.5.2). Whitespace is NOT trimmed: the attribute is not of a
-// whitespace-collapsing type.
+// (XSLT 3.0 §3.5.1: 1-alpha-2 has the ONE name part alpha-2). Leading and
+// trailing white space is ignored, no other is allowed.
 func isPackageVersion(s string) bool {
-	if s == "" {
-		return false
-	}
-	parts := strings.Split(s, "-")
-	// NumericPart
-	for _, seg := range strings.Split(parts[0], ".") {
+	num, name, named := strings.Cut(xmltree.TrimSpace(s), "-")
+	for _, seg := range strings.Split(num, ".") {
 		if seg == "" {
 			return false
 		}
@@ -52,12 +48,7 @@ func isPackageVersion(s string) bool {
 			}
 		}
 	}
-	for _, np := range parts[1:] {
-		if !reXMLNCName.MatchString(np) {
-			return false
-		}
-	}
-	return true
+	return !named || reXMLNCName.MatchString(name)
 }
 
 // reXMLNCName is the real XML NCName production (validate.go's isNCName is a
