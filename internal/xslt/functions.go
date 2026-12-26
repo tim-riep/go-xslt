@@ -233,9 +233,13 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		} else if n, ok := argN(args, 1).(*xmltree.Node); ok {
 			// One plain node, as evalFunc hands a string parameter its path
 			// argument.
-			values = keyNodeStrings(values, n)
-			for i, v := range values {
-				values[i] = ks.canon(v, collURI)
+			if n.Untyped() {
+				values = append(values, ks.canon(n.StringValue(), collURI))
+			} else {
+				values = keyNodeStrings(values, n)
+				for i, v := range values {
+					values[i] = ks.canon(v, collURI)
+				}
 			}
 		} else if ns, ok := xpath.ToNodeSet(argN(args, 1)); ok {
 			for _, n := range ns {

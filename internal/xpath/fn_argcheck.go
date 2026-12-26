@@ -1039,6 +1039,9 @@ func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out [
 		return args, true, true, nil
 	}
 	if ctx != nil && ctx.BC10 {
+		if f.argsPass(args, 0) {
+			return args, true, true, nil // (as compat10 finds one by one)
+		}
 		out, err = f.compat10(local, args, ctx)
 	} else {
 		out, err = f.convert(local, args, ctx)

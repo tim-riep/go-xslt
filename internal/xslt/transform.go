@@ -6576,6 +6576,11 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 			if isNodes {
 				var buf [1]string
 				for _, u := range useNodes {
+					if u.Untyped() { // keyNodeStrings: one key, the string value
+						k := ks.canon(u.StringValue(), kd.collURI)
+						idx[k] = eng.keyAppend(idx[k], node, len(idx))
+						continue
+					}
 					for _, k := range keyNodeStrings(buf[:0], u) {
 						k = ks.canon(k, kd.collURI)
 						idx[k] = eng.keyAppend(idx[k], node, len(idx))
