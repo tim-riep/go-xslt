@@ -2202,25 +2202,28 @@ type evalEnv struct {
 	// immediately before each dispatch, so a callee reads the focus of ITS own
 	// call site; it is nil for the sites that build an evalEnv outside eng.eval.
 	focusNode *xmltree.Node
-	// ns, when set, remembers the prefixes resolved on el (nsMemo, the
-	// evaluation scratch's): eng.eval's plain path sets it, every other
-	// builder of an env leaves it nil and resolves through the element.
+	// ns, when set, remembers the prefixes resolved on el (nsMemo): eng.eval's
+	// plain path sets the evaluation scratch's, template matching the run's
+	// (patState.ns); every other builder of an env leaves it nil and resolves
+	// through the element.
 	ns *nsMemo
 }
 
-// nsMemo remembers the last two prefixes an evaluation scratch resolved on
-// a stylesheet element (evalEnv.ResolveNS) and what they resolved to. A
-// stylesheet element's in-scope namespaces never change during a run, so the
-// answer for (el, prefix) is the same whenever it is asked; the walk over
-// the element's ancestors was repeated for every prefixed call of every
-// evaluation (map:put, xs:decimal, …). The element is part of the memo:
-// another element starts it afresh.
+// nsMemo remembers prefixes resolved on stylesheet elements
+// (evalEnv.ResolveNS) and what they resolved to. A stylesheet element's
+// in-scope namespaces never change during a run, and they are those of the
+// nearest element that declares any (scope), so the answer for (scope, prefix)
+// is the same whenever it is asked: usually one for the whole stylesheet,
+// whose outermost element declares them all. An element of another scope
+// starts the memo afresh.
 type nsMemo struct {
-	el  *xmltree.Node
-	n   int
-	pfx [2]string
-	uri [2]string
-	ok  [2]bool
+	el    *xmltree.Node // the element asked for last, whose scope is scope
+	scope *xmltree.Node
+	n     int // how many of the places are taken
+	next  int // the place the next prefix takes once all are
+	pfx   [6]string
+	uri   [6]string
+	ok    [6]bool
 }
 
 // asTypeCtx builds the minimal xpath.Context needed to resolve a prefixed
@@ -2397,7 +2400,10 @@ func (e *evalEnv) ResolveNS(prefix string) (string, bool) {
 		return e.el.LookupPrefix(prefix)
 	}
 	if m.el != e.el {
-		m.el, m.n = e.el, 0
+		m.el = e.el
+		if s := nsScope(e.el); s != m.scope {
+			m.scope, m.n, m.next = s, 0, 0
+		}
 	}
 	for i := 0; i < m.n; i++ {
 		if m.pfx[i] == prefix {
@@ -2407,7 +2413,8 @@ func (e *evalEnv) ResolveNS(prefix string) (string, bool) {
 	uri, ok := e.el.LookupPrefix(prefix)
 	i := m.n
 	if i == len(m.pfx) {
-		i = len(m.pfx) - 1 // a third prefix takes the second slot
+		i = m.next // (in turns, so that no two push each other out for ever)
+		m.next = (i + 1) % len(m.pfx)
 	} else {
 		m.n++
 	}

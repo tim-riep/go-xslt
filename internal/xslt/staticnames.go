@@ -237,10 +237,11 @@ func (m *nameMemo) seesLocal(el *xmltree.Node, uri, local string) bool {
 }
 
 // nsScope returns the innermost element around el, or el, that declares a
-// namespace.
+// namespace (or keeps out those of its ancestors): what el.LookupPrefix
+// answers depends on it alone.
 func nsScope(el *xmltree.Node) *xmltree.Node {
 	for ; el != nil; el = el.Parent {
-		if len(el.NSDecls()) > 0 {
+		if len(el.NSDecls()) > 0 || el.NSBarrier() {
 			return el
 		}
 	}

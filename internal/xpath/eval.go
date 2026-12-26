@@ -2787,6 +2787,9 @@ type plainNameTest struct {
 	// matches it by the length of its namespace alone (no memequal call
 	// for the usual document in no namespace); cmpURI is then false.
 	noNS bool
+	// hit is the name that matched last in one walk of
+	// collectDescendantsPlain: nodes of one name share it.
+	hit *xmltree.Name
 }
 
 // decidePlainName decides a plain name test for the step's axis, in the
@@ -2881,7 +2884,7 @@ func appendMatches(dst, candidates NodeSet, step *Step, ctx *Context, pc *prefix
 				if nm == nil {
 					nm = &unnamed
 				}
-				if (pn.noNS && len(nm.Space) != 0) || (pn.cmpURI && nm.Space != pn.uri) || (pn.cmpLocal && nm.Local != pn.local) {
+				if (pn.cmpLocal && nm.Local != pn.local) || (pn.noNS && len(nm.Space) != 0) || (pn.cmpURI && nm.Space != pn.uri) {
 					continue
 				}
 				is = nm

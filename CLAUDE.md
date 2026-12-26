@@ -1289,11 +1289,19 @@ Desktop GUI (**run from `desktop/`**):
   0x21..0x7F (else strings.Map), `runePrefix` cuts at a character's end only
   for valid UTF-8 (else `[]rune`), and `titleCaseAlready` is
   `titleCaseWords`' walk testing instead of writing — a change to one is
-  made in the other (`TestTitleCaseWordsMatchesBuilt`). `nsMemo` (two
-  slots on the evalScratch) is set on `evalEnv.ns` ONLY on eval's plain
-  path (`sc.el == el`); every other builder of an evalEnv leaves it nil; it
-  relies on a stylesheet element's in-scope namespaces never changing in a
-  run (`TestResolveNSMemoMatchesLookup`). `setStaticContext` keeps the
+  made in the other (`TestTitleCaseWordsMatchesBuilt`). `nsMemo` (six
+  prefixes, taken in turns) is set on `evalEnv.ns` ONLY on eval's plain
+  path (`sc.el == el`, the evalScratch's) and in `matchingTemplatesCtx` (the
+  run's, `patState.ns`); every other builder of an evalEnv leaves it nil. It
+  is kept per namespace scope (`nsScope`, the nearest element that declares
+  anything), not per element, and relies on a stylesheet element's in-scope
+  namespaces never changing in a run (`TestResolveNSMemoMatchesLookup`).
+  `matchingTemplatesCtx` builds its env and context for the first rule and
+  sets only what depends on the rule's element for the next one, besides
+  `ClearEvaluationState` and `env.focusNode`: a new field of either that
+  depends on the rule, or that an evaluation writes, is set there too
+  (`TestRulesMatchApart`). A name test compares the local name before the
+  namespace URI, which is long and the same for most elements. `setStaticContext` keeps the
   static part for another element of the same root (`sc.root`) under
   `uniformStatic` (no xpath-default-namespace or default-collation, no 1.0
   compatibility in force, one package, no imported schema), storing only
