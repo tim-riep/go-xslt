@@ -661,9 +661,9 @@ func typedValueOf(st *SimpleType, raw string) xpath.Object {
 // selectAlternativeType applies conditional type assignment: it returns the type
 // selected by the element declaration's alternatives (1.1 only), or nil to keep
 // the declared type.
-func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) (Type, error) {
+func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) Type {
 	if s.version != Version11 || len(decl.alternatives) == 0 {
-		return nil, nil
+		return nil
 	}
 	// CTA tests see the element's INHERITED attributes too (§3.4.4.1 —
 	// cta0009/cta0014: @type declared inheritable on an ancestor); asserts do
@@ -690,7 +690,7 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) (Typ
 	el = cp
 	for _, alt := range decl.alternatives {
 		if alt.test == nil {
-			return alt.typ, nil // default alternative
+			return alt.typ // default alternative
 		}
 		if ctx.Captured() {
 			ctx = &xpath.Context{} // (and the next element gets a pair of its own)
@@ -709,8 +709,8 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) (Typ
 			continue
 		}
 		if xpath.ToBool(obj) {
-			return alt.typ, nil
+			return alt.typ
 		}
 	}
-	return nil, nil
+	return nil
 }

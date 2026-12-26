@@ -111,8 +111,6 @@ func validBlockFinal(elem, attr, v string, ver Version) bool {
 		} else {
 			allowed = blockFinalSet("extension", "restriction", "list", "union")
 		}
-	default:
-		allowed = blockFinalSet("extension", "restriction", "substitution", "list", "union")
 	}
 	for _, tok := range xmltree.Fields(v) {
 		if !allowed[tok] {
@@ -555,16 +553,9 @@ func (c *compiler) parseOpenContent(node *xmltree.Node) (*openContent, error) {
 	if mode == "none" {
 		return &openContent{mode: "none"}, nil
 	}
-	anyEl := firstXSChild(node, "any")
-	if anyEl == nil {
-		return nil, invalidf("", "xs:openContent with mode %q requires an xs:any child", mode)
-	}
-	wc, err := c.parseWildcard(anyEl)
+	wc, err := c.parseWildcard(firstXSChild(node, "any")) // there is one (checkDeclConstraints)
 	if err != nil {
 		return nil, err
-	}
-	if wc.process == "" {
-		wc.process = "lax"
 	}
 	return &openContent{mode: mode, wc: wc}, nil
 }
@@ -619,10 +610,7 @@ func (c *compiler) applyDefaultAttrs(ct *ComplexType, node *xmltree.Node) error 
 		attrIs(node, "defaultAttributesApply", "false") {
 		return nil
 	}
-	ag, ok := c.attrGroups[sd.defaultAttrs]
-	if !ok {
-		return invalidf("src-resolve", "defaultAttributes group %s does not resolve", sd.defaultAttrs)
-	}
+	ag := c.attrGroups[sd.defaultAttrs] // resolved in compile
 	seen := map[xname]bool{}
 	for _, u := range ct.attrUses {
 		seen[u.decl.name] = true
@@ -656,9 +644,6 @@ func (c *compiler) parseSimpleContent(ct *ComplexType, sc *xmltree.Node) error {
 	ct.derivation = "extension"
 	if body == nil {
 		body, ct.derivation = res, "restriction"
-	}
-	if body == nil {
-		return invalidf("", "simpleContent without extension/restriction")
 	}
 	if res != nil {
 		// The simpleContent restriction content model orders facets strictly before
@@ -786,9 +771,6 @@ func (c *compiler) parseComplexContent(ct *ComplexType, cc *xmltree.Node, mixed 
 	ct.derivation = "extension"
 	if body == nil {
 		body, ct.derivation = res, "restriction"
-	}
-	if body == nil {
-		return invalidf("", "complexContent without extension/restriction")
 	}
 	baseRef, _ := body.AttrLocal("base")
 	base, err := c.resolveType(body, baseRef)
@@ -1742,24 +1724,6 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 	return xpath.AtomDerivesFrom(ds.resolvePrim(), bp)
 }
 
-func collectContentDeclMap(p *particle, out map[xname]*ElementDecl, seen map[*modelGroup]bool) {
-	if p == nil {
-		return
-	}
-	switch t := p.term.(type) {
-	case *ElementDecl:
-		out[t.name] = t
-	case *modelGroup:
-		if seen[t] {
-			return
-		}
-		seen[t] = true
-		for _, sub := range t.particles {
-			collectContentDeclMap(sub, out, seen)
-		}
-	}
-}
-
 // checkGroupCycles rejects a circular (infinite) model-group reference, e.g. a
 // group whose content references itself directly or transitively.
 func (c *compiler) checkGroupCycles() error {
@@ -1806,27 +1770,16 @@ func (c *compiler) parseGroupBody(node *xmltree.Node) (*modelGroup, error) {
 // schema's target namespace requires @form absent and a containing complex
 // type derived by RESTRICTION (src-element 5 / src-attribute 4 — target002/
 // target004 place it in an extension and are invalid).
-func localTargetNS(ch *xmltree.Node, ver Version, tns string) (string, bool, error) {
+func localTargetNS(ch *xmltree.Node, tns string) (string, bool, error) {
 	v, ok := ch.AttrLocal("targetNamespace")
 	if !ok {
 		return "", false, nil
-	}
-	if ver == Version10 {
-		// The attribute does not exist in the 1.0 schema for schemas
-		// (s3_2_3si05s runs under 1.0 too and expects rejection).
-		return "", false, invalidf("src-element", "@targetNamespace on a local declaration is an XSD 1.1 feature")
 	}
 	v = applyWhiteSpace("collapse", v)
 	if v == tns {
 		return v, true, nil
 	}
-	if _, hasForm := ch.AttrLocal("form"); hasForm {
-		return "", false, invalidf("src-element", "@targetNamespace and @form are mutually exclusive")
-	}
 	for n := ch.Parent; n != nil && n.Kind == xmltree.KindElement; n = n.Parent {
-		if n.Space() != xsNS {
-			continue
-		}
 		switch n.Local() {
 		case "restriction":
 			// A restriction OF xs:anyType is no restriction context at all —
@@ -1849,16 +1802,10 @@ func localTargetNS(ch *xmltree.Node, ver Version, tns string) (string, bool, err
 
 func (c *compiler) parseLocalElement(ch *xmltree.Node) (*ElementDecl, error) {
 	if ref, ok := ch.AttrLocal("ref"); ok {
-		if _, hasName := ch.AttrLocal("name"); hasName {
-			return nil, invalidf("", "xs:element has both ref and name")
-		}
 		if _, hasTN := ch.AttrLocal("targetNamespace"); hasTN {
 			// @targetNamespace belongs to a local DECLARATION, never a
 			// reference (s3_2_3si10).
 			return nil, invalidf("src-element", "xs:element ref cannot carry targetNamespace")
-		}
-		if _, hasType := ch.AttrLocal("type"); hasType {
-			return nil, invalidf("", "xs:element ref cannot also have a type")
 		}
 		rn := resolveQName(ch, ref)
 		if ed, ok := c.sch.elements[rn]; ok {
@@ -1881,7 +1828,7 @@ func (c *compiler) parseLocalElement(ch *xmltree.Node) (*ElementDecl, error) {
 	} else if c.elementQualified {
 		ns = c.tns
 	}
-	if tn, ok, err := localTargetNS(ch, c.sch.version, c.tns); err != nil {
+	if tn, ok, err := localTargetNS(ch, c.tns); err != nil {
 		return nil, err
 	} else if ok {
 		ns = tn
@@ -1987,11 +1934,6 @@ func (c *compiler) parseWildcard(ch *xmltree.Node) (*wildcard, error) {
 			default:
 				if !validQNameLexical(tok) {
 					return nil, invalidf("", "invalid QName in notQName %q", tok)
-				}
-				if i := strings.IndexByte(tok, ':'); i >= 0 {
-					if _, ok := ch.LookupPrefix(tok[:i]); !ok {
-						return nil, invalidf("", "undeclared prefix in notQName %q", tok)
-					}
 				}
 				n := resolveQName(ch, tok)
 				// A name that the wildcard would not admit anyway cannot be
@@ -2314,12 +2256,6 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 	// referenced declaration's (cta0012); resolved after the decl below.
 	useInh, hasUseInh := ch.AttrLocal("inheritable")
 	if ref, ok := ch.AttrLocal("ref"); ok {
-		if _, hasName := ch.AttrLocal("name"); hasName {
-			return nil, invalidf("", "xs:attribute has both ref and name")
-		}
-		if _, hasType := ch.AttrLocal("type"); hasType {
-			return nil, invalidf("", "xs:attribute ref cannot also have a type")
-		}
 		rn := resolveQName(ch, ref)
 		ad, ok := c.sch.attributes[rn]
 		if ok && !c.reachableNS(rn.Space) {
@@ -2346,7 +2282,7 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 		} else if c.attributeQualified {
 			ns = c.tns
 		}
-		if tn, tok, err := localTargetNS(ch, c.sch.version, c.tns); err != nil {
+		if tn, tok, err := localTargetNS(ch, c.tns); err != nil {
 			return nil, err
 		} else if tok {
 			ns = tn
@@ -2427,27 +2363,15 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 // most one leading annotation, and exactly one derivation (restriction XOR list
 // XOR union).
 func checkSimpleTypeStructure(node *xmltree.Node) error {
-	var nAnnot, nDeriv int
-	sawDeriv := false
+	nDeriv := 0
 	for _, ch := range node.Children {
 		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
 		switch ch.Local() {
-		case "annotation":
-			nAnnot++
-			if sawDeriv {
-				return invalidf("", "xs:annotation must be the first child of xs:simpleType")
-			}
 		case "restriction", "list", "union":
 			nDeriv++
-			sawDeriv = true
-		default:
-			sawDeriv = true
 		}
-	}
-	if nAnnot > 1 {
-		return invalidf("", "xs:simpleType has more than one annotation")
 	}
 	if nDeriv != 1 {
 		return invalidf("", "xs:simpleType must have exactly one of restriction/list/union")
@@ -2458,9 +2382,6 @@ func checkSimpleTypeStructure(node *xmltree.Node) error {
 	topLevel := node.Parent != nil && (isXS(node.Parent, "schema") || isXS(node.Parent, "redefine") || isXS(node.Parent, "override"))
 	if named && !topLevel {
 		return invalidf("st-props-correct", "a local xs:simpleType must not have a name")
-	}
-	if !named && topLevel {
-		return invalidf("st-props-correct", "a top-level xs:simpleType requires a name")
 	}
 	// The derivation itself takes its base either by reference or inline, never
 	// both, and never twice.
@@ -2532,15 +2453,6 @@ func hasFacetChildren(node *xmltree.Node) bool {
 		}
 	}
 	return false
-}
-
-// absentGroup is the stand-in for a model group reference that resolves to
-// nothing: it admits any content, so an incomplete schema constrains nothing
-// through the missing group instead of being rejected outright.
-func absentGroup() *modelGroup {
-	return &modelGroup{compositor: cSeq, particles: []*particle{
-		{min: 0, max: unbounded, term: &wildcard{nsMode: "any", process: "skip"}},
-	}}
 }
 
 // checkSubstitutionGroups enforces the constraints on substitution-group

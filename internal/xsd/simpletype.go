@@ -11,12 +11,9 @@ import (
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
 
-// validate checks a raw lexical value against the simple type, applying the
-// type's effective whiteSpace processing first.
-func (st *SimpleType) validate(raw string) error { return st.validateIn(raw, nil) }
-
-// validateIn is validate carrying the INSTANCE NODE whose value is being
-// checked. One facet needs it: an enumeration over xs:QName or xs:NOTATION
+// validateIn checks a raw lexical value against the simple type, applying the
+// type's effective whiteSpace processing first. It carries the INSTANCE NODE
+// whose value is being checked (or nil). One facet needs it: an enumeration over xs:QName or xs:NOTATION
 // constrains the VALUE space (XSD 1.0 Part 2 §4.3.5), whose members are
 // EXPANDED names — so "one:mp3" and "smokey:mp3" are the same value when both
 // prefixes are bound to the same namespace, and the instance's own bindings
@@ -214,8 +211,6 @@ func xmlFields(s string) []string {
 		return r == ' ' || r == '\t' || r == '\n' || r == '\r'
 	})
 }
-
-func (st *SimpleType) check(v string) error { return st.checkIn(v, nil) }
 
 func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 	if st == absentType {

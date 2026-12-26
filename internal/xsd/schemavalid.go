@@ -333,7 +333,8 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 	}
 
 	// Position-dependent attributes. A top-level declaration is named and has no
-	// occurrence or use of its own; a local one is the mirror image.
+	// occurrence or use of its own (checked with its parent, below); a local one
+	// is the mirror image.
 	topLevel := el.Parent != nil && el.Parent.Kind == xmltree.KindElement &&
 		el.Parent.Space() == xsNS &&
 		(el.Parent.Local() == "schema" || el.Parent.Local() == "redefine" || el.Parent.Local() == "override")
@@ -346,11 +347,6 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 		if topLevel {
 			if !has("name") {
 				return invalidf("", "a top-level xs:%s requires a name", el.Local())
-			}
-			for _, a := range []string{"minOccurs", "maxOccurs", "use", "form", "ref"} {
-				if has(a) {
-					return invalidf("", "a top-level xs:%s must not have @%s", el.Local(), a)
-				}
 			}
 		}
 	}
@@ -469,13 +465,6 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 				return invalidf("", "xs:all must have maxOccurs=1")
 			}
 		}
-		if a, ok := el.AttrLocal("minOccurs"); ok {
-			switch applyWhiteSpace("collapse", a) {
-			case "0", "1":
-			default:
-				return invalidf("", "xs:all minOccurs must be 0 or 1")
-			}
-		}
 		if v == Version10 {
 			for _, ch := range el.Children {
 				if ch.Kind != xmltree.KindElement || ch.Space() != xsNS || ch.Local() != "element" {
@@ -488,13 +477,6 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 						return invalidf("", "a member of xs:all must have maxOccurs 0 or 1")
 					}
 				}
-			}
-		}
-	case "sequence", "choice":
-		// An xs:all may only be the whole content model, never nested.
-		for _, ch := range el.Children {
-			if isXS(ch, "all") {
-				return invalidf("", "xs:all may only appear as the top-level content model")
 			}
 		}
 	case "appinfo", "documentation":
@@ -692,9 +674,6 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 				if has(a) {
 					return invalidf("", "xs:element ref is not compatible with %s", a)
 				}
-			}
-			if hasChild("simpleType") || hasChild("complexType") {
-				return invalidf("", "xs:element ref must not have an inline type")
 			}
 		}
 		if has("type") && (hasChild("simpleType") || hasChild("complexType")) {

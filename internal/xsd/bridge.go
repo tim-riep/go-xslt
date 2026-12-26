@@ -612,7 +612,7 @@ func (s *Schema) validateAttributeValue(a *xmltree.Node, t Type) error {
 	if !ok || st == nil {
 		return invalidf("cvc-attribute.2", "attribute %s cannot be validated against a complex type", nameOf(a))
 	}
-	if err := s.yearZeroOK(st, a.Value); err != nil {
+	if err := s.yearZeroOKSimple(st, a.Value); err != nil {
 		return err
 	}
 	if err := st.validateIn(a.Value, a); err != nil {
@@ -620,14 +620,6 @@ func (s *Schema) validateAttributeValue(a *xmltree.Node, t Type) error {
 	}
 	s.noteNodeType(a, st)
 	return nil
-}
-
-// isWholeDocument reports whether el is the document element of its own tree
-// (as opposed to a subtree plucked out of a larger one) — see ValidateNode for
-// what that decides.
-func isWholeDocument(el *xmltree.Node) bool {
-	p := el.Parent
-	return p == nil || p.Kind == xmltree.KindDocument
 }
 
 // unparsedOf returns the unparsed (NDATA) entity names declared by the DTD of
@@ -657,7 +649,7 @@ func unparsedOf(n *xmltree.Node) map[string]bool {
 //
 // Three separate reasons the walk cannot run on the caller's own nodes:
 //
-//   - TEXT SHAPE. The validator inspects children one by one (hasNonWSText,
+//   - TEXT SHAPE. The validator inspects children one by one (nonWSText,
 //     elementText, elementHasContent) on the shape Parse
 //     always produces: no empty text nodes, no two adjacent ones. Constructed
 //     XSLT content violates both routinely (one text node per xsl:value-of,

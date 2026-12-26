@@ -30,9 +30,6 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 			// definition of the same kind instead of declaring one. Only an
 			// annotation child is admitted, @name must be absent, and forward
 			// references are legal (resolved in checkKeyrefs).
-			if c.sch.version == Version10 {
-				return nil, invalidf("src-identity-constraint", "identity-constraint @ref is an XSD 1.1 feature")
-			}
 			if _, hasName := ch.AttrLocal("name"); hasName {
 				return nil, invalidf("src-identity-constraint", "@name and @ref are mutually exclusive on xs:%s", kind)
 			}
@@ -50,11 +47,7 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 			continue
 		}
 		ic := &identityConstraint{kind: kind, ns: ch.InScopeNamespaces()}
-		name := declName(ch)
-		if !isNCName(name) {
-			return nil, invalidf("", "invalid identity-constraint name %q", name)
-		}
-		ic.name = xname{c.tns, name}
+		ic.name = xname{c.tns, declName(ch)}
 		if kind == "keyref" {
 			if r, ok := ch.AttrLocal("refer"); ok {
 				ic.refer = resolveQName(ch, r)
@@ -65,10 +58,7 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 				}
 			}
 		}
-		sel := firstXSChild(ch, "selector")
-		if sel == nil {
-			return nil, invalidf("", "identity constraint without a selector")
-		}
+		sel := firstXSChild(ch, "selector") // there is one, and a field (checkDeclConstraints)
 		sx, _ := sel.AttrLocal("xpath")
 		if err := validateIdentityXPath(sx, false, sel); err != nil {
 			return nil, err
@@ -94,9 +84,6 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 			ic.fields = append(ic.fields, fp)
 			ic.attrs = append(ic.attrs, fieldAttrsOf(fx, fch))
 			ic.fieldNS = append(ic.fieldNS, c.resolveXPathDefaultNS(fch))
-		}
-		if len(ic.fields) == 0 {
-			return nil, invalidf("", "identity constraint without a field")
 		}
 		out = append(out, ic)
 		c.allICs = append(c.allICs, ic)
@@ -361,40 +348,10 @@ func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltre
 	if !isNodes {
 		ns, isNodes = obj.(xpath.NodeSet)
 	}
-	if isNodes {
-		// The usual result of a selector or field path, taken as it is:
-		// Items would copy it into a []Item first. A carrier node unwraps to
-		// the item it stands for, exactly as Items does, and only a node
-		// counts; a set without carriers — the rule — is returned as it is.
-		carriers := false
-		for _, n := range ns {
-			if n != nil && n.RealItem() != nil {
-				carriers = true
-				break
-			}
-		}
-		if !carriers {
-			return []*xmltree.Node(ns), nil
-		}
-		nodes := make([]*xmltree.Node, 0, len(ns))
-		for _, n := range ns {
-			if n != nil && n.RealItem() != nil {
-				if nd, ok := n.RealItem().(*xmltree.Node); ok {
-					nodes = append(nodes, nd)
-				}
-				continue
-			}
-			nodes = append(nodes, n)
-		}
-		return nodes, nil
+	if !isNodes {
+		return nil, nil // the empty sequence: no other value has a path (validateIdentityXPath)
 	}
-	var nodes []*xmltree.Node
-	for _, it := range xpath.Items(obj) {
-		if n, ok := it.(*xmltree.Node); ok {
-			nodes = append(nodes, n)
-		}
-	}
-	return nodes, nil
+	return ns, nil // elements and attributes of the instance, no carrier among them
 }
 
 const tupleSep = "\x00"
@@ -888,7 +845,7 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 	} else if decl != nil && len(decl.alternatives) > 0 {
 		// … of which one may select another than the declared type: the
 		// "selected type definition" governs (Structures 1.1 §3.3.4.4).
-		if alt, err := s.selectAlternativeType(decl, el); err == nil && alt != nil {
+		if alt := s.selectAlternativeType(decl, el); alt != nil {
 			typ = alt
 		}
 		cached = true // the tests are not evaluated again

@@ -408,15 +408,12 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	}
 	for _, w := range simpleOrder {
 		c.setDoc(w.sd)
-		name := declName(w.node)
-		st, ok := sch.types[xname{w.sd.tns, name}].(*SimpleType)
-		if !ok {
-			return nil, invalidf("", "conflicting definitions for type %s", name)
-		}
+		name := xname{w.sd.tns, declName(w.node)}
+		st := sch.types[name].(*SimpleType) // made in pass 1
 		if err := c.parseSimpleTypeInto(st, w.node); err != nil {
 			return nil, err
 		}
-		if err := redefined(&typeRedefs, "simpleType", xname{w.sd.tns, name}); err != nil {
+		if err := redefined(&typeRedefs, "simpleType", name); err != nil {
 			return nil, err
 		}
 	}
@@ -570,15 +567,12 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	}
 	for _, w := range ctOrder {
 		c.setDoc(w.sd)
-		name := declName(w.node)
-		ct, ok := sch.types[xname{w.sd.tns, name}].(*ComplexType)
-		if !ok {
-			return nil, invalidf("", "conflicting definitions for type %s", name)
-		}
+		name := xname{w.sd.tns, declName(w.node)}
+		ct := sch.types[name].(*ComplexType) // made in pass 1
 		if err := c.parseComplexTypeInto(ct, w.node); err != nil {
 			return nil, err
 		}
-		if err := redefined(&typeRedefs, "complexType", xname{w.sd.tns, name}); err != nil {
+		if err := redefined(&typeRedefs, "complexType", name); err != nil {
 			return nil, err
 		}
 	}
@@ -1116,15 +1110,7 @@ func (c *compiler) buildSubstitutionGroups() {
 // --- global element / attribute ---------------------------------------------
 
 func (c *compiler) parseGlobalElement(node *xmltree.Node) error {
-	name := declName(node)
-	if name == "" {
-		return ErrUnsupported
-	}
-	decl := c.sch.elements[xname{c.tns, name}]
-	if decl == nil {
-		decl = &ElementDecl{name: xname{c.tns, name}}
-		c.sch.elements[decl.name] = decl
-	}
+	decl := c.sch.elements[xname{c.tns, declName(node)}] // made in pass 1
 	if err := c.fillElementCommon(decl, node); err != nil {
 		return err
 	}
@@ -1150,7 +1136,7 @@ func (c *compiler) parseGlobalElement(node *xmltree.Node) error {
 			break // a missing component is no error of the schema (Structures 1.0 §5.3; missing001, missing003)
 		}
 		if c.sch.elements[h] == nil || !c.reachableNS(h.Space) {
-			return invalidAt(node, "src-resolve", "the substitution group head %s of element %s is not declared", h, name)
+			return invalidAt(node, "src-resolve", "the substitution group head %s of element %s is not declared", h, decl.name.Local)
 		}
 	}
 	decl.abstract = attrIs(node, "abstract", "true")
@@ -1230,15 +1216,7 @@ func (c *compiler) fillElementCommon(decl *ElementDecl, node *xmltree.Node) erro
 }
 
 func (c *compiler) parseGlobalAttribute(node *xmltree.Node) error {
-	name := declName(node)
-	if name == "" {
-		return ErrUnsupported
-	}
-	ad := c.sch.attributes[xname{c.tns, name}]
-	if ad == nil {
-		ad = &AttributeDecl{name: xname{c.tns, name}}
-		c.sch.attributes[ad.name] = ad
-	}
+	ad := c.sch.attributes[xname{c.tns, declName(node)}] // made in pass 1
 	st, err := c.attributeType(node)
 	if err != nil {
 		return err
@@ -2216,9 +2194,6 @@ func (c *compiler) parseList(st *SimpleType, l *xmltree.Node) error {
 		if holdsList(it) {
 			return invalidf("cos-list-of-atomic", "a list's item type must be atomic or a union (not a list)")
 		}
-		if c.sch.version == Version11 && isURTypeSimple(it) {
-			return invalidf("cos-list-of-atomic", "an ur-type is not a valid list item type")
-		}
 		st.item = it
 	} else {
 		return invalidf("", "list without an item type")
@@ -2230,13 +2205,6 @@ func (c *compiler) parseUnion(st *SimpleType, u *xmltree.Node) error {
 	st.variety = vUnion
 	if mt, ok := u.AttrLocal("memberTypes"); ok {
 		for _, ref := range xmltree.Fields(mt) {
-			// src-resolve: a QName with an undeclared prefix does not resolve —
-			// it must not silently fall back to the absent namespace (stE008).
-			if i := strings.IndexByte(ref, ':'); i > 0 {
-				if _, bound := u.LookupPrefix(ref[:i]); !bound {
-					return invalidf("src-resolve", "undefined namespace prefix in %q", ref)
-				}
-			}
 			m, err := c.resolveSimpleType(u, ref)
 			if err != nil {
 				return err

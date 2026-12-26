@@ -779,9 +779,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		// alternatives select.
 		declared := decl.typ
 		if s.version == Version11 && len(decl.alternatives) > 0 {
-			if alt, err := s.selectAlternativeType(decl, el); err != nil {
-				return err
-			} else if alt != nil {
+			if alt := s.selectAlternativeType(decl, el); alt != nil {
 				declared = alt
 			}
 		}
@@ -795,9 +793,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	} else if s.version == Version11 && len(decl.alternatives) > 0 {
 		// selectAlternativeType's own first test, made here so that the
 		// call is spared for every element without alternatives.
-		if alt, err := s.selectAlternativeType(decl, el); err != nil {
-			return err
-		} else if alt != nil {
+		if alt := s.selectAlternativeType(decl, el); alt != nil {
 			typ = alt // XSD 1.1 conditional type assignment
 		}
 	}
@@ -1297,20 +1293,7 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 	return s.checkAssertsIn(ct, el, cm, false)
 }
 
-// yearZeroOK rejects the year 0000 in the date family under XSD 1.0 (1.1
-// adopts the proleptic calendar where it is valid).
-func (s *Schema) yearZeroOK(t Type, raw string) error {
-	if s.version != Version10 {
-		return nil
-	}
-	st, ok := t.(*SimpleType)
-	if !ok || st == nil {
-		return nil
-	}
-	return s.yearZeroOKSimple(st, raw)
-}
-
-// yearZeroPrim reports whether yearZeroOK has anything to check for a value
+// yearZeroPrim reports whether yearZeroOKSimple has anything to check for a value
 // of primitive prim (for a list or a union: of its item or a member).
 func yearZeroPrim(prim xpath.AtomType) bool {
 	switch prim {
@@ -1320,7 +1303,8 @@ func yearZeroPrim(prim xpath.AtomType) bool {
 	return false
 }
 
-// yearZeroOKSimple is yearZeroOK for a simple type held as such; a type the
+// yearZeroOKSimple rejects the year 0000 in the date family under XSD 1.0 (1.1
+// adopts the proleptic calendar where it is valid); a type the
 // compile pass cached answers without resolving its primitive.
 func (s *Schema) yearZeroOKSimple(st *SimpleType, raw string) error {
 	if s.version != Version10 || st.cacheOK && !st.yearZero {
@@ -1609,10 +1593,6 @@ func (s *Schema) childModelOf(ct *ComplexType) *childModel {
 
 // validateChildren checks the child element sequence against the content model
 // and recursively validates each child against its governing declaration.
-func (s *Schema) validateChildren(ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, scopes map[xname]*keyTable) error {
-	return s.validateChildrenIn(ct, el, kids, scopes, nil)
-}
-
 // validateChildrenIn is validateChildren given ct's child model when the
 // caller holds it (nil: looked up here).
 func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, scopes map[xname]*keyTable, cm *childModel) error {
@@ -2273,8 +2253,8 @@ func childElements(el *xmltree.Node) []*xmltree.Node {
 	return out
 }
 
-// childElementsAndText is childElements(el) together with hasNonWSText(el),
-// in one pass over the children.
+// childElementsAndText is childElements(el) together with whether el has a
+// text child that nonWSText holds of, in one pass over the children.
 func childElementsAndText(el *xmltree.Node) (kids []*xmltree.Node, nonWS bool) {
 	n := 0
 	for _, ch := range el.Children {
@@ -2305,15 +2285,6 @@ func childElementsAndText(el *xmltree.Node) (kids []*xmltree.Node, nonWS bool) {
 func hasChildElements(el *xmltree.Node) bool {
 	for _, ch := range el.Children {
 		if ch.Kind == xmltree.KindElement {
-			return true
-		}
-	}
-	return false
-}
-
-func hasNonWSText(el *xmltree.Node) bool {
-	for _, ch := range el.Children {
-		if ch.Kind == xmltree.KindText && nonWSText(ch.Value) {
 			return true
 		}
 	}
