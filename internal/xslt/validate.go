@@ -303,6 +303,27 @@ func checkExcludeResultPrefixes(el *xmltree.Node, v string) error {
 	return nil
 }
 
+// checkExtensionPrefixes validates an [xsl:]extension-element-prefixes value:
+// every prefix must be bound, #default to a default namespace (XTSE1430), and
+// none to a reserved namespace, which cannot be that of an extension
+// instruction (XTSE0085, extension-functions-0105).
+func checkExtensionPrefixes(el *xmltree.Node, v string) error {
+	for _, tok := range xmltree.Fields(v) {
+		pfx := tok
+		if pfx == "#default" {
+			pfx = ""
+		}
+		uri, bound := el.LookupPrefix(pfx)
+		if !bound || uri == "" {
+			return errAt(el, "err:XTSE1430: prefix %q in extension-element-prefixes has no namespace binding", tok)
+		}
+		if isReservedNS(uri) {
+			return errAt(el, "err:XTSE0085: prefix %q in extension-element-prefixes names a reserved namespace", tok)
+		}
+	}
+	return nil
+}
+
 // vOneCharAttrs: xsl:decimal-format attributes that must hold a single character.
 var vOneCharAttrs = map[string]bool{
 	"decimal-separator": true, "grouping-separator": true, "percent": true,
@@ -378,14 +399,8 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 			}
 		}
 		if v, ok := el.Attr(NS, "extension-element-prefixes"); ok {
-			for _, tok := range xmltree.Fields(v) {
-				pfx := tok
-				if pfx == "#default" {
-					pfx = ""
-				}
-				if _, bound := el.LookupPrefix(pfx); !bound {
-					return errAt(el, "err:XTSE1430: prefix %q in extension-element-prefixes has no namespace binding", tok)
-				}
+			if err := checkExtensionPrefixes(el, v); err != nil {
+				return err
 			}
 		}
 		if v, ok := el.Attr(NS, "inherit-namespaces"); ok {
@@ -1060,20 +1075,8 @@ func validateXSLTElement(el *xmltree.Node) error {
 		}
 	}
 	if v, ok := el.AttrLocal("extension-element-prefixes"); ok {
-		for _, tok := range xmltree.Fields(v) {
-			if tok == "#all" || tok == "#default" {
-				continue
-			}
-			uri, bound := el.LookupPrefix(tok)
-			if !bound {
-				return errAt(el, "err:XTSE1430: prefix %q in extension-element-prefixes has no namespace binding", tok)
-			}
-			// A reserved namespace (the XSLT namespace itself, or the
-			// standard xs/xsi/fn/math namespaces) can never name an
-			// extension instruction namespace (extension-functions-0105).
-			if isReservedNS(uri) {
-				return errAt(el, "err:XTSE0085: prefix %q in extension-element-prefixes names a reserved namespace", tok)
-			}
+		if err := checkExtensionPrefixes(el, v); err != nil {
+			return err
 		}
 	}
 

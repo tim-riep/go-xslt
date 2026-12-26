@@ -223,3 +223,15 @@ func TestCoreBackwardsCompatible(t *testing.T) {
 		{body: `<xsl:template match="/"><ok/></xsl:template><xsl:template name="t" version="1.0"/>`, want: `<ok/>`},
 	})
 }
+
+// The target of xsl:evaluate is never in XPath 1.0 compatibility mode
+// (§10.4.1), whatever the instruction around it is processed with.
+func TestCoreEvaluateIsNot10(t *testing.T) {
+	bc := Features{BackwardsCompatible: true}
+	coreFeatRun(t, "", "1.0", bc, []coreCase{
+		{body: `<xsl:value-of select="'1' + '1'"/>`, want: "2"},
+		{body: `<xsl:evaluate xpath="'&quot;1&quot; + &quot;1&quot;'"/>`, code: "XPTY0004"},
+		{body: `<xsl:evaluate xpath="'&quot;1&quot; + &quot;1&quot;'" schema-aware="yes" base-uri="urn:x"/>`, code: "XPTY0004"},
+		{body: `<xsl:evaluate xpath="'1 + 1'"/>`, want: "2"},
+	})
+}

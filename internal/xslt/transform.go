@@ -2445,6 +2445,7 @@ type evalOverride struct {
 	// a type name from an imported schema must not resolve
 	// (evaluate-012/013/014, whose expected error is XTDE3160).
 	noSchema bool
+	dynamic  bool // set for every such expression, whatever else is
 }
 
 // none reports an override that overrides nothing (the ordinary evaluation).
@@ -2452,7 +2453,7 @@ type evalOverride struct {
 // the generated equality function, two string comparisons included, twice
 // per evaluation.
 func (ov *evalOverride) none() bool {
-	return !ov.hasBase && !ov.hasDNS && !ov.noSchema && ov.base == "" && ov.dns == ""
+	return !ov.dynamic && !ov.hasBase && !ov.hasDNS && !ov.noSchema && ov.base == "" && ov.dns == ""
 }
 
 // evalScratch is the xpath.Context + evalEnv pair one evalWith call evaluates
@@ -2702,14 +2703,8 @@ func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOv
 	if ov.noSchema {
 		schemaTypes = nil
 	}
-	var bc10 bool
-	if eng.sheet.hasBackwardsCompat && eng.sheet.feat.BackwardsCompatible {
-		if ov.none() {
-			bc10 = eng.bcScope(el)
-		} else {
-			bc10 = inBackwardsCompatScope(el)
-		}
-	}
+	// (Never for a dynamically evaluated expression, §10.4.1.)
+	bc10 := eng.sheet.hasBackwardsCompat && eng.sheet.feat.BackwardsCompatible && ov.none() && eng.bcScope(el)
 	ctx.DecimalFormats = eng.sheet.decimalFormatsFor(el)
 	ctx.DefaultElemNS = dns
 	ctx.BaseURI, ctx.BaseNode = base, baseNode

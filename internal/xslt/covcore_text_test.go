@@ -22,6 +22,11 @@ func TestCoreStylesheetText(t *testing.T) {
 		{body: `<xsl:document type="xs:date"/>`, code: "XTSE1660"},
 		{body: `<xsl:param name="p" select="$p"/><xsl:template match="/"/>`, code: "XPST0008"},
 		{body: `<xsl:function name="f:f" xmlns:f="urn:f"><xsl:param name="a" as="xs:none"/></xsl:function><xsl:template match="/"/>`, code: "XPST0051"},
+		{body: `<e xsl:extension-element-prefixes="#default"/>`, code: "XTSE1430"},
+		{body: `<e xmlns="urn:e" xsl:extension-element-prefixes="#default"/>`, code: "XTDE1450"},
+		{body: `<xsl:text extension-element-prefixes="#default"/>`, code: "XTSE1430"},
+		{body: `<e xsl:extension-element-prefixes="xs"/>`, code: "XTSE0085"},
+		{body: `<xsl:text extension-element-prefixes="xs"/>`, code: "XTSE0085"},
 		{body: `<e xsl:extension-element-prefixes="none"/>`, code: "XTSE1430"},
 		{body: `<xsl:text extension-element-prefixes="none"/>`, code: "XTSE1430"},
 	})
