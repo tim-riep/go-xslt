@@ -2663,7 +2663,8 @@ func isNameCharByte(b byte) bool {
 // elements whose whitespace children are always removed (whitespace-015: the
 // runs before each xsl:sort of an xml:space="preserve" xsl:for-each go, the
 // run after the last one stays). Comments and PIs are invisible to the
-// adjacency test since §4.3 removes them first.
+// adjacency test since §4.3 removes them first; the text nodes they separated
+// are one, which mergeTextAcrossComments gave the position of the first.
 func stripDespiteXMLSpace(textNode *xmltree.Node) bool {
 	p := textNode.Parent
 	if p == nil || p.Kind != xmltree.KindElement {
@@ -2680,7 +2681,7 @@ func stripDespiteXMLSpace(textNode *xmltree.Node) bool {
 	}
 	idx := -1
 	for i, c := range p.Children {
-		if c == textNode {
+		if c == textNode || c.Kind == xmltree.KindText && c.Line == textNode.Line && c.Col == textNode.Col {
 			idx = i
 			break
 		}
@@ -2701,7 +2702,7 @@ func stripDespiteXMLSpace(textNode *xmltree.Node) bool {
 	}
 	for i := idx + 1; i < len(p.Children); i++ {
 		c := p.Children[i]
-		if c.Kind == xmltree.KindComment || c.Kind == xmltree.KindPI {
+		if c.Kind != xmltree.KindElement { // a comment, or more of the same text
 			continue
 		}
 		if isXSL(c, "param", "sort", "context-item", "on-completion") {
@@ -3073,11 +3074,6 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		name, err := c.requireAVT(el, "name")
 		if err != nil {
 			return nil, err
-		}
-		if _, ok := el.AttrLocal("type"); ok && !c.feat.SchemaAware {
-			// XTSE1660: @type requires schema-aware processing, which a basic
-			// processor never provides (type-0303).
-			return nil, errAt(el, "err:XTSE1660: xsl:element/@type requires a schema-aware processor")
 		}
 		var nsavt *avt
 		if v, ok := el.AttrLocal("namespace"); ok {

@@ -666,8 +666,6 @@ func validateXSLTElement(el *xmltree.Node) error {
 			return err
 		}
 	}
-	// @validation="strict"/"lax" (and @type at all) ask for schema validation,
-	// which a non-schema-aware processor cannot provide (validation-0101/0102).
 	// @validation="strict" asks for schema validation, which a non-schema-aware
 	// processor cannot provide (validation-0101). XSLT 3.0 deliberately makes
 	// validation="lax" acceptable without a schema (validation-0102b).
@@ -717,6 +715,12 @@ func validateXSLTElement(el *xmltree.Node) error {
 	}
 	if !known {
 		return nil
+	}
+
+	// @type (which every element that allows it reads as [xsl:]type) asks for
+	// schema validation, as below.
+	if v, ok := el.AttrLocal("type"); ok && spec.allows("type") && !featuresAt(el).SchemaAware {
+		return errAt(el, "err:XTSE1660: type=%q requires a schema-aware processor", v)
 	}
 
 	// Attributes: no-namespace attributes must be declared for the element or
@@ -1049,7 +1053,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 		}
 	}
 	// exclude-result-prefixes / extension-element-prefixes tokens must be bound
-	// (XTSE0280 / XTSE0808).
+	// (XTSE0808 / XTSE1430).
 	if v, ok := el.AttrLocal("exclude-result-prefixes"); ok {
 		if err := checkExcludeResultPrefixes(el, v); err != nil {
 			return err
@@ -1062,7 +1066,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 			}
 			uri, bound := el.LookupPrefix(tok)
 			if !bound {
-				return errAt(el, "err:XTSE0808: prefix %q in extension-element-prefixes has no namespace binding", tok)
+				return errAt(el, "err:XTSE1430: prefix %q in extension-element-prefixes has no namespace binding", tok)
 			}
 			// A reserved namespace (the XSLT namespace itself, or the
 			// standard xs/xsi/fn/math namespaces) can never name an
