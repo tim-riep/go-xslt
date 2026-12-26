@@ -71,3 +71,9 @@ func insOne(body string) string {
 }
 
 const insCircularKey = `<xsl:key name="circ" match="*" use="key('circ', '1')"/>`
+
+// insSchema is an xsl:import-schema of the declarations given, which are in no
+// namespace.
+func insSchema(decls string) string {
+	return `<xsl:import-schema><xs:schema>` + decls + `</xs:schema></xsl:import-schema>`
+}

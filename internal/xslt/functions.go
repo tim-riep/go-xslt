@@ -130,6 +130,11 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 	// Registry-based XSLT context functions (current-group, current-merge-*,
 	// accumulator-before/after, …) registered by instr_*.go via init().
 	if fn, ok := xsltFuncs[local]; ok {
+		if ctx != nil && strings.HasPrefix(local, "accumulator-") {
+			if err := acc2focus(ctx); err != nil {
+				return nil, true, err
+			}
+		}
 		if err := eng.checkCapturedFocus(local, ctx); err != nil {
 			return nil, true, err
 		}
