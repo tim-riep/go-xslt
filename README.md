@@ -187,18 +187,18 @@ untrusted input, run it in a separate process.
 ## Performance
 
 Against `xsltproc` and `xmllint` (libxslt/libxml2, C) on the same XSLT 1.0
-stylesheets, 37 MB input, whole process, Apple M4:
+stylesheets, 37 MB input, whole process, go-xslt 0.5.1 on an Apple M4:
 
 | Workload | go-xslt | libxslt / libxml2 |
 |---|---|---|
-| copy the document | 0.4 s | 0.7 s |
-| recursive apply-templates | 0.8 s | 1.2 s |
-| Muenchian grouping | 0.5 s | 0.9 s |
-| XPath predicates and functions | 0.4 s | 0.8 s |
-| XSD 1.0 validation | 0.4 s | 0.5 s |
+| copy the document | 0.3 s | 0.7 s |
+| recursive apply-templates | 0.4 s | 1.3 s |
+| Muenchian grouping | 0.3 s | 0.9 s |
+| XPath predicates and functions | 0.3 s | 0.9 s |
+| XSD 1.0 validation | 0.25 s | 0.6 s |
 
 So go-xslt is faster than the C libraries on every workload both can run,
-validation included. It uses somewhat more memory, with streaming available
+validation included. It uses about as much memory, with streaming available
 when memory matters. It implements XSLT 3.0, XPath 3.1 and XSD 1.1, which
 they do not.
 `go run scripts/bench/main.go` reproduces the table; `go run ./scripts/perfab`
