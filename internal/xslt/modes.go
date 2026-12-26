@@ -784,31 +784,20 @@ func (eng *engine) matchTemplate(node *xmltree.Node, mode string) *Template {
 // several built-in-rule hops down can still receive them (as-0601/0702/0703/
 // 0901/1001/1101).
 func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree.Node, params []*VarDef, callerR rt) error {
-	// There is no built-in rule for a function item: reaching one here means
-	// no template rule matched it, which is XTDE0555 (higher-order-functions-
-	// 069 supplies function items that DO match a rule and must not error).
-	if node != nil && node.RealItem() != nil {
-		if _, isFn := node.RealItem().(*xpath.Function); isFn {
-			return errAt(nil, "err:XTDE0555: no template rule matches a function item and there is no built-in rule for one")
-		}
-	}
 	policy := eng.sheet.modeDef(mode).onNoMatch
-	if node != nil && node.RealItem() != nil {
-		if arr, isArr := node.RealItem().(*xpath.Array); isArr {
-			// The built-in rule for an array applies templates to its members
-			// (xsl:apply-templates select="?*"), under every policy except the
-			// two that process nothing / refuse.
-			switch policy {
-			case "deep-skip":
-				return nil
-			case "fail":
-				return errAt(nil, "err:XTDE0555: no template rule matches an array and the mode's on-no-match is fail")
-			}
+	if item := node.RealItem(); item != nil && (policy == "" || policy == "text-only-copy" || policy == "shallow-skip") {
+		// Of the items that are no nodes, these two process the members of an
+		// array and do nothing for a function or map (§6.7.1, §6.7.5); the
+		// others treat every item alike.
+		switch item := item.(type) {
+		case *xpath.Array:
 			var items []xpath.Item
-			for _, m := range arr.Members() {
+			for _, m := range item.Members() {
 				items = append(items, xpath.Items(m)...)
 			}
 			return eng.applyToNodes(itemsAsNodes(items), mode, out, params, callerR)
+		case *xpath.Function, *xpath.Map:
+			return nil
 		}
 	}
 	switch policy {
@@ -891,9 +880,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		if err := eng.applyToNodes(childrenOf(node), mode, el, params, callerR); err != nil {
 			return err
 		}
-		if !el.Finished() {
-			xmltree.FinishContent(el)
-		}
+		xmltree.FinishContent(el)
 		return nil
 	case xmltree.KindDocument:
 		if out.KeepDocItems() {
@@ -912,9 +899,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 			if len(d.Attrs) > 0 || len(d.NSDecls()) > 0 {
 				return errAt(nil, "err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
 			}
-			if !d.Finished() {
-				xmltree.FinishContent(d)
-			}
+			xmltree.FinishContent(d)
 			out.Append(d)
 			mergeUnparsed(out, node)
 			return nil
