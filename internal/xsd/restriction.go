@@ -744,7 +744,11 @@ func (rc *restrictionChecker) recurseUnordered(rs, bs []*particle) bool {
 				continue
 			}
 			if rc.particleRestrictsOK(rp, bp) {
-				used[i] = true
+				if _, isGroup := bp.term.(*modelGroup); isGroup {
+					used[i] = true
+				} else {
+					accumulate(i, rp) // others may share bp below
+				}
 				matched = true
 				break
 			}
