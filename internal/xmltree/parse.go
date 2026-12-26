@@ -289,7 +289,7 @@ func substC0Refs(src string) (string, map[rune]rune) {
 		end += j
 		body := src[j+2 : end]
 		var v int64 = -1
-		if strings.HasPrefix(body, "x") || strings.HasPrefix(body, "X") {
+		if strings.HasPrefix(body, "x") { // "&#X3;" is no reference (XML 1.1 §4.1)
 			if n, err := strconv.ParseInt(body[1:], 16, 32); err == nil {
 				v = n
 			}
