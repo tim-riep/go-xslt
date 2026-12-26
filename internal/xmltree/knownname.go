@@ -20,6 +20,10 @@ type knownName struct {
 	elemScope, attrScope uint32
 	all                  *sharedName
 
+	// seen is the tag that had an attribute written so last
+	// (tokenizer.checkTwice). With the flags it fills the last word: a slab of
+	// 64 names ends below a size class of the allocator.
+	seen  uint32
 	isNS  bool // xmlns or xmlns:p: a declaration
 	inXML bool // attr is in the namespace of the prefix xml
 }
@@ -27,6 +31,11 @@ type knownName struct {
 type sharedName struct {
 	Name
 	next *sharedName
+}
+
+type declaredURI struct {
+	uri, prefix string
+	twice       bool
 }
 
 // nameTable holds the known names of one document, and hands out the one Name
@@ -39,6 +48,21 @@ type nameTable struct {
 
 	known  []knownName // unused rest of a slab
 	shared []sharedName
+
+	// bad says what is wrong with a name just resolved ("" for nothing), for the
+	// reader to act upon. twins are the names of attributes that can be written
+	// with more than one prefix, each with the element it was seen in last
+	// (nswf.go).
+	bad   string
+	twins map[xml.Name]int32
+
+	// uris are the namespaces declared so far, over all scopes, each with its
+	// prefix or, once it had two, with twice set. uriMany: there were more, and
+	// nothing is known of them. uriTwice: twice of any, or uriMany.
+	uris     [8]declaredURI
+	nURIs    int
+	uriMany  bool
+	uriTwice bool
 
 	// intern, if set, gives the string a name may keep in place of a part of
 	// the input: a stream reader's window must not be held on to.
@@ -80,7 +104,8 @@ func (t *tokenizer) expect() *knownName {
 // t.rawName), and remembers that it came after the last one.
 func (t *tokenizer) learn(name xml.Name) *knownName {
 	n := &t.names
-	k := n.find(t.rawName, name)
+	// (Within a tag the table stays: its names are compared as knownNames.)
+	k := n.find(t.rawName, name, len(t.attrs) == 0)
 	last := n.last
 	if last == nil {
 		last = &n.start
@@ -99,9 +124,9 @@ func nameHash(raw string) uint {
 	return h ^ h>>7
 }
 
-func (n *nameTable) find(raw string, name xml.Name) *knownName {
+func (n *nameTable) find(raw string, name xml.Name, mayClear bool) *knownName {
 	if 2*n.count >= len(n.slots) {
-		n.grow()
+		n.grow(mayClear)
 	}
 	mask := uint(len(n.slots) - 1)
 	i := nameHash(raw) & mask
@@ -130,11 +155,12 @@ func (n *nameTable) find(raw string, name xml.Name) *knownName {
 	return k
 }
 
-func (n *nameTable) grow() {
+func (n *nameTable) grow(mayClear bool) {
 	old := n.slots
-	if n.count >= maxKnownNames {
+	if n.count >= maxKnownNames && mayClear {
 		clear(old)
 		n.count = 0
+		clear(n.twins)
 		return
 	}
 	n.slots = make([]*knownName, max(2*len(old), 16))
@@ -153,11 +179,12 @@ func (n *nameTable) grow() {
 
 // element returns the name of an element written k in the namespace scope
 // frame, numbered scope, whose default namespace is def: a name without a
-// prefix is in the default namespace, and a prefix with no binding is left as
-// the namespace itself, as encoding/xml's Token does.
+// prefix is in the default namespace. A prefix with no binding is an error
+// (bad).
 func (n *nameTable) element(k *knownName, frame map[string]string, def string, scope uint32) *Name {
 	if k.elemScope != scope {
 		if k.name.Space == "" {
+			n.checkColon(k)
 			k.elem = n.share(k, def, "")
 		} else {
 			k.elem = n.prefixed(k, frame)
@@ -167,15 +194,21 @@ func (n *nameTable) element(k *knownName, frame map[string]string, def string, s
 	return k.elem
 }
 
-// attribute returns the name of an attribute written k: one without a prefix is
-// in no namespace.
-func (n *nameTable) attribute(k *knownName, frame map[string]string, scope uint32) *Name {
+// attribute returns the name of an attribute written k, of the element numbered
+// el: one without a prefix is in no namespace.
+func (n *nameTable) attribute(k *knownName, frame map[string]string, scope uint32, el int32) *Name {
 	if k.attrScope != scope {
 		if k.name.Space == "" {
+			n.checkColon(k)
 			k.attr = n.share(k, "", "")
 		} else {
 			k.attr = n.prefixed(k, frame)
 			k.inXML = k.attr.Space == xmlNS
+			if n.uriTwice && n.mayHaveTwo(k.attr.Space) && boundTwice(frame, k.name.Space) {
+				n.checkTwin(k, el)
+				k.attrScope = 0 // to be asked again for the next one
+				return k.attr
+			}
 		}
 		k.attrScope = scope
 	}
@@ -183,10 +216,11 @@ func (n *nameTable) attribute(k *knownName, frame map[string]string, scope uint3
 }
 
 func (n *nameTable) prefixed(k *knownName, frame map[string]string) *Name {
-	if uri, ok := frame[k.name.Space]; ok {
-		return n.share(k, uri, k.name.Space)
+	uri := frame[k.name.Space]
+	if uri == "" { // not declared, or undeclared as XML 1.1 allows
+		n.bad = "namespace prefix " + k.name.Space + " is not declared (in the name " + k.raw + ")"
 	}
-	return n.share(k, k.name.Space, "")
+	return n.share(k, uri, k.name.Space)
 }
 
 // share returns k's name in the namespace space. The one found is put first: a

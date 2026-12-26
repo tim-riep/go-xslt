@@ -11,8 +11,8 @@ import (
 	"golang.org/x/text/encoding/unicode"
 )
 
-// streamErr reads src to its end and returns the first error.
-func streamErr(r io.Reader) error {
+// drainErr reads src to its end and returns the first error.
+func drainErr(r io.Reader) error {
 	s, err := NewStreamReader(r)
 	for err == nil {
 		var ev StreamEvent
@@ -39,7 +39,7 @@ func TestStreamEncodings(t *testing.T) {
 	if n := streamAll(t, `<?xml version="1.0" encoding="x-none"?>`+src); n.StringValue() != "日本" {
 		t.Errorf("an unknown encoding: %q", n.StringValue())
 	}
-	if err := streamErr(strings.NewReader(`<?xml version="1.0"`)); err == nil {
+	if err := drainErr(strings.NewReader(`<?xml version="1.0"`)); err == nil {
 		t.Error("an XML declaration without an end was accepted")
 	}
 }
@@ -47,11 +47,11 @@ func TestStreamEncodings(t *testing.T) {
 // An error of the input is the reader's error, wherever it comes.
 func TestStreamInputErrors(t *testing.T) {
 	boom := errors.New("boom")
-	if err := streamErr(iotest.ErrReader(boom)); !errors.Is(err, boom) {
+	if err := drainErr(iotest.ErrReader(boom)); !errors.Is(err, boom) {
 		t.Errorf("at the start: %v", err)
 	}
 	long := "<a>" + strings.Repeat("<b>text</b>", 20000)
-	if err := streamErr(io.MultiReader(strings.NewReader(long), iotest.ErrReader(boom))); !errors.Is(err, boom) {
+	if err := drainErr(io.MultiReader(strings.NewReader(long), iotest.ErrReader(boom))); !errors.Is(err, boom) {
 		t.Errorf("later: %v", err)
 	}
 }
@@ -64,18 +64,18 @@ func TestStreamWellFormedness(t *testing.T) {
 		`<!DOCTYPE a [<!ENTITY % p "%q;"><!ENTITY % q "%p;"> %p; <!ENTITY e "x"`: "",
 		"<!DOCTYPE a [<!ENTITY e 'x']><a/>":                                      "",
 	} {
-		if err := streamErr(strings.NewReader(src)); err == nil || !strings.Contains(err.Error(), want) {
+		if err := drainErr(strings.NewReader(src)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", src, err, want)
 		}
 	}
 	deep := strings.Repeat("<a>", MaxDepth+1)
-	if err := streamErr(strings.NewReader(deep)); !errors.Is(err, errTooDeep) {
+	if err := drainErr(strings.NewReader(deep)); !errors.Is(err, errTooDeep) {
 		t.Errorf("streamed %d levels: %v", MaxDepth+1, err)
 	}
 	if _, err := Parse(deep); err == nil || !strings.Contains(err.Error(), errTooDeep.Error()) {
 		t.Errorf("parsed %d levels: %v", MaxDepth+1, err)
 	}
-	if err := streamErr(strings.NewReader(deep[3:] + strings.Repeat("</a>", MaxDepth))); err != nil {
+	if err := drainErr(strings.NewReader(deep[3:] + strings.Repeat("</a>", MaxDepth))); err != nil {
 		t.Errorf("%d levels: %v", MaxDepth, err)
 	}
 }
@@ -127,7 +127,7 @@ func TestStreamShapesMatchParse(t *testing.T) {
 	if err != nil || want.Unparsed()["u"].PublicID != "p" {
 		t.Fatalf("unparsed entity: %v %v", err, want.Unparsed())
 	}
-	if err := streamErr(strings.NewReader(src)); !errors.Is(err, ErrStreamUnsupported) {
+	if err := drainErr(strings.NewReader(src)); !errors.Is(err, ErrStreamUnsupported) {
 		t.Errorf("a document with external entities was streamed: %v", err)
 	}
 }

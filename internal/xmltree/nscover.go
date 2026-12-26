@@ -59,8 +59,17 @@ func (n *Node) ScopeDecls() []*Node {
 // OwnScope makes n declare the ScopeDecls of src itself: src is n, or the
 // element n is a copy of, outside src's tree.
 func (n *Node) OwnScope(src *Node) {
-	from := src.ScopeDecls()
+	c := src
+	if src.NSAbove() {
+		if c = src.NSCover(); c == nil {
+			c = src
+		}
+	}
 	n.flags = n.flags&^nodeFlagNSAbove | nodeFlagNSCover
+	if n.ShareNSOf(c) {
+		return
+	}
+	from := c.NSDecls()
 	nodes := make([]Node, len(from))
 	out := make([]*Node, len(from))
 	for i, ns := range from {
@@ -76,4 +85,89 @@ func (n *Node) OwnScope(src *Node) {
 // it.)
 func (n *Node) foreignDefault(uri string) bool {
 	return n.Prefix() == "" && n.Space() != uri
+}
+
+// An NSList is a list of namespace declarations that any number of elements
+// share: the instances of a literal result element, the copies of the elements
+// of one scope. It is immutable, and of use to concurrent runs. An element that
+// is asked for its namespace NODES, or gets another one, takes a list of its own
+// (OwnNSDecls); most never are.
+type NSList struct{ e nodeExt }
+
+// NewNSList returns the list of the given declarations, the prefix of each in
+// Local and the URI in Space.
+func NewNSList(decls []Name) *NSList {
+	l := &NSList{e: nodeExt{shared: true, nsShared: true, NS: make([]*Node, len(decls))}}
+	nodes, names := make([]Node, len(decls)), make([]Name, len(decls))
+	for i, d := range decls {
+		names[i].Local = d.Local
+		nodes[i].Kind, nodes[i].NameRef, nodes[i].Value = KindNamespace, &names[i], d.Space
+		l.e.NS[i] = &nodes[i]
+	}
+	return l
+}
+
+// DeclareNS makes n declare l and nothing else.
+func (n *Node) DeclareNS(l *NSList) {
+	if n.extPtr == nil || n.extPtr.shared {
+		n.extPtr = &l.e
+		return
+	}
+	n.extPtr.NS, n.extPtr.nsShared = l.e.NS, true
+}
+
+// Declares reports whether n declares l and nothing else.
+func (n *Node) Declares(l *NSList) bool {
+	decls := n.NSDecls()
+	if len(decls) != len(l.e.NS) {
+		return false
+	}
+	if n.SharesNS() && len(decls) > 0 && decls[0] == l.e.NS[0] {
+		return true
+	}
+	for i, d := range l.e.NS {
+		if decls[i].NameRef.Local != d.NameRef.Local || decls[i].Value != d.Value {
+			return false
+		}
+	}
+	return true
+}
+
+// SharesNS reports whether the declarations of n are those of an NSList.
+func (n *Node) SharesNS() bool { return n.extPtr != nil && n.extPtr.nsShared }
+
+// ShareNSOf makes n, which declares nothing, declare what src does, if that is
+// an NSList: false says that n needs nodes of its own.
+func (n *Node) ShareNSOf(src *Node) bool {
+	if !src.SharesNS() {
+		return false
+	}
+	if src.extPtr.shared && (n.extPtr == nil || n.extPtr.shared) {
+		n.extPtr = src.extPtr
+		return true
+	}
+	e := n.ext()
+	e.NS, e.nsShared = src.extPtr.NS, true
+	return true
+}
+
+// OwnNSDecls returns the namespace nodes n declares as nodes of its own, with
+// their place in document order: they are the same ones from then on.
+func (n *Node) OwnNSDecls() []*Node {
+	if !n.SharesNS() {
+		return n.NSDecls()
+	}
+	// The extension may be that of the element n is a copy of (CopyIdentity).
+	n.CloneExt()
+	e := n.extPtr
+	nodes, own := make([]Node, len(e.NS)), make([]*Node, len(e.NS))
+	for i, ns := range e.NS {
+		nodes[i] = Node{Kind: KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: n}
+		if n.tree != 0 {
+			nodes[i].order, nodes[i].tree = n.order+1+int32(i), n.tree
+		}
+		own[i] = &nodes[i]
+	}
+	e.NS, e.nsShared = own, false
+	return own
 }

@@ -306,9 +306,6 @@ func fnParseXML(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, fmt.Errorf("err:FODC0006: not a well-formed document: %v", err)
 	}
-	if err := checkBoundPrefixes(doc); err != nil {
-		return nil, err
-	}
 	// fn:parse-xml's result has no document-uri property (XDM 3.1 §6.2.1) —
 	// it was never retrieved from anywhere, unlike an fn:doc() result. Marked
 	// Ephemeral so fn:document-uri's own "fall back to the calling
@@ -317,49 +314,6 @@ func fnParseXML(c *Context, a []Object) (Object, error) {
 	// document to wherever the CALLER happens to live (parse-xml-011).
 	doc.SetEphemeral(true)
 	return NodeSet{doc}, nil
-}
-
-// checkBoundPrefixes rejects elements/attributes whose prefix never resolved
-// (encoding/xml tolerates <p:a/> with p unbound; parse-xml must not —
-// parse-xml-015, FODC0006).
-func checkBoundPrefixes(n *xmltree.Node) error {
-	if n.Kind == xmltree.KindElement {
-		// encoding/xml leaves an UNRESOLVED prefix verbatim in Space with an
-		// empty Prefix; a real default-namespace element has the in-scope
-		// default equal to its Space.
-		if n.Prefix() == "" && n.Space() != "" {
-			if def, _ := n.LookupPrefix(""); def != n.Space() {
-				return fmt.Errorf("err:FODC0006: unbound namespace prefix %q", n.Space())
-			}
-		}
-		for _, a := range n.Attrs {
-			if a.Prefix() == "" && a.Space() != "" &&
-				a.Space() != "http://www.w3.org/XML/1998/namespace" &&
-				a.Space() != "http://www.w3.org/2000/xmlns/" && a.Space() != "xmlns" {
-				if uri, ok := n.LookupPrefix(a.Space()); !ok || uri == "" {
-					// attribute Space holding a bound PREFIX name resolves;
-					// otherwise it is an unbound prefix
-					bound := false
-					for cur := n; cur != nil; cur = cur.Parent {
-						for _, ns := range cur.NSDecls() {
-							if ns.Value == a.Space() {
-								bound = true
-							}
-						}
-					}
-					if !bound {
-						return fmt.Errorf("err:FODC0006: unbound namespace prefix %q", a.Space())
-					}
-				}
-			}
-		}
-	}
-	for _, ch := range n.Children {
-		if err := checkBoundPrefixes(ch); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // fnParseXMLFragment implements fn:parse-xml-fragment: external general
@@ -397,9 +351,6 @@ func fnParseXMLFragment(c *Context, a []Object) (Object, error) {
 	root := xmltree.RootElement(doc)
 	frag := &xmltree.Node{Kind: xmltree.KindDocument}
 	if root != nil {
-		if err := checkBoundPrefixes(root); err != nil {
-			return nil, err
-		}
 		for _, ch := range root.Children {
 			ch.Parent = frag
 			frag.Children = append(frag.Children, ch)

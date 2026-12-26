@@ -144,6 +144,9 @@ func (l Limits) checkOutputSize(written int64, res Result) error {
 		return nil
 	}
 	n := written + int64(len(res.Output))
+	if res.Document != nil {
+		n += int64(res.Document.d.Size())
+	}
 	for _, s := range res.SecondaryOutputs {
 		n += int64(len(s.Content))
 	}
@@ -305,6 +308,9 @@ type Result struct {
 	Messages []string `json:"messages"`
 	// SecondaryOutputs holds documents produced by xsl:result-document.
 	SecondaryOutputs []SecondaryOutput `json:"secondaryOutputs"`
+	// Document is the principal result of a run with
+	// TransformRequest.ResultDocument.
+	Document *Document `json:"-"`
 }
 
 // HasErrors reports whether the result contains any error-severity diagnostic.

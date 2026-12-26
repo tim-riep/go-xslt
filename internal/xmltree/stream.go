@@ -361,6 +361,9 @@ func (s *StreamReader) Advance() (StreamEvent, error) {
 			if tz.target == "xml" {
 				continue // the XML declaration is not a PI node
 			}
+			if msg := checkTarget(tz.target); msg != "" {
+				return StreamEvent{}, s.tok.errAtTag("<?"+tz.target, msg)
+			}
 			n := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: tz.str}
 			s.stamp(n)
 			s.top().Append(n)
@@ -537,6 +540,9 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 	// for a tag with a declaration (the tokenizer's attrNS) or one a DTD
 	// may have supplied one to, as there.
 	for i := 0; (s.tok.tz.attrNS || hasDTD) && i < len(t.Attr); i++ {
+		if s.tok.tz.twice != nil {
+			return nil, s.tok.errAtTag("<", twiceMsg(s.tok.tz.twice.raw))
+		}
 		a := &t.Attr[i]
 		local, isNS := "", false
 		switch {
@@ -552,8 +558,8 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 		// a prefix may not be undeclared — parseRaw's identical check, made
 		// here where the declarations are found rather than in a pass of
 		// its own over every attribute.
-		if local != "" && a.Value == "" {
-			return nil, fmt.Errorf("namespace constraint No Prefix Undeclaring: xmlns:%s may not be empty in an XML 1.0 document", local)
+		if msg := checkDecl(decls, local, a.Value, true); msg != "" {
+			return nil, s.tok.errAtTag("<", msg)
 		}
 		if !cloned {
 			frame = cloneNS(frame)
@@ -572,6 +578,7 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 			uri = strings.Clone(uri)
 		}
 		frame[local] = uri
+		tz.names.noteDecl(local, uri)
 		if local == "" {
 			def = uri
 		}
@@ -588,7 +595,14 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 	slab, attrs, kids, text := streamElementSlab(nAttrs, textNext)
 	el := &slab[0]
 	el.Kind, el.Children = KindElement, kids
-	el.NameRef = tz.names.element(tz.tag, frame, def, scope)
+	if tz.tag.elemScope == scope {
+		el.NameRef = tz.tag.elem
+	} else {
+		el.NameRef = tz.names.element(tz.tag, frame, def, scope)
+		if tz.names.bad != "" {
+			return nil, s.tok.errAtTag("<", tz.names.bad)
+		}
+	}
 	el.SetNSDecls(decls)
 	// Stamping order is element, then its namespace nodes, then its
 	// attributes, then (as they arrive) its children — exactly assignOrder's
@@ -612,7 +626,14 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 		an := &slab[0]
 		an.Kind = KindAttribute
 		k := tz.tagAttrs[i]
-		an.NameRef = tz.names.attribute(k, frame, scope)
+		if k.attrScope == scope {
+			an.NameRef = k.attr
+		} else {
+			an.NameRef = tz.names.attribute(k, frame, scope, el.order)
+			if tz.names.bad != "" {
+				return nil, s.tok.errAtTag("<", tz.names.bad)
+			}
+		}
 		an.Value = a.Value
 		if norm {
 			an.Value = streamNormalizeAttrValue(a.Value)

@@ -2117,6 +2117,56 @@ Desktop GUI (**run from `desktop/`**):
   suite wants (si-fork-006); `xsl:call-template` of a template with
   `<xsl:context-item use="absent"/>` has no context operand (§19.8.4.9). Tests:
   space_test.go, `TestAccumulatorApplicability`.
+- **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
+  Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
+  and ":a", two attributes of one name (as written or as expanded), misuse of
+  xml and xmlns, a colon in a PI target. BOTH readers report it with line and
+  column; the tokenizer itself stays as lax as encoding/xml and only notes a
+  name written twice (`tokenizer.twice`, which sets `attrNS` so that the readers
+  see it in their pass over the declarations). An undeclared prefix, and two
+  prefixes for one namespace (`nameTable.twins`), are found where a name is
+  resolved, once per name and scope, and put into `nameTable.bad`: whoever calls
+  `element` or `attribute` looks at it. The known names are compared by pointer,
+  so the table is never cleared within a tag. A scope is searched for a second
+  prefix only if some scope of the document had two for one namespace
+  (`noteDecl`, called wherever a declaration is read). A new check goes into these cold
+  paths, never into the loop over tags. `restoreError` puts repaired 5th-edition
+  names back into a message. `TestNamespaceWellFormed`,
+  `TestAttributesUniqueMatchesDefinition`, `TestKnownNameSize`,
+  `engine/namespacewf_test.go`.
+- **The rules of a mode are filed once per stylesheet** (`Stylesheet.modeRules`,
+  modes.go, ruleindex.go): `modeRules` holds what `decide` and the rule index
+  find out about a mode, made under its `once` and never changed afterwards,
+  for concurrent runs read it. The first run files the rules after
+  `ruleIndexCalls` nodes, every later one uses the index from its first node.
+  What a run remembers of a node goes into its own `rulePicks`. It belongs to
+  the Stylesheet, never to a global map. `TestSharedRuleIndex`.
+- **Elements share their list of namespace declarations** (`xmltree.NSList`,
+  nscover.go): the results of a literal result element, the copies of one
+  source scope and every deep copy of such an element point to ONE immutable
+  extension (`nodeExt.shared`), also from concurrent runs of a stylesheet, whose
+  `scopeNS` makes the list for the first element. `NSDecls` and `ScopeDecls`
+  therefore give prefixes and URIs to READ: their nodes may have no parent and
+  no order. Whoever hands one out as a node, writes to it or keeps it takes
+  `OwnNSDecls` (the namespace axis does); `AddNS`, `SetNSDecls` and every setter
+  of the extension (through `ext()`) copy first. A new direct access to `extPtr`
+  that writes must test `shared`; whoever copies an extension clears it.
+  `assignOrder` leaves the places of the shared nodes free, so that nodes made
+  later sort as if they had always been there. `TestNSList`,
+  `TestSharedNamespacesMatchOwn` (`disableNSList`).
+- **A Document is shared by concurrent runs and never written to**
+  (`engine.ParseDocument`; internal/xmltree/document.go, internal/xslt/document.go,
+  `Schema.ValidateDocument`). Whoever has to change a source tree takes one of its
+  own (`Document.Private`): `documentSource` is THE place that decides it (white
+  space the stylesheet strips, a validation of the source); a new reason goes in
+  there. Validation reads the text again when there is a DOCTYPE, whose external
+  files it does not read. `NewDocument` copies a result tree into what parsing
+  its serialization gives, or returns nil, and the result is serialized and
+  parsed: anything the copy cannot say exactly makes it return nil
+  (`treeCopier.bad`). `DOCUMENTS=1` runs the XSLT and XSD suites through
+  documents: same verdicts, no node written (`fingerprint`), every result
+  document compared with the parsed one. Run it after a change to anything that
+  writes to a tree. `engine/document_test.go` (with -race).
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

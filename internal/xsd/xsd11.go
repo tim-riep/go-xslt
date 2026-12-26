@@ -267,6 +267,9 @@ func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node
 		c.ptrs += len(above) + len(el.NSDecls())
 		c.exts++
 	}
+	if len(above) > 0 {
+		el.OwnNSDecls() // they go into one list with nodes made here
+	}
 	c.alloc.Reset(c.nodes, c.ptrs, c.exts)
 	root := c.clone(el)
 	if len(above) > 0 {
@@ -490,7 +493,7 @@ func (c *assertCopier) suppliedNode(src, cp *xmltree.Node, text string) *xmltree
 		return t // not numbered: ordered by structure
 	}
 	last := src.Order()
-	for _, ns := range src.NSDecls() {
+	for _, ns := range src.OwnNSDecls() {
 		last = max(last, ns.Order())
 	}
 	for _, at := range src.Attrs {

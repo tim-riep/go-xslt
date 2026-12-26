@@ -188,7 +188,11 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 		// consistent with how the XSLT engine parses its own source document.
 		doc, perr := xmltree.ParseLenient11WithBaseFS(req.Source, req.BaseDir, FileGuard(req.Security, req.BaseDir))
 		if perr != nil {
-			return XPathResult{Diagnostics: []Diagnostic{xpathDiag("parse", perr)}}
+			d := xpathDiag("parse", perr)
+			if pe, ok := perr.(*xmltree.ParseError); ok {
+				d.Line, d.Col = pe.Line, pe.Col
+			}
+			return XPathResult{Diagnostics: []Diagnostic{d}}
 		}
 		ctx.Node = doc
 	}

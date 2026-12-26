@@ -46,8 +46,35 @@ type canceled struct{ err error }
 func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, maxErrors int) (res *Result, rerr error) {
 	doc, err := xmltree.ParseLenient11(instance)
 	if err != nil {
-		return &Result{Valid: false, Errors: []Error{{Message: "instance not well-formed: " + err.Error()}}}, nil
+		return notWellFormed(err), nil
 	}
+	return s.validateTree(ctx, doc, xmltree.UnparsedEntities(xmltree.DecodeBOM(instance)), lang, maxErrors)
+}
+
+// ValidateDocument is ValidateOptsCtx for a parsed document, which it only
+// reads. The verdict is that of the document's text: a DTD is read again, for
+// it counts for less here than for the source of a transformation.
+func (s *Schema) ValidateDocument(ctx context.Context, d *xmltree.Document, lang string, maxErrors int) (*Result, error) {
+	if text, ok := d.Source(); ok {
+		return s.ValidateOptsCtx(ctx, text, lang, maxErrors)
+	}
+	if !d.WellFormed() {
+		return notWellFormed(errors.New("a document has exactly one document element and no text outside it")), nil
+	}
+	return s.validateTree(ctx, d.Root(), nil, lang, maxErrors)
+}
+
+func notWellFormed(err error) *Result {
+	e := Error{Message: "instance not well-formed: " + err.Error()}
+	if pe, ok := err.(*xmltree.ParseError); ok {
+		e.Line, e.Col = pe.Line, pe.Col
+	}
+	return &Result{Valid: false, Errors: []Error{e}}
+}
+
+// validateTree validates the document doc, to whose nodes it does not write;
+// unparsed are the names of its unparsed entities.
+func (s *Schema) validateTree(ctx context.Context, doc *xmltree.Node, unparsed map[string]bool, lang string, maxErrors int) (res *Result, rerr error) {
 	root := xmltree.RootElement(doc)
 	if root == nil {
 		return &Result{Valid: false, Errors: []Error{{Message: "no document element"}}}, nil
@@ -63,7 +90,7 @@ func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, max
 	local.ids = &idTable{bound: map[string]idBinding{}}
 	local.typeCache = map[*xmltree.Node]Type{}
 	local.noXSI = doc.BindsNoXSI()
-	local.unparsed = xmltree.UnparsedEntities(xmltree.DecodeBOM(instance))
+	local.unparsed = unparsed
 	local.unassessed = map[*xmltree.Node]bool{}
 	if local.version == Version11 && local.hasAsserts {
 		// Recorded only where assertTree can ever read them: see
