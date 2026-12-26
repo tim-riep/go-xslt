@@ -50,7 +50,7 @@ func TestRedefineRules(t *testing.T) {
 		{"type-of-another-base", verBoth, []string{"a.xsd", ruleRedefine(ruleST("S", ruleSTRestr("xs:string", ""))), "b.xsd", stS}, "src-redefine.5", nil},
 		{"type-as-list", verBoth, []string{"a.xsd", ruleRedefine(ruleST("S", `<list itemType="t:S"/>`)), "b.xsd", stS}, "src-redefine.5", nil},
 		{"type-wrong-facet", verBoth, []string{"a.xsd", ruleRedefine(narrow("x")), "b.xsd", stS}, "!", nil},
-		{"type-without-base", verBoth, []string{"a.xsd", ruleRedefine(ruleST("S", `<restriction><simpleType>` + ruleSTRestr("t:S", "") + `</simpleType></restriction>`)), "b.xsd", stS}, "!", nil},
+		{"type-without-base", verBoth, []string{"a.xsd", ruleRedefine(ruleST("S", `<restriction><simpleType>`+ruleSTRestr("t:S", "")+`</simpleType></restriction>`)), "b.xsd", stS}, "!", nil},
 		{"simple-type-for-complex", verBoth, []string{"a.xsd", ruleRedefine(narrow("2")), "b.xsd", ruleCT("S", ruleSeq(ruleA))}, "!", nil},
 		{"complex-type-for-simple", verBoth, []string{"a.xsd", ruleRedefine(ruleCT("S", ruleExt("t:S", ruleSeq(ruleA)))), "b.xsd", stS}, "!", nil},
 		{"complex", verBoth, []string{"a.xsd", ruleRedefine(ruleCT("C", ruleExt("t:C", ruleSeq(ruleB)))) + `<element name="r" type="t:C"/>`, "b.xsd", ruleCT("C", ruleSeq(ruleA))}, "",

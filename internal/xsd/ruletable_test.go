@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
 // A schemaRule is one rule of XML Schema in one case. The schema document has
@@ -82,8 +84,31 @@ func runSchemaRule(t *testing.T, tc schemaRule, schema, dir string) {
 						t.Errorf("%s: error %s (%s)", d, got, res.Errors[0].Message)
 					}
 				}
+				if res != nil {
+					checkOtherWays(t, s, "<"+doc, res.Valid)
+				}
 			}
 		})
+	}
+}
+
+// checkOtherWays asks for the verdict on an instance again in the other ways
+// there are: stopping at the first error, and in place on a tree.
+func checkOtherWays(t *testing.T, s *Schema, doc string, valid bool) {
+	t.Helper()
+	res, err := s.ValidateOpts(ruleInstance(doc), "", 1)
+	if res == nil || res.Valid != valid || !valid && len(res.Errors) != 1 {
+		t.Errorf("%s: with one error at most: %+v %v", doc, res, err)
+	}
+	if strings.Contains(doc, "ocation=") {
+		return // only an instance read as text brings documents of its own
+	}
+	tree, err := xmltree.ParseLenient11(ruleInstance(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ValidateNode(tree, NodeValidateOptions{Strict: true, Document: true}); (err == nil) != valid {
+		t.Errorf("%s: in place: %v, valid=%v", doc, err, valid)
 	}
 }
 
