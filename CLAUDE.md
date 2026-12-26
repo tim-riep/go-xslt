@@ -343,6 +343,11 @@ Desktop GUI (**run from `desktop/`**):
 - Frontend build: `cd desktop/frontend && npm run build` (tsc + vite). It is
   embedded via `//go:embed all:frontend/dist`, so build the frontend before
   `go build`.
+- **CodeQL** (`codeql.yml`, in place of GitHub's default setup, which must stay
+  off) does not run for texts alone (`*.md`, `docs/`), only for JavaScript when
+  the code of `website/` alone changed (`scripts/codeql-languages.sh`), and for
+  all languages otherwise and once a week. A new kind of text goes into the
+  workflow's `paths` AND the script.
 - **CI/CD** (`.github/workflows/`): `ci.yml` runs library build/vet/test and
   `govulncheck` on push/PR to `main`. Both `go.mod` files keep `go 1.25.0`
   (the minimum for library users) plus a `toolchain` line, which is what
