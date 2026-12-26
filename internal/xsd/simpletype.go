@@ -266,15 +266,7 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 		if hasAsserts {
 			// $value is the SEQUENCE of typed items (assert-simple005:
 			// count($value) over a list of xs:integer).
-			itemPrim := xpath.XSuntypedAtomic
-			if st.item != nil {
-				itemPrim = st.item.resolvePrim()
-			}
-			seq := make([]xpath.Item, 0, len(items))
-			for _, it := range items {
-				seq = append(seq, typedSimpleValue(it, itemPrim))
-			}
-			val := xpath.FromItems(seq)
+			val := typedValueOf(st, v)
 			for s := st; s != nil; s = s.base {
 				if err := evalSimpleAssertions(s.assertions, val); err != nil {
 					return err
@@ -321,8 +313,7 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 			if len(s.assertions) > 0 {
 				// $value carries the ACCEPTING member's type (assert-simple006:
 				// string($value) of a date/dateTime member).
-				mv := applyWhiteSpace(acc.effectiveWhiteSpace(), v)
-				if err := evalSimpleAssertions(s.assertions, typedSimpleValue(mv, acc.resolvePrim())); err != nil {
+				if err := evalSimpleAssertions(s.assertions, typedValueOf(acc, v)); err != nil {
 					return err
 				}
 			}

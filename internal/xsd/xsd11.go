@@ -31,7 +31,7 @@ func (c *compiler) parseAsserts(node *xmltree.Node) ([]*assertion, error) {
 
 func (c *compiler) parseAssert(ch *xmltree.Node) (*assertion, error) {
 	test, _ := ch.AttrLocal("test")
-	p, err := xpath.Parse(test)
+	p, err := parseSchemaXPath(test, ch, "value")
 	if err != nil {
 		// A STATIC XPath error in @test is a schema error (s3_12si04-06's
 		// deliberately malformed expressions); no valid suite schema carries
@@ -42,6 +42,24 @@ func (c *compiler) parseAssert(ch *xmltree.Node) (*assertion, error) {
 	a.defaultNS = c.resolveXPathDefaultNS(ch)
 	a.msgs = assertMessages(ch)
 	return a, nil
+}
+
+// parseSchemaXPath parses the test of an assertion or a type alternative at
+// node. It "does not produce any static error" (Structures §3.13.6.2, XPath
+// Valid): the variables in scope are none but variable, the namespaces those of
+// node.
+func parseSchemaXPath(test string, node *xmltree.Node, variable string) (*xpath.Parsed, error) {
+	var names xpath.NameUses
+	p, err := xpath.ParseNames(test, nil, &names)
+	if err != nil {
+		return nil, err
+	}
+	for _, u := range names.List {
+		if u.Kind == xpath.UseVar && (u.Prefix != "" || u.Local != variable) {
+			return nil, invalidf("XPST0008", "the variable $%s is not declared", u)
+		}
+	}
+	return p, nil
 }
 
 // resolveXPathDefaultNS resolves the effective xpathDefaultNamespace for an
@@ -100,7 +118,7 @@ func (c *compiler) parseAlternatives(node *xmltree.Node) ([]*typeAlternative, er
 		alt := &typeAlternative{ns: ch.InScopeNamespaces()}
 		alt.defaultNS = c.resolveXPathDefaultNS(ch)
 		if test, ok := ch.AttrLocal("test"); ok {
-			p, err := xpath.Parse(test)
+			p, err := parseSchemaXPath(test, ch, "")
 			if err != nil {
 				return nil, invalidf("", "invalid XPath in xs:alternative/@test: %v", err)
 			}
@@ -620,14 +638,14 @@ func typedValueOf(st *SimpleType, raw string) xpath.Object {
 	v := applyWhiteSpace(st.effectiveWhiteSpace(), raw)
 	switch st.variety {
 	case vList:
-		itemPrim := xpath.XSuntypedAtomic
-		if st.item != nil {
-			itemPrim = st.item.resolvePrim()
-		}
 		items := xmlFields(v)
 		seq := make([]xpath.Item, 0, len(items))
-		for _, it := range items {
-			seq = append(seq, typedSimpleValue(it, itemPrim))
+		for _, it := range items { // an item of a union type has its member's type
+			if st.item.variety == vUnion {
+				seq = append(seq, xpath.Items(typedValueOf(st.item, it))...)
+			} else {
+				seq = append(seq, typedSimpleValue(it, st.item.resolvePrim()))
+			}
 		}
 		return xpath.FromItems(seq)
 	case vUnion:
