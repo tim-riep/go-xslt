@@ -297,26 +297,10 @@ func checkAttributeSetRefsAt(ss *Stylesheet, el *xmltree.Node) error {
 // tunnel="yes"; error-0680a: with-param "my:p" against a template with no
 // params at all).
 func checkOneCallTemplate(ss *Stylesheet, el *xmltree.Node, name string) error {
-	// Mirrors execCallTemplate's own resolution exactly (transform.go): an
-	// exact raw-lexical-name lookup first, then an expanded-name fallback
-	// for a call site using a different prefix bound to the same URI
-	// (call-template-1701). A name that resolves to no template at all is
-	// XTSE0650.
-	tmpl, ok := ss.named[name]
-	if !ok {
-		target := clarkName(resolveQName(el, name))
-		for tname, t := range ss.named {
-			if tname == name {
-				continue
-			}
-			if t.el != nil && clarkName(resolveQName(t.el, tname)) == target {
-				tmpl, ok = t, true
-				break
-			}
-		}
-	}
-	if !ok {
-		if clarkName(resolveQName(el, name)) == clark(NS, "original") {
+	key := clarkName(resolveQName(el, name))
+	tmpl := ss.templateFor(el, key)
+	if tmpl == nil {
+		if key == clark(NS, "original") {
 			return nil // the template an xsl:override replaces, bound where the call is compiled
 		}
 		return errAt(el, "err:XTSE0650: no template named %q", name)

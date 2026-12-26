@@ -84,10 +84,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 			if err := validateXSLTElement(child); err != nil {
 				return nil, err
 			}
-			href, ok := child.AttrLocal("href")
-			if !ok {
-				return nil, errAt(child, "err:XTSE0010: xsl:%s requires href", child.Local())
-			}
+			href, _ := child.AttrLocal("href")
 			hrefBase := baseDir
 			// applyEntityBases records an entity-spliced node's origin on
 			// EntityBase (Node.Base is reserved for an already-computed base
@@ -203,10 +200,7 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 	if err := validateXSLTElement(el); err != nil {
 		return nil, nil, err
 	}
-	name, ok := el.AttrLocal("name")
-	if !ok {
-		return nil, nil, errAt(el, "err:XTSE0010: xsl:use-package requires a name attribute")
-	}
+	name, _ := el.AttrLocal("name")
 	name = xmltree.TrimSpace(name)
 	verSpec := "*"
 	if v, ok := el.AttrLocal("package-version"); ok {
@@ -247,10 +241,7 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 	c.noteUsedVisibility(el, root, exports)
 	var overrides []*xmltree.Node
 	for _, ch := range elementChildren(el) {
-		if ch.Space() != NS {
-			return nil, nil, errAt(ch, "err:XTSE0010: %s is not allowed inside xsl:use-package", ch.Local())
-		}
-		switch ch.Local() {
+		switch ch.Local() { // no other child: validateXSLTElement
 		case "override":
 			decls := elementChildren(ch)
 			overrides = append(overrides, decls...)
@@ -267,8 +258,6 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 			if err := validateXSLTElement(ch); err != nil {
 				return nil, nil, err
 			}
-		default:
-			return nil, nil, errAt(ch, "err:XTSE0010: xsl:%s is not allowed inside xsl:use-package", ch.Local())
 		}
 	}
 	return sub, overrides, nil
@@ -280,11 +269,11 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 func (c *compiler) loadPackageRoot(abs string) (*xmltree.Node, error) {
 	data, err := c.files.ReadFile(abs)
 	if err != nil {
-		return nil, err
+		return nil, errAt(nil, "err:XTSE3000: package module %q cannot be read: %v", abs, err)
 	}
 	doc, err := xmltree.ParseLenient11WithBaseFS(string(data), filepath.Dir(abs), c.files)
 	if err != nil {
-		return nil, err
+		return nil, errAt(nil, "err:XTSE3000: package module %q cannot be read: %v", abs, err)
 	}
 	registerFeatures(doc, c.feat)
 	doc.SetBase(fileURI(abs))

@@ -182,7 +182,7 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 	// resolve names in the dynamic expression) is the xsl:evaluate element,
 	// unless @namespace-context names a node.
 	nsEl := n.el
-	var ov evalOverride
+	ov := evalOverride{dynamic: true}
 	if n.nsCtx != nil {
 		nv, nerr := eng.eval(n.nsCtx, n.el, r)
 		if nerr != nil {
