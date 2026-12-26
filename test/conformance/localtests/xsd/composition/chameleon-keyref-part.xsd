@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="r">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:attribute name="k"/>
+            <xs:attribute name="f"/>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+    <xs:key name="k"><xs:selector xpath="a"/><xs:field xpath="@k"/></xs:key>
+    <xs:keyref name="f" refer="k"><xs:selector xpath="a"/><xs:field xpath="@f"/></xs:keyref>
+  </xs:element>
+</xs:schema>

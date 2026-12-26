@@ -9,4 +9,5 @@
   <testSetRef xlink:type="simple" xlink:href="content/restriction.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="datatypes/facet-values.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="datatypes/instance-type.testSet"/>
+  <testSetRef xlink:type="simple" xlink:href="composition/composition.testSet"/>
 </testSuite>

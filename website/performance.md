@@ -2115,8 +2115,11 @@ libxslt's time to where it is now:
   restriction* is now decided in XSD 1.1 by what the two models match, as the
   specification defines it, and the error names children that the base type
   does not allow.
+- a forty-second round did the same with schemas of several documents:
+  `xs:include` into another namespace, `xs:redefine` and `xs:override`. It is
+  about results alone.
 
-The sixth to forty-first rounds were each measured on Linux (a 4-core x86-64
+The sixth to forty-second rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured with version 0.5.1, after the thirty-third.
 

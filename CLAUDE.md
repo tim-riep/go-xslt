@@ -1930,6 +1930,23 @@ Desktop GUI (**run from `desktop/`**):
   element that only xsi:type governs. Checks of a schema that need complete
   types run as post-passes (`checkElementValues`, `checkInlinedSimpleTypes`).
   Tests: schema_rules_test.go, `localtests/xsd/content`, `…/datatypes`.
+- **Round 42's rules** (internal/xsd: schemas of several documents, compared
+  with a second validator). `adoptNamespace` (imports.go) is THE place for a
+  document without a target namespace: it rewrites every reference before the
+  document is collected (Structures 1.1 §F.1), so nothing later asks where a
+  name was written; a new attribute that names a component goes in there. Such
+  a document is collected once per namespace it is included into
+  (`contentKey`, `adopted`). A redefinition is applied right after its component
+  is built (`redefined` in compile), so components derived from it, and
+  literals checked against it, see the new one; the order in which types and
+  attribute groups are built follows what the redefinitions refer to as well,
+  and `simpleTypeDeps` the anonymous types inside. The original of a redefined
+  complex type stays in `allCTs`: it must be correct too. Two attribute uses
+  collide by name only if they are not the SAME `*attrUse` ({attribute uses} is
+  a set). `closeAttrGroups` gives circular groups (1.1) the uses of all.
+  `blockedMethod` is the one test for a derivation that is blocked.
+  `c.alternated` lists every declaration with type alternatives, local ones
+  too. Tests: multidoc_test.go, schema_rules_test.go.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change
