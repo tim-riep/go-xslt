@@ -8,7 +8,7 @@ import (
 // Document is an XML document parsed once and used many times: as the source of
 // transformations (TransformRequest.Document), as the value of their parameters
 // (TransformRequest.ParamDocuments) and as the instance of validations
-// (InstanceRequest.Document).
+// (InstanceRequest.Document). Root gives access to its nodes.
 //
 // A Document is immutable and safe for concurrent use. What a run would change
 // in it is done to a tree of the run's own: a stylesheet with xsl:strip-space

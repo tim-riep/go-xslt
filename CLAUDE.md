@@ -2193,6 +2193,13 @@ Desktop GUI (**run from `desktop/`**):
   documents: same verdicts, no node written (`fingerprint`), every result
   document compared with the parsed one. Run it after a change to anything that
   writes to a tree. `engine/document_test.go` (with -race).
+  `engine.Node` (internal/engine/node.go) is the public way to read a Document:
+  it wraps the internal node and must never hand it out, write to it or cache
+  anything on it. `Entry.OutputAndDocument` (`finishBoth`) is `finishRun` plus
+  `finishDocument` on one result tree: neither may write to that tree, the text
+  is the one of a plain run (`checkBothForms`, DOCUMENTS=1), and it fails where
+  one of the two would. `Limits.MaxOutputBytes` counts the larger form once.
+  `engine/node_test.go`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

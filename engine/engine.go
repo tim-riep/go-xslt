@@ -34,6 +34,12 @@ type (
 	// Document is a parsed document that any number of runs, also concurrent
 	// ones, take in place of a text (ParseDocument).
 	Document = engine.Document
+	// Node is a node of a Document, to read only (Document.Root).
+	Node = engine.Node
+	// NodeKind says what a Node is: NodeElement, NodeText, …
+	NodeKind = engine.NodeKind
+	// Name is the name of an element or an attribute.
+	Name = engine.Name
 	// DocumentRequest is the text of a Document and where it comes from.
 	DocumentRequest = engine.DocumentRequest
 	// Result is the outcome of a transformation: the principal output, the
@@ -74,6 +80,17 @@ type (
 const (
 	SeverityError   = engine.SeverityError
 	SeverityWarning = engine.SeverityWarning
+)
+
+// Kinds of a Node; NodeNone is that of the zero Node, "no such node".
+const (
+	NodeNone      = engine.NodeNone
+	NodeDocument  = engine.NodeDocument
+	NodeElement   = engine.NodeElement
+	NodeAttribute = engine.NodeAttribute
+	NodeText      = engine.NodeText
+	NodeComment   = engine.NodeComment
+	NodePI        = engine.NodePI
 )
 
 // XSD versions for ValidateRequest.

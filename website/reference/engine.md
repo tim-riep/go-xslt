@@ -109,6 +109,8 @@ type TransformRequest struct {
 	Document       *Document            // the source as a parsed document; wins over Source
 	ParamDocuments map[string]*Document // global parameters as documents; win over ParamExprs
 	ResultDocument bool                 // Transform gives Result.Document, not Output
+
+	OutputAndDocument bool // Transform gives both, Output as without the field
 }
 ```
 
@@ -123,7 +125,7 @@ type Result struct {
 	Encoding         string            // the output encoding; see EncodeText
 	Messages         []string          // xsl:message output
 	SecondaryOutputs []SecondaryOutput // xsl:result-document output
-	Document         *Document         // with TransformRequest.ResultDocument
+	Document         *Document         // with TransformRequest.ResultDocument or OutputAndDocument
 }
 
 func (r Result) HasErrors() bool
@@ -137,6 +139,36 @@ type SecondaryOutput struct {
 
 // EncodeText returns the octets of text in the named encoding.
 func EncodeText(text, encoding string) ([]byte, error)
+```
+
+## Document and Node
+
+A `Document` comes from `ParseDocument` or from a run with `ResultDocument` or
+`OutputAndDocument`. It never changes; it and its nodes are safe for concurrent
+use. See [Reading a document](/guide/compiled-stylesheets#reading-a-document).
+
+```go
+func (d *Document) Root() Node        // the document node
+func (d *Document) SourceURI() string // "" if not known
+
+type Node struct{ /* … */ } // comparable; the zero Node is "no such node"
+
+func (n Node) Kind() NodeKind // NodeNone, NodeDocument, NodeElement, NodeAttribute,
+                              // NodeText, NodeComment, NodePI
+func (n Node) Name() Name     // Space, Local, Prefix
+func (n Node) Is(space, local string) bool // an element or attribute of this name
+func (n Node) Value() string               // the string value, as in XPath
+func (n Node) Parent() Node
+
+func (n Node) Attr(space, local string) (value string, ok bool)
+func (n Node) Attrs() iter.Seq[Node]
+func (n Node) Children() iter.Seq[Node]    // all kinds
+func (n Node) Elements() iter.Seq[Node]    // child elements
+func (n Node) Descendants() iter.Seq[Node] // in document order, without n
+
+func (n Node) Namespaces() iter.Seq2[string, string] // prefix, URI declared on n
+func (n Node) LookupPrefix(prefix string) (uri string, ok bool)
+func (n Node) Position() (line, col int) // 0, 0 in a transformation's result
 ```
 
 ## XPathRequest and XPathResult

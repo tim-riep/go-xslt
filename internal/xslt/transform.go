@@ -652,6 +652,9 @@ type Entry struct {
 	// ResultDocument asks for the principal result as RunResult.Document in
 	// place of the Output (TransformEntry only).
 	ResultDocument bool
+	// OutputAndDocument asks for both (TransformEntry only); it wins over
+	// ResultDocument.
+	OutputAndDocument bool
 	// GlobalContextItem overrides the item global variables are evaluated
 	// against — fn:transform's own "global-context-item" option (XSLT 3.0
 	// §21.2). By default this is the SAME node the initial match selection
@@ -712,6 +715,9 @@ func (ss *Stylesheet) TransformEntry(srcXML string, e Entry, baseDir string) (*R
 	eng, root, err := ss.transformEntryInto(srcXML, e, baseDir)
 	if err != nil {
 		return nil, err
+	}
+	if e.OutputAndDocument {
+		return ss.finishBoth(eng, root)
 	}
 	if e.ResultDocument {
 		return ss.finishDocument(eng, root)

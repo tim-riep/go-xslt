@@ -108,3 +108,49 @@ res := second.Transform(engine.TransformRequest{
 With `ResultDocument`, `Result.Output` stays empty and `xsl:output` has no
 effect: the document is the result tree before serialization. The `json` and
 `adaptive` output methods have none, which is an error.
+
+### Text and document from one run
+
+A program that stores a report and also looks into it needs both forms. With
+`OutputAndDocument`, one run gives them, so the text need not be parsed again:
+
+```go
+res := sheet.Transform(engine.TransformRequest{Document: doc, OutputAndDocument: true})
+save(res.Output)      // exactly the text of a run without the field
+inspect(res.Document) // what ResultDocument gives
+```
+
+The run fails where a run for one of the two forms would: for the `json` and
+`adaptive` output methods, and for a result that is written without escaping
+and is not well-formed. For `Limits.MaxOutputBytes` the two forms count as one
+result, by the larger of them. `TransformTo` ignores both fields.
+
+## Reading a document
+
+`Document.Root` returns the document node. From there a `Node` gives its kind,
+name, value, attributes, children and parent. This collects the failed
+assertions of a Schematron report:
+
+```go
+const svrl = "http://purl.oclc.org/dsdl/svrl"
+
+for n := range report.Document.Root().Descendants() {
+	if !n.Is(svrl, "failed-assert") {
+		continue
+	}
+	location, _ := n.Attr("", "location")
+	for c := range n.Elements() {
+		if c.Is(svrl, "text") {
+			fmt.Println(location, c.Value())
+		}
+	}
+}
+```
+
+`Value` is the string value of XPath: for an element, all text within it.
+`Namespaces` lists the declarations written on an element and `LookupPrefix`
+says what a prefix stands for at a node, which a path such as `location` above
+needs. `Position` gives line and column in the text a document was parsed from.
+
+Nodes are read-only, and any number of goroutines may read a document while
+transformations and validations use it.

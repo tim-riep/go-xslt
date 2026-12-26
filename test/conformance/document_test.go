@@ -14,6 +14,7 @@ import (
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xsd"
+	"github.com/tim-riep/go-xslt/internal/xslt"
 )
 
 // With DOCUMENTS=1 the XSLT and XSD harnesses hand every source and instance to
@@ -24,6 +25,7 @@ var asDocuments = os.Getenv("DOCUMENTS") == "1"
 
 var (
 	documentsUsed, resultsCompared, resultsSerialized atomic.Int64
+	bothForms, bothFormsNone                          atomic.Int64
 
 	documentErrMu sync.Mutex
 	documentErrs  []string
@@ -40,7 +42,7 @@ func reportDocuments(t *testing.T) {
 	if !asDocuments {
 		return
 	}
-	t.Logf("documents: %d used, %d results compared, %d results only by serialization", documentsUsed.Load(), resultsCompared.Load(), resultsSerialized.Load())
+	t.Logf("documents: %d used, %d results compared, %d results only by serialization, %d as text and document, %d without a document", documentsUsed.Load(), resultsCompared.Load(), resultsSerialized.Load(), bothForms.Load(), bothFormsNone.Load())
 	documentErrMu.Lock()
 	defer documentErrMu.Unlock()
 	for _, e := range documentErrs {
@@ -143,6 +145,34 @@ func checkResultDocument(name string, root *xmltree.Node) {
 			}
 		}
 		documentErr("%s: the result document has %d nodes, the parsed one %d", name, len(g), len(w))
+	}
+}
+
+// checkBothForms runs a case again for the text and the document from one run:
+// the text must be the one of the plain run, output.
+func checkBothForms(name string, ss *xslt.Stylesheet, srcXML string, e xslt.Entry, dir, output string) {
+	both := e
+	both.OutputAndDocument = true
+	rr, err := ss.TransformEntry(srcXML, both, dir)
+	if err != nil {
+		// Only where the result has no document at all.
+		bothFormsNone.Add(1)
+		only := e
+		only.ResultDocument = true
+		if _, oerr := ss.TransformEntry(srcXML, only, dir); oerr == nil {
+			documentErr("%s: text and document: %v, though the document alone can be had", name, err)
+		}
+		return
+	}
+	bothForms.Add(1)
+	if rr.Document == nil {
+		documentErr("%s: text and document: no document", name)
+	}
+	if rr.Output != output {
+		// (Unless every run gives another text: the time, a random number.)
+		if again, err := ss.TransformEntry(srcXML, e, dir); err != nil || again.Output == output {
+			documentErr("%s: the text differs when the document is asked for too", name)
+		}
 	}
 }
 
