@@ -2263,6 +2263,7 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 	} else if u.decl != nil {
 		u.inheritable = u.decl.inheritable
 	}
+	c.sch.hasInheritable = c.sch.hasInheritable || u.inheritable
 	switch use, _ := ch.AttrLocal("use"); use {
 	case "required":
 		u.required = true

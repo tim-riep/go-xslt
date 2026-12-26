@@ -90,6 +90,9 @@ func (st *SimpleType) firstMemberRaw(v string) *SimpleType {
 
 func (st *SimpleType) atomicEqual(a, b string) bool {
 	prim := st.resolvePrim()
+	if c, ok := lexicalCompare(a, b, prim); ok {
+		return c == 0
+	}
 	ca, e1 := xpath.CastTo(xpath.NewString(a), prim)
 	cb, e2 := xpath.CastTo(xpath.NewString(b), prim)
 	if e1 != nil || e2 != nil {
@@ -204,6 +207,9 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 		for _, m := range st.members {
 			// Each member applies its OWN whiteSpace processing (a union has none of
 			// its own), so validate — not check — the value against the member.
+			if m.cacheOK && m.variety == vAtomic && m.wsKind == wsCollapse && lexicallyOut(m.primCache, collapseWhiteSpace(v)) {
+				continue
+			}
 			if m.validateIn(v, at) == nil {
 				acc = m
 				break
@@ -633,6 +639,9 @@ func checkPrimitiveLexical(prim xpath.AtomType, v string) error {
 			// (checked exhaustively over the regex's shapes), and that is the
 			// whole of what the cast below does with a string source, so for a
 			// decimal the cast cannot fail: the lexical check is complete here.
+			return nil
+		}
+		if prim == xpath.XSboolean && isBooleanLex(v) || prim == xpath.XSanyURI {
 			return nil
 		}
 		if handled, valid := dateLexicalFast(prim, v); handled {

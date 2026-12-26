@@ -134,6 +134,9 @@ func (c *compiler) parseAlternatives(node *xmltree.Node) ([]*typeAlternative, er
 // inheritedAttrs collects the nearest-ancestor values of {inheritable}
 // attributes not overridden on el itself (§3.3.4.3).
 func (s *Schema) inheritedAttrs(el *xmltree.Node) []*xmltree.Node {
+	if !s.hasInheritable {
+		return nil
+	}
 	var out []*xmltree.Node
 	have := map[xname]bool{}
 	for _, a := range el.Attrs {
@@ -244,26 +247,63 @@ func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node
 	c.count(el)
 	sc.annos = c.annos
 	c.alloc = &sc.tree
-	c.alloc.Reset(c.nodes, c.ptrs, c.exts)
-	root := c.clone(el)
 	// The tree is DETACHED, so namespace bindings declared on ANCESTORS of
 	// the assertion root would be lost: materialize the root's in-scope
 	// bindings (QName-typed content — assert024's @name — resolves against
-	// them). When no ancestor declares any, the root's own declarations
-	// already are its in-scope bindings and there is nothing to add.
-	if ancestorsDeclareNS(el) {
-		have := map[string]bool{}
-		for _, ns := range root.NSDecls() {
-			have[ns.Name.Local] = true
+	// them). They are the same for all children of one parent.
+	var above []xmltree.Name
+	if !el.NSBarrier() && el.Parent != nil {
+		if sc.nsParent != el.Parent {
+			sc.nsParent, sc.nsScope = el.Parent, scopeOf(el.Parent, sc.nsScope[:0])
 		}
-		for pfx, uri := range el.InScopeNamespaces() {
-			if !have[pfx] {
-				root.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace,
-					Name: xmltree.Name{Local: pfx}, Value: uri, Parent: root})
+		above = sc.nsScope
+	}
+	if len(above) > 0 {
+		c.nodes += len(above)
+		c.ptrs += len(above) + len(el.NSDecls())
+		c.exts++
+	}
+	c.alloc.Reset(c.nodes, c.ptrs, c.exts)
+	root := c.clone(el)
+	if len(above) > 0 {
+		own := root.NSDecls()
+		all := append(c.alloc.Ptrs(len(own)+len(above)), own...)
+	next:
+		for _, b := range above {
+			for _, ns := range own {
+				if ns.Name.Local == b.Local {
+					continue next
+				}
 			}
+			ns := c.alloc.Node()
+			ns.Kind, ns.Name.Local, ns.Value, ns.Parent = xmltree.KindNamespace, b.Local, b.Space, root
+			all = append(all, ns)
 		}
+		c.alloc.Ext(root)
+		root.SetNSDecls(all)
 	}
 	return root
+}
+
+// scopeOf appends the namespaces in scope at el to out, each as a name of the
+// prefix and the URI: what Node.InScopeNamespaces gives, in document order
+// from el upwards.
+func scopeOf(el *xmltree.Node, out []xmltree.Name) []xmltree.Name {
+	for p := el; p != nil; p = p.Parent {
+	next:
+		for _, ns := range p.NSDecls() {
+			for _, b := range out {
+				if b.Local == ns.Name.Local {
+					continue next
+				}
+			}
+			out = append(out, xmltree.Name{Local: ns.Name.Local, Space: ns.Value})
+		}
+		if p.NSBarrier() {
+			break
+		}
+	}
+	return out
 }
 
 // assertCopier is the state of assertTree's two walks: count sizes the
@@ -457,24 +497,6 @@ func (c *assertCopier) suppliedNode(src, cp *xmltree.Node, text string) *xmltree
 	return t
 }
 
-// ancestorsDeclareNS reports whether an ancestor of el within the scope
-// Node.InScopeNamespaces walks (up to an element that inherits none)
-// declares a namespace.
-func ancestorsDeclareNS(el *xmltree.Node) bool {
-	if el.NSBarrier() {
-		return false
-	}
-	for p := el.Parent; p != nil; p = p.Parent {
-		if len(p.NSDecls()) > 0 {
-			return true
-		}
-		if p.NSBarrier() {
-			break
-		}
-	}
-	return false
-}
-
 // annotateAssertNode copies the typed-XDM annotation a recorded for src onto
 // its assertion-tree clone dst, whose extension comes from alloc.
 func (s *Schema) annotateAssertNode(dst, src *xmltree.Node, a assertAnno, alloc *xmltree.TreeAlloc) {
@@ -636,15 +658,21 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) (Typ
 		cp.Attrs = append(append([]*xmltree.Node{}, el.Attrs...), inh...)
 	}
 	el = &cp
+	ctx := &xpath.Context{}
 	for _, alt := range decl.alternatives {
 		if alt.test == nil {
 			return alt.typ, nil // default alternative
 		}
-		obj, err := alt.test.Eval(&xpath.Context{
+		if ctx.Captured() {
+			ctx = &xpath.Context{}
+		}
+		*ctx = xpath.Context{
 			Node: el, Pos: 1, Size: 1,
 			NS:            xsdNS(alt.ns),
 			DefaultElemNS: alt.defaultNS,
-		})
+			ArgStack:      s.argStack(),
+		}
+		obj, err := alt.test.Eval(ctx)
 		if err != nil {
 			// A dynamic error in a CTA test means the alternative is NOT
 			// selected — same effect as a false test (cvc-cta / §3.4.4.1;

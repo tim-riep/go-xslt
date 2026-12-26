@@ -141,8 +141,10 @@ dragging in the GUI's Wails/CGo dependencies:
   validate-**in-place** entry point for a tree that already exists (vs.
   `Validate`, which parses from text) — kept behaviorally identical to
   `Validate` via a standing differential test over the whole XSD conformance
-  corpus. Content-model matching: a memoized position-set NFA (`content.go`)
-  for ≤600 children; `bigmatch.go`'s linear counting matcher above that.
+  corpus. Content-model matching, linear for any model and any number of
+  children: `bigmatch.go`'s counting matcher where a name says which particle
+  takes a child, else (and for every "no") the automaton of `modelauto.go`
+  (Round 35).
   Per-call scratch (`validateScratch`, a field of the per-call Schema copy):
   the assertion tree of every element is carved from ONE `xmltree.TreeAlloc`
   that `Reset` reuses (so no node of an assertion tree may be kept past
@@ -405,7 +407,7 @@ Desktop GUI (**run from `desktop/`**):
   In the serializer, `defURI`/`defOK` mirror `prefixes[""]`: `declare` and
   `undeclare` are the only writers of `prefixes` and keep the mirror.
   The serializer's output is gathered in `s.out` and reaches the writer
-  `s.b` only through `flush` (at `outFlushSize`, 16 KB, and at the end of
+  `s.b` only through `flush` (at `outFlushSize`, and at the end of
   `writeDoc`; the ChunkWriter flushes before its own `bufio` flush):
   `startTag` builds the whole start tag (indentation, `<`, name,
   declarations, attributes) in place at the END of `s.out`, its caller's
@@ -1783,6 +1785,44 @@ Desktop GUI (**run from `desktop/`**):
   parts once. `TestSingleOperationsMatchPlain` runs every operation over every
   pair of values; `SINGLE_DUMP=file` writes the results, to be compared with
   those of the version before.
+- **Round 35's shortcuts and their contracts** (internal/xsd). `modelauto.go`
+  decides every content model: a `cont` is what a model still wants after the
+  children read so far, hash-consed per `modelAuto` (one per particle and
+  validation, `Schema.autos`), and the set of conts after each child is all a
+  match needs. `parses` answers which children a wildcard or open content can
+  take, from one pass forward and one back; a new question about "the ways of
+  matching" goes there, never into a match per child. `ErrUnsupported` remains
+  for more than `autoWork` steps only. `modelref_test.go` keeps the matcher it
+  replaced as the reference (`TestModelAutomatonMatchesReference`,
+  `MODEL_GEN=60000 MODEL_SEED=n`). `lexcompare.go` works on lexical forms: what
+  `lexicalCompare` decides must be `xpath.CompareAtomic`'s answer for the two
+  casts, what `lexicallyOut` rules out `checkPrimitiveLexical` must refuse, and
+  the short forms of `appendCanonLexical` are the general ones
+  (`lexcompare_test.go` compares each); a new primitive type declines there.
+  Bounds of durations use `xpath.CompareDurations` (four reference dates;
+  incomparable is out of bounds, XSD 1.0 Part 2 §3.2.6.3), which is NOT the
+  order of XPath's `CompareAtomic`. `elementTypeOf` applies `xs:alternative`.
+  A field's nodes are in `validateScratch.field` until the next evaluation.
+  `Schema.hasInheritable` must be set by whatever makes an attribute use
+  inheritable.
+- **Round 36's shortcuts and their contracts.** `cmd/go-xslt/gc.go`
+  (`expectTree`) is the ONE place that touches the garbage collector's
+  settings: the command line program puts its first collection off until the
+  heap has the size of the parsed tree, estimated from the markup, and the
+  finalizer of an object made then puts the usual rule back. The library must
+  never do so (GOGC belongs to the process); `website/performance.md` tells a
+  host program what it can choose. `roundFloatPlaces` holds f·10^p exactly as
+  product and FMA error, so it must stay within its bounds (|x| < 2^52,
+  places 0 to 22); it answers for fn:round (half up) and
+  fn:round-half-to-even. `shortestDecimal` gives format-number the digits
+  strconv prints, `renderPlain` writes them for a picture without explicit
+  grouping positions, and `ArgStack.pics` keeps the last two pictures taken
+  apart (never changed after `parsePicture`). The parser's FIRST slabs are
+  sized by the markup of a source under 16·215 bytes; a variable for the size
+  shared by its closures costs every parse 2 %. `fusedSelf` is
+  `evalFusedArg` for ".": keep the ends of the two the same. Tests:
+  `TestRoundFloatPlacesMatchesRat`, `TestFormatNumberPlainMatchesGeneral`,
+  `TestExpectTreeRestoresGC`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

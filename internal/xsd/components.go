@@ -379,6 +379,11 @@ type Schema struct {
 	// wildcards by processContents) — per-call, like ids; nil means "do not
 	// cache" (the information is then computed per element, as before).
 	childModels map[*ComplexType]*childModel
+	// hasInheritable: some attribute is declared inheritable (XSD 1.1).
+	hasInheritable bool
+	// autos holds the automata of the content models the general matcher
+	// was asked for in this call (modelauto.go).
+	autos map[*particle]*modelAuto
 	// unparsed holds the instance DTD's unparsed (NDATA) entity names — the
 	// xs:ENTITY value space (1.1 enforcement; per-call, like ids).
 	// anon is the registry of synthetic identities for ANONYMOUS types (see
@@ -512,6 +517,12 @@ type validateScratch struct {
 	// call's arguments need no slice of their own. Evaluations nest, so
 	// one stack serves both contexts.
 	args *xpath.ArgStack
+	// nsScope holds the namespaces in scope at nsParent, the parent of the
+	// element whose assertion tree was made last.
+	nsParent *xmltree.Node
+	nsScope  []xmltree.Name
+	// field is the array a field's node set is built in (fieldNodes).
+	field xpath.NodeSet
 	// declStack holds, for every element whose children are being
 	// validated (they nest), the declaration the content-model matcher
 	// matched each child by, in the children's order (see childModel.

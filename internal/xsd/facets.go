@@ -1,7 +1,6 @@
 package xsd
 
 import (
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -128,7 +127,7 @@ func checkBoundOrder(f *facetSet, prim xpath.AtomType) error {
 	if e1 != nil || e2 != nil {
 		return nil
 	}
-	c, ok := xpath.CompareAtomic(lo, hi)
+	c, ok := compareBounds(lo, hi, prim)
 	if !ok {
 		return nil
 	}
@@ -136,6 +135,15 @@ func checkBoundOrder(f *facetSet, prim xpath.AtomType) error {
 		return invalidf("", "lower bound %q exceeds upper bound %q", loVal, hiVal)
 	}
 	return nil
+}
+
+// compareBounds compares two values of prim in the order its bounding facets
+// speak of.
+func compareBounds(a, b *xpath.Atomic, prim xpath.AtomType) (int, bool) {
+	if isDurationLike(prim) {
+		return xpath.CompareDurations(a, b)
+	}
+	return xpath.CompareAtomic(a, b)
 }
 
 // boundsApplicable reports whether min/max In/Exclusive apply to prim (the
@@ -214,10 +222,21 @@ func dateTimePrim(prim xpath.AtomType) bool {
 	return false
 }
 
-var reTZSuffix = regexp.MustCompile(`(Z|[+-][0-9]{2}:[0-9]{2})$`)
-
-// lexicalHasTZ reports whether a date/time lexical ends in a timezone part.
-func lexicalHasTZ(v string) bool { return reTZSuffix.MatchString(xmltree.TrimSpace(v)) }
+// lexicalHasTZ reports whether a date/time lexical ends in a timezone part:
+// (Z|[+-][0-9]{2}:[0-9]{2})$.
+func lexicalHasTZ(v string) bool {
+	v = xmltree.TrimSpace(v)
+	n := len(v)
+	if n > 0 && v[n-1] == 'Z' {
+		return true
+	}
+	if n < 6 || v[n-3] != ':' || v[n-6] != '+' && v[n-6] != '-' {
+		return false
+	}
+	_, ok1 := twoDigits(v, n-5)
+	_, ok2 := twoDigits(v, n-2)
+	return ok1 && ok2
+}
 
 func (f *facetSet) checkPatternEnum(v string, prim xpath.AtomType) error {
 	return f.checkPatternEnumIn(v, prim, nil)
@@ -309,6 +328,9 @@ func (f *facetSet) checkBounds(v string, prim xpath.AtomType) error {
 	if !(f.hasMinIncl || f.hasMaxIncl || f.hasMinExcl || f.hasMaxExcl) {
 		return nil
 	}
+	if in, ok := f.plainBounds(v, prim); ok && in {
+		return nil
+	}
 	val, err := xpath.CastTo(xpath.NewString(v), prim)
 	if err != nil {
 		return invalidf("cvc-datatype-valid", "%q is not a valid %s", v, prim)
@@ -347,7 +369,12 @@ func (f *facetSet) checkBounds(v string, prim xpath.AtomType) error {
 				}
 			}
 		}
-		c, ok = xpath.CompareAtomic(val, b)
+		c, ok = compareBounds(val, b, prim)
+		if !ok && isDurationLike(prim) {
+			// "Indeterminate comparisons should be considered as false"
+			// (XSD 1.0 Datatypes §3.2.6.3): P30D is not at most P1M.
+			return 0, false, true
+		}
 		if !ok && isNumericLike(prim) {
 			// Only NaN leaves two numeric values unordered (Datatypes
 			// §3.3.5.4: "NaN is ·incomparable· with any value in the
@@ -377,6 +404,34 @@ func (f *facetSet) checkBounds(v string, prim xpath.AtomType) error {
 		}
 	}
 	return nil
+}
+
+// plainBounds decides the bounds from the lexical forms, where every one of
+// them can be compared that way (ok).
+func (f *facetSet) plainBounds(v string, prim xpath.AtomType) (in, ok bool) {
+	for _, b := range [...]struct {
+		has       bool
+		bound     string
+		sign      int // how v may differ from the bound
+		inclusive bool
+	}{
+		{f.hasMinIncl, f.minIncl, 1, true},
+		{f.hasMaxIncl, f.maxIncl, -1, true},
+		{f.hasMinExcl, f.minExcl, 1, false},
+		{f.hasMaxExcl, f.maxExcl, -1, false},
+	} {
+		if !b.has {
+			continue
+		}
+		c, ok := lexicalCompare(v, b.bound, prim)
+		if !ok {
+			return false, false
+		}
+		if c != b.sign && !(c == 0 && b.inclusive) {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 // compareLexicals casts two lexicals to prim and compares them.
@@ -414,7 +469,13 @@ func comparesByValue(prim xpath.AtomType) bool {
 // valueEqual compares two lexicals by *value* for value-based enumeration; for
 // non-comparable types it falls back to lexical equality.
 func valueEqual(v, e string, prim xpath.AtomType) bool {
+	if v == e {
+		return true
+	}
 	if comparesByValue(prim) {
+		if c, ok := lexicalCompare(v, e, prim); ok {
+			return c == 0
+		}
 		a, ea := xpath.CastTo(xpath.NewString(v), prim)
 		b, eb := xpath.CastTo(xpath.NewString(e), prim)
 		if ea != nil || eb != nil {

@@ -54,6 +54,9 @@ func TestSingleOperationsMatchPlain(t *testing.T) {
 		"for-each(1 to 3, function($x) { for-each(1 to $x, function($y) { $x * $y }) })",
 		"for-each(1 to 3, function($x as xs:string) { $x })", "for-each(i, function($x as xs:string) as xs:integer { string-length($x) })",
 		"sort(1 to 5, (), function($x) { -$x })", "array:for-each([1, 2], function($x) { $x + 1 })", "map:for-each(map{1: 2}, function($k, $v) { $k + $v })",
+		"array:for-each([1, 2, 3], function($x) { function() { $x } })?* ! .()", "array:filter([1, 2, 3], function($x) { $x gt 1 })", "array:filter([1, 2], function($x) { 'x' })",
+		"array:fold-left([1, 2, 3], 0, function($a, $b) { $a * 10 + $b })", "array:fold-right([1, 2, 3], (), function($a, $b) { ($a, $b) })", "array:fold-left([1, 2, 3], [], function($a, $b) { array:append($a, function() { $b }) })?* ! .()",
+		"array:for-each-pair([1, 2, 3], [4, 5], function($a, $b) { [$a, $b] })", "array:sort([3, 1, 2], (), function($x) { -$x })", "array:for-each([(), (1, 2)], concat(?, 'x'))", "map:for-each(map{1: 2, 3: 4}, function($k, $v) { function() { $k * $v } }) ! .()",
 		"5 to 3", "-2 to 2", "1 to 40", "9223372036854775806 to 9223372036854775807", "9223372036854775807 to 9223372036854775808", "-9223372036854775808 to 9223372036854775807",
 		"xs:byte(1) to 3", "sum(1 to 31)", "sum(1 to 33)", "(1 to 4)[3]",
 	)

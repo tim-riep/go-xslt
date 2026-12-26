@@ -294,6 +294,8 @@ type ArgStack struct {
 	// long value a path gave last that a memo keeps for later references too.
 	picked *pickSet
 	held   valueID
+	// pics are the last two pictures fn:format-number was called with.
+	pics [2]*numPicture
 	// text is the index of the long string characters were taken from last.
 	text *textIndex
 	// child is the last lists of children x[$i] picked from, pathSibs the

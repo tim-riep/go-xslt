@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="duration-bounds">
+  <annotation><documentation>The order of xs:duration is partial: two durations are ordered as they are after
+    being added to each of four dateTimes, and incomparable when these disagree (XSD 1.1 Part 2, 3.3.6;
+    1.0, 3.2.6.2). "In comparing duration values with minInclusive, minExclusive, maxInclusive and
+    maxExclusive facet values indeterminate comparisons should be considered as false" (1.0, 3.2.6.3;
+    1.1, 4.3.7.3). No case of the W3C suite compares months with days so closely.</documentation></annotation>
+  <testGroup name="local-duration-max">
+    <annotation><documentation>At most a month: 27 days are, 30 may be more.</documentation></annotation>
+    <schemaTest name="local-duration-max.s">
+      <schemaDocument xlink:href="duration-max.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-duration-max.v1">
+      <instanceDocument xlink:href="duration-max.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-duration-max.v2">
+      <instanceDocument xlink:href="duration-max.v2.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-duration-max.i1">
+      <instanceDocument xlink:href="duration-max.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-duration-max.i2">
+      <instanceDocument xlink:href="duration-max.i2.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-duration-min">
+    <annotation><documentation>More than a year: 367 days are, 366 may be a year.</documentation></annotation>
+    <schemaTest name="local-duration-min.s">
+      <schemaDocument xlink:href="duration-min.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-duration-min.v1">
+      <instanceDocument xlink:href="duration-min.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-duration-min.i1">
+      <instanceDocument xlink:href="duration-min.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-duration-min.i2">
+      <instanceDocument xlink:href="duration-min.i2.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-duration-crossed">
+    <annotation><documentation>minInclusive=P31D is not greater than maxInclusive=P1M, so the schema stands.</documentation></annotation>
+    <schemaTest name="local-duration-crossed.s">
+      <schemaDocument xlink:href="duration-crossed.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-duration-empty">
+    <annotation><documentation>minInclusive=P32D is greater than maxInclusive=P1M.</documentation></annotation>
+    <schemaTest name="local-duration-empty.s">
+      <schemaDocument xlink:href="duration-empty.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+</testSet>

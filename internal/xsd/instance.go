@@ -1267,12 +1267,12 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 // name no declaration can match: if the model still matches structurally, a
 // wildcard can absorb that position. The name must match only SKIP wildcards —
 // a lax/strict wildcard would still assess it against its global declaration.
-func (s *Schema) skipWildcardParseExcuses(p *particle, oc *openContent, kids []*xmltree.Node, i int, nn xname, skipWc []*wildcard) bool {
+func (s *Schema) skipWildcardParseExcuses(p *particle, oc *openContent, ways *parses, i int, nn xname, skipWc []*wildcard) bool {
 	if !matchesAnyWildcard(skipWc, nn) {
 		return false
 	}
 	if oc != nil && oc.wc != nil && oc.mode == "interleave" {
-		if open := s.greedyOpenAttribution(p, kids, oc); open != nil && !open[i] {
+		if p != nil && !ways.openTaken(i) {
 			return false // the model takes this child greedily (open025 vs open047)
 		}
 	}
@@ -1289,18 +1289,11 @@ func (s *Schema) skipWildcardParseExcuses(p *particle, oc *openContent, kids []*
 	if matchesAnyWildcard(laxWc, nn) || matchesAnyWildcard(strictWc, nn) {
 		return false
 	}
-	probe := *kids[i]
-	probe.CloneExt()
-	probe.Name.Local = "\x00wildcard-probe" // unmatchable by any declaration
-	cp := make([]*xmltree.Node, len(kids))
-	copy(cp, kids)
-	cp[i] = &probe
 	// The probe name must stay admissible by the SKIP open wildcard for the
 	// open parse to exist (open047: a model-named child re-attributed to the
 	// skip open content). A namespace-constrained wildcard keeps the child's
 	// namespace admissible; only the local name becomes undeclarable.
-	m, ok := s.contentMatchesOpen(p, cp, oc)
-	return ok && m
+	return ways.byWildcard(i)
 }
 
 // yearZeroOK rejects the year 0000 in the date family under XSD 1.0 (1.1
@@ -1396,22 +1389,6 @@ func elementCapacityFor(p *particle, nn xname) int {
 		return -1
 	}
 	return total
-}
-
-// wildcardParseExists reports whether some parse of the content model
-// attributes child i to a wildcard: the probe rename keeps the namespace (so
-// namespace-constrained wildcards still admit it) but takes a local name no
-// declaration can match. kids may already carry probes for children pinned to
-// wildcards by earlier attribution decisions.
-func (s *Schema) wildcardParseExists(p *particle, oc *openContent, kids []*xmltree.Node, i int) bool {
-	probe := *kids[i]
-	probe.CloneExt()
-	probe.Name.Local = "\x00wildcard-probe"
-	cp := make([]*xmltree.Node, len(kids))
-	copy(cp, kids)
-	cp[i] = &probe
-	m, ok := s.contentMatchesOpen(p, cp, oc)
-	return ok && m
 }
 
 // assessWildcardChild handles a child attributed to a non-skip wildcard whose
@@ -1739,7 +1716,15 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 	// (allocated on first use).
 	var elemUsed map[xname]int
 	edc := s.version == Version11 && (len(laxWc) > 0 || len(strictWc) > 0)
-	pinned := kids // lazily copied; wildcard-attributed children get probed out
+	// The ways the children can be matched, made when a child asks how else it
+	// could have been taken.
+	var ways *parses
+	waysOf := func() *parses {
+		if ways == nil {
+			ways = s.parsesOf(p, oc, kids)
+		}
+		return ways
+	}
 	for i, kid := range kids {
 		nn := nameOf(kid)
 		d, ok := (*ElementDecl)(nil), false
@@ -1762,18 +1747,11 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 			if s.version == Version11 &&
 				(matchesAnyWildcard(laxWc, nn) || matchesAnyWildcard(strictWc, nn)) {
 				if cap := elementCapacityFor(p, nn); cap >= 0 && elemUsed[nn] >= cap &&
-					s.wildcardParseExists(p, oc, pinned, i) {
+					waysOf().pinnable(i) {
 					if err := s.assessWildcardChild(d.typ, kid, nn, scopes, laxWc, strictWc); err != nil {
 						return err
 					}
-					if &pinned[0] == &kids[0] {
-						pinned = make([]*xmltree.Node, len(kids))
-						copy(pinned, kids)
-					}
-					pr := *kid
-					pr.CloneExt()
-					pr.Name.Local = "\x00wildcard-probe"
-					pinned[i] = &pr
+					ways.pinTo(i)
 					continue
 				}
 			}
@@ -1804,7 +1782,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 				// (QFE1700c2: <any skip/> before <ref e2/> takes the first e2).
 				// A child for which SOME parse validates is not an error; the
 				// errors it already recorded while collecting are withdrawn.
-				if s.skipWildcardParseExcuses(p, oc, kids, i, nn, skipWc) {
+				if matchesAnyWildcard(skipWc, nn) && s.skipWildcardParseExcuses(p, oc, waysOf(), i, nn, skipWc) {
 					s.uncollect(snap)
 					s.markUnassessed(kid)
 					continue

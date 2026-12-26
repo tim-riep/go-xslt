@@ -5,7 +5,8 @@ import "github.com/tim-riep/go-xslt/internal/xpath"
 // dateLexicalFast decides the common xs:date and xs:dateTime lexical forms
 // without the general parser: a four-digit year and no timezone (xs:date
 // "2024-04-16"), or that date with a time of whole seconds and "Z" or no
-// timezone (xs:dateTime "2024-04-16T09:30:00Z"). handled reports whether
+// timezone (xs:dateTime "2024-04-16T09:30:00Z"), and an xs:gYear of four
+// digits. handled reports whether
 // the value has one of these shapes; valid is then exactly the verdict
 // xpath.CheckDateTimeLexical reaches for it (TestDateLexicalFastMatchesXPath
 // compares the two over every month, day and time field value): the month
@@ -18,7 +19,16 @@ import "github.com/tim-riep/go-xslt/internal/xpath"
 // built a time.Time it then discarded (3 % of an XSD validation of a
 // document with one date per record).
 func dateLexicalFast(prim xpath.AtomType, v string) (handled, valid bool) {
-	if prim != xpath.XSdate && prim != xpath.XSdateTime {
+	switch prim {
+	case xpath.XSdate, xpath.XSdateTime:
+	case xpath.XSgYear:
+		if len(v) != 4 {
+			return false, false
+		}
+		_, ok1 := twoDigits(v, 0)
+		_, ok2 := twoDigits(v, 2)
+		return ok1 && ok2, true
+	default:
 		return false, false
 	}
 	if len(v) < 10 || v[4] != '-' || v[7] != '-' {

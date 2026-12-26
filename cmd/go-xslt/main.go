@@ -25,6 +25,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/tim-riep/go-xslt/engine"
 )
@@ -439,7 +440,9 @@ func readInput(name string, stdin io.Reader) (string, error) {
 		}
 		return "", err
 	}
-	return string(b), nil
+	source := unsafe.String(unsafe.SliceData(b), len(b)) // (b is not used again: no copy)
+	expectTree(source)
+	return source, nil
 }
 
 // report prints diagnostics as file:line:col: severity: [CODE] message.

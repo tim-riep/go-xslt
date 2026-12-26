@@ -2049,9 +2049,35 @@ libxslt's time to where it is now:
   predicate over 10 nodes), `!`, `||` and short ranges take room on the stack,
   and an evaluation step takes a frame of 56 bytes instead of 1,632.
 
-The sixth to thirty-fourth rounds were each measured on Linux (a 4-core x86-64
+- a thirty-fifth round was about XSD validation. *Content models* are matched
+  by one automaton in one pass, whatever they are made of: an element with
+  more than 600 children under XSD 1.1 open content, an `xs:all` or a
+  wildcard beside elements of its namespace had got no verdict at all, and
+  100 children under open content took 1.4 s (now 0.05 ms). *Values* are
+  compared as they are written where that is enough: a type with bounds
+  allocates nothing per value and takes half the time, a union a third,
+  *keys and references* a decimal or a date without a value being made
+  (8 allocations per item → 0), and *assertions* 8 → 1. Two errors came to
+  light and are corrected: a duration was compared with the bounds of its
+  type by average months (`P30D` passed as "at most `P1M`", which the
+  specification leaves undecided and so excludes), and the values of a key
+  below an element whose type an `xs:alternative` selects were compared in the
+  declared type.
+
+- a thirty-sixth round was about garbage. *The command line program* puts its
+  first garbage collection off until the heap has the size of the parsed
+  document, which it estimates from the markup: the collections on the way
+  there go through a tree that is entirely in use and free nothing. A large
+  document takes 10 to 25 % less time and 20 to 50 % less processor time, in
+  the same memory. *Small documents* are parsed into memory of their own size:
+  a stylesheet compiled once and run on a document of a few elements
+  takes 8 KB instead of 50 KB, and a sixth of the time. *fn:format-number*,
+  *fn:round* and *fn:round-half-to-even* of a double do without big rational
+  numbers: 38 allocations → 5, in a third of the time.
+
+The sixth to thirty-sixth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
-at the top were measured after all of them.
+at the top were measured with version 0.5.1, after the thirty-third.
 
 An earlier version of this page put a third of the time into the operating
 system's memory calls. That came from the CPU profiler on macOS, which books

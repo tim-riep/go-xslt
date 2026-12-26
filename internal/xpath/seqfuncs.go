@@ -1290,8 +1290,9 @@ var mapFuncs = map[string]coreFunc{
 			return Sequence{}, nil
 		}
 		var out []Item
+		call := callArgs{fn: fn}
 		for _, k := range m.Keys() {
-			r, err := fn.Call([]Object{singleItem(k), m.Get(k)})
+			r, err := call.call2(singleItem(k), m.Get(k))
 			if err != nil {
 				return nil, err
 			}
@@ -1392,8 +1393,9 @@ var arrayFuncs = map[string]coreFunc{
 			return nil, err
 		}
 		members := make([]Object, ar.Size())
+		call := callArgs{fn: fn}
 		for i, m := range ar.Members() {
-			r, err := fn.Call([]Object{m})
+			r, err := call.call(m)
 			if err != nil {
 				return nil, err
 			}

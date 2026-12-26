@@ -389,6 +389,12 @@ func parseRaw(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook) 
 	return doc, err
 }
 
+// The sizes of the slabs parseDecoded carves its nodes and pointers from.
+const (
+	nodeSlabSize = 215
+	ptrSlabSize  = 1024
+)
+
 // parseDecoded is parseRaw after the byte-order mark. With eager, or with a
 // DOCTYPE, the attribute whitespace pre-pass (normalizeAttrWhitespace) runs
 // over the whole source first, as it always did. Otherwise the tokenizer
@@ -527,10 +533,20 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	// more value live across the token loop cost 0.4 % of a parse in
 	// spills.
 	doc.flags |= nodeFlagNoXSI
+	// The first slabs of a small document are sized by its markup (a tag, an
+	// attribute, an indented line: a node each, about) and made here: a service
+	// parses many documents of a few hundred bytes, each of which took 43 KB.
+	// (A size kept beside the slab for newNode cost 2 % of a parse, one more
+	// variable the closures share.)
 	var slab []Node
+	var ptrSlab []*Node
+	if len(src) < 16*nodeSlabSize {
+		n := strings.Count(src, "<") + strings.Count(src, "=") + strings.Count(src, "\n") + 1
+		slab, ptrSlab = make([]Node, min(n, nodeSlabSize)), make([]*Node, min(n, ptrSlabSize))
+	}
 	newNode := func() *Node {
 		if len(slab) == 0 {
-			slab = make([]Node, 215)
+			slab = make([]Node, nodeSlabSize)
 		}
 		n := &slab[0]
 		slab = slab[1:]
@@ -541,13 +557,12 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	// would from a make of that size): most elements have one to a few
 	// children or attributes, and their own allocation each was more than
 	// half of the parser's remaining malloc count. Large ones get their own.
-	var ptrSlab []*Node
 	ptrSlice := func(n int) []*Node {
 		if n > 64 {
 			return make([]*Node, n)
 		}
 		if len(ptrSlab) < n {
-			ptrSlab = make([]*Node, 1024)
+			ptrSlab = make([]*Node, ptrSlabSize)
 		}
 		s := ptrSlab[:n:n]
 		ptrSlab = ptrSlab[n:]

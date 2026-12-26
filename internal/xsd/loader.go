@@ -1185,6 +1185,7 @@ func (c *compiler) parseGlobalAttribute(node *xmltree.Node) error {
 	ad.docs = c.docsOf(node)
 	ad.msgs = assertMessages(node)
 	ad.inheritable = boolAttrTrue(node, "inheritable")
+	c.sch.hasInheritable = c.sch.hasInheritable || ad.inheritable
 	if d, ok := node.AttrLocal("default"); ok {
 		ad.def, ad.hasDefault = d, true
 	}
@@ -1730,7 +1731,7 @@ func checkFacetConsistency(st *SimpleType) error {
 		if e1 != nil || e2 != nil {
 			return 0, false
 		}
-		return xpath.CompareAtomic(d, bb)
+		return compareBounds(d, bb, prim)
 	}
 	dHi, dHiExcl, dHasHi := f.maxIncl, false, f.hasMaxIncl
 	if f.hasMaxExcl {

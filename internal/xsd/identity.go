@@ -159,10 +159,12 @@ type keyTable struct {
 	// tuple. A chunk is only ever appended to beyond the pieces handed
 	// out, and a full one is left to the strings that point into it.
 	arena []byte
+	room  int
 }
 
 // keyArenaChunk is the size of an arena chunk; a tuple longer than that
-// gets a chunk of its own size.
+// gets a chunk of its own size, and a table of few targets (room) a chunk
+// for as many tuples as the first.
 const keyArenaChunk = 4096
 
 // intern returns tuple as a string kept in the table's arena.
@@ -172,7 +174,12 @@ func (t *keyTable) intern(tuple []byte) string {
 		return ""
 	}
 	if cap(t.arena)-len(t.arena) < n {
-		t.arena = make([]byte, 0, max(keyArenaChunk, n))
+		size := keyArenaChunk
+		if t.room > 0 {
+			size = min(size, t.room*(n+2))
+			t.room = 0
+		}
+		t.arena = make([]byte, 0, max(size, n))
 	}
 	off := len(t.arena)
 	t.arena = append(t.arena, tuple...)
@@ -289,7 +296,10 @@ func validIdentityNameTest(s string, node *xmltree.Node) bool {
 // the nodes it selects. The result is READ-ONLY for every caller: it may be
 // the evaluator's own node set, which can alias a node's children or
 // attributes (see xpath's axisNodes).
-func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltree.Node, defNS string) ([]*xmltree.Node, error) {
+//
+// The nodes of a field are read before the next evaluation: field says so, and
+// they are then found in the scratch space's own array.
+func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltree.Node, defNS string, field bool) ([]*xmltree.Node, error) {
 	// One context serves every evaluation of a call, until a function item
 	// captures it (xpath.Context.Captured); a Schema not copied for a call
 	// has no scratch space and allocates one.
@@ -311,7 +321,21 @@ func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltre
 	}
 	// A path's node set is taken unboxed (EvalNodes): Eval would box it
 	// into an interface value, one allocation per field of every target.
-	ns, obj, isNodes, err := p.EvalNodes(ctx)
+	var ns xpath.NodeSet
+	var obj xpath.Object
+	var isNodes bool
+	var err error
+	if sc := s.scratchSpace(); field && sc != nil {
+		if sc.field == nil {
+			sc.field = make(xpath.NodeSet, 0, 4)
+		}
+		var inBuf bool
+		if ns, obj, isNodes, inBuf, err = p.EvalNodesInto(ctx, sc.field[:0]); inBuf {
+			sc.field = ns
+		}
+	} else {
+		ns, obj, isNodes, err = p.EvalNodes(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +422,7 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 		if fi > 0 {
 			buf = append(buf, tupleSep...)
 		}
-		nodes, err := s.evalNodes(ic, f, target, ic.fieldNS[fi])
+		nodes, err := s.evalNodes(ic, f, target, ic.fieldNS[fi], true)
 		if err != nil {
 			return nil, tupleMissing, ErrUnsupported
 		}
@@ -684,6 +708,18 @@ func appendCanonLexical(dst []byte, prim xpath.AtomType, node *xmltree.Node, raw
 			raw = "00:" + t[3:]
 		}
 	}
+	// The common forms of a decimal and of a date, without a value being made:
+	// what is written is what comes below (TestCanonLexicalShortForms).
+	if prim == xpath.XSdecimal {
+		if m, scale, ok := shortDecimal(raw); ok {
+			return appendDecimal(dst, m, scale), true
+		}
+	} else if plainDate(raw, prim) {
+		if n := len(raw) - 1; raw[n] == 'Z' {
+			return append(append(dst, "Z:"...), raw[:n]...), true
+		}
+		return append(append(dst, "-:"...), raw...), true
+	}
 	a, err := xpath.CastTo(xpath.NewString(raw), prim)
 	if err != nil {
 		return dst, false
@@ -704,7 +740,7 @@ func appendCanonLexical(dst []byte, prim xpath.AtomType, node *xmltree.Node, raw
 // uniqueness (and, for key, that every selected target has all fields, none of
 // them an element declared nillable: tupleFor).
 func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTable, error) {
-	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS)
+	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS, false)
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -712,7 +748,7 @@ func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTa
 	// Sized for one tuple per target, what a key has and a unique usually
 	// has: the map then grows no further, instead of through every size
 	// on the way.
-	tbl := &keyTable{tuples: make(map[string]bool, len(targets))}
+	tbl := &keyTable{tuples: make(map[string]bool, len(targets)), room: len(targets)}
 	for _, t := range targets {
 		tuple, state, err := s.tupleFor(ic, t)
 		if err != nil {
@@ -739,7 +775,7 @@ func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTa
 // key/unique table.
 func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, scopes map[xname]*keyTable) error {
 	ref := scopes[ic.refer]
-	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS)
+	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS, false)
 	if err != nil {
 		return ErrUnsupported
 	}
@@ -802,7 +838,7 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 	// Only an element with element children is ever recorded (below), so a
 	// leaf — a simple-typed field, mostly — is not looked for.
 	cached := hasElementChild(el)
-	if cached {
+	if cached || s.version == Version11 {
 		if t, ok := s.typeCache[el]; ok {
 			s.typeMemo[1] = s.typeMemo[0]
 			s.typeMemo[0] = typeMemoEntry{el, t}
@@ -810,14 +846,23 @@ func (s *Schema) elementTypeOf(el *xmltree.Node) Type {
 		}
 	}
 	var typ Type
-	if decl, _ := s.declByName(el); decl != nil {
+	decl, _ := s.declByName(el)
+	if decl != nil {
 		typ = decl.typ
 	}
-	// An xsi:type on the instance overrides the declared type.
 	if q, ok := el.Attr(xsiNS, "type"); ok {
+		// An xsi:type on the instance overrides the declared type and the
+		// type alternatives …
 		if t, err := s.resolveInstanceType(el, q); err == nil {
 			typ = t
 		}
+	} else if decl != nil && len(decl.alternatives) > 0 {
+		// … of which one may select another than the declared type: the
+		// "selected type definition" governs (Structures 1.1 §3.3.4.4).
+		if alt, err := s.selectAlternativeType(decl, el); err == nil && alt != nil {
+			typ = alt
+		}
+		cached = true // the tests are not evaluated again
 	}
 	// Memoised for the elements a later lookup may walk through — those
 	// with element children. A leaf (a simple-typed field of a key, mostly)
@@ -934,23 +979,6 @@ func (s *Schema) fieldOnNillable(n *xmltree.Node) bool {
 				if g := s.elements[nn]; g == nil || !g.nillable {
 					return false
 				}
-			}
-		}
-	}
-	if s.version == Version11 {
-		// elementTypeOf does not apply type alternatives: below an element
-		// whose alternative selects another type, the declaration found may
-		// not be the governing one.
-		for p := parent; p != nil && p.Kind == xmltree.KindElement; p = p.Parent {
-			d := s.elementDeclOf(p)
-			if d == nil || len(d.alternatives) == 0 {
-				continue
-			}
-			if _, ok := p.Attr(xsiNS, "type"); ok {
-				continue // xsi:type wins over the alternatives
-			}
-			if alt, err := s.selectAlternativeType(d, p); err != nil || alt != nil && alt != d.typ {
-				return false
 			}
 		}
 	}

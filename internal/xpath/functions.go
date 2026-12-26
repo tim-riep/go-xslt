@@ -187,10 +187,7 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 			}
 			done = inBuf
 		} else if _, self := a.(*ContextItemExpr); self {
-			if ns = selfScratch(ctx); ns == nil {
-				return evalExpr(a, ctx) // an atomic item, or none
-			}
-			inBuf, done = true, true
+			return p.fusedSelf(a, ctx, bc)
 		} else {
 			// A path of several steps (scratchPath): its last step's set
 			// is built in the scratch array the same way.
@@ -199,10 +196,10 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 		}
 	}
 	if !done {
-		var isPath bool
-		if ns, v, isPath, err = evalNodes(a, ctx); !isPath {
+		if _, self := a.(*ContextItemExpr); self {
 			return evalExpr(a, ctx)
 		}
+		ns, v, _, err = evalNodes(a, ctx)
 	}
 	if err != nil {
 		return nil, err
@@ -233,6 +230,27 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 		return detachNodes(ns), nil
 	}
 	return ns, nil
+}
+
+// fusedSelf is evalFusedArg for the argument "." and a context with a stack
+// (written out: a third way into evalFusedArg cost the others a sixth).
+func (p *argSpec) fusedSelf(a Expr, ctx *Context, bc bool) (Object, error) {
+	ns := selfScratch(ctx)
+	if ns == nil {
+		return evalExpr(a, ctx) // an atomic item, or none
+	}
+	if !bc {
+		if c, ok := p.convertNodes(ns, ctx); ok {
+			return c, nil
+		}
+	}
+	if p.stringy && plainNode(ns[0]) && ns[0].RealItem() == nil {
+		if p.atom == XSstring && longText(ns[0]) {
+			return ctx.ArgStack.textOf(ns[0]), nil
+		}
+		return ns[0], nil
+	}
+	return detachNodes(ns), nil
 }
 
 // evalBareArgCall is the call of a bareArgCall (planBareArg) when the
