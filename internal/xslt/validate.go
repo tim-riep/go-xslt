@@ -640,7 +640,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 	// Which of the attributes looked at below are there: most elements have
 	// none of them, and one look at each attribute says so.
 	var has uint8
-	const hasVersion, hasDefVal, hasExpand, hasVal, hasColl = 1, 2, 4, 8, 16
+	const hasVersion, hasDefVal, hasExpand, hasVal, hasColl, hasType = 1, 2, 4, 8, 16, 32
 	for _, a := range el.Attrs {
 		if len(a.Space()) != 0 {
 			continue
@@ -656,6 +656,8 @@ func validateXSLTElement(el *xmltree.Node) error {
 			has |= hasVal
 		case "default-collation":
 			has |= hasColl
+		case "type":
+			has |= hasType
 		}
 	}
 	if v, ok := attrIf(el, has&hasVersion != 0, "version"); ok && !isXSDDecimalLexical(xmltree.TrimSpace(v)) {
@@ -731,7 +733,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 
 	// @type (which every element that allows it reads as [xsl:]type) asks for
 	// schema validation, as below.
-	if v, ok := el.AttrLocal("type"); ok && spec.allows("type") && !featuresAt(el).SchemaAware {
+	if v, ok := attrIf(el, has&hasType != 0, "type"); ok && spec.allows("type") && !featuresAt(el).SchemaAware {
 		return errAt(el, "err:XTSE1660: type=%q requires a schema-aware processor", v)
 	}
 

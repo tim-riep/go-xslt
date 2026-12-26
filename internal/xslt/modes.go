@@ -642,13 +642,13 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 		eng.patternDepth++
 		ok, err := t.pattern.Match(node, ctx)
 		eng.patternDepth--
-		if err != nil && strings.Contains(err.Error(), "XTDE0640") {
-			// An error in a pattern means "no match", a circularity does not
-			// (§5.5.4, last paragraph): the caller reports it.
-			eng.pendingErr = err
-			return nil
+		if err != nil {
+			if eng.circularPattern(err) {
+				return nil
+			}
+			continue
 		}
-		if err != nil || !ok {
+		if !ok {
 			continue
 		}
 		if first == nil {
@@ -661,6 +661,16 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 		cands = append(cands, t)
 	}
 	return rankTemplates(first, cands)
+}
+
+// circularPattern: an error in a pattern means "no match", a circularity does
+// not (§5.5.4, last paragraph); it is kept for the caller to report.
+func (eng *engine) circularPattern(err error) bool {
+	if !strings.Contains(err.Error(), "XTDE0640") {
+		return false
+	}
+	eng.pendingErr = err
+	return true
 }
 
 // patternAnswer is what matching a pattern says of a node: with an error the
