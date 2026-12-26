@@ -189,3 +189,25 @@ func TestInsCircularKeyInPattern(t *testing.T) {
 		insEnv{}.check(t, []insCase{c})
 	}
 }
+
+// xsl:number where counting goes back and forth in the document, and where its
+// patterns run into a circular definition (XSLT 3.0 §12.2, §5.5.4).
+func TestInsNumberOrderAndErrors(t *testing.T) {
+	const src = `<l><b/><c/><b/><b/><c x="1"/><b/><b y="1"/></l>`
+	each := func(sel, attrs string) string {
+		return insOne(`<xsl:for-each select="` + sel + `"><xsl:number ` + attrs + `/></xsl:for-each>`)
+	}
+	back, circ := "reverse(l/b), l/b, l/b[2], l/b[5], l/b[1]", insCircularKey
+	insEnv{}.check(t, []insCase{
+		{name: "any", src: src, sheet: each(back, `level="any"`), want: "5432112345251"},
+		{name: "any, from", src: src, sheet: each(back, `level="any" from="c"`), want: "2121111212121"},
+		{name: "single", src: src, sheet: each(back, `level="single"`), want: "5432112345251"},
+		{name: "any, circular count at the end", src: src, sheet: circ + each("l/b", `level="any" count="b[if (@y) then key('circ', '1') else true()]"`), code: "XTDE0640"},
+		{name: "any, circular from", src: src, sheet: circ + each("l/b", `level="any" from="c[key('circ', '1')]"`), code: "XTDE0640"},
+		{name: "any, circular count, backwards", src: src, sheet: circ + each("reverse(l/b)", `level="any" count="b[if (. is ../b[2]) then key('circ', '1') else true()]"`), code: "XTDE0640"},
+		{name: "single, circular count", src: src, sheet: circ + each("reverse(l/b)", `count="b[if (. is ../b[1]) then key('circ', '1') else true()]"`), code: "XTDE0640"},
+		{name: "multiple, circular from", src: src, sheet: circ + each("l/b", `level="multiple" from="l[key('circ', '1')]"`), code: "XTDE0640"},
+		{name: "multiple, circular count", src: src, sheet: circ + each("l/b", `level="multiple" count="l[key('circ', '1')] | b"`), code: "XTDE0640"},
+		{name: "a start below zero, grouped", sheet: insOne(`<xsl:number value="1" start-at="-1234567" grouping-size="3" grouping-separator="."/>`), want: "-1.234.567"},
+	})
+}

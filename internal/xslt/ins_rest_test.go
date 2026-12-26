@@ -1,6 +1,11 @@
 package xslt
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestInsContextItem(t *testing.T) {
 	insEnv{}.check(t, []insCase{
@@ -37,6 +42,7 @@ func TestInsAttributeSetsOfPackages(t *testing.T) {
 	insPkgCheck(t, []insPkgCase{
 		{name: "of the package itself", main: `<xsl:use-package name="urn:q"/>` + set("private", "own") + use, pkgs: []string{q}, want: "own"},
 		{name: "of the package used first", main: `<xsl:use-package name="urn:p"/><xsl:use-package name="urn:q"/>` + use, pkgs: []string{p, q}, want: "p"},
+		{name: "of the package used", main: `<xsl:use-package name="urn:q"/><xsl:use-package name="urn:p"/>` + use, pkgs: []string{p, q}, want: "p"},
 		{name: "a private one", main: `<xsl:use-package name="urn:q"/>` + use, pkgs: []string{q}, code: "XTSE0710"},
 		{name: "hidden", main: `<xsl:use-package name="urn:p"><xsl:accept component="attribute-set" names="s" visibility="hidden"/></xsl:use-package>` + use, pkgs: []string{p}, code: "XTSE0710"},
 	})
@@ -146,5 +152,148 @@ func TestInsErrorsInPatterns(t *testing.T) {
 		{name: "a circularity in xsl:number", src: src, code: "XTDE0640", sheet: circular + insOne(`<xsl:for-each select="l/e"><xsl:number count="e[$c]"/></xsl:for-each>`)},
 		{name: "a circularity in a grouping", src: src, code: "XTDE0640", sheet: circular + insOne(`<xsl:for-each-group select="l/e" group-starting-with="e[$c]">1</xsl:for-each-group>`)},
 		{name: "a circularity in an accumulator rule", src: src, code: "XTDE0640", sheet: circular + `<xsl:accumulator name="a" initial-value="0"><xsl:accumulator-rule match="e[$c]" select="1"/></xsl:accumulator><xsl:mode use-accumulators="a"/><xsl:template match="/"><xsl:value-of select="accumulator-after('a')"/></xsl:template>`},
+	})
+}
+
+// Of components with one name in two packages used, the one that is not
+// private is meant, whatever the order of the packages (XSLT 3.0 §3.5.3.2).
+func TestInsPrivateHomonyms(t *testing.T) {
+	const names = ` xmlns:n="urn:n"`
+	decls := func(vis, v string) string {
+		return `<xsl:variable name="n:v" visibility="` + vis + `" select="'` + v + `'"` + names + `/>` +
+			`<xsl:function name="n:f" visibility="` + vis + `"` + names + `>` + v + `</xsl:function>` +
+			`<xsl:template name="n:t" visibility="` + vis + `"` + names + `>` + v + `</xsl:template>`
+	}
+	reads := `<xsl:function name="n:%" visibility="public"` + names + `><xsl:value-of select="$n:v, n:f()"/><xsl:call-template name="n:t"/></xsl:function>`
+	p := pkAPkg("urn:p", "1", decls("public", "p")+strings.ReplaceAll(reads, "%", "readp"))
+	q := pkAPkg("urn:q", "1", decls("private", "q")+strings.ReplaceAll(reads, "%", "readq"))
+	const use = `<xsl:template match="/"` + names + `><xsl:value-of select="$n:v, n:f()"/><xsl:call-template name="n:t"/><xsl:value-of select="'', n:readp(), n:readq()"/></xsl:template>`
+	insPkgCheck(t, []insPkgCase{
+		{name: "private first", main: `<xsl:use-package name="urn:q"/><xsl:use-package name="urn:p"/>` + use, pkgs: []string{p, q}, want: "p pp p ppq qq"},
+		{name: "private last", main: `<xsl:use-package name="urn:p"/><xsl:use-package name="urn:q"/>` + use, pkgs: []string{p, q}, want: "p pp p ppq qq"},
+	})
+}
+
+func TestInsValuesInContent(t *testing.T) {
+	populated := func(sel string) string {
+		return `<xsl:variable name="v" as="item()*"><xsl:where-populated><xsl:sequence select="` + sel + `"/></xsl:where-populated></xsl:variable><xsl:value-of select="count($v)"/>`
+	}
+	empty := func(sel string) string {
+		return `<xsl:variable name="v" as="item()*"><xsl:sequence select="` + sel + `"/><xsl:on-empty select="'empty'"/></xsl:variable><xsl:value-of select="$v instance of xs:string and $v = 'empty'"/>`
+	}
+	insEnv{}.check(t, []insCase{
+		// XSLT 3.0 §8.4.3: what xsl:where-populated keeps.
+		{name: "values", sheet: insOne(populated("0, '', 'a', map{}, map{1: 2}, [], ['', []], [0], true#0")), want: "5"},
+		{name: "nodes", src: `<l><a/><b> </b><c><d/></c><!----><!--x--><?p?></l>`, sheet: insOne(populated("l/node()")), want: "3"},
+		{name: "attributes", src: `<l a="" b="1"/>`, sheet: insOne(populated("l/@a, l/@b")), want: "1"},
+		// §8.4.2: what counts for xsl:on-empty.
+		{name: "an empty array", sheet: insOne(empty("[[], '']")), want: "true"},
+		{name: "an array of a value", sheet: insOne(empty("['', 0]")), want: "false"},
+		{name: "an array of a function", sheet: insOne(empty("[true#0]")), want: "false"},
+		{name: "an array of an element", sheet: insOne(empty("[/*]")), want: "false"},
+		{name: "an array of an empty text", src: `<l><a/></l>`, sheet: insOne(`<xsl:variable name="e"><xsl:document/></xsl:variable>` + empty("[$e]")), want: "true"},
+
+		// §11.7: a namespace node on a copy that shares the declarations of the one above it.
+		{name: "a namespace on a copy in a copy", src: `<p:a xmlns:p="urn:p"><p:b/></p:a>`, want: `<p:a xmlns:p="urn:p"><p:b xmlns:q="urn:q"/></p:a>`,
+			sheet: specXML(`<xsl:template match="p:a" xmlns:p="urn:p"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template><xsl:template match="p:b" xmlns:p="urn:p"><xsl:copy><xsl:namespace name="q" select="'urn:q'"/></xsl:copy></xsl:template>`)},
+		{name: "a namespace in conflict on a copy in a copy", src: `<p:a xmlns:p="urn:p"><p:b/></p:a>`, code: "XTDE0430",
+			sheet: specXML(`<xsl:template match="*"><xsl:copy><xsl:if test="not(*)"><xsl:namespace name="p" select="'urn:q'"/></xsl:if><xsl:apply-templates/></xsl:copy></xsl:template>`)},
+
+		// §14.3: grouping keys of several types, and none.
+		{name: "groups by names, booleans and binaries", sheet: insOne(`<xsl:for-each-group select="xs:QName('a'), true(), xs:hexBinary('61'), true(), xs:base64Binary('YQ=='), xs:QName('a'), xs:hexBinary('61')" group-by="."><xsl:value-of select="count(current-group())"/></xsl:for-each-group>`), want: "2221"},
+		{name: "a group without a key", src: `<l><a/><a/></l>`, sheet: insOne(`<xsl:for-each-group select="l/a" group-ending-with="a">[<xsl:value-of select="try-key()" use-when="false()"/>]</xsl:for-each-group>`), want: "[][]"},
+		{name: "a grouping key in error", sheet: insOne(`<xsl:for-each-group select="1, 2" group-by="1 div 0">x</xsl:for-each-group>`), code: "FOAR0001"},
+
+		// §10.4: the names of parameters are xs:QName values.
+		{name: "xsl:evaluate, a name that is a string", sheet: insOne(`<xsl:evaluate xpath="'$a'" with-params="map{'a': 1}"/>`), code: "XTTE3165"},
+		{name: "xsl:evaluate, a name", sheet: insOne(`<xsl:evaluate xpath="'$a'" with-params="map{QName('', 'a'): 1}"><xsl:with-param name="a"/></xsl:evaluate>`), want: "1"},
+
+		// §12.3: a format without a token is "1".
+		{name: "an empty format", sheet: insOne(`<xsl:number value="7" format=""/>|<xsl:number value="7" format="-"/>|<xsl:number value="1e20" format="٠٠١" grouping-separator="," grouping-size="3"/>`), want: "~7|"},
+	})
+}
+
+// A merge source of values, and the keys they give (XSLT 3.0 §15.6).
+func TestInsMergeValues(t *testing.T) {
+	merge := func(sources string) string {
+		return insOne(`<xsl:merge>` + sources + `<xsl:merge-action><xsl:value-of select="current-merge-key()"/>=<xsl:value-of select="count(current-merge-group())"/>;</xsl:merge-action></xsl:merge>`)
+	}
+	insEnv{}.check(t, []insCase{
+		{name: "the item is its own key", want: "1=1;2=2;3=1;", sheet: merge(`<xsl:merge-source select="1, 2"><xsl:merge-key/></xsl:merge-source><xsl:merge-source select="2, 3"><xsl:merge-key/></xsl:merge-source>`)},
+		{name: "untyped values compare as strings", want: "10=1;9=2;", sheet: merge(`<xsl:merge-source select="xs:untypedAtomic('10'), xs:untypedAtomic('9')"><xsl:merge-key select="."/></xsl:merge-source><xsl:merge-source select="'9'"><xsl:merge-key select="."/></xsl:merge-source>`)},
+		{name: "a source in error", code: "FOAR0001", sheet: merge(`<xsl:merge-source for-each-source="1 div 0" select="a"><xsl:merge-key/></xsl:merge-source>`)},
+		{name: "a map as a key", code: "FOTY0013", sheet: merge(`<xsl:merge-source select="1"><xsl:merge-key select="map{}"/></xsl:merge-source>`)},
+		{name: "keys that do not compare", code: "XTTE2230", sheet: merge(`<xsl:merge-source select="1"><xsl:merge-key/></xsl:merge-source><xsl:merge-source select="current-date()"><xsl:merge-key/></xsl:merge-source>`)},
+	})
+}
+
+// xsl:import-schema and the names it brings into scope (XSLT 3.0 §3.15, §24.4).
+func TestInsSchemaNames(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const schema = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:s" xmlns="urn:s"><xs:element name="e" type="t"/><xs:attribute name="at" type="xs:integer"/><xs:simpleType name="t"><xs:restriction base="xs:integer"/></xs:simpleType></xs:schema>`
+	if err := os.WriteFile(filepath.Join(dir, "sub", "s.xsd"), []byte(schema), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const imp = `<xsl:import-schema namespace="urn:s" schema-location="s.xsd" xml:base="sub/"/>`
+	const e = `<xsl:variable name="e" as="element()"><s:e xmlns:s="urn:s" xsl:type="s:t">1</s:e></xsl:variable>`
+	const at = `<xsl:variable name="a" as="attribute()"><xsl:attribute name="s:at" namespace="urn:s" validation="strict">1</xsl:attribute></xsl:variable>`
+	is := func(v, typ string) string { return `<xsl:value-of select="$` + v + ` instance of ` + typ + `"/>` }
+	insEnv{dir: dir, feat: Features{SchemaAware: true}}.check(t, []insCase{
+		{name: "by a braced name", sheet: imp + insOne(e+at+is("e", "element(*, Q{urn:s}t)")+is("e", "schema-element(Q{urn:s}e)")+is("a", "schema-attribute(Q{urn:s}at)")), want: "truetruetrue"},
+		{name: "a type with an unbound prefix", sheet: imp + insOne(e+is("e", "element(*, zz:t)")), code: "XPST0081"},
+		{name: "an element with an unbound prefix", sheet: imp + insOne(e+is("e", "schema-element(zz:e)")), code: "XPST0081"},
+		{name: "an attribute with an unbound prefix", sheet: imp + insOne(at+is("a", "schema-attribute(zz:at)")), code: "XPST0081"},
+		{name: "an element that is not declared", sheet: imp + insOne(e+is("e", "schema-element(Q{urn:s}x)")), code: "XPST0008"},
+		{name: "a type with an unbound prefix, without a schema", sheet: insOne(`<xsl:value-of select="/* instance of element(*, zz:t)"/>`), code: "XPST0081"},
+		{name: "a type that is no name", sheet: imp + insOne(`<a xsl:type="1"/>`), code: "XTSE1520"},
+		{name: "a type that is not there", sheet: imp + insOne(`<a xsl:type="nix"/>`), code: "XTSE1520"},
+		{name: "strict default validation", sheet: imp + insOne(`<a xsl:default-validation="strict"/>`), code: "XTSE0020"},
+		{name: "strict without a declaration", sheet: insOne(`<xsl:variable name="v"><a xsl:validation="strict"/></xsl:variable><xsl:value-of select="$v"/>`), code: "XTTE1512"},
+		{name: "lax without a declaration", sheet: insOne(`<xsl:variable name="v"><a xsl:validation="lax">x</a></xsl:variable><xsl:value-of select="$v"/>`), want: "x"},
+		// The location is a hint: a schema that is not found is no error by itself (§3.15).
+		{name: "a schema that is not there", sheet: `<xsl:import-schema schema-location="nix.xsd"/>` + insOne(`ok`), want: "ok"},
+		{name: "a schema that is not valid", sheet: insSchema(`<xs:element name="a" type="nix"/>`) + insOne(``), code: "XTSE0220"},
+		{name: "two inline schemas", sheet: `<xsl:import-schema><xs:schema/><xs:schema/></xsl:import-schema>` + insOne(``), code: "XTSE0010"},
+	})
+}
+
+// Component names in a package's modules: a declaration that repeats a
+// component accepted from a used package is an error in an included module
+// too (XSLT 3.0 §3.5.3.3, XTSE3050).
+func TestInsRedeclaredInModule(t *testing.T) {
+	dir := t.TempDir()
+	mod := `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:variable name="v" select="2"/></xsl:stylesheet>`
+	if err := os.WriteFile(filepath.Join(dir, "m.xsl"), []byte(mod), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lib := pkAPkg("urn:p", "1", `<xsl:variable name="v" select="1" visibility="public"/>`)
+	p := filepath.Join(dir, "p.xsl")
+	if err := os.WriteFile(p, []byte(lib), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	insEnv{dir: dir, pkgs: []PackageSource{{Name: "urn:p", Version: "1", Path: p}}}.check(t, []insCase{
+		{name: "in an included module", sheet: `<xsl:use-package name="urn:p"/><xsl:include href="m.xsl"/>` + insOne(`<xsl:value-of select="$v"/>`), code: "XTSE3050"},
+		{name: "beside an override", sheet: `<xsl:use-package name="urn:p"><xsl:override><xsl:variable name="v" select="3" visibility="public"/></xsl:override></xsl:use-package><xsl:include href="m.xsl"/>` + insOne(`<xsl:value-of select="$v"/>`), code: "XTSE3055"},
+	})
+}
+
+// Typed values as merge keys, and the document the host supplies validated
+// before the run (XSLT 3.0 §15.6, §3.15).
+func TestInsTypedInput(t *testing.T) {
+	const decls = `<xs:element name="l"><xs:complexType><xs:sequence><xs:element name="n" type="xs:integer" maxOccurs="9"/></xs:sequence></xs:complexType></xs:element>`
+	merge := insOne(`<xsl:merge><xsl:merge-source select="l/n"><xsl:merge-key select="."/></xsl:merge-source><xsl:merge-source select="10"><xsl:merge-key select="."/></xsl:merge-source><xsl:merge-action><xsl:value-of select="current-merge-key()"/>=<xsl:value-of select="count(current-merge-group())"/>;</xsl:merge-action></xsl:merge>`)
+	feat := Features{SchemaAware: true}
+	insEnv{feat: feat, entry: Entry{SourceValidation: "strict"}}.check(t, []insCase{
+		{name: "numbers in order", src: `<l><n>9</n><n>10</n></l>`, sheet: insSchema(decls) + merge, want: "9=1;10=2;"},
+		{name: "a document that is not valid", src: `<l><n>x</n></l>`, sheet: insSchema(decls) + merge, code: "XTTE1510"},
+		{name: "a document that is not declared", src: `<m/>`, sheet: insSchema(decls) + merge, code: "XTTE1512"},
+		{name: "a stylesheet without a schema", src: `<l><n>9</n></l>`, sheet: insOne(`<xsl:value-of select="l/n instance of element(n, xs:untyped)"/>`), want: "true"},
+	})
+	insEnv{feat: feat, entry: Entry{SourceValidation: "lax"}}.check(t, []insCase{
+		{name: "lax, not declared", src: `<m/>`, sheet: insSchema(decls) + insOne(`<xsl:value-of select="name(*)"/>`), want: "m"},
+		{name: "lax, not valid", src: `<l><n>x</n></l>`, sheet: insSchema(decls) + merge, code: "XTTE1515"},
 	})
 }

@@ -125,10 +125,44 @@ func TestInsForkAndMergeSource(t *testing.T) {
 		{name: "a grouping and a sequence", sheet: fork(feg + `<xsl:sequence select="1"/>`), code: "XTSE0010"},
 		{name: "two groupings", sheet: fork(feg + feg), code: "XTSE0010"},
 		{name: "a fallback", sheet: fork(`<xsl:fallback><xsl:message terminate="yes"/></xsl:fallback><xsl:sequence select="1"/>`), want: "1"},
-		{name: "a fallback between and beside a grouping", sheet: fork(`<xsl:fallback/>`+feg+`<xsl:fallback/>`), want: ""},
+		{name: "a fallback between and beside a grouping", sheet: fork(`<xsl:fallback/>` + feg + `<xsl:fallback/>`), want: ""},
 		{name: "a streamable source without for-each-source", sheet: source(`select="a" streamable="yes"`), code: "XTSE3430"},
 		{name: "a streamable source, sorted", sheet: source(`for-each-source="'x.xml'" select="a/b" streamable="yes" sort-before-merge="yes"`), code: "XTSE3430"},
 		{name: "a streamable source of descendants", sheet: source(`for-each-source="'x.xml'" select=".//b" streamable="yes"`), code: "XTSE3430"},
 		{name: "a second source at fault", sheet: insOne(`<xsl:merge><xsl:merge-source select="a" streamable="yes"><xsl:merge-key select="@k"/></xsl:merge-source><xsl:merge-action/></xsl:merge><xsl:merge><xsl:merge-source select="a" streamable="yes"><xsl:merge-key select="@k"/></xsl:merge-source><xsl:merge-action/></xsl:merge>`), code: "XTSE3430"},
+	})
+}
+
+// Functions declared streamable (XSLT 3.0 §19.8.5), descendants that are read,
+// and instructions within others.
+func TestInsStreamabilityOfFunctions(t *testing.T) {
+	fn := func(category, params, as, body string) string {
+		return `<xsl:function name="f:f" streamability="` + category + `" as="` + as + `">` + params + body + `</xsl:function>`
+	}
+	const one = `<xsl:param name="n" as="node()"/>`
+	insStreamableCheck(t, []insStreamable{
+		{name: "an absorbing function of strings", ok: true, decls: fn("absorbing", `<xsl:param name="n" as="xs:string*"/>`, "xs:integer", `<xsl:sequence select="count($n)"/>`), body: `<xsl:value-of select="f:f(a)"/>`},
+		{name: "an absorbing function of one element", ok: true, decls: fn("absorbing", `<xsl:param name="n" as="element(a)"/>`, "xs:string", `<xsl:sequence select="string($n)"/>`), body: `x`},
+		{name: "an absorbing function that sorts what it is given", decls: fn("absorbing", `<xsl:param name="n" as="node()*"/>`, "xs:string*", `<xsl:perform-sort select="$n"><xsl:sort select="@k"/></xsl:perform-sort>`), body: `x`},
+		{name: "an absorbing function that applies templates of another mode", decls: fn("absorbing", one, "xs:string*", `<xsl:apply-templates select="$n" mode="n"/>`), body: `x`},
+		{name: "an inspection of several nodes", decls: fn("inspection", `<xsl:param name="n" as="node()*"/>`, "xs:string*", `<xsl:sequence select="$n/name()"/>`), body: `x`},
+		{name: "an inspection of values", ok: true, decls: fn("inspection", `<xsl:param name="n" as="xs:string*"/>`, "xs:string*", `<xsl:sequence select="$n[1]"/>`), body: `x`},
+		{name: "an inspection that reads", decls: fn("inspection", one, "xs:string", `<xsl:sequence select="string($n)"/>`), body: `x`},
+		{name: "a shallow descent", ok: true, decls: fn("shallow-descent", one, "element()*", `<xsl:sequence select="$n/*"/>`), body: `x`},
+		{name: "a shallow descent that goes deep", decls: fn("shallow-descent", one, "element()*", `<xsl:sequence select="$n//*"/>`), body: `x`},
+		{name: "a deep descent", ok: true, decls: fn("deep-descent", one, "element()*", `<xsl:sequence select="$n//*"/>`), body: `x`},
+		{name: "an ascent", ok: true, decls: fn("ascent", one, "node()*", `<xsl:sequence select="$n/.."/>`), body: `x`},
+		{name: "an ascent that goes down", decls: fn("ascent", one, "node()*", `<xsl:sequence select="$n/*"/>`), body: `x`},
+		{name: "a filter", ok: true, decls: fn("filter", one, "node()?", `<xsl:sequence select="$n[@k]"/>`), body: `x`},
+		{name: "a filter that goes on", decls: fn("filter", one, "node()?", `<xsl:sequence select="$n/.."/>`), body: `x`},
+
+		// §19.8.4.18: a body that reads, for nodes that may contain each other.
+		{name: "for-each on descendants, reading", body: `<xsl:for-each select="//a/b"><xsl:value-of select="."/></xsl:for-each>`},
+		{name: "for-each on the descendant axis, reading", body: `<xsl:for-each select="descendant::a[@k = '[']"><xsl:value-of select="."/></xsl:for-each>`},
+		{name: "for-each on the descendant axis, attributes only", ok: true, body: `<xsl:for-each select="descendant::a[@k = ']']"><xsl:value-of select="@k"/></xsl:for-each>`},
+
+		// §19.8.4.20, .25: branches and actions are assessed as well.
+		{name: "a fork whose branch reads twice", body: `<xsl:fork><xsl:sequence><xsl:value-of select="a"/><xsl:value-of select="b"/></xsl:sequence></xsl:fork>`},
+		{name: "a merge action that reads copies", ok: true, body: `<xsl:variable name="c" select="copy-of(a)"/><xsl:merge><xsl:merge-source select="$c"><xsl:merge-key select="@k"/></xsl:merge-source><xsl:merge-action><xsl:value-of select="current-merge-group()"/></xsl:merge-action></xsl:merge>`},
 	})
 }

@@ -270,9 +270,7 @@ func itemPopulated(n *xmltree.Node) bool {
 		return !n.Atomic() || n.Value != ""
 	}
 	switch n.Kind {
-	case xmltree.KindText:
-		return n.Value != ""
-	case xmltree.KindComment, xmltree.KindPI:
+	case xmltree.KindText, xmltree.KindComment, xmltree.KindPI, xmltree.KindAttribute, xmltree.KindNamespace:
 		return n.Value != ""
 	case xmltree.KindElement, xmltree.KindDocument:
 		// An element/document-node item is populated iff it has at least one

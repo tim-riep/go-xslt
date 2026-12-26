@@ -618,6 +618,16 @@ func (a *schemaAdapter) LookupSchemaAttribute(lexical string) (xmltree.Name, xml
 	return xmltree.Name{Space: ns, Local: local}, t, found
 }
 
+// BindsPrefix implements xpath.PrefixLookup; without a stylesheet element
+// there is nothing to say against a prefix.
+func (a *schemaAdapter) BindsPrefix(prefix string) bool {
+	if a.el == nil {
+		return true
+	}
+	_, ok := a.el.LookupPrefix(prefix)
+	return ok
+}
+
 // expand turns a lexical EQName into an expanded one. An UNPREFIXED name takes
 // the default element/type namespace ([xsl:]xpath-default-namespace), which is
 // the same namespace an unprefixed element name in a node test takes; an
