@@ -145,7 +145,7 @@ var xsltElemSpecs = map[string]*vSpec{
 	"non-matching-substring": {attrs: ""},
 	"fallback":               {attrs: ""},
 	"where-populated":        {attrs: ""},
-	"fork":                   {attrs: "", children: "sequence for-each-group", noText: true},
+	"fork":                   {attrs: "", children: "sequence for-each-group fallback", noText: true},
 	"on-empty":               {attrs: "select"},
 	"on-non-empty":           {attrs: "select"},
 	"iterate":                {attrs: "select", required: "select"},
@@ -303,6 +303,27 @@ func checkExcludeResultPrefixes(el *xmltree.Node, v string) error {
 	return nil
 }
 
+// checkExtensionPrefixes validates an [xsl:]extension-element-prefixes value:
+// every prefix must be bound, #default to a default namespace (XTSE1430), and
+// none to a reserved namespace, which cannot be that of an extension
+// instruction (XTSE0085, extension-functions-0105).
+func checkExtensionPrefixes(el *xmltree.Node, v string) error {
+	for _, tok := range xmltree.Fields(v) {
+		pfx := tok
+		if pfx == "#default" {
+			pfx = ""
+		}
+		uri, bound := el.LookupPrefix(pfx)
+		if !bound || uri == "" {
+			return errAt(el, "err:XTSE1430: prefix %q in extension-element-prefixes has no namespace binding", tok)
+		}
+		if isReservedNS(uri) {
+			return errAt(el, "err:XTSE0085: prefix %q in extension-element-prefixes names a reserved namespace", tok)
+		}
+	}
+	return nil
+}
+
 // vOneCharAttrs: xsl:decimal-format attributes that must hold a single character.
 var vOneCharAttrs = map[string]bool{
 	"decimal-separator": true, "grouping-separator": true, "percent": true,
@@ -378,14 +399,8 @@ func validateTree(el *xmltree.Node, topLevel bool) error {
 			}
 		}
 		if v, ok := el.Attr(NS, "extension-element-prefixes"); ok {
-			for _, tok := range xmltree.Fields(v) {
-				pfx := tok
-				if pfx == "#default" {
-					pfx = ""
-				}
-				if _, bound := el.LookupPrefix(pfx); !bound {
-					return errAt(el, "err:XTSE1430: prefix %q in extension-element-prefixes has no namespace binding", tok)
-				}
+			if err := checkExtensionPrefixes(el, v); err != nil {
+				return err
 			}
 		}
 		if v, ok := el.Attr(NS, "inherit-namespaces"); ok {
@@ -484,9 +499,6 @@ func checkIterateExit(el *xmltree.Node) error {
 		return nil
 	}
 	declared := map[string]bool{}
-	for _, ch := range el.Parent.Children {
-		_ = ch
-	}
 	for _, ch := range iter.Children {
 		if ch.Kind == xmltree.KindElement && ch.Space() == NS && ch.Local() == "param" {
 			if n, ok := ch.AttrLocal("name"); ok {
@@ -628,7 +640,7 @@ func validateXSLTElement(el *xmltree.Node) error {
 	// Which of the attributes looked at below are there: most elements have
 	// none of them, and one look at each attribute says so.
 	var has uint8
-	const hasVersion, hasDefVal, hasExpand, hasVal, hasColl = 1, 2, 4, 8, 16
+	const hasVersion, hasDefVal, hasExpand, hasVal, hasColl, hasType = 1, 2, 4, 8, 16, 32
 	for _, a := range el.Attrs {
 		if len(a.Space()) != 0 {
 			continue
@@ -644,6 +656,8 @@ func validateXSLTElement(el *xmltree.Node) error {
 			has |= hasVal
 		case "default-collation":
 			has |= hasColl
+		case "type":
+			has |= hasType
 		}
 	}
 	if v, ok := attrIf(el, has&hasVersion != 0, "version"); ok && !isXSDDecimalLexical(xmltree.TrimSpace(v)) {
@@ -666,8 +680,6 @@ func validateXSLTElement(el *xmltree.Node) error {
 			return err
 		}
 	}
-	// @validation="strict"/"lax" (and @type at all) ask for schema validation,
-	// which a non-schema-aware processor cannot provide (validation-0101/0102).
 	// @validation="strict" asks for schema validation, which a non-schema-aware
 	// processor cannot provide (validation-0101). XSLT 3.0 deliberately makes
 	// validation="lax" acceptable without a schema (validation-0102b).
@@ -708,15 +720,21 @@ func validateXSLTElement(el *xmltree.Node) error {
 				return errAt(el, "err:%s: xsl:%s is not allowed inside xsl:%s", misplacedCode(el.Local()), el.Local(), p.Local())
 			}
 			// Literal result elements cannot contain these either (extension
-			// elements in other namespaces are given the benefit of the doubt
-			// only for sort/with-param).
-			if p.Space() != NS && el.Local() != "sort" && el.Local() != "with-param" {
+			// instructions are given the benefit of the doubt for
+			// sort/with-param).
+			if p.Space() != NS && !((el.Local() == "sort" || el.Local() == "with-param") && isExtensionElement(p)) {
 				return errAt(el, "err:%s: xsl:%s is not allowed inside a literal result element", misplacedCode(el.Local()), el.Local())
 			}
 		}
 	}
 	if !known {
 		return nil
+	}
+
+	// @type (which every element that allows it reads as [xsl:]type) asks for
+	// schema validation, as below.
+	if v, ok := attrIf(el, has&hasType != 0, "type"); ok && spec.allows("type") && !featuresAt(el).SchemaAware {
+		return errAt(el, "err:XTSE1660: type=%q requires a schema-aware processor", v)
 	}
 
 	// Attributes: no-namespace attributes must be declared for the element or
@@ -1049,27 +1067,15 @@ func validateXSLTElement(el *xmltree.Node) error {
 		}
 	}
 	// exclude-result-prefixes / extension-element-prefixes tokens must be bound
-	// (XTSE0280 / XTSE0808).
+	// (XTSE0808 / XTSE1430).
 	if v, ok := el.AttrLocal("exclude-result-prefixes"); ok {
 		if err := checkExcludeResultPrefixes(el, v); err != nil {
 			return err
 		}
 	}
 	if v, ok := el.AttrLocal("extension-element-prefixes"); ok {
-		for _, tok := range xmltree.Fields(v) {
-			if tok == "#all" || tok == "#default" {
-				continue
-			}
-			uri, bound := el.LookupPrefix(tok)
-			if !bound {
-				return errAt(el, "err:XTSE0808: prefix %q in extension-element-prefixes has no namespace binding", tok)
-			}
-			// A reserved namespace (the XSLT namespace itself, or the
-			// standard xs/xsi/fn/math namespaces) can never name an
-			// extension instruction namespace (extension-functions-0105).
-			if isReservedNS(uri) {
-				return errAt(el, "err:XTSE0085: prefix %q in extension-element-prefixes names a reserved namespace", tok)
-			}
+		if err := checkExtensionPrefixes(el, v); err != nil {
+			return err
 		}
 	}
 

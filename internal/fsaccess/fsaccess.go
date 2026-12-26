@@ -101,14 +101,6 @@ func (g *Guard) ReadDir(path string) ([]fs.DirEntry, error) {
 	return os.ReadDir(path)
 }
 
-// Stat is os.Stat behind Check.
-func (g *Guard) Stat(path string) (fs.FileInfo, error) {
-	if err := g.Check(path); err != nil {
-		return nil, err
-	}
-	return os.Stat(path)
-}
-
 // resolveExisting resolves the symlinks of the longest existing prefix of p and
 // appends the rest unchanged.
 func resolveExisting(p string) string {

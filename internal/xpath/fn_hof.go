@@ -124,6 +124,7 @@ func lookupFunction(ctx *Context, ns, local string, arity int) (*Function, bool)
 		captured := ctx
 		if ctx != nil {
 			ctx.capture()
+			captured = ctx.forItem()
 		}
 		return sigApply(&Function{Arity: arity, NS: ns, Name: local, Call: func(args []Object) (Object, error) {
 			if !registryHas(ns, local) {
@@ -132,38 +133,29 @@ func lookupFunction(ctx *Context, ns, local string, arity int) (*Function, bool)
 			return dispatchFunc(token, local, args, captured)
 		}}), true
 	}
-	if !registryHas(ns, local) {
-		// A host (XSLT) may serve functions in the standard function namespace
-		// that this package's catalog knows nothing about — current(), key(),
-		// available-system-properties(), … . They are only reachable as
-		// function ITEMS if the host declares them, which HostFuncCatalog does.
-		if ctx != nil && ns == nsFn && ctx.Funcs != nil {
-			if hc, ok := ctx.Funcs.(HostFuncCatalog); ok {
-				if lo, hi, known := hc.HostFuncArity(ns, local); known && arity >= lo && arity <= hi {
-					captured, hostLocal := ctx, local
-					ctx.capture()
-					return &Function{Arity: arity, NS: ns, Name: local, Call: func(args []Object) (Object, error) {
-						v, ok, err := captured.Funcs.ResolveFunc("", hostLocal, args, captured)
-						if err != nil {
-							return nil, err
-						}
-						if !ok {
-							return nil, fmt.Errorf("err:XPST0017: unknown function %s()", hostLocal)
-						}
-						return v, nil
-					}}, true
-				}
+	// A host (XSLT) may serve functions in the standard function namespace
+	// that this package's catalog knows nothing about — current(), key(),
+	// available-system-properties(), … . They are only reachable as
+	// function ITEMS if the host declares them, which HostFuncCatalog does.
+	if ctx != nil && ns == nsFn && ctx.Funcs != nil {
+		if hc, ok := ctx.Funcs.(HostFuncCatalog); ok {
+			if lo, hi, known := hc.HostFuncArity(ns, local); known && arity >= lo && arity <= hi {
+				ctx.capture()
+				captured, hostLocal := ctx.forItem(), local
+				return &Function{Arity: arity, NS: ns, Name: local, Call: func(args []Object) (Object, error) {
+					v, ok, err := captured.Funcs.ResolveFunc("", hostLocal, args, captured)
+					if err != nil {
+						return nil, err
+					}
+					if !ok {
+						return nil, fmt.Errorf("err:XPST0017: unknown function %s()", hostLocal)
+					}
+					return v, nil
+				}}, true
 			}
 		}
-		return nil, false
 	}
-	captured := ctx
-	if ctx != nil {
-		ctx.capture()
-	}
-	return sigApply(&Function{Arity: arity, NS: ns, Name: local, Call: func(args []Object) (Object, error) {
-		return dispatchFunc(token, local, args, captured)
-	}}), true
+	return nil, false
 }
 
 // HostFuncCatalog is the optional interface a FuncResolver may implement to
@@ -180,27 +172,16 @@ type HostFuncCatalog interface {
 	HostFuncArity(uri, local string) (lo, hi int, ok bool)
 }
 
-// hofFunc returns the function(*) argument at args[i]: exactly ONE item
-// (fn-function-arity-009, fn-function-name-009: a plural argument is
-// XPTY0004) that is a function, or a map/array applied as one.
-func hofFunc(args []Object, i int) (*Function, error) {
-	items := Items(arg(args, i))
-	if len(items) != 1 {
-		return nil, fmt.Errorf("err:XPTY0004: expected a single function item, got %d items", len(items))
-	}
-	fn, ok := asFunc(items[0])
-	if !ok {
-		return nil, fmt.Errorf("err:XPTY0004: expected a function item")
-	}
-	return fn, nil
+// hofFunc is argument i of a parameter declared function(*): one function item,
+// or a map or an array taken as one.
+func hofFunc(args []Object, i int) *Function {
+	fn, _ := asFunc(firstItem(arg(args, i)))
+	return fn
 }
 
 // function-arity($f as function(*)) as xs:integer
 func hofFunctionArity(_ *Context, args []Object) (Object, error) {
-	fn, err := hofFunc(args, 0)
-	if err != nil {
-		return nil, err
-	}
+	fn := hofFunc(args, 0)
 	return NewInteger(int64(fn.Arity)), nil
 }
 
@@ -209,10 +190,7 @@ func hofFunctionArity(_ *Context, args []Object) (Object, error) {
 // Returns the function's name as an xs:QName, or the empty sequence for an
 // anonymous function (inline or partially-applied).
 func hofFunctionName(_ *Context, args []Object) (Object, error) {
-	fn, err := hofFunc(args, 0)
-	if err != nil {
-		return nil, err
-	}
+	fn := hofFunc(args, 0)
 	if fn.Name == "" {
 		return emptySeq, nil
 	}
@@ -271,10 +249,7 @@ func hofFunctionLookup(ctx *Context, args []Object) (Object, error) {
 //
 // Calls $f with the members of $args spread as its arguments.
 func hofApply(_ *Context, args []Object) (Object, error) {
-	fn, err := hofFunc(args, 0)
-	if err != nil {
-		return nil, err
-	}
+	fn := hofFunc(args, 0)
 	arr, ok := firstItem(arg(args, 1)).(*Array)
 	if !ok {
 		return nil, fmt.Errorf("err:XPTY0004: apply expects an array as its second argument")

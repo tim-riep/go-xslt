@@ -38,13 +38,6 @@ func formatDTArgs(a []Object) (Object, error) {
 			return nil, fmt.Errorf("err:XPTY0004: format-date/time expects a date/time value")
 		}
 	}
-	// $language, $calendar and $place are xs:string? — a non-string atomic
-	// there is a type error (format-date-inpt-er3 passes the integer 5).
-	for i := 2; i < len(a) && i <= 4; i++ {
-		if x := numFirstAtomic(a[i]); x != nil && !isStringType(x.T) && x.T != XSuntypedAtomic && x.T != XSanyURI {
-			return nil, fmt.Errorf("err:XPTY0004: format-date/time argument %d must be xs:string?, got %s", i+1, x.T)
-		}
-	}
 	var opts dtOptions
 	if len(a) > 2 && !numIsEmpty(a[2]) {
 		// Only English is supported: another language falls back to it and
@@ -344,8 +337,8 @@ func weekInMonth(tm time.Time) int {
 }
 
 // splitWidthModifier separates the presentation modifier from an optional
-// trailing ",min-max" width modifier. The split is at the LAST comma whose
-// tail parses as a width, so a comma may serve as a grouping separator in
+// trailing ",min-max" width modifier. The split is at the LAST comma, so
+// another one may serve as a grouping separator in
 // the presentation part ([Y9,999,*] → 2,012; format-date-030/031). Widths
 // of zero or min > max are FOFD1340 (format-date-048, millisecs-902/903/904).
 // wmin/wmax are 0 when unspecified ('*' or absent).
@@ -363,7 +356,8 @@ func splitWidthModifier(rest string) (mod string, wmin, wmax int, err error) {
 		}
 		n, e := strconv.Atoi(p)
 		if e != nil || p == "" {
-			return mod, 0, 0, nil // not a width modifier: the comma belongs to the presentation
+			// "the last comma is treated as introducing the width modifier" (F&O 3.1 §9.8.4.1)
+			return "", 0, 0, fmt.Errorf("err:FOFD1340: invalid width modifier %q", rest[k:])
 		}
 		if n == 0 {
 			return "", 0, 0, fmt.Errorf("err:FOFD1340: zero width modifier")

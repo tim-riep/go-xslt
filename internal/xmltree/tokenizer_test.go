@@ -39,7 +39,7 @@ const maxCompareTokens = 1 << 20
 func stdTokens(src string, ents map[string]string) tokRun {
 	dec := xml.NewDecoder(strings.NewReader(src))
 	dec.Strict = true
-	dec.CharsetReader = charsetReader
+	dec.CharsetReader = func(label string, in io.Reader) (io.Reader, error) { return charsetReader(label, in), nil }
 	dec.Entity = ents
 	var run tokRun
 	for len(run.Toks) < maxCompareTokens {

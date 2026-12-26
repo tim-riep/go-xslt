@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -43,6 +44,7 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		}
 		prefix, local := n.Prefix, n.Local
 		ctx.capture() // the partial application keeps ctx (its focus)
+		held := ctx.forItem()
 		return &Function{Arity: holes, Name: "", Call: func(supplied []Object) (Object, error) {
 			filled := make([]Object, len(template))
 			si := 0
@@ -56,7 +58,7 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 					filled[i] = template[i]
 				}
 			}
-			return dispatchFunc(prefix, local, filled, ctx)
+			return dispatchFunc(prefix, local, filled, held)
 		}}, nil
 	}
 
@@ -151,9 +153,14 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		// is not tested again. (A fused argument's converted value would
 		// pass too, but reporting that from evalFusedArg — a result more,
 		// a word carried across the loop — cost every call more than the
-		// test it saved: sort read 0.25 % more, with the check skipped
-		// under 1.0 compatibility.)
-		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || bc || f.argsPass(args, n.pass.Load())) {
+		// test it saved: sort read 0.25 % more.) Under 1.0 compatibility
+		// checkSig has rules of its own (compat10): argsPass10 is the test
+		// for them.
+		if f := sig.form(len(n.Args)); f != nil && bc {
+			if !(f.self10 || f.allSkip || len(args) == 0 || f.argsPass10(args, n.pass.Load())) {
+				args, err = checkSig(sig, nsFn, n.Local, args, ctx)
+			}
+		} else if f == nil || !(f.allSkip || len(args) == 0 || f.argsPass(args, n.pass.Load())) {
 			args, err = checkSig(sig, nsFn, n.Local, args, ctx)
 		}
 		if err == nil {
@@ -638,6 +645,9 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 		if len(args) == 1 {
 			if n := itemCount(args[0]); n > 1 {
 				if _, isType := constructorType(local); isType || local == "QName" {
+					if ctx != nil && ctx.BC10 { // the first item, as compat10 takes it
+						return dispatchFunc(prefix, local, []Object{FromItems([]Item{itemAt(args[0], 0)})}, ctx)
+					}
 					return nil, fmt.Errorf("err:XPTY0004: %s() requires a single atomic value, got %d items", local, n)
 				}
 			}
@@ -681,22 +691,22 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 		}
 	case "", "fn":
 		ensureCatalog()
-		if v, ok, err := callBuiltin(sigFn, coreFuncs, nsFn, local, args, ctx); ok {
+		if v, ok, err := callBuiltin(sigFn, nsFn, local, args, ctx); ok {
 			return v, err
 		}
 	case "math":
 		ensureCatalog()
-		if v, ok, err := callBuiltin(sigMath, mathFuncs, nsMath, local, args, ctx); ok {
+		if v, ok, err := callBuiltin(sigMath, nsMath, local, args, ctx); ok {
 			return v, err
 		}
 	case "map":
 		ensureCatalog()
-		if v, ok, err := callBuiltin(sigMap, mapFuncs, nsMap, local, args, ctx); ok {
+		if v, ok, err := callBuiltin(sigMap, nsMap, local, args, ctx); ok {
 			return v, err
 		}
 	case "array":
 		ensureCatalog()
-		if v, ok, err := callBuiltin(sigArray, arrayFuncs, nsArray, local, args, ctx); ok {
+		if v, ok, err := callBuiltin(sigArray, nsArray, local, args, ctx); ok {
 			return v, err
 		}
 	}
@@ -968,17 +978,11 @@ var coreFuncs = func() map[string]coreFunc {
 		// xs:string? arguments: upper-case(12) is XPTY0004 (for-each-902,
 		// array-for-each-007).
 		"upper-case": func(c *Context, a []Object) (Object, error) {
-			s, err := stringArgStrict("upper-case", a, 0, true)
-			if err != nil {
-				return nil, err
-			}
+			s := stringParam(a, 0)
 			return upperCaseFull(s), nil
 		},
 		"lower-case": func(c *Context, a []Object) (Object, error) {
-			s, err := stringArgStrict("lower-case", a, 0, true)
-			if err != nil {
-				return nil, err
-			}
+			s := stringParam(a, 0)
 			return lowerCaseFull(s), nil
 		},
 		"matches":     fnMatches,
@@ -1011,10 +1015,7 @@ var coreFuncs = func() map[string]coreFunc {
 			if input == "" {
 				return emptySeq, nil
 			}
-			flags, err := flagsArg(a, 2)
-			if err != nil {
-				return nil, err
-			}
+			flags := flagsArg(a, 2)
 			if pat := ToString(a[1]); flags == "" && literalPattern(pat) {
 				// A pattern of plain characters (",", "; ") matches only
 				// itself, so splitting on the string is splitting on the
@@ -1141,25 +1142,7 @@ func stringOrContextArg(c *Context, a []Object) (string, error) {
 	if len(a) == 0 {
 		return ToString(o), nil
 	}
-	if s, ok := plainStringArg(o); ok {
-		return s, nil
-	}
-	// The one atomic value without the sequence Atomize builds for it.
-	item, n, err := atomizeOperand(o)
-	if err != nil {
-		return "", err
-	}
-	switch n {
-	case 0:
-		return "", nil
-	case 1:
-		at, ok := item.(*Atomic)
-		if !ok || !isComparableAsString(at) {
-			return "", fmt.Errorf("err:XPTY0004: a single xs:string is required")
-		}
-		return at.Lexical(), nil
-	}
-	return "", fmt.Errorf("err:XPTY0004: a single string is required, got %d items", n)
+	return stringParam(a, 0), nil
 }
 
 // plainStringArg is the string an xs:string argument of the common shapes
@@ -1184,33 +1167,20 @@ func plainStringArg(o Object) (string, bool) {
 	return "", false
 }
 
-// stringArgStrict returns the xs:string value of argument i under the function
-// conversion rules: nodes atomize, xs:untypedAtomic and xs:anyURI convert, any
-// other atomic type or a plural sequence is XPTY0004, and so is an empty
-// sequence unless the parameter is optional (fn-translate3args-5/6/7,
-// K2-TranslateFunc-1/2).
-func stringArgStrict(fn string, a []Object, i int, optional bool) (string, error) {
-	if s, ok := plainStringArg(arg(a, i)); ok {
-		return s, nil
+// stringParam is the value of argument i of a parameter declared xs:string or
+// xs:string?; an empty sequence and an omitted argument are "". The function
+// conversion rules have been applied before the function runs (checkSig): the
+// argument is one string-like atomic value or one node standing for its string
+// value, and anything else was the XPTY0004 of the check.
+func stringParam(a []Object, i int) string {
+	o := arg(a, i)
+	if s, ok := plainStringArg(o); ok {
+		return s
 	}
-	item, n, err := atomizeOperand(arg(a, i))
-	if err != nil {
-		return "", err
+	if at, ok := o.(*Atomic); ok {
+		return at.Lexical()
 	}
-	switch {
-	case n == 0:
-		if optional {
-			return "", nil
-		}
-		return "", fmt.Errorf("err:XPTY0004: fn:%s argument %d must not be empty", fn, i+1)
-	case n > 1:
-		return "", fmt.Errorf("err:XPTY0004: fn:%s argument %d must be a single string", fn, i+1)
-	}
-	at, ok := item.(*Atomic)
-	if !ok || !isComparableAsString(at) {
-		return "", fmt.Errorf("err:XPTY0004: fn:%s argument %d must be an xs:string", fn, i+1)
-	}
-	return at.Lexical(), nil
+	return ToString(o)
 }
 
 // fnNumber implements fn:number($arg as xs:anyAtomicType?) as xs:double: the
@@ -1373,9 +1343,12 @@ func fnConcat(c *Context, a []Object) (Object, error) {
 		// Each argument is xs:anyAtomicType?: a plural sequence is XPTY0004
 		// (K2-ConcatFunc-1..3), a map or function item cannot be atomized
 		// (fn-concat-18: FOTY0013), and an array atomizes to its members.
+		// The argument check answers all of that; under 1.0 compatibility
+		// it does not run (sigForm.self10): the first item counts, and an
+		// array, a map or a function is answered here.
 		n := itemCount(x)
-		if n > 1 {
-			return nil, fmt.Errorf("err:XPTY0004: concat: argument is a sequence of %d items", n)
+		if n > 1 && c != nil && c.BC10 {
+			x, n = FromItems([]Item{itemAt(x, 0)}), 1
 		}
 		if n == 1 {
 			switch v := itemAt(x, 0).(type) {
@@ -1427,36 +1400,12 @@ func joinParts(parts []string, total int, sep string) string {
 // (strMatcherArg / strMatcher in fn_collation.go); nil is the codepoint
 // collation, i.e. plain string matching.
 
-// strPairArgs returns the two xs:string? operands of the contains family
-// under the function conversion rules: a numeric or date operand is XPTY0004
-// (for-each-pair-902: contains("ee", 12); filter-904: ends-with(date, 'e');
-// hof-917: substring-before('Michael Kay', 2)) — UNLESS ctx.BC10 (XSLT's own
-// backwards-compatible processing) is set, which takes the lenient
-// package-wide ToString (first-item, no cardinality/type error) of each
-// operand instead (backwards-045's own d1: contains($s, '2') with $s a
-// 3-element node sequence).
-func strPairArgs(fn string, a []Object, ctx *Context) (s, sub string, err error) {
-	if ctx != nil && ctx.BC10 {
-		return ToString(arg(a, 0)), ToString(arg(a, 1)), nil
-	}
-	if s, err = stringArgStrict(fn, a, 0, true); err != nil {
-		return "", "", err
-	}
-	if sub, err = stringArgStrict(fn, a, 1, true); err != nil {
-		return "", "", err
-	}
-	return s, sub, nil
-}
-
 func fnStartsWith(c *Context, a []Object) (Object, error) {
 	m, err := strMatcherArg(c, a, 2)
 	if err != nil {
 		return nil, err
 	}
-	s, sub, err := strPairArgs("starts-with", a, c)
-	if err != nil {
-		return nil, err
-	}
+	s, sub := stringParam(a, 0), stringParam(a, 1)
 	return m.hasPrefix(s, sub), nil
 }
 
@@ -1465,10 +1414,7 @@ func fnEndsWith(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, sub, err := strPairArgs("ends-with", a, c)
-	if err != nil {
-		return nil, err
-	}
+	s, sub := stringParam(a, 0), stringParam(a, 1)
 	return m.hasSuffix(s, sub), nil
 }
 
@@ -1477,10 +1423,7 @@ func fnContains(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, sub, err := strPairArgs("contains", a, c)
-	if err != nil {
-		return nil, err
-	}
+	s, sub := stringParam(a, 0), stringParam(a, 1)
 	_, _, ok := m.find(s, sub)
 	return ok, nil
 }
@@ -1490,10 +1433,7 @@ func fnSubstringBefore(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, sep, err := strPairArgs("substring-before", a, c)
-	if err != nil {
-		return nil, err
-	}
+	s, sep := stringParam(a, 0), stringParam(a, 1)
 	if i, _, ok := m.find(s, sep); ok {
 		return s[:i], nil
 	}
@@ -1505,10 +1445,7 @@ func fnSubstringAfter(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, sep, err := strPairArgs("substring-after", a, c)
-	if err != nil {
-		return nil, err
-	}
+	s, sep := stringParam(a, 0), stringParam(a, 1)
 	if _, j, ok := m.find(s, sep); ok {
 		return s[j:], nil
 	}
@@ -1648,19 +1585,42 @@ func normalizeSpace(s string) string {
 	return b.String()
 }
 
+// translateTableMin is the length from which a table of the 128 characters is
+// filled for fn:translate instead of searching the map string per character.
+const translateTableMin = 128
+
+// translateASCII is fn:translate for three strings of ASCII characters.
+func translateASCII(s, from, to string) string {
+	const drop = 0xFF
+	var table [256]byte
+	for i := range table {
+		table[i] = byte(i)
+	}
+	for i := len(from) - 1; i >= 0; i-- { // the first occurrence counts
+		if i < len(to) {
+			table[from[i]] = to[i]
+		} else {
+			table[from[i]] = drop
+		}
+	}
+	buf := make([]byte, len(s))
+	n := 0
+	for i := 0; i < len(s); i++ {
+		ch := table[s[i]]
+		if n < len(buf) {
+			buf[n] = ch
+		}
+		if ch != drop {
+			n++
+		}
+	}
+	return unsafe.String(unsafe.SliceData(buf), n)
+}
+
 func fnTranslate(c *Context, a []Object) (Object, error) {
-	s, err := stringArgStrict("translate", a, 0, true)
-	if err != nil {
-		return nil, err
-	}
-	fromS, err := stringArgStrict("translate", a, 1, false)
-	if err != nil {
-		return nil, err
-	}
-	toS, err := stringArgStrict("translate", a, 2, false)
-	if err != nil {
-		return nil, err
-	}
+	s := stringParam(a, 0)
+	fromS := stringParam(a, 1)
+	toS := stringParam(a, 2)
 	if isASCII(s) && isASCII(fromS) && isASCII(toS) {
 		// Every character of the three strings is one byte: the map is
 		// searched by byte, and the result built in one allocation, where
@@ -1668,6 +1628,9 @@ func fnTranslate(c *Context, a []Object) (Object, error) {
 		// slices and grows a builder rune by rune. The result is the same:
 		// the FIRST occurrence in the map string counts, a character with
 		// no replacement is dropped.
+		if len(s) >= translateTableMin {
+			return translateASCII(s, fromS, toS), nil
+		}
 		var b strings.Builder
 		b.Grow(len(s))
 		for i := 0; i < len(s); i++ {
@@ -1927,14 +1890,8 @@ func fnMatches(c *Context, a []Object) (Object, error) {
 	// $pattern is a required (non-optional) xs:string: an empty or
 	// multi-item sequence there is a cardinality violation, not "no
 	// pattern" (K-MatchesFunc-1: matches("input", ())).
-	pattern, err := stringArgStrict("matches", a, 1, false)
-	if err != nil {
-		return nil, err
-	}
-	flags, err := flagsArg(a, 2)
-	if err != nil {
-		return nil, err
-	}
+	pattern := stringParam(a, 1)
+	flags := flagsArg(a, 2)
 	xsdVersion := ""
 	if c != nil {
 		xsdVersion = c.XSDVersion
@@ -1960,16 +1917,8 @@ func beyondRE2(err error) bool {
 
 // fnReplace implements replace(input, pattern, replacement [, flags]).
 func fnReplace(c *Context, a []Object) (Object, error) {
-	// pattern and replacement must each be a single string — () is XPTY0004
-	// (K-ReplaceFunc-2/3).
-	if len(Items(arg(a, 1))) == 0 || len(Items(arg(a, 2))) == 0 {
-		return nil, fmt.Errorf("err:XPTY0004: fn:replace pattern and replacement are required")
-	}
 	replStr := ToString(arg(a, 2))
-	flags, err := flagsArg(a, 3)
-	if err != nil {
-		return nil, err
-	}
+	flags := flagsArg(a, 3)
 	if !strings.Contains(flags, "q") && !validReplacement(replStr) {
 		return nil, fmt.Errorf("err:FORX0004: invalid replacement string %q", replStr)
 	}
@@ -2011,21 +1960,7 @@ func fnReplace(c *Context, a []Object) (Object, error) {
 func fnStringJoin(c *Context, a []Object) (Object, error) {
 	sep := ""
 	if len(a) >= 2 {
-		if c != nil && c.BC10 {
-			// XSLT 1.0 backwards-compatible processing: the separator takes
-			// the lenient, first-item ToString of whatever was supplied —
-			// including a multi-node argument (xpath-compat-0303's own
-			// "choosing first of multiple nodes and being cast to string")
-			// — instead of requiring a true singleton xs:string.
-			sep = ToString(arg(a, 1))
-		} else {
-			// $separator is a REQUIRED xs:string: () is XPTY0004 (K-StringJoinFunc-7).
-			s, err := stringArgStrict("string-join", a, 1, false)
-			if err != nil {
-				return nil, err
-			}
-			sep = s
-		}
+		sep = stringParam(a, 1)
 	}
 	// $arg is declared xs:anyAtomicType*, so the function conversion rule
 	// ATOMIZES it (F&O 3.1 §5.4.1). For every ordinary node that is the same
@@ -2096,29 +2031,14 @@ func joinNodeStrings(ns NodeSet, sep string) string {
 	return joinParts(parts, total, sep)
 }
 
-// flagsArg returns the caller-supplied $flags value when the argument at
-// position i was actually given (omitted entirely is the empty-flags
-// default, ""). Every $flags parameter across matches/replace/tokenize is
-// declared as a REQUIRED xs:string in the arity overload where it exists at
-// all, so passing an empty or multi-item sequence there — as opposed to
-// simply omitting the argument — is a cardinality violation, not a silent
-// "no flags" (K-MatchesFunc-3: matches("input","pattern",())).
-func flagsArg(a []Object, i int) (string, error) {
+// flagsArg returns the $flags argument at position i, "" when it is omitted.
+// (An empty sequence there is XPTY0004, raised before the function runs: the
+// parameter is a required xs:string, K-MatchesFunc-3.)
+func flagsArg(a []Object, i int) string {
 	if i >= len(a) {
-		return "", nil
+		return ""
 	}
-	items, err := Atomize(a[i])
-	if err != nil {
-		return "", err
-	}
-	if len(items) != 1 {
-		return "", fmt.Errorf("err:XPTY0004: the flags argument must be a single xs:string")
-	}
-	at, ok := items[0].(*Atomic)
-	if !ok || !isComparableAsString(at) {
-		return "", fmt.Errorf("err:XPTY0004: the flags argument must be an xs:string")
-	}
-	return at.Lexical(), nil
+	return stringParam(a, i)
 }
 
 // CompileRegex compiles an XPath/XSD regex with optional flags into a Go RE2
@@ -2644,41 +2564,34 @@ func validQuantifierAt(rs []rune, i int) bool {
 // and the remaining digits are literal ("$1520" with 15 groups is group 15
 // followed by "20"; "$17" with 16 groups is group 1 followed by "7" —
 // fn-replace-41/42). A single digit beyond the group count expands to "".
+// s has passed validReplacement.
 func xpathReplToGo(s string, ngroups int) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '\\':
-			if i+1 < len(s) && s[i+1] == '$' {
+			// Followed by "\" or "$" (validReplacement).
+			if i++; s[i] == '$' {
 				b.WriteString("$$") // \$ is a literal dollar (fn-replace-38)
-				i++
-				continue
-			}
-			if i+1 < len(s) && s[i+1] == '\\' {
+			} else {
 				b.WriteByte('\\')
-				i++
-				continue
 			}
-			b.WriteByte('\\')
 		case '$':
+			// At least one digit follows (validReplacement).
 			j := i + 1
 			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
 				j++
 			}
-			if j > i+1 {
-				digits := s[i+1 : j]
-				k := len(digits)
-				for k > 1 {
-					if n, err := strconv.Atoi(digits[:k]); err == nil && n <= ngroups {
-						break
-					}
-					k--
+			digits := s[i+1 : j]
+			k := len(digits)
+			for k > 1 {
+				if n, err := strconv.Atoi(digits[:k]); err == nil && n <= ngroups {
+					break
 				}
-				b.WriteString("${" + digits[:k] + "}")
-				i += k
-				continue
+				k--
 			}
-			b.WriteString("$$")
+			b.WriteString("${" + digits[:k] + "}")
+			i += k
 		default:
 			b.WriteByte(s[i])
 		}

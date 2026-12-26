@@ -22,16 +22,6 @@ func uriIsEmpty(o Object) bool {
 	return len(Items(o)) == 0
 }
 
-// uriArgString returns the string value of argument i, defaulting to "" when
-// the argument is absent or an empty sequence.
-func uriArgString(args []Object, i int) string {
-	o := arg(args, i)
-	if uriIsEmpty(o) {
-		return ""
-	}
-	return ToString(o)
-}
-
 // uriUnreserved reports whether b is an RFC 3986 unreserved character that must
 // not be percent-encoded by fn:encode-for-uri.
 func uriUnreserved(b byte) bool {
@@ -52,10 +42,7 @@ func uriUnreserved(b byte) bool {
 // It percent-encodes every character except the RFC 3986 unreserved set.
 func fnURIEncodeForURI(c *Context, args []Object) (Object, error) {
 	// xs:string?: a numeric argument is XPTY0004 (fn-encode-for-uri1args-6).
-	s, err := stringArgStrict("encode-for-uri", args, 0, true)
-	if err != nil {
-		return nil, err
-	}
+	s := stringParam(args, 0)
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
@@ -74,10 +61,7 @@ func fnURIEncodeForURI(c *Context, args []Object) (Object, error) {
 func fnURIIriToURI(c *Context, args []Object) (Object, error) {
 	// xs:string?: a numeric or plural argument is XPTY0004
 	// (fn-iri-to-uri1args-5, K2-IRIToURIfunc-3/4).
-	s, err := stringArgStrict("iri-to-uri", args, 0, true)
-	if err != nil {
-		return nil, err
-	}
+	s := stringParam(args, 0)
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
@@ -112,10 +96,7 @@ func uriIriAllowed(b byte) bool {
 // printable ASCII range 32..126 inclusive.
 func fnURIEscapeHTMLURI(c *Context, args []Object) (Object, error) {
 	// xs:string?: a numeric argument is XPTY0004 (fn-escape-html-uri1args-5).
-	s, err := stringArgStrict("escape-html-uri", args, 0, true)
-	if err != nil {
-		return nil, err
-	}
+	s := stringParam(args, 0)
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		ch := s[i]

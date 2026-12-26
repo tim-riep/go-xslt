@@ -38,7 +38,7 @@ type XPathRequest struct {
 	// without a prefix; empty, the default, means no namespace.
 	DefaultElementNamespace string `json:"defaultElementNamespace,omitempty"`
 	// Variables binds $name to a string. A name may have a prefix bound in
-	// Namespaces ("p:name").
+	// Namespaces ("p:name") or be written "Q{uri}name".
 	Variables map[string]string `json:"variables,omitempty"`
 	// VariableExprs binds $name to the value of an XPath expression, so it
 	// can be typed or a node: "42", "xs:date('2026-01-31')", "//item[1]".
@@ -67,16 +67,39 @@ func (m nsBindings) ResolveNS(prefix string) (string, bool) {
 	return uri, ok
 }
 
-// varBindings holds the variables of a standalone expression, by name as
-// written ("local" or "prefix:local").
-type varBindings map[string]xpath.Object
-
-func (m varBindings) ResolveVar(prefix, local string) (xpath.Object, bool) {
-	name := local
-	if prefix != "" {
-		name = prefix + ":" + local
+// expand gives the expanded form of a variable's name: "Q{uri}local", or the
+// local name alone where there is no namespace. A prefix is as the parser hands
+// it on, "Q{uri}" included; one that is bound nowhere stays as it is.
+func (m nsBindings) expand(prefix, local string) string {
+	if uri, ok := m[prefix]; ok && prefix != "" {
+		prefix = "Q{" + uri + "}"
 	}
-	v, ok := m[name]
+	if prefix == "Q{}" {
+		prefix = ""
+	}
+	return prefix + local
+}
+
+// expandName is expand for a name as a request writes it: "local",
+// "prefix:local" or "Q{uri}local".
+func (m nsBindings) expandName(name string) string {
+	if i := strings.IndexByte(name, '}'); i > 0 && strings.HasPrefix(name, "Q{") {
+		return m.expand(name[:i+1], name[i+1:])
+	}
+	if prefix, local, ok := strings.Cut(name, ":"); ok {
+		return m.expand(prefix, local)
+	}
+	return name
+}
+
+// varBindings holds the variables of a standalone expression by expanded name.
+type varBindings struct {
+	ns   nsBindings
+	vals map[string]xpath.Object
+}
+
+func (b varBindings) ResolveVar(prefix, local string) (xpath.Object, bool) {
+	v, ok := b.vals[b.ns.expand(prefix, local)]
 	return v, ok
 }
 
@@ -202,10 +225,10 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 		// still resolve, and nothing is ever read from disk.
 		ctx.Resolver = &standaloneResolver{net: f, noDisk: true}
 	}
+	vars := varBindings{ns: ns, vals: map[string]xpath.Object{}}
 	if len(req.Variables) > 0 || len(req.VariableExprs) > 0 {
-		vars := varBindings{}
 		for name, val := range req.Variables {
-			vars[name] = xpath.NewString(val)
+			vars.vals[ns.expandName(name)] = xpath.NewString(val)
 		}
 		for name, expr := range req.VariableExprs {
 			p, err := xpath.Parse(expr)
@@ -221,11 +244,11 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 				d.Message = fmt.Sprintf("variable $%s: %s", name, d.Message)
 				return XPathResult{Diagnostics: []Diagnostic{d}}
 			}
-			vars[name] = val
+			vars.vals[ns.expandName(name)] = val
 		}
 		ctx.Vars = vars
 	}
-	if err := checkNames(names.List, ns, &req); err != nil {
+	if err := checkNames(names.List, vars); err != nil {
 		return XPathResult{Diagnostics: []Diagnostic{xpathDiag("parse", err)}}
 	}
 	v, eerr := parsed.Eval(ctx)
@@ -249,7 +272,7 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 
 // checkNames reports the first name of an expression that nothing declares, a
 // static error whether or not that part of it is evaluated (XPath 3.1 §2.3.1).
-func checkNames(names []xpath.NameUse, ns nsBindings, req *XPathRequest) error {
+func checkNames(names []xpath.NameUse, vars varBindings) error {
 	for _, u := range names {
 		uri, braced := "", strings.HasPrefix(u.Prefix, "Q{")
 		switch {
@@ -257,7 +280,7 @@ func checkNames(names []xpath.NameUse, ns nsBindings, req *XPathRequest) error {
 			uri = u.Prefix[2 : len(u.Prefix)-1]
 		case u.Prefix != "":
 			var ok bool
-			if uri, ok = ns[u.Prefix]; !ok {
+			if uri, ok = vars.ns[u.Prefix]; !ok {
 				return fmt.Errorf("err:XPST0081: the prefix %q has no namespace binding", u.Prefix)
 			}
 		case u.Kind == xpath.UseFunc:
@@ -265,8 +288,7 @@ func checkNames(names []xpath.NameUse, ns nsBindings, req *XPathRequest) error {
 		}
 		switch u.Kind {
 		case xpath.UseVar:
-			_, isText := req.Variables[u.Local]
-			if _, isExpr := req.VariableExprs[u.Local]; !isText && !isExpr {
+			if _, ok := vars.ResolveVar(u.Prefix, u.Local); !ok {
 				return fmt.Errorf("err:XPST0008: the variable $%s is not declared", u)
 			}
 		case xpath.UseFunc:

@@ -504,10 +504,13 @@ func kindTestTypeOK(t *NodeTest, c *xmltree.Node, ctx *Context) bool {
 		return false
 	}
 	switch local {
-	case "anyType", "anySimpleType":
-		// The root of the complex/simple type hierarchy: every element (for
-		// anyType) or every value (anySimpleType, which subsumes anyType for
-		// this purpose) matches unconditionally.
+	case "anySimpleType":
+		// Every attribute has a simple type; an element only when it was
+		// validated against one: xs:untyped and a complex type derive from
+		// xs:anyType without passing xs:anySimpleType (XDM 3.1 §2.7.1).
+		return c.Kind == xmltree.KindAttribute || simplyTypedElement(c)
+	case "anyType":
+		// The root of the type hierarchy.
 		return true
 	case "untyped":
 		// Only a valid annotation for an ELEMENT (type-0203) — and only for
@@ -541,9 +544,9 @@ func kindTestTypeOK(t *NodeTest, c *xmltree.Node, ctx *Context) bool {
 		at, annotated := nodeAnnotationType(c)
 		return !annotated || at == XSuntypedAtomic
 	case "anyAtomicType":
-		// Every attribute's typed value derives from xs:anyAtomicType — never
-		// a valid ELEMENT type annotation.
-		return c.Kind == xmltree.KindAttribute
+		// An attribute's type unless it is a list; an element's when it was
+		// validated against an atomic type.
+		return !c.ListTyped() && (c.Kind == xmltree.KindAttribute || simplyTypedElement(c))
 	default:
 		// A specific named (schema-validated) type: this engine has no
 		// schema validation of general document content, so a node is
@@ -574,6 +577,15 @@ func kindTestTypeOK(t *NodeTest, c *xmltree.Node, ctx *Context) bool {
 	}
 }
 
+// simplyTypedElement reports whether an element carries a simple type as its
+// type annotation.
+func simplyTypedElement(c *xmltree.Node) bool {
+	if st := c.SchemaType(); st != nil {
+		return !st.Complex
+	}
+	return IsTypeAnnotated(c)
+}
+
 // builtinTypeLocalName resolves a kind test's TypeName to the local part of a
 // built-in XML Schema type, reporting false when the name provably denotes
 // something else. A braced name carries its URI outright; a prefixed one
@@ -598,10 +610,6 @@ func builtinTypeLocalName(name string, ctx *Context) (string, bool) {
 		}
 	}
 	return localOfEQName(name), uri == nsXS
-}
-
-func matchNameTest(t *NodeTest, axis string, c *xmltree.Node, ctx *Context) (bool, error) {
-	return matchNameTestC(t, axis, c, ctx, nil)
 }
 
 func matchNameTestC(t *NodeTest, axis string, c *xmltree.Node, ctx *Context, pc *prefixCache) (bool, error) {

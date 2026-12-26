@@ -73,3 +73,51 @@ func TestFunctionArgumentConversionBackwardsCompatible(t *testing.T) {
 		t.Errorf("got %q, want %q", out, "bc|true")
 	}
 }
+
+// TestCompatArgumentsOfXSLTFunctions: 1.0 compatibility mode converts the
+// arguments of a static call of an XSLT function as well, and has no effect on
+// a dynamic call or a partial application (XPath 3.1 §3.1.5.2).
+func TestCompatArgumentsOfXSLTFunctions(t *testing.T) {
+	val := func(sel string) string {
+		return `<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+<xsl:output method="text"/><xsl:key name="k" match="i" use="."/>
+<xsl:template match="/">[<xsl:value-of select="` + sel + `"/>]</xsl:template></xsl:stylesheet>`
+	}
+	const src = `<doc><n>k</n><n>x</n><i>1</i><i>b</i></doc>`
+	insEnv{feat: Features{BackwardsCompatible: true}}.check(t, []insCase{
+		{name: "static number", src: src, want: "[]", sheet: val(`unparsed-entity-uri(12)`)},
+		{name: "reference", src: src, code: "XPTY0004", sheet: val(`unparsed-entity-uri#1(12)`)},
+		{name: "partial", src: src, code: "XPTY0004", sheet: val(`unparsed-entity-uri(?)(12)`)},
+		{name: "lookup", src: src, code: "XPTY0004",
+			sheet: val(`function-lookup(QName('http://www.w3.org/2005/xpath-functions', 'unparsed-entity-uri'), 1)(12)`)},
+		{name: "for-each", src: src, code: "XPTY0004", sheet: val(`for-each(12, unparsed-entity-uri#1)`)},
+		{name: "key, static, first of two names", src: src, want: "[b]", sheet: val(`key(doc/n, 'b')`)},
+		{name: "key, reference, two names", src: src, code: "XPTY0004", sheet: val(`key#2(doc/n, 'b')`)},
+		{name: "key, reference", src: src, want: "[b]", sheet: val(`key#2('k', 'b')`)},
+		{name: "key, partial", src: src, want: "[b]", sheet: val(`key('k', ?)('b')`)},
+		{name: "built-in, static", src: src, want: "[12]", sheet: val(`upper-case(12)`)},
+		{name: "built-in, reference", src: src, code: "XPTY0004", sheet: val(`upper-case#1(12)`)},
+	})
+}
+
+// TestCompatModeSparesStylesheetFunctions: the arguments of a stylesheet
+// function are converted by the rules without 1.0 compatibility mode, also in
+// a call written where the mode is on (XSLT 3.0 §10.3.2).
+func TestCompatModeSparesStylesheetFunctions(t *testing.T) {
+	val := func(as, sel string) string {
+		return `<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:f="urn:f">
+<xsl:output method="text"/>
+<xsl:function name="f:x" version="3.0"><xsl:param name="a" as="` + as + `"/><xsl:sequence select="count($a), string($a)"/></xsl:function>
+<xsl:template match="/">[<xsl:value-of select="` + sel + `" separator=" "/>]</xsl:template></xsl:stylesheet>`
+	}
+	const src = `<doc><n>1</n><n>2</n></doc>`
+	insEnv{feat: Features{BackwardsCompatible: true}}.check(t, []insCase{
+		{name: "number for a string", src: src, code: "XPTY0004", sheet: val("xs:string", `f:x(12)`)},
+		{name: "two nodes for a string", src: src, code: "XPTY0004", sheet: val("xs:string", `f:x(doc/n)`)},
+		{name: "two nodes for a node", src: src, code: "XPTY0004", sheet: val("node()", `f:x(doc/n)`)},
+		{name: "string for a double", src: src, code: "XPTY0004", sheet: val("xs:double", `f:x('12')`)},
+		{name: "empty for an optional string", src: src, want: "[0 ]", sheet: val("xs:string?", `f:x(())`)},
+		{name: "untyped node for a double", src: src, want: "[1 2]", sheet: val("xs:double", `f:x(doc/n[2])`)},
+		{name: "built-in, for comparison", src: src, want: "[1]", sheet: val("item()*", `upper-case(doc/n)`)},
+	})
+}

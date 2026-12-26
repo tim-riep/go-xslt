@@ -531,14 +531,7 @@ func (t *tokenizer) xmlDecl(content string) bool {
 		return true
 	}
 	in := strings.NewReader(t.s[t.pos:])
-	r, err := charsetReader(enc, in)
-	if err != nil {
-		t.err = fmt.Errorf("xml: opening charset %q: %w", enc, err)
-		return false
-	}
-	if r == nil {
-		panic("CharsetReader returned a nil Reader for charset " + enc)
-	}
+	r := charsetReader(enc, in)
 	if r == io.Reader(in) { // passed through unchanged
 		return true
 	}

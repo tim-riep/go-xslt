@@ -391,7 +391,8 @@ Desktop GUI (**run from `desktop/`**):
   with `BenchmarkBuiltinCall`). A new function without a catalogue line fails
   `TestBuiltinCatalogComplete`; do not add ad-hoc argument-type checks to an
   implementation. Function-typed parameters are checked as `function(*)`;
-  `Context.BC10` skips the check (the old lenient behaviour).
+  under `Context.BC10` the rules of 1.0 compatibility mode apply in its place
+  (`sigForm.compat10`: the first item, fn:string, fn:number; §3.1.5.2).
 - **`Stylesheet.NoNextMatch`** (compile.go) is set when no module of the
   stylesheet — used packages and overrides included, one compiler compiles
   them all — holds an `xsl:next-match` or `xsl:apply-imports` instruction
@@ -1660,7 +1661,7 @@ Desktop GUI (**run from `desktop/`**):
   `ElementDecl` that changes how a child is validated goes in there), nil for
   nearly every model, where the lookup by name stays the answer. For a split
   name the counting matcher's record is taken (cleared when its run failed), and
-  `attributeDecls` follows the children through the automaton of explain.go for
+  `attributeDecls` asks the automaton of modelauto.go (`takers`) for
   the rest. `TestAttributionMatchesCounting` compares the two.
 - **Round 28's shortcuts and their contracts** (internal/xpath). `loopTest`
   (looptest.go; `disableLoopTest`) is a predicate prepared for one loop: an
@@ -2117,6 +2118,31 @@ Desktop GUI (**run from `desktop/`**):
   suite wants (si-fork-006); `xsl:call-template` of a template with
   `<xsl:context-item use="absent"/>` has no context operand (§19.8.4.9). Tests:
   space_test.go, `TestAccumulatorApplicability`.
+- **Rules of the coverage round** (tests for what the W3C suites do not reach;
+  spec_*_test.go in internal/xpath, ins_*_test.go in internal/xslt).
+  *Arguments* are checked in ONE place, in 1.0 compatibility mode too
+  (`sigForm.compat10`): there a parameter for a node, a map, an array or a
+  function refuses another value, one for xs:string or xs:double converts. An
+  implementation therefore reads them with `stringParam`, `mapParam`,
+  `arrayParam`, `hofFunc` and does not check again; for xs:QName, numeric and
+  xs:anyAtomicType it must, since the mode leaves those to it.
+  The mode is for STATIC calls only: a function item, a partial application or a
+  call made by fn:for-each has a context without it (`Context.forItem`), and
+  whoever makes a new kind of function item takes that context too. The arguments
+  of a stylesheet function never follow it (XSLT 3.0 §10.3.2). `pass10` says
+  that compat10 has nothing to do, so a change to one is made in the other;
+  `sigForm.self10` (fn:concat) skips both, for an implementation that answers
+  every argument exactly as compat10 would. `TestCompat10StaticCallsOnly`,
+  `TestCompat10EmptyArguments`.
+  *DTDs* (internal/xmltree): declarations are found by the scanner, never by
+  searching the text, so a comment, PI or literal hides what it contains;
+  a default of an attribute has its references expanded and white space
+  normalized before it is used.
+  *Patterns*: an error while matching means "no match" for every pattern of the
+  stylesheet (§5.5.4), through `patternAnswer`, which lets a circular key and a
+  limit of the engine pass. *Packages*: `hiddenFrom` says what a used package
+  keeps to itself; a lookup in `usesPkg` must ask it. Global parameters given by
+  the host are read through `suppliedValue`/`paramSelect`.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

@@ -186,13 +186,7 @@ func newStreamReaderChunk(r io.Reader, chunk int) (*StreamReader, error) {
 			return nil, fmt.Errorf("%w: XML 1.1 needs the lenient whole-source pre-passes", ErrStreamUnsupported)
 		}
 		if enc := declaredEncoding(string(head)); enc != "" {
-			dr, err := charsetReader(enc, br)
-			if err != nil {
-				return nil, fmt.Errorf("xml: opening charset %q: %w", enc, err)
-			}
-			if dr != nil {
-				in = dr
-			}
+			in = charsetReader(enc, br)
 		}
 	}
 	doc := &Node{Kind: KindDocument, flags: nodeFlagStreamed}
@@ -260,9 +254,6 @@ func streamDecode(r io.Reader) (io.Reader, error) {
 // Doc returns the document node. It is live: its subtree grows as Advance runs
 // and shrinks as the caller drops what it no longer needs.
 func (s *StreamReader) Doc() *Node { return s.doc }
-
-// Depth is the current element depth (0 = at document level).
-func (s *StreamReader) Depth() int { return len(s.open) - 1 }
 
 // stamp assigns the next document-order index and this document's tree stamp.
 //
@@ -463,11 +454,28 @@ func (s *StreamReader) directive(t xml.Directive) error {
 			return fmt.Errorf("%w: an entity value longer than %d bytes", ErrStreamUnsupported, streamEntityMax)
 		}
 	}
+	// Markup in a value has to be spliced in, like an external entity.
+	if len(ents) > 0 {
+		sub, _ := internalSubset(src)
+		decls, err := expandParamEntities(sub, "", nil, expansionLimit(len(src)))
+		if err != nil {
+			return err
+		}
+		raw := map[string]string{}
+		scanEntityDecls(decls, raw)
+		for name, v := range raw {
+			if strings.Contains(v, "<") {
+				return fmt.Errorf("%w: the entity %s holds markup", ErrStreamUnsupported, name)
+			}
+		}
+	}
 	if len(ents) > 0 {
 		s.tok.tz.entity = ents
 	}
 	s.idKinds = idAttrKinds(src)
-	s.attrDefaults = attlistDefaults(src)
+	if s.attrDefaults, err = attlistDefaults(src, ents); err != nil {
+		return err
+	}
 	s.hasDTD = s.idKinds != nil || s.attrDefaults != nil
 	s.elemOnly = elementOnlyDecls(src, "", nil)
 	if u := unparsedEntityDecls(src, "", nil); len(u) > 0 {
@@ -481,6 +489,7 @@ func (s *StreamReader) directive(t xml.Directive) error {
 // entity's replacement text may be markup, which encoding/xml can never supply
 // — a full parse splices it in textually instead.
 func streamHasExternalEntity(sub string) bool {
+	sub = declText(sub)
 	for i := 0; ; {
 		j := strings.Index(sub[i:], "<!ENTITY")
 		if j < 0 {
@@ -488,7 +497,7 @@ func streamHasExternalEntity(sub string) bool {
 		}
 		p := i + j + len("<!ENTITY")
 		i = p
-		end := strings.IndexByte(sub[p:], '>')
+		end := declEnd(sub[p:])
 		if end < 0 {
 			return true // malformed: refuse rather than guess
 		}
@@ -880,8 +889,8 @@ func (s *StreamReader) textString(t string) string {
 	return t
 }
 
-// internCopy is intern (parse.go) for strings cut from a tokenizer window:
-// the kept string is a copy, so the table never holds a window. The empty
+// internCopy returns the one copy of s held in m, for strings cut from a
+// tokenizer window: the kept string is a copy, so the table never holds a window. The empty
 // string (most elements' namespace prefix) holds nothing and is not looked up.
 //
 // internName is internCopy over nameIntern.

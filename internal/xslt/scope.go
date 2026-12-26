@@ -115,18 +115,33 @@ func (c *compiler) notePkgGlobal(ss *Stylesheet, vd *VarDef, el *xmltree.Node) {
 }
 
 // globalFromUsedPackage finds, for a reference written in package pk to the
-// global key, the declaration in a package pk USES when that is not the global
-// winner (two used packages — or two versions of one — declaring the same name).
+// global key, the declaration of pk itself or of a package pk USES when that is
+// not the global winner (two packages, or two versions of one, declaring the
+// same name).
 func (ss *Stylesheet) globalFromUsedPackage(pk, key string, winner *VarDef) *VarDef {
 	if own := ss.pkgGlobals[pk][key]; own != nil {
-		return nil // declared here: the ordinary lookup is right
+		// Declared here. The winner is right if it overrides this declaration;
+		// otherwise it is another package's, for which a private component of
+		// the same name is no conflict (§3.5.3.1).
+		for d := winner; d != nil && d != own; d = ss.originalVars[d.el] {
+			if ss.originalVars[d.el] == nil {
+				return own
+			}
+		}
+		return nil
 	}
 	for _, u := range ss.usesPkg[pk] {
-		if vd := ss.pkgGlobals[u][key]; vd != nil && vd != winner {
+		if vd := ss.pkgGlobals[u][key]; vd != nil && vd != winner && !ss.hiddenFrom(pk, u, "variable#"+key) {
 			return vd
 		}
 	}
 	return nil
+}
+
+// hiddenFrom reports whether the package used keeps its component sym from the
+// package using: a reference written there never means it (§3.5.3.2).
+func (ss *Stylesheet) hiddenFrom(using, used, sym string) bool {
+	return ss.keptFrom[[2]string{using, used}][sym]
 }
 
 // scopeCharMapRefs qualifies the use-character-maps names an xsl:output just
@@ -178,7 +193,7 @@ func (ss *Stylesheet) attrSetAt(el *xmltree.Node, name string) (decls []attrSetD
 		}
 		if !ss.hiddenRef(el, "attribute-set#"+name) {
 			for _, u := range ss.usesPkg[pk] {
-				if d := byPkg[u]; d != nil {
+				if d := byPkg[u]; d != nil && !ss.hiddenFrom(pk, u, "attribute-set#"+name) {
 					return d, scopedName(u, name), true
 				}
 			}

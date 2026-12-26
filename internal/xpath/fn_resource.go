@@ -60,39 +60,23 @@ var reEncodingName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]*$`)
 
 func validEncodingName(s string) bool { return reEncodingName.MatchString(s) }
 
-// hrefArg checks the $href argument of the resource functions ($href as
-// xs:string?): the empty sequence is reported as absent, anything but a single
-// string-family value is XPTY0004 (doc-available(xs:integer(2)),
-// fn-unparsed-text-available-008).
-func hrefArg(o Object, fn string) (string, bool, error) {
-	items, err := Atomize(o)
-	if err != nil {
-		return "", false, err
+// hrefArg returns the $href argument of the resource functions ($href as
+// xs:string?); ok is false for the empty sequence. (A value that is no string
+// is XPTY0004 before the function runs, doc-available(xs:integer(2)).)
+func hrefArg(a []Object) (href string, ok bool) {
+	if itemCount(arg(a, 0)) == 0 {
+		return "", false
 	}
-	if len(items) == 0 {
-		return "", false, nil
-	}
-	if len(items) > 1 || !qnStringy(items[0]) {
-		return "", false, fmt.Errorf("err:XPTY0004: fn:%s expects an xs:string? href", fn)
-	}
-	return itemString(items[0]), true, nil
+	return stringParam(a, 0), true
 }
 
-// encodingArg checks the $encoding argument ($encoding as xs:string — NOT
-// optional: fn-unparsed-text-available-012) and returns it; the caller decides
-// whether a value that is not an EncName is FOUT1190 or "unavailable".
-func encodingArg(a []Object, fn string) (enc string, present bool, err error) {
+// encodingArg returns the $encoding argument, if there is one; the caller
+// decides whether a value that is not an EncName is FOUT1190 or "unavailable".
+func encodingArg(a []Object) (enc string, present bool) {
 	if len(a) < 2 {
-		return "", false, nil
+		return "", false
 	}
-	items, err := Atomize(a[1])
-	if err != nil {
-		return "", false, err
-	}
-	if len(items) != 1 || !qnStringy(items[0]) {
-		return "", false, fmt.Errorf("err:XPTY0004: fn:%s expects a single xs:string encoding", fn)
-	}
-	return itemString(items[0]), true, nil
+	return stringParam(a, 1), true
 }
 
 // retrieveText fetches $href through the resolver and checks the result is
@@ -129,13 +113,8 @@ func retrieveText(c *Context, uri string) (string, error) {
 }
 
 func fnUnparsedText(c *Context, a []Object) (Object, error) {
-	href, ok, err := hrefArg(arg(a, 0), "unparsed-text")
-	if err != nil {
-		return nil, err
-	}
-	if enc, present, err := encodingArg(a, "unparsed-text"); err != nil {
-		return nil, err
-	} else if present && !validEncodingName(enc) {
+	href, ok := hrefArg(a)
+	if enc, present := encodingArg(a); present && !validEncodingName(enc) {
 		return nil, fmt.Errorf("err:FOUT1190: invalid encoding name %q", enc)
 	}
 	if !ok {
@@ -152,13 +131,8 @@ func fnUnparsedText(c *Context, a []Object) (Object, error) {
 // fnUnparsedTextLines splits the retrieved text into lines (on \r\n, \r or \n),
 // without a trailing empty line for a terminating newline.
 func fnUnparsedTextLines(c *Context, a []Object) (Object, error) {
-	href, ok, err := hrefArg(arg(a, 0), "unparsed-text-lines")
-	if err != nil {
-		return nil, err
-	}
-	if enc, present, err := encodingArg(a, "unparsed-text-lines"); err != nil {
-		return nil, err
-	} else if present && !validEncodingName(enc) {
+	href, ok := hrefArg(a)
+	if enc, present := encodingArg(a); present && !validEncodingName(enc) {
 		return nil, fmt.Errorf("err:FOUT1190: invalid encoding name %q", enc)
 	}
 	if !ok {
@@ -191,14 +165,8 @@ func fnUnparsedTextLines(c *Context, a []Object) (Object, error) {
 func fnUnparsedTextAvailable(c *Context, a []Object) (Object, error) {
 	// Argument TYPE errors are still raised (fn-unparsed-text-available-008/
 	// 010/012); it is only the retrieval outcome that is folded into false.
-	href, ok, err := hrefArg(arg(a, 0), "unparsed-text-available")
-	if err != nil {
-		return nil, err
-	}
-	enc, present, err := encodingArg(a, "unparsed-text-available")
-	if err != nil {
-		return nil, err
-	}
+	href, ok := hrefArg(a)
+	enc, present := encodingArg(a)
 	if !ok {
 		return NewBool(false), nil
 	}
@@ -253,10 +221,7 @@ func allValidXMLChars(s string) bool {
 }
 
 func fnDoc(c *Context, a []Object) (Object, error) {
-	href, ok, err := hrefArg(arg(a, 0), "doc")
-	if err != nil {
-		return nil, err
-	}
+	href, ok := hrefArg(a)
 	if !ok {
 		return emptySeq, nil
 	}
@@ -279,10 +244,7 @@ func fnDoc(c *Context, a []Object) (Object, error) {
 }
 
 func fnDocAvailable(c *Context, a []Object) (Object, error) {
-	href, ok, err := hrefArg(arg(a, 0), "doc-available")
-	if err != nil {
-		return nil, err
-	}
+	href, ok := hrefArg(a)
 	if !ok {
 		return NewBool(false), nil
 	}
@@ -362,15 +324,12 @@ func fnParseXMLFragment(c *Context, a []Object) (Object, error) {
 // collectionURI resolves the optional $uri argument of fn:collection /
 // fn:uri-collection: the empty sequence (or an omitted argument) names the
 // DEFAULT collection, reported as the empty URI.
-func collectionURI(c *Context, a []Object, fn string) (string, error) {
-	if len(a) == 0 {
-		return "", nil
+func collectionURI(c *Context, a []Object) string {
+	href, ok := hrefArg(a)
+	if !ok {
+		return ""
 	}
-	href, ok, err := hrefArg(arg(a, 0), fn)
-	if err != nil || !ok {
-		return "", err
-	}
-	return resolveAgainstBase(c.StaticBase(), href), nil
+	return resolveAgainstBase(c.StaticBase(), href)
 }
 
 // fnCollection implements fn:collection: the sequence of nodes in the
@@ -379,10 +338,7 @@ func collectionURI(c *Context, a []Object, fn string) (string, error) {
 // also implements CollectionResolver; with none, the default collection is
 // empty (a conforming choice) and any named collection is FODC0002.
 func fnCollection(c *Context, a []Object) (Object, error) {
-	uri, err := collectionURI(c, a, "collection")
-	if err != nil {
-		return nil, err
-	}
+	uri := collectionURI(c, a)
 	if cr, ok := c.Resolver.(CollectionResolver); ok {
 		if nodes, ok := cr.ResolveCollection(uri); ok {
 			out := make(NodeSet, 0, len(nodes))

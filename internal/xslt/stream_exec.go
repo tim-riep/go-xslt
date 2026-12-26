@@ -523,7 +523,7 @@ func (sc *strbScan) instrGrounded(in instruction) bool {
 				return false
 			}
 		}
-		t := sc.eng.sheet.named[c.name]
+		t := sc.eng.sheet.templateFor(c.el, c.key)
 		if t == nil {
 			return false
 		}
@@ -1174,7 +1174,8 @@ type strbRun struct {
 	// matches; a record is an element entered at depth len(path) with the whole
 	// prefix already matched.
 	onPath int
-	idx    int // records processed so far (1-based position of the current one)
+	rooted bool // an element has been read
+	idx    int  // records processed so far (1-based position of the current one)
 	// acc is the live accumulator state, nil when the body reads none.
 	acc *strbAccSet
 	// pendLeaf defers a completed text/comment/PI node by one event while
@@ -1278,6 +1279,9 @@ func (run *strbRun) drive(eng *engine, inner instruction, out *xmltree.Node) err
 		}
 		switch ev.Kind {
 		case xmltree.StreamEOF:
+			if !run.rooted {
+				return errAt(strbConsumerEl(inner), "err:FODC0002: no root element")
+			}
 			if run.acc != nil {
 				if err := run.acc.exit(run.rd.Doc()); err != nil {
 					return err
@@ -1292,6 +1296,7 @@ func (run *strbRun) drive(eng *engine, inner instruction, out *xmltree.Node) err
 				}
 			}
 			d := ev.Depth
+			run.rooted = true
 			if d <= len(path) && run.onPath == d-1 && strbStepMatches(path[d-1], ev.Node) {
 				run.onPath = d
 				if d < len(path) {
@@ -1364,6 +1369,9 @@ func (run *strbRun) drive(eng *engine, inner instruction, out *xmltree.Node) err
 			// a grounded body (strbExprSafe forbids navigating to them), so
 			// they are dropped the moment they complete — except while
 			// accumulators run, which need the completed value first.
+			if ev.Depth == 0 && ev.Node.Kind == xmltree.KindText && xmltree.TrimSpace(ev.Node.Value) != "" {
+				return errAt(strbConsumerEl(inner), "err:FODC0002: character data outside the root element")
+			}
 			if run.acc == nil {
 				run.rd.Drop(ev.Node)
 				continue
@@ -1386,7 +1394,7 @@ func (run *strbRun) keepRecord(eng *engine, rec *xmltree.Node) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return xpath.ToBool(v), nil
+	return xpath.EffectiveBoolErr(v)
 }
 
 // flushPending applies the deferred accumulator rules of a leaf whose value is
@@ -1712,20 +1720,7 @@ func (s *strbIterState) step(eng *engine, r rt, out *xmltree.Node) (bool, error)
 		}
 	}
 	if isNext {
-		for _, p := range s.it.params {
-			key := clark(p.name.Space, p.name.Local)
-			nv, ok := nx.value(key)
-			if !ok {
-				continue
-			}
-			if p.as != "" {
-				if cv, cok := coerceAs(p.as, nv, p.el); cok {
-					nv = cv
-				}
-			}
-			s.cur[key] = nv
-		}
-		return false, nil
+		return false, s.it.carry(eng, s.cur, nx)
 	}
 	var br itrBreak
 	if errors.As(err, &br) {

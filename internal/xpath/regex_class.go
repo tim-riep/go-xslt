@@ -196,30 +196,6 @@ func intersectRanges(a, b [][2]rune) [][2]rune {
 	return out
 }
 
-// emitRanges writes ranges as the inside of a character class.
-func emitRanges(ranges [][2]rune) string {
-	var b strings.Builder
-	for _, r := range clipSurrogates(ranges) {
-		if r[0] == r[1] {
-			b.WriteString(classEscape(r[0]))
-		} else {
-			b.WriteString(classEscape(r[0]) + "-" + classEscape(r[1]))
-		}
-	}
-	return b.String()
-}
-
-// classEscape renders a single codepoint for inclusion in a character class.
-// It emits literal runes (escaping only class-significant characters) rather
-// than \x{…} hex.
-func classEscape(r rune) string {
-	switch r {
-	case '\\', ']', '^', '-', '[':
-		return "\\" + string(r)
-	}
-	return string(r)
-}
-
 // --- XML Name productions ----------------------------------------------------
 //
 // XML 1.0 (5th edition) NameStartChar / NameChar. These back the XSD regex
@@ -268,62 +244,9 @@ func classBody(rs [][2]rune) string {
 }
 
 // complementBody renders the COMPLEMENT of a range table as a character-class
-// body: the gaps over U+0000..U+10FFFF, with the surrogate block excluded
-// (RE2 rejects literal surrogates). Input need not be sorted or merged.
+// body, without the surrogates (RE2 rejects them).
 func complementBody(rs [][2]rune) string {
-	sorted := append([][2]rune{}, rs...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i][0] < sorted[j][0] })
-	var merged [][2]rune
-	for _, r := range sorted {
-		if n := len(merged); n > 0 && r[0] <= merged[n-1][1]+1 {
-			if r[1] > merged[n-1][1] {
-				merged[n-1][1] = r[1]
-			}
-			continue
-		}
-		merged = append(merged, r)
-	}
-	var gaps [][2]rune
-	next := rune(0)
-	for _, r := range merged {
-		if r[0] > next {
-			gaps = append(gaps, [2]rune{next, r[0] - 1})
-		}
-		if r[1]+1 > next {
-			next = r[1] + 1
-		}
-	}
-	if next <= 0x10FFFF {
-		gaps = append(gaps, [2]rune{next, 0x10FFFF})
-	}
-	var clipped [][2]rune
-	for _, g := range gaps {
-		lo, hi := g[0], g[1]
-		if lo <= 0xDFFF && hi >= 0xD800 { // clip the surrogate block
-			if lo <= 0xD7FF {
-				clipped = append(clipped, [2]rune{lo, min32(hi, 0xD7FF)})
-			}
-			if hi >= 0xE000 {
-				clipped = append(clipped, [2]rune{max32(lo, 0xE000), hi})
-			}
-			continue
-		}
-		clipped = append(clipped, g)
-	}
-	return classBody(clipped)
-}
-
-func min32(a, b rune) rune {
-	if a < b {
-		return a
-	}
-	return b
-}
-func max32(a, b rune) rune {
-	if a > b {
-		return a
-	}
-	return b
+	return classBody(clipSurrogates(complementRanges(rs)))
 }
 
 // Character-class bodies for the XML name productions, for callers that build a

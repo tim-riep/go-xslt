@@ -246,6 +246,27 @@ func itrCompileBreak(c *compiler, el *xmltree.Node) (instruction, error) {
 	return b, nil
 }
 
+// carry sets the parameters in cur to the values of the xsl:next-iteration nx;
+// one it does not name keeps its value (XSLT 3.0 §7.2). A value supplied is
+// converted to the type of the parameter by the function conversion rules
+// (§9.2.1): for as="xs:string" a tree is atomized (iterate-042).
+func (n *itrIterate) carry(eng *engine, cur map[string]xpath.Object, nx *itrNext) error {
+	for _, p := range n.params {
+		key := clark(p.name.Space, p.name.Local)
+		v, ok := nx.value(key)
+		if !ok {
+			continue
+		}
+		if p.as != "" {
+			if v, ok = eng.coerceAs(p.as, v, p.el); !ok {
+				return errAt(p.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
+			}
+		}
+		cur[key] = v
+	}
+	return nil
+}
+
 func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
 	v, err := eng.eval(n.sel, n.el, r)
 	if err != nil {
@@ -303,23 +324,8 @@ func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if isNext {
 			// Carry forward updated params; any param not mentioned keeps its
 			// current value.
-			for _, p := range n.params {
-				key := clark(p.name.Space, p.name.Local)
-				nv, ok := nx.value(key)
-				if !ok {
-					continue
-				}
-				// The value an xsl:with-param supplies is converted to the
-				// iteration parameter's declared @as type under the function
-				// conversion rules — in particular a result-tree fragment
-				// supplied for as="xs:string" is ATOMIZED (iterate-042), not
-				// carried forward as a node.
-				if p.as != "" {
-					if cv, cok := eng.coerceAs(p.as, nv, p.el); cok {
-						nv = cv
-					}
-				}
-				cur[key] = nv
+			if err := n.carry(eng, cur, nx); err != nil {
+				return err
 			}
 			continue
 		}

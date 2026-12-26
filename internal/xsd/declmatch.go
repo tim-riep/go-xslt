@@ -99,86 +99,14 @@ func (s *Schema) attributeDecls(cm *childModel, kids []*xmltree.Node, decls []*E
 	if !open {
 		return
 	}
-	if !cm.nfaTried {
-		cm.nfaTried = true
-		cm.nfa, _ = buildAttributionNFA(cm.p)
-	}
-	n := cm.nfa
-	if n == nil {
-		// An xs:all, where a name has one particle (UPA) unless others of the
-		// name are prohibited by maxOccurs="0".
-		for i, kid := range kids {
-			if nn := nameOf(kid); decls[i] == nil && cm.split[nn] {
-				decls[i] = soleDecl(cm.p, nn)
-			}
+	for i, by := range s.takers(cm.p, cm.oc, kids) {
+		d, ok := by.(*ElementDecl)
+		if !ok || decls[i] != nil {
+			continue
 		}
-		return
-	}
-	cur := n.closure(map[int]bool{n.start: true})
-	for i, kid := range kids {
-		nn := nameOf(kid)
-		elem, wild := map[int]bool{}, map[int]bool{}
-		var by *ElementDecl
-		same := true
-		for q := range cur {
-			for _, e := range n.out[q] {
-				if !s.labelMatches(e.lab, nn) {
-					continue
-				}
-				d := e.lab.decl
-				if d == nil {
-					wild[e.to] = true
-					continue
-				}
-				if d.name != nn {
-					d = s.elements[nn] // a member of d's substitution group
-				}
-				elem[e.to] = true
-				same = same && (by == nil || by == d)
-				by = d
-			}
+		if nn := nameOf(kids[i]); d.name != nn {
+			d = s.elements[nn] // a member of d's substitution group
 		}
-		switch {
-		case len(elem) > 0: // an element particle goes before a wildcard (1.1 §3.8.6.4, note)
-			if same && decls[i] == nil {
-				decls[i] = by
-			}
-			cur = n.closure(elem)
-		case len(wild) > 0:
-			cur = n.closure(wild)
-		case cm.oc != nil && cm.oc.wc != nil && wildcardMatches(cm.oc.wc, nn):
-			// open content: the model does not move
-		default:
-			return
-		}
+		decls[i] = d
 	}
-}
-
-// soleDecl returns the declaration all particles of p named nn that may occur
-// share, or nil.
-func soleDecl(p *particle, nn xname) *ElementDecl {
-	var found *ElementDecl
-	one := true
-	var walk func(p *particle)
-	walk = func(p *particle) {
-		if p == nil || p.max == 0 {
-			return
-		}
-		switch t := p.term.(type) {
-		case *ElementDecl:
-			if t.name == nn {
-				one = one && (found == nil || found == t)
-				found = t
-			}
-		case *modelGroup:
-			for _, sub := range t.particles {
-				walk(sub)
-			}
-		}
-	}
-	walk(p)
-	if !one {
-		return nil
-	}
-	return found
 }

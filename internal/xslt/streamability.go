@@ -228,7 +228,7 @@ func (a *strmAnalyzer) strmInstr(in instruction, sc xpath.StreamContext) (xpath.
 	if ct, ok := in.(*callTemplate); ok && a.ss != nil {
 		// §19.8.4.9: a template that takes no context item has no implicit
 		// operand for it.
-		if t := a.ss.namedClark[clarkName(resolveQName(ct.el, ct.name))]; t != nil && t.ctxItem != nil && t.ctxItem.use == "absent" {
+		if t := a.ss.templateFor(ct.el, ct.key); t != nil && t.ctxItem != nil && t.ctxItem.use == "absent" {
 			shape.ops = shape.ops[1:]
 		}
 	}

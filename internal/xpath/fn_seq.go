@@ -31,14 +31,18 @@ func sqToInt(o Object) int {
 // cast to xs:integer, and any other atomic type — a decimal, double or string
 // — is XPTY0004 (K-SeqRemoveFunc-25..27: remove(1 to 10, 1.0) / "1").
 func sqIntegerArg(fn string, o Object) (int, error) {
-	items := Items(o)
-	if len(items) != 1 {
-		return 0, fmt.Errorf("err:XPTY0004: %s: position must be a single xs:integer, got %d items", fn, len(items))
+	it, n, err := atomizeOperand(o)
+	if err != nil {
+		return 0, err
 	}
-	return arrayPosition(fn, items[0])
+	if n != 1 {
+		return 0, fmt.Errorf("err:XPTY0004: %s: position must be a single xs:integer, got %d items", fn, n)
+	}
+	return arrayPosition(fn, it)
 }
 
-// arrayPosition is sqIntegerArg for one item.
+// arrayPosition is sqIntegerArg for one atomized item, or for the number that a
+// lookup's key specifier ?N is parsed into, a plain float64.
 func arrayPosition(fn string, it Item) (int, error) {
 	switch v := it.(type) {
 	case *Atomic:
@@ -48,12 +52,6 @@ func arrayPosition(fn string, it Item) (int, error) {
 		if v.T != XSuntypedAtomic {
 			return 0, fmt.Errorf("err:XPTY0004: %s: position must be xs:integer, got %s", fn, v.T)
 		}
-		iv, err := CastTo(v, XSinteger)
-		if err != nil {
-			return 0, err
-		}
-		return sqToInt(iv), nil
-	case *xmltree.Node:
 		iv, err := CastTo(v, XSinteger)
 		if err != nil {
 			return 0, err

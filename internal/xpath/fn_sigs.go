@@ -14,7 +14,7 @@ import (
 // types being contravariant). The signatures are the catalogue's
 // (fn_catalog.go, parsed by fn_argcheck.go), the same lines that drive the
 // argument checks of a call. Function COERCION of arguments stays arity-based
-// (convertForParam), so a typed built-in passed where a different function
+// (convertForParamCtx), so a typed built-in passed where a different function
 // type is expected is still accepted and checked when called.
 
 // sigParseSeqType parses one SequenceType from its lexical form.

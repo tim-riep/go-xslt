@@ -56,6 +56,9 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 		// (rdEffectiveOutput). Nothing of the principal definition is added.
 		cfg = *eng.rdOutput
 	}
+	if err := checkResultContent(cfg, root); err != nil {
+		return nil, err
+	}
 	if eng.outSink != nil && eng.rdOutput != nil {
 		// An empty-href xsl:result-document rewrites the principal output
 		// definition after the fact, and nothing can be re-decided once the
@@ -244,6 +247,20 @@ func prepareRawRoot(root *xmltree.Node, cfg Output) {
 	}
 	root.SetNoAtomicMerge(true)
 	root.SetKeepDocItems(true)
+}
+
+// checkResultContent refuses an attribute or namespace node at the top of a
+// result: a document cannot contain one (XTDE0420, XSLT 3.0 §5.7.1), and what
+// is not made a document first cannot be serialized (SENR0001, Serialization
+// 3.1 §2), except as an item by the json and adaptive methods.
+func checkResultContent(cfg Output, root *xmltree.Node) error {
+	if len(root.Attrs) == 0 && len(root.NSDecls()) == 0 || outputIsRaw(cfg) {
+		return nil
+	}
+	if xfBuildsNoTree(cfg) {
+		return fmt.Errorf("err:SENR0001: an attribute or namespace node cannot be serialized at the top level")
+	}
+	return fmt.Errorf("err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
 }
 
 // checkSerializationErrors validates the handful of xsl:output serialization
@@ -513,6 +530,9 @@ type EntryParam struct {
 	Name   string
 	Select string
 	Tunnel bool
+	// value, when set, is the value itself (fn:transform's template-params):
+	// a node keeps its identity, an atomic value its type.
+	value xpath.Object
 }
 
 // Entry specifies a transformation entry point (for conformance testing). A zero
@@ -663,6 +683,20 @@ type Entry struct {
 	// startDepth the caller's nesting depth it continues from.
 	budget     *budget
 	startDepth int
+	// funcValues and paramValues are the arguments of the initial function and
+	// the stylesheet parameters (by expanded name) as values, for fn:transform:
+	// they win over FuncArgs, Params and ParamSelects.
+	funcValues  []xpath.Object
+	paramValues map[string]xpath.Object
+	// rawResult keeps the items of the principal result as they are, for
+	// fn:transform with delivery-format "raw".
+	rawResult bool
+	// unserialized: the host wants the result tree or value only, so nothing
+	// is written and no serialization error can come of it.
+	unserialized bool
+	// output, when set, is the output definition of the principal result in
+	// place of the stylesheet's (fn:transform's serialization-params).
+	output *Output
 }
 
 // filesOr is the file guard a run with entry e uses.
@@ -682,7 +716,35 @@ func (ss *Stylesheet) TransformEntry(srcXML string, e Entry, baseDir string) (*R
 	if e.ResultDocument {
 		return ss.finishDocument(eng, root)
 	}
+	if e.unserialized {
+		if !e.rawResult {
+			if err := checkResultContent(Output{}, root); err != nil {
+				return nil, err
+			}
+		}
+		return &RunResult{Messages: eng.messages, Secondary: eng.secondary, Root: root, Value: eng.entryValue}, nil
+	}
+	if eng.rdOutput == nil {
+		eng.rdOutput = e.output
+	}
 	return ss.finishRun(eng, root)
+}
+
+// invokeInitialTemplate runs the initial named template, given by name or
+// xsl:initial-template by default, with the parameters of the host.
+func (eng *engine) invokeInitialTemplate(tmpl *Template, r rt, out *xmltree.Node, params []EntryParam) error {
+	callerParams, err := entryTemplateParams(params)
+	if err != nil {
+		return err
+	}
+	tunnelIn, err := eng.tunnelFrom(callerParams, r)
+	if err != nil {
+		return err
+	}
+	eng.captureEntryValue = true
+	_, err = eng.invokeTemplate(tmpl, r, out, callerParams, tunnelIn, r)
+	eng.captureEntryValue = false
+	return err
 }
 
 // entryTemplateParams compiles the host-supplied initial-template parameters
@@ -698,6 +760,10 @@ func entryTemplateParams(ps []EntryParam) ([]*VarDef, error) {
 		name := xmltree.Name{Local: p.Name}
 		if uri, local, ok := bracedName(p.Name); ok {
 			name = xmltree.Name{Space: uri, Local: local}
+		}
+		if p.value != nil {
+			out = append(out, &VarDef{name: name, isParam: true, tunnel: p.Tunnel, staticVal: p.value, hasStatic: true})
+			continue
 		}
 		sel, err := xpath.Parse(p.Select)
 		if err != nil {
@@ -800,8 +866,8 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	// place BEFORE the globals are resolved — evalGlobal consults it first,
 	// falling back to the untypedAtomic Params text. Without this assignment
 	// the typed form was silently never used (assert-010, key-085a/b).
-	if len(e.ParamSelects) > 0 || len(e.ParamDocuments) > 0 {
-		eng.params = &suppliedParams{selects: e.ParamSelects, docs: e.ParamDocuments}
+	if len(e.ParamSelects) > 0 || len(e.ParamDocuments) > 0 || len(e.paramValues) > 0 {
+		eng.params = &suppliedParams{selects: e.ParamSelects, docs: e.ParamDocuments, values: e.paramValues}
 	}
 
 	ctxNode := doc
@@ -906,6 +972,10 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 		resultRoot.SetNoAtomicMerge(true)
 	}
 	prepareRawRoot(resultRoot, ss.output)
+	if e.rawResult {
+		resultRoot.SetNoAtomicMerge(true)
+		resultRoot.SetKeepDocItems(true)
+	}
 	eng.principalRoot = resultRoot
 	// An output target (TransformEntryTo) writes the principal result instead
 	// of returning it; see transformInto's identical wiring.
@@ -925,16 +995,18 @@ entryKind:
 		// namespace scope — which is not the stylesheet's, so the raw lexical
 		// name must not be used to match (call-template-0105: the invocation's
 		// my: and the stylesheet's my: are different namespaces).
-		tmpl, ok := ss.named[e.Template]
-		if strings.HasPrefix(e.Template, "{") {
-			tmpl, ok = ss.namedClark[e.Template]
+		key := e.Template
+		if uri, local, braced := bracedEQName(key); braced {
+			key = clark(uri, local)
 		}
+		tmpl, ok := ss.named[key]
 		if !ok {
-			// A no-namespace name looks identical lexically and in Clark form,
-			// but the stylesheet may have written it as an EQName
-			// (name=" Q{}temp ") and registered it only under its expanded
-			// form (call-template-0109).
-			tmpl, ok = ss.namedClark[e.Template]
+			// The name as the stylesheet writes it, prefix included.
+			for _, t := range ss.named {
+				if t.name == e.Template && (tmpl == nil || t.order > tmpl.order) {
+					tmpl, ok = t, true
+				}
+			}
 		}
 		// A template that lives in a USED package is an entry point of this
 		// package only if an xsl:accept said so: otherwise the component is not
@@ -971,26 +1043,15 @@ entryKind:
 		if !ok {
 			return nil, nil, fmt.Errorf("err:XTDE0040: no template named %q", e.Template)
 		}
-		callerParams, perr := entryTemplateParams(e.TemplateParams)
-		if perr != nil {
-			return nil, nil, perr
-		}
-		tunnelIn, terr := eng.tunnelFrom(callerParams, r)
-		if terr != nil {
-			return nil, nil, terr
-		}
-		eng.captureEntryValue = true
-		_, err := eng.invokeTemplate(tmpl, r, resultRoot, callerParams, tunnelIn, r)
-		eng.captureEntryValue = false
-		if err != nil {
+		if err := eng.invokeInitialTemplate(tmpl, r, resultRoot, e.TemplateParams); err != nil {
 			return nil, nil, err
 		}
 	case e.Function != "":
-		fd := eng.lookupInitialFunction(e.Function, len(e.FuncArgs))
+		args := e.funcValues
+		fd := eng.lookupInitialFunction(e.Function, len(args)+len(e.FuncArgs))
 		if fd == nil {
-			return nil, nil, fmt.Errorf("err:XTDE0041: no function %q/%d", e.Function, len(e.FuncArgs))
+			return nil, nil, fmt.Errorf("err:XTDE0041: no function %q/%d", e.Function, len(args)+len(e.FuncArgs))
 		}
-		var args []xpath.Object
 		for _, sel := range e.FuncArgs {
 			p, err := xpath.Parse(sel)
 			if err != nil {
@@ -1007,12 +1068,11 @@ entryKind:
 			return nil, nil, err
 		}
 		eng.entryValue = res
-		if ns, ok := xpath.ToNodeSet(res); ok {
-			for _, node := range ns {
-				deepCopyInto(node, resultRoot)
-			}
-		} else if res != nil {
-			resultRoot.Append(xmltree.NewText(xpath.ToString(res)))
+		if err := eng.checkSerializableItems(res, resultRoot); err != nil {
+			return nil, nil, err
+		}
+		if err := emitSequenceValueRef(res, resultRoot); err != nil {
+			return nil, nil, err
 		}
 	default: // initial mode (named or unnamed)
 		callerNamedMode := e.Mode != "" && e.Mode != "#default"
@@ -1140,11 +1200,11 @@ entryKind:
 				// (package-001b: an xsl:initial-template with no stated —
 				// hence default-private — visibility must raise XTDE0040
 				// rather than silently run).
-				if tmpl, ok := ss.namedClark[clark(NS, "initial-template")]; ok {
+				if tmpl, ok := ss.named[clark(NS, "initial-template")]; ok {
 					if ss.isPackage && tmpl.visibility != "public" && tmpl.visibility != "final" {
 						return nil, nil, fmt.Errorf("err:XTDE0040: no template named %q", "xsl:initial-template")
 					}
-					if _, err := eng.invokeTemplate(tmpl, r, resultRoot, nil, nil, r); err != nil {
+					if err := eng.invokeInitialTemplate(tmpl, r, resultRoot, e.TemplateParams); err != nil {
 						return nil, nil, err
 					}
 					break entryKind
@@ -1236,19 +1296,19 @@ func (eng *engine) lookupInitialFunction(name string, arity int) *FuncDef {
 	return nil
 }
 
+// autoMethod is the default output method of a result (XSLT 3.0 §26.1): that of
+// its first element child, if no more than white space precedes it.
 func autoMethod(root *xmltree.Node) string {
 	for _, c := range root.Children {
-		if c.Kind == xmltree.KindElement {
-			if strings.EqualFold(c.Local(), "html") {
-				switch c.Space() {
-				case "":
-					return "html"
-				case "http://www.w3.org/1999/xhtml":
-					// output-0130: a root html element in the XHTML namespace
-					// defaults to the xhtml output method, not xml.
-					return "xhtml"
-				}
-			}
+		switch {
+		case c.Kind == xmltree.KindText && xmltree.TrimSpace(c.Value) != "":
+			return "xml"
+		case c.Kind != xmltree.KindElement:
+		case c.Space() == "" && strings.EqualFold(c.Local(), "html"):
+			return "html"
+		case c.Space() == "http://www.w3.org/1999/xhtml" && c.Local() == "html":
+			return "xhtml"
+		default:
 			return "xml"
 		}
 	}
@@ -1390,7 +1450,7 @@ type engine struct {
 	// have no context item (streamable-116).
 	streamedVarsNoFocus bool
 	origGlobals         map[*VarDef]xpath.Object // cached values of overridden globals read as $xsl:original
-	params              *suppliedParams          // top-level params supplied as expressions or documents (nil: none)
+	params              *suppliedParams          // top-level params supplied as expressions, documents or values (nil: none)
 	evaluateDepth       int                      // >0 while evaluating an xsl:evaluate @xpath expression
 	pendingErr          error                    // error raised in a context without an error channel
 	regexGroups         [][]string               // xsl:analyze-string group stack
@@ -1785,7 +1845,7 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 		return vd.staticVal, nil
 	}
 	if vd.isParam {
-		if v, ok, err := eng.documentParam(vd); ok {
+		if v, ok, err := eng.suppliedValue(vd); ok {
 			return v, err
 		}
 		if sel, ok := eng.paramSelect(vd.name.Local); ok {
@@ -2045,6 +2105,16 @@ func (eng *engine) varsResolvable(refs []string) bool {
 	return true
 }
 
+// lookupLocal is the value of a local variable in a chain of scope frames.
+func lookupLocal(scopes []*scopeFrame, key string) (xpath.Object, bool) {
+	for i := len(scopes) - 1; i >= 0; i-- {
+		if v, ok := scopes[i].lookup(key); ok {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
 // lookupVarIn resolves a variable against an explicit scope-frame chain
 // (innermost last) instead of the engine's own live eng.scopes, falling
 // through to globals exactly like lookupVar. An inline function (function(){…})
@@ -2056,7 +2126,7 @@ func (eng *engine) varsResolvable(refs []string) bool {
 // closure created by evalInlineFunc captures that evalEnv by pointer, so the
 // frozen snapshot (not the live, by-then-popped stack) is what it sees.
 func (eng *engine) lookupVarIn(scopes []*scopeFrame, key string) (xpath.Object, bool) {
-	for i := len(scopes) - 1; i >= 0; i-- {
+	for i := len(scopes) - 1; i >= 0; i-- { // lookupLocal, in place
 		if v, ok := scopes[i].lookup(key); ok {
 			return v, true
 		}
@@ -2354,6 +2424,29 @@ func (e *evalEnv) ContextCaptured() {
 	}
 }
 
+// packageGlobal is the value of a global variable that another declaration of
+// its name hides: the one an override replaces ($xsl:original), or a package's
+// own in a graph of packages. It has a key of its own, since the declaration
+// that hides it may be under evaluation, which is no circular reference. Like
+// lookupVarIn it leaves an error on the engine.
+func (eng *engine) packageGlobal(role string, vd *VarDef) (xpath.Object, bool) {
+	if v, ok := eng.origGlobals[vd]; ok {
+		return v, true
+	}
+	v, err := eng.evalGlobal(fmt.Sprintf("\x00%s:%p", role, vd), vd)
+	if err != nil {
+		if eng.pendingErr == nil {
+			eng.pendingErr = err
+		}
+		return nil, false
+	}
+	if eng.origGlobals == nil {
+		eng.origGlobals = map[*VarDef]xpath.Object{}
+	}
+	eng.origGlobals[vd] = v
+	return v, true
+}
+
 func (e *evalEnv) ResolveVar(prefix, local string) (xpath.Object, bool) {
 	uri := ""
 	if strings.HasPrefix(prefix, "Q{") && strings.HasSuffix(prefix, "}") {
@@ -2365,51 +2458,24 @@ func (e *evalEnv) ResolveVar(prefix, local string) (xpath.Object, bool) {
 	}
 	if uri == NS && local == "original" {
 		if vd := e.eng.sheet.originalVar(e.el); vd != nil {
-			if v, ok := e.eng.origGlobals[vd]; ok {
-				return v, true
-			}
-			// A key of its own: the overriding declaration of the same name is
-			// still being evaluated, which is not a circular reference.
-			v, err := e.eng.evalGlobal(fmt.Sprintf("\x00original:%p", vd), vd)
-			if err != nil {
-				return nil, false
-			}
-			if e.eng.origGlobals == nil {
-				e.eng.origGlobals = map[*VarDef]xpath.Object{}
-			}
-			e.eng.origGlobals[vd] = v
-			return v, true
+			return e.eng.packageGlobal("original", vd)
 		}
 	}
-	if ov := e.eng.sheet.overrideVars; len(ov) > 0 {
+	if ss := e.eng.sheet; ss.multiPkg {
 		key := clark(uri, local)
-		if vd := ov[e.eng.sheet.pkgKey(e.el)][key]; vd != nil && e.eng.globalDefs[key] != vd {
-			if v, ok := e.eng.origGlobals[vd]; ok {
-				return v, true
-			}
-			v, err := e.eng.evalGlobal(fmt.Sprintf("\x00override:%p", vd), vd)
-			if err == nil {
-				if e.eng.origGlobals == nil {
-					e.eng.origGlobals = map[*VarDef]xpath.Object{}
-				}
-				e.eng.origGlobals[vd] = v
-				return v, true
-			}
+		scopes := e.scopes
+		if scopes == nil {
+			scopes = e.eng.scopes
 		}
-	}
-	if e.eng.sheet.multiPkg {
-		key := clark(uri, local)
-		if vd := e.eng.sheet.globalFromUsedPackage(e.eng.sheet.pkgKey(e.el), key, e.eng.globalDefs[key]); vd != nil {
-			if v, ok := e.eng.origGlobals[vd]; ok {
-				return v, true
-			}
-			if v, err := e.eng.evalGlobal(fmt.Sprintf("\x00used:%p", vd), vd); err == nil {
-				if e.eng.origGlobals == nil {
-					e.eng.origGlobals = map[*VarDef]xpath.Object{}
-				}
-				e.eng.origGlobals[vd] = v
-				return v, true
-			}
+		if v, ok := lookupLocal(scopes, key); ok {
+			return v, true // a local variable hides any global one
+		}
+		pk, winner := ss.pkgKey(e.el), e.eng.globalDefs[key]
+		if vd := ss.overrideVars[pk][key]; vd != nil && winner != vd {
+			return e.eng.packageGlobal("override", vd)
+		}
+		if vd := ss.globalFromUsedPackage(pk, key, winner); vd != nil {
+			return e.eng.packageGlobal("used", vd)
 		}
 	}
 	if len(e.eng.sheet.hiddenAt) > 0 && e.eng.sheet.hiddenRef(e.el, "variable#"+clark(uri, local)) {
@@ -2455,6 +2521,7 @@ type evalOverride struct {
 	// a type name from an imported schema must not resolve
 	// (evaluate-012/013/014, whose expected error is XTDE3160).
 	noSchema bool
+	dynamic  bool // set for every such expression, whatever else is
 }
 
 // none reports an override that overrides nothing (the ordinary evaluation).
@@ -2462,7 +2529,7 @@ type evalOverride struct {
 // the generated equality function, two string comparisons included, twice
 // per evaluation.
 func (ov *evalOverride) none() bool {
-	return !ov.hasBase && !ov.hasDNS && !ov.noSchema && ov.base == "" && ov.dns == ""
+	return !ov.dynamic && !ov.hasBase && !ov.hasDNS && !ov.noSchema && ov.base == "" && ov.dns == ""
 }
 
 // evalScratch is the xpath.Context + evalEnv pair one evalWith call evaluates
@@ -2712,14 +2779,8 @@ func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOv
 	if ov.noSchema {
 		schemaTypes = nil
 	}
-	var bc10 bool
-	if eng.sheet.hasBackwardsCompat && eng.sheet.feat.BackwardsCompatible {
-		if ov.none() {
-			bc10 = eng.bcScope(el)
-		} else {
-			bc10 = inBackwardsCompatScope(el)
-		}
-	}
+	// (Never for a dynamically evaluated expression, §10.4.1.)
+	bc10 := eng.sheet.hasBackwardsCompat && eng.sheet.feat.BackwardsCompatible && ov.none() && eng.bcScope(el)
 	ctx.DecimalFormats = eng.sheet.decimalFormatsFor(el)
 	ctx.DefaultElemNS = dns
 	ctx.BaseURI, ctx.BaseNode = base, baseNode
@@ -2981,6 +3042,9 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 		return v, nil
 	}
 	if len(vd.body) == 0 {
+		if vd.hasStatic {
+			return vd.staticVal, nil // a value the host handed over (EntryParam.value)
+		}
 		if vd.as != "" {
 			// An @as-typed body that compiled to nothing (its only content was
 			// insignificant whitespace, stripped like any other stylesheet
@@ -3065,7 +3129,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 	// relative order to both sort AND dedupe the shared num1/num4/num5
 	// nodes correctly; every freshly-constructed node otherwise ties at the
 	// same zero order).
-	xmltree.AssignOrder(frag)
+	numberValue(frag)
 	// With @as, the variable's value is the constructed SEQUENCE itself
 	// (attribute nodes + children), not a document node wrapping it (XSLT 2.0+),
 	// and — exactly like a @select value — that sequence is converted to the
@@ -3629,16 +3693,23 @@ func litAttrsNoNS(el *xmltree.Node) bool {
 }
 
 // evalTest is the boolean of an xsl:if or xsl:when test expression
-// (xpath.ToBool of its value: a node set is true when it has a node).
+// (its effective boolean value, XPath 3.1 §2.4.3: a node set is true when it has
+// a node, and a value that has none is FORG0006).
 func (eng *engine) evalTest(p *xpath.Parsed, el *xmltree.Node, r rt) (bool, error) {
 	ns, v, isNodes, err := eng.evalNodesScratch(p, el, r)
 	if err != nil {
 		return false, err
 	}
 	if isNodes {
+		if len(ns) > 0 && ns[0].RealItem() != nil {
+			return xpath.EffectiveBoolErr(ns) // an item that is no node
+		}
 		return len(ns) > 0, nil
 	}
-	return xpath.ToBool(v), nil
+	if b, isBool := v.(bool); isBool {
+		return b, nil
+	}
+	return xpath.EffectiveBoolErr(v)
 }
 
 func (eng *engine) execChoose(n *chooseInstr, r rt, out *xmltree.Node) error {
@@ -3754,6 +3825,13 @@ func flushItems(frag, out *xmltree.Node) error {
 		case ch.Kind == xmltree.KindText && ch.Atomic():
 			appendAtomicNode(out, ch)
 		case ch.Kind == xmltree.KindText && ch.RealItem() != nil:
+			if arr, ok := ch.RealItem().(*xpath.Array); ok {
+				// In content an array is replaced by its members (§5.7.1).
+				if err := emitSequenceValueRef(xpath.Sequence{arr}, out); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := appendAtomicItem(out, ch.RealItem()); err != nil {
 				return err
 			}
@@ -4096,6 +4174,10 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 			return errAt(cands[0].el, "err:XTDE0540: more than one template rule matches and the mode specifies on-multiple-match=\"fail\"")
 		}
 		if len(cands) == 0 {
+			if err := eng.pendingErr; err != nil && strings.Contains(err.Error(), "XTDE0640") {
+				eng.pendingErr = nil
+				return err // a circularity found by a pattern (§5.5.4)
+			}
 			// Per XSLT spec §6.6: "If the built-in rule was invoked with
 			// parameters, those parameters are passed on in the implicit
 			// xsl:apply-templates instruction" — non-tunnel with-params
@@ -4607,6 +4689,18 @@ func newValueFrag() *xmltree.Node {
 	return xmltree.NewItemCollector()
 }
 
+// numberValue gives the nodes of the sequence a finished collector holds the
+// numbers that tell them apart (xmltree.AssignOrder): its own, and those it
+// holds by reference which nothing has numbered yet, a typed template's result.
+func numberValue(frag *xmltree.Node) {
+	xmltree.AssignOrder(frag)
+	for _, c := range frag.Children {
+		if n, ok := c.RealItem().(*xmltree.Node); ok && n.Tree() == 0 {
+			xmltree.AssignOrder(rootOfNode(n))
+		}
+	}
+}
+
 // bodyValueTree is bodyValue's general case: the body executed into a
 // temporary tree and read back as the sequence it constructed.
 func (eng *engine) bodyValueTree(body []instruction, r rt) (xpath.Object, error) {
@@ -4669,28 +4763,11 @@ func (eng *engine) execCallTemplate(n *callTemplate, r rt, out *xmltree.Node) er
 // callTarget resolves the template an xsl:call-template names, checks the
 // call's parameters against it, and evaluates its tunnel parameters.
 func (eng *engine) callTarget(n *callTemplate, r rt) (*Template, map[string]xpath.Object, error) {
-	tmpl, ok := eng.sheet.named[n.name]
-	if !ok {
-		// ss.named is keyed by the RAW lexical name (whatever prefix the
-		// declaring xsl:template used), so a call site using a DIFFERENT
-		// prefix bound to the same namespace URI needs a fallback,
-		// expanded-name-based lookup (call-template-1701, mirrors key-013's
-		// xsl:key name resolution).
-		target := clarkName(resolveQName(n.el, n.name))
-		for name, t := range eng.sheet.named {
-			if name == n.name {
-				continue // already tried above
-			}
-			if t.el != nil && clarkName(resolveQName(t.el, name)) == target {
-				tmpl, ok = t, true
-				break
-			}
-		}
-	}
-	if !ok {
+	tmpl := eng.sheet.templateFor(n.el, n.key)
+	if tmpl == nil {
 		return nil, nil, errAt(n.el, "err:XTSE0650: no template named %q", n.name)
 	}
-	if len(eng.sheet.hiddenAt) > 0 && eng.sheet.hiddenRef(n.el, "template#"+clarkName(resolveQName(n.el, n.name))) {
+	if len(eng.sheet.hiddenAt) > 0 && eng.sheet.hiddenRef(n.el, "template#"+n.key) {
 		return nil, nil, errAt(n.el, "err:XTSE0650: no template named %q is visible here (it is hidden by the used package)", n.name)
 	}
 	// XTSE0680: every non-tunnel xsl:with-param must name a parameter the
@@ -5261,6 +5338,9 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 			srcNodes = append(srcNodes, nd)
 		}
 	}
+	if err := eng.checkSerializableItems(v, out); err != nil {
+		return err
+	}
 	// Arrays flatten into their members; nodes deep-copy, atomics become text.
 	if err := emitSequenceValue(v, out); err != nil {
 		return err
@@ -5576,28 +5656,28 @@ func appendLiteralText(out *xmltree.Node, s string, doe bool) {
 	out.Append(textNode(s, doe))
 }
 
-// checkSerializableItems reports SENR0001 when a map or array item would be
-// written straight into a RESULT TREE that is going to be serialized by a
-// method that has no representation for one (everything except json/adaptive).
-// out is the principal result root (or an xsl:result-document root) exactly
-// when it is a plain document node — an @as-typed value collector carries
-// NoAtomicMerge/KeepDocItems and legitimately holds maps and arrays, and
-// element content is already covered by XTDE0450 in emitSequenceValue.
+// checkSerializableItems reports SENR0001 when a map or another function item
+// would be written straight into a RESULT TREE. An array is replaced by its
+// members (Serialization 3.1 §2, step 1; XSLT 3.0 §5.7.1, rule 2). out is a
+// result tree exactly when it is a plain document node: a result that is not
+// built as a tree (method json or adaptive without build-tree="yes",
+// prepareRawRoot) and an @as-typed value collector carry
+// NoAtomicMerge/KeepDocItems and legitimately hold maps and arrays, and other
+// content is covered by XTDE0450 in appendAtomicItem.
 func (eng *engine) checkSerializableItems(v xpath.Object, out *xmltree.Node) error {
 	if out == nil || out.Kind != xmltree.KindDocument || out.NoAtomicMerge() || out.KeepDocItems() {
 		return nil
 	}
-	switch eng.sheet.output.Method {
-	case "json", "adaptive":
-		return nil
+	if out != eng.principalRoot && (eng.secondaryDocDepth == 0 || eng.tempOutputDepth > 0) {
+		return nil // a document being constructed (XTDE0450, appendAtomicItem)
 	}
 	if ns, ok := v.(xpath.NodeSet); ok && !hasCarrier(ns) {
 		return nil // nodes only, and no carrier standing in for a map or array
 	}
-	for _, it := range xpath.Items(v) {
+	for _, it := range xpath.Flatten(xpath.Items(v)) {
 		switch it.(type) {
-		case *xpath.Map, *xpath.Array:
-			return errAt(nil, "err:SENR0001: a map or array cannot be serialized by the %q output method", eng.sheet.output.Method)
+		case *xpath.Map, *xpath.Function:
+			return errAt(nil, "err:SENR0001: a map or function cannot be part of a result tree")
 		}
 	}
 	return nil
@@ -5658,8 +5738,7 @@ func emitSequenceValueOpts(v xpath.Object, out *xmltree.Node, keepRaw, byRef boo
 		// A function item (which includes maps and arrays in the XDM
 		// model — maps-006) directly inside the CONTENT OF AN ELEMENT NODE is
 		// XTDE0450 (error-0450a); at the top level of the overall result
-		// sequence (out.Kind == KindDocument: the principal result, an
-		// xsl:result-document body, or an @as-typed value collector) it is
+		// sequence (a raw result or an @as-typed value collector) it is
 		// fine, notably under the adaptive/json output methods
 		// (output-0707, result-document-1407) — appendAtomicItem enforces
 		// exactly this distinction (out.Kind == KindElement) uniformly for
@@ -5741,8 +5820,9 @@ func appendAtomicItem(out *xmltree.Node, it xpath.Item) error {
 		// XTDE0450 (maps-006), exactly like the pre-existing Function-only
 		// check this folds in — maps/arrays are function items too (a
 		// distinct Go type here, but the same XDM function-item category).
-		if out.Kind == xmltree.KindElement {
-			return errAt(nil, "err:XTDE0450: a function item cannot appear in the constructed content of an element")
+		// The same holds for the content of a document node.
+		if out.Kind == xmltree.KindElement || out.Kind == xmltree.KindDocument && !out.NoAtomicMerge() && !out.KeepDocItems() {
+			return errAt(nil, "err:XTDE0450: a function item cannot appear in constructed content")
 		}
 		out.Append(xmltree.NewCarrier(it))
 		return nil
@@ -6259,38 +6339,23 @@ func rootOfNode(n *xmltree.Node) *xmltree.Node {
 	return n
 }
 
-// keyNodeString returns the canonical xsl:key index/lookup string for one
-// item of a NodeSet-shaped use/search value. A genuine document or
-// constructed-tree node compares by its own string-value, as always. But an
-// xsl:for-each/filter/analyze-string context item over an ATOMIC sequence is
-// modelled as a synthetic, parentless text node stamped with
-// ItemAtomTypeTag (see execForEach) purely so "." can address it — it is not
-// a real node and must compare with the item's actual type (KeyString),
-// not its raw digit/lexical text, or a typed use value (dateTime, a number)
-// can never be found via such a context item (key-073/074/075: "97 to 105"
-// range items looked up against an xs:integer(.)-typed use).
-func keyNodeString(n *xmltree.Node) string {
-	if n.Kind == xmltree.KindText && xpath.IsTypeAnnotated(n) {
-		return xpath.KeyString(n)
+// keyNodeStrings appends the canonical xsl:key index/lookup strings of one
+// node of a use or search value, whose typed value is what is compared
+// (XSLT 3.0 §20.2.1): the string of an untyped node, else the KeyString of
+// each item of the typed value. That is one item for the synthetic text node
+// that stands for an atomic context item (key-073/074/075: "97 to 105" looked
+// up against an xs:integer(.)-typed use) and for most validated nodes (an
+// xs:QName is its expanded name, notation-0305), any number for a list, and
+// none for an element that has no typed value.
+func keyNodeStrings(dst []string, n *xmltree.Node) []string {
+	if xpath.NodeAtomizesUntyped(n) {
+		return append(dst, n.StringValue())
 	}
-	// A REAL node annotated xs:QName/xs:NOTATION is the one other case whose
-	// string value provably does not determine its value: the value is the
-	// EXPANDED name, and the prefix written in the document is lexical
-	// spelling only (XSD 1.0 Part 2 §3.2.18/§3.2.19). Three attributes
-	// spelled one:mp3, first:mp3 and mp3 in a default-namespaced document all
-	// hold the same value and must index under one key (notation-0305).
-	// Deliberately narrow: every other annotation's string value is a
-	// perfectly good key already, and routing those through KeyString would
-	// re-tag them ("n:" for numerics) out of reach of an untyped lookup.
-	if at, ok := xpath.NodeAnnotation(n); ok && (at == xpath.XSqname || at == xpath.XSnotation) {
-		return xpath.KeyString(n)
+	items, _ := xpath.Atomize(xpath.NodeSet{n})
+	for _, it := range items {
+		dst = append(dst, xpath.KeyString(it))
 	}
-	return n.StringValue()
-}
-
-func (eng *engine) keyIndexFor(name string) map[string][]*xmltree.Node {
-	idx, _ := eng.keyIndexOn(name, eng.doc)
-	return idx
+	return dst
 }
 
 // evalKeyUse computes an xsl:key declaration's value for the current node:
@@ -6511,9 +6576,17 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 				useNodes, isNodes = xpath.ToNodeSet(val)
 			}
 			if isNodes {
+				var buf [1]string
 				for _, u := range useNodes {
-					k := ks.canon(keyNodeString(u), kd.collURI)
-					idx[k] = eng.keyAppend(idx[k], node, len(idx))
+					if u.Untyped() { // keyNodeStrings: one key, the string value
+						k := ks.canon(u.StringValue(), kd.collURI)
+						idx[k] = eng.keyAppend(idx[k], node, len(idx))
+						continue
+					}
+					for _, k := range keyNodeStrings(buf[:0], u) {
+						k = ks.canon(k, kd.collURI)
+						idx[k] = eng.keyAppend(idx[k], node, len(idx))
+					}
 				}
 			} else {
 				// A non-node (typed atomic) use value: index the node under
@@ -6564,14 +6637,6 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 		return nil, walkErr
 	}
 	return idx, nil
-}
-
-// walkAll visits every element (and its attributes) plus text nodes in the tree.
-// walkAll visits every node of a tree in document order: the node itself, its
-// attribute nodes, its NAMESPACE nodes (XSLT 3.0 lets an xsl:key match pattern
-// select namespace nodes — key-087/090), then its children.
-func (eng *engine) walkAll(n *xmltree.Node, fn func(*xmltree.Node)) {
-	eng.walkAllNS(n, fn, true)
 }
 
 // walkElements visits every element of a tree in document order.

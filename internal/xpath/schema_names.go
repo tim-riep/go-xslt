@@ -49,6 +49,13 @@ type SchemaNameLookup interface {
 	LookupSchemaAttribute(lexical string) (xmltree.Name, xmltree.SchemaTypeName, bool)
 }
 
+// PrefixLookup is an OPTIONAL extension of a SchemaNameLookup: whether a prefix
+// is bound where the expression is written, which tells a name with an unknown
+// prefix (XPST0081) from one that names no component (XPST0008).
+type PrefixLookup interface {
+	BindsPrefix(prefix string) bool
+}
+
 // SchemaSubstitutionResolver is an OPTIONAL extension of the object a host
 // installs in Context.SchemaTypes. It answers the SUBSTITUTION-GROUP half of
 // schema-element(N)'s matching rule, which plain name equality cannot: a

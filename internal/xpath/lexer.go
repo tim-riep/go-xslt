@@ -313,6 +313,10 @@ func (l *lexer) bracedName() error {
 		return fmt.Errorf("a namespace URI in braces lacks its \"}\"")
 	}
 	l.pos++ // consume '}'
+	// An NCName or a "*" follows directly (ws: explicit).
+	if r, _ := utf8.DecodeRuneInString(l.src[l.pos:]); l.pos == len(l.src) || r != '*' && (r == ':' || !isNameStart(r)) {
+		return fmt.Errorf("err:XPST0003: no local name after %q", l.src[start:l.pos])
+	}
 	for l.pos < len(l.src) {
 		r, sz := utf8.DecodeRuneInString(l.src[l.pos:])
 		// The local part is an NCName: a ':' after it is not part of it
@@ -370,6 +374,9 @@ func (l *lexer) number() error {
 		l.pos++
 		if l.pos < len(l.src) && (l.src[l.pos] == '+' || l.src[l.pos] == '-') {
 			l.pos++
+		}
+		if l.pos == len(l.src) || !isDigit(l.src[l.pos]) {
+			return fmt.Errorf("err:XPST0003: the exponent of %q has no digits", l.src[start:l.pos])
 		}
 		for l.pos < len(l.src) && isDigit(l.src[l.pos]) {
 			l.pos++

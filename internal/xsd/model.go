@@ -90,13 +90,16 @@ type SchemaView struct {
 	cplx  map[*ComplexType]*ComplexTypeView
 	attrs map[*AttributeDecl]*AttributeDeclView
 	any   *ComplexTypeView
+	// builtin holds the built-in simple types that Type was asked for.
+	builtin map[string]*SimpleType
 }
 
 // View returns the read-only component model of a compiled schema.
 func (s *Schema) View() *SchemaView {
 	return &SchemaView{s: s,
 		elems: map[*ElementDecl]*ElementView{}, simp: map[*SimpleType]*SimpleTypeView{},
-		cplx: map[*ComplexType]*ComplexTypeView{}, attrs: map[*AttributeDecl]*AttributeDeclView{}}
+		cplx: map[*ComplexType]*ComplexTypeView{}, attrs: map[*AttributeDecl]*AttributeDeclView{},
+		builtin: map[string]*SimpleType{}}
 }
 
 func qn(n xname) xml.Name { return xml.Name{Space: n.Space, Local: n.Local} }
@@ -159,15 +162,24 @@ func (v *SchemaView) Type(name xml.Name) TypeDefinitionView {
 	if t, ok := v.s.types[xname{name.Space, name.Local}]; ok {
 		return v.typeDef(t)
 	}
-	if name.Space == xsNS {
-		if at, ok := xpath.AtomTypeByName(name.Local); ok {
-			return v.simple(&SimpleType{variety: vAtomic, baseBuiltin: true, prim: at})
-		}
-		if name.Local == "anyType" {
-			return v.anyType()
-		}
+	if name.Space != xsNS {
+		return nil
 	}
-	return nil
+	if name.Local == "anyType" {
+		return v.anyType()
+	}
+	v.mu.Lock()
+	st := v.builtin[name.Local]
+	if st == nil {
+		t, _ := v.s.typeByName(xname{name.Space, name.Local})
+		if st, _ = t.(*SimpleType); st == nil {
+			v.mu.Unlock()
+			return nil
+		}
+		v.builtin[name.Local] = st
+	}
+	v.mu.Unlock()
+	return v.simple(st)
 }
 
 // SubstitutionMembers are the global elements that may substitute for head,
@@ -266,6 +278,9 @@ func (v *SchemaView) typeDef(t Type) TypeDefinitionView {
 	case *SimpleType:
 		return v.simple(t)
 	case *ComplexType:
+		if t != nil && t.name == (xname{xsNS, "anyType"}) && v.s.types[t.name] == nil {
+			return v.anyType() // the compiler makes one for every reference
+		}
 		return v.complexType(t)
 	}
 	return nil

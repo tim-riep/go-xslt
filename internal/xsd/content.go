@@ -50,12 +50,8 @@ func (s *Schema) effParticle(ct *ComplexType, seen ctSeen) *particle {
 				// (which would impose an order between them).
 				if s.version == Version11 {
 					if bg, eg := allGroupOf(bp), allGroupOf(ct.particle); bg != nil && eg != nil {
-						min := bp.min
-						if ct.particle.min > min {
-							min = ct.particle.min
-						}
 						merged := append(append([]*particle{}, bg.particles...), eg.particles...)
-						return &particle{min: min, max: 1, term: &modelGroup{
+						return &particle{min: ct.particle.min, max: 1, term: &modelGroup{ // the base has the same (cos-ct-extends)
 							compositor: cAll, particles: merged}}
 					}
 				}
@@ -394,30 +390,29 @@ func (s *Schema) substitutionAllowed(head, m *ElementDecl) bool {
 	return true
 }
 
-func wildcardMatches(w *wildcard, nn xname) bool {
-	if len(w.parts) > 0 {
-		// A union admits a name unless every operand excludes it. ##defined
-		// survives the union only when every operand carries it.
-		allDefined := true
-		for _, p := range w.parts {
-			if !p.notDefined {
-				allDefined = false
-				break
-			}
+func wildcardMatches(w *wildcard, nn xname) bool { return wildcardAdmits(w, nn, true) }
+
+// excludesDefined reports whether ##defined is among a wildcard's disallowed
+// names. In a union it is only where every operand has it (1.1 §3.10.6.3).
+func excludesDefined(w *wildcard) bool {
+	for _, p := range w.parts {
+		if !excludesDefined(p) {
+			return false
 		}
-		for _, p := range w.parts {
-			if wildcardAdmits(p, nn, allDefined) {
-				return true
-			}
-		}
-		return false
 	}
-	return wildcardAdmits(w, nn, true)
+	return w.notDefined || len(w.parts) > 0
 }
 
 func wildcardAdmits(w *wildcard, nn xname, useDefined bool) bool {
 	if len(w.parts) > 0 {
-		return wildcardMatches(w, nn)
+		// A union admits a name unless every operand excludes it.
+		useDefined = useDefined && excludesDefined(w)
+		for _, p := range w.parts {
+			if wildcardAdmits(p, nn, useDefined) {
+				return true
+			}
+		}
+		return false
 	}
 	ns := nn.Space
 	// XSD 1.1 negations narrow whatever the positive constraint admits.

@@ -298,18 +298,10 @@ func fnReverse(c *Context, a []Object) (Object, error) {
 func fnSubsequence(c *Context, a []Object) (Object, error) {
 	src := arg(a, 0)
 	n := itemCount(src)
-	start, err := doubleArg(c, arg(a, 1))
-	if err != nil {
-		return nil, err
-	}
-	lo := roundHalfUp(start)
+	lo := roundHalfUp(ToNumber(arg(a, 1)))
 	hi := math.Inf(1)
 	if len(a) >= 3 {
-		length, err := doubleArg(c, arg(a, 2))
-		if err != nil {
-			return nil, err
-		}
-		hi = lo + roundHalfUp(length)
+		hi = lo + roundHalfUp(ToNumber(arg(a, 2)))
 	}
 	if math.IsNaN(lo) || math.IsNaN(hi) {
 		return emptySeq, nil
@@ -789,42 +781,6 @@ func fnMinMax(c *Context, op string, a []Object) (Object, error) {
 	return aggregate(arg(a, 0), op, nil, coll)
 }
 
-// doubleArg converts an argument declared xs:double: a single numeric value
-// (or an untypedAtomic that casts to one) is fine, anything else — a string,
-// the empty sequence — is XPTY0004 (K2-SeqSubsequenceFunc-10).
-func doubleArg(ctx *Context, o Object) (float64, error) {
-	items, err := Atomize(o)
-	if err != nil {
-		return 0, err
-	}
-	if len(items) != 1 {
-		// XSLT's own backwards-compatible processing (ctx.BC10) restores the
-		// function conversion rules' first-item cardinality relaxation here
-		// too (xpath-compat-0303's own "choosing first of multiple nodes").
-		if ctx != nil && ctx.BC10 && len(items) > 1 {
-			return ToNumber(items[0]), nil
-		}
-		return 0, fmt.Errorf("err:XPTY0004: expected a single xs:double argument, got %d items", len(items))
-	}
-	a := items[0].(*Atomic)
-	if a.T == XSuntypedAtomic {
-		if a, err = castToDouble(a, XSdouble); err != nil {
-			return 0, err
-		}
-	}
-	if !a.IsNumeric() {
-		// Same BC10 relaxation as numFirstNumeric: a non-numeric argument
-		// (e.g. a plain xs:string like '4' or '1.000') converts via
-		// number() instead of raising a type error (xpath-compat-0401:
-		// subsequence()'s second/third arguments being cast to double).
-		if ctx != nil && ctx.BC10 {
-			return ToNumber(a), nil
-		}
-		return 0, fmt.Errorf("err:XPTY0004: %s is not a valid xs:double argument", a.T)
-	}
-	return a.Float(), nil
-}
-
 // --- higher-order functions -------------------------------------------------
 
 func asFunc(o Object) (*Function, bool) {
@@ -843,26 +799,20 @@ func asFunc(o Object) (*Function, bool) {
 }
 
 // hofFuncArg returns the function argument of a higher-order function: it
-// must be exactly ONE callable item (a function, or a map/array applied as
-// one) whose arity is the one the parameter type declares — a plural argument
-// (fn-for-each-pair-033) or an arity mismatch (fold-left-010, for-each-pair-
-// 901: deep-equal#3 where function(item(), item()) is required) is XPTY0004.
+// is one callable item (a function, or a map/array applied as one), and its
+// arity must be the one the parameter type declares: a mismatch (fold-left-010,
+// for-each-pair-901: deep-equal#3 where function(item(), item()) is required)
+// is XPTY0004.
 func hofFuncArg(fn string, o Object, arity int) (*Function, error) {
-	if n := itemCount(o); n != 1 {
-		return nil, fmt.Errorf("err:XPTY0004: fn:%s expects a single function item, got %d items", fn, n)
-	}
-	f, ok := asFunc(itemAt(o, 0))
-	if !ok {
-		return nil, fmt.Errorf("err:XPTY0004: fn:%s: the argument is not a function", fn)
-	}
+	f, _ := asFunc(o) // (one function: checkSig)
 	if f.Arity != arity {
-		return nil, fmt.Errorf("err:XPTY0004: fn:%s expects a function of arity %d, got arity %d", fn, arity, f.Arity)
+		return nil, fmt.Errorf("err:XPTY0004: %s expects a function of arity %d, got arity %d", fn, arity, f.Arity)
 	}
 	return f, nil
 }
 
 func fnForEach(c *Context, a []Object) (Object, error) {
-	fn, err := hofFuncArg("for-each", arg(a, 1), 1)
+	fn, err := hofFuncArg("fn:for-each", arg(a, 1), 1)
 	if err != nil {
 		return nil, err
 	}
@@ -882,7 +832,7 @@ func fnForEach(c *Context, a []Object) (Object, error) {
 }
 
 func fnFilter(c *Context, a []Object) (Object, error) {
-	pred, err := hofFuncArg("filter", arg(a, 1), 1)
+	pred, err := hofFuncArg("fn:filter", arg(a, 1), 1)
 	if err != nil {
 		return nil, err
 	}
@@ -909,16 +859,6 @@ func fnFilter(c *Context, a []Object) (Object, error) {
 	return FromItems(out), nil
 }
 
-// isCallableItem reports whether an item can be applied as a function — a
-// function value, or a map/array (each callable with one argument).
-func isCallableItem(it Item) bool {
-	switch it.(type) {
-	case *Function, *Map, *Array:
-		return true
-	}
-	return false
-}
-
 // singleBoolean returns the boolean value of an object that is exactly one
 // xs:boolean item, and ok=false otherwise.
 func singleBoolean(o Object) (val, ok bool) {
@@ -937,7 +877,7 @@ func singleBoolean(o Object) (val, ok bool) {
 }
 
 func fnFoldLeft(c *Context, a []Object) (Object, error) {
-	fn, err := hofFuncArg("fold-left", arg(a, 2), 2)
+	fn, err := hofFuncArg("fn:fold-left", arg(a, 2), 2)
 	if err != nil {
 		return nil, err
 	}
@@ -954,7 +894,7 @@ func fnFoldLeft(c *Context, a []Object) (Object, error) {
 }
 
 func fnFoldRight(c *Context, a []Object) (Object, error) {
-	fn, err := hofFuncArg("fold-right", arg(a, 2), 2)
+	fn, err := hofFuncArg("fn:fold-right", arg(a, 2), 2)
 	if err != nil {
 		return nil, err
 	}
@@ -971,7 +911,7 @@ func fnFoldRight(c *Context, a []Object) (Object, error) {
 }
 
 func fnForEachPair(c *Context, a []Object) (Object, error) {
-	fn, err := hofFuncArg("for-each-pair", arg(a, 2), 2)
+	fn, err := hofFuncArg("fn:for-each-pair", arg(a, 2), 2)
 	if err != nil {
 		return nil, err
 	}
@@ -1008,7 +948,7 @@ func fnSort(c *Context, a []Object) (Object, error) {
 	}
 	var keyFn *Function
 	if len(a) >= 3 {
-		fn, err := hofFuncArg("sort", arg(a, 2), 1)
+		fn, err := hofFuncArg("fn:sort", arg(a, 2), 1)
 		if err != nil {
 			return nil, err
 		}
@@ -1056,11 +996,6 @@ func fnSort(c *Context, a []Object) (Object, error) {
 	return FromItems(out), nil
 }
 
-func parseFloatOK(s string) (float64, bool) {
-	f := parseNumber(s)
-	return f, !math.IsNaN(f)
-}
-
 // --- math: functions --------------------------------------------------------
 
 // math1 wraps a single-argument math function: an empty first argument yields
@@ -1093,22 +1028,15 @@ var mathFuncs = map[string]coreFunc{
 
 // --- map: functions ---------------------------------------------------------
 
-// mapArg returns the single map an argument must hold ($map as map(*)):
-// an empty or plural sequence, or a non-map item, is XPTY0004
-// (map-get-906/map-contains-906: (map{}, map{..}) is not a map).
-func mapArg(fn string, a []Object, i int) (*Map, error) {
-	if m, ok := arg(a, i).(*Map); ok {
-		return m, nil // the one map, without the item slice around it
+// mapParam is argument i of a parameter declared map(*): one map, or the
+// argument check (checkSig) would have refused the call.
+func mapParam(a []Object, i int) *Map {
+	o := arg(a, i)
+	if m, ok := o.(*Map); ok {
+		return m
 	}
-	items := Items(arg(a, i))
-	if len(items) != 1 {
-		return nil, fmt.Errorf("err:XPTY0004: map:%s requires exactly one map, got %d items", fn, len(items))
-	}
-	m, ok := items[0].(*Map)
-	if !ok {
-		return nil, fmt.Errorf("err:XPTY0004: map:%s requires a map", fn)
-	}
-	return m, nil
+	m, _ := firstItem(o).(*Map)
+	return m
 }
 
 // mapKeyArg returns the single atomic key an argument must hold ($key as
@@ -1133,10 +1061,7 @@ func mapKeyArg(fn string, a []Object, i int) (Item, error) {
 
 var mapFuncs = map[string]coreFunc{
 	"get": func(c *Context, a []Object) (Object, error) {
-		m, err := mapArg("get", a, 0)
-		if err != nil {
-			return nil, err
-		}
+		m := mapParam(a, 0)
 		if s, ok := arg(a, 1).(string); ok {
 			return m.Get(s), nil // a plain string's key is the string's own
 		}
@@ -1147,10 +1072,7 @@ var mapFuncs = map[string]coreFunc{
 		return m.Get(k), nil
 	},
 	"contains": func(c *Context, a []Object) (Object, error) {
-		m, err := mapArg("contains", a, 0)
-		if err != nil {
-			return nil, err
-		}
+		m := mapParam(a, 0)
 		k, err := mapKeyArg("contains", a, 1)
 		if err != nil {
 			return nil, err
@@ -1158,31 +1080,22 @@ var mapFuncs = map[string]coreFunc{
 		return m.Contains(k), nil
 	},
 	"size": func(c *Context, a []Object) (Object, error) {
-		if m, ok := firstItem(arg(a, 0)).(*Map); ok {
-			return NewInteger(int64(m.Size())), nil
-		}
-		return float64(0), nil
+		return NewInteger(int64(mapParam(a, 0).Size())), nil
 	},
 	"keys": func(c *Context, a []Object) (Object, error) {
-		if m, ok := firstItem(arg(a, 0)).(*Map); ok {
-			if c != nil && c.ArgStack != nil && m.Size() >= callMemoMin && !disableLazy {
-				// A map never changes, so its keys are one sequence, in
-				// which a loop's comparisons find what they look for
-				// (eqIndex).
-				if k := &c.ArgStack.keys; k.of != m {
-					k.of, k.v = m, FromItems(m.Keys())
-				}
-				return c.ArgStack.keys.v, nil
+		m := mapParam(a, 0)
+		if c != nil && c.ArgStack != nil && m.Size() >= callMemoMin && !disableLazy {
+			// A map never changes, so its keys are one sequence, in which
+			// a loop's comparisons find what they look for (eqIndex).
+			if k := &c.ArgStack.keys; k.of != m {
+				k.of, k.v = m, FromItems(m.Keys())
 			}
-			return FromItems(m.Keys()), nil
+			return c.ArgStack.keys.v, nil
 		}
-		return emptySeq, nil
+		return FromItems(m.Keys()), nil
 	},
 	"put": func(c *Context, a []Object) (Object, error) {
-		m, err := mapArg("put", a, 0)
-		if err != nil {
-			return nil, err
-		}
+		m := mapParam(a, 0)
 		k, err := mapKeyArg("put", a, 1)
 		if err != nil {
 			return nil, err
@@ -1190,10 +1103,7 @@ var mapFuncs = map[string]coreFunc{
 		return m.With(k, arg(a, 2)), nil
 	},
 	"remove": func(c *Context, a []Object) (Object, error) {
-		m, err := mapArg("remove", a, 0)
-		if err != nil {
-			return nil, err
-		}
+		m := mapParam(a, 0)
 		// $keys as xs:anyAtomicType*: every listed key is removed; absent
 		// keys are ignored (map-remove-017/019).
 		keys, err := Atomize(arg(a, 1))
@@ -1228,19 +1138,13 @@ var mapFuncs = map[string]coreFunc{
 		return MapEntry(k, arg(a, 1)), nil
 	},
 	"merge": func(c *Context, a []Object) (Object, error) {
-		if len(a) == 0 {
-			return nil, fmt.Errorf("err:XPST0017: map:merge requires at least one argument")
-		}
 		// The optional $options map carries "duplicates":
 		// use-first (default) | use-last | use-any | reject | combine.
 		dup := "use-first"
 		if len(a) >= 2 {
 			// $options as map(*) — when supplied it must be exactly one map
 			// (map-merge-026: an empty second argument is XPTY0004).
-			opt, err := mapArg("merge", a, 1)
-			if err != nil {
-				return nil, err
-			}
+			opt := mapParam(a, 1)
 			if dv := opt.Get(NewString("duplicates")); len(Items(dv)) > 0 {
 				dup = itemString(firstItem(dv))
 				switch dup {
@@ -1328,10 +1232,10 @@ var mapFuncs = map[string]coreFunc{
 		return out, nil
 	},
 	"for-each": func(c *Context, a []Object) (Object, error) {
-		m, ok := firstItem(arg(a, 0)).(*Map)
-		fn, ok2 := asFunc(arg(a, 1))
-		if !ok || !ok2 {
-			return emptySeq, nil
+		m := mapParam(a, 0)
+		fn, err := hofFuncArg("map:for-each", arg(a, 1), 2)
+		if err != nil {
+			return nil, err
 		}
 		var out []Item
 		call := callArgs{fn: fn}
@@ -1350,16 +1254,10 @@ var mapFuncs = map[string]coreFunc{
 
 var arrayFuncs = map[string]coreFunc{
 	"size": func(c *Context, a []Object) (Object, error) {
-		if ar, ok := firstItem(arg(a, 0)).(*Array); ok {
-			return NewInteger(int64(ar.Size())), nil
-		}
-		return float64(0), nil
+		return NewInteger(int64(arrayParam(a, 0).Size())), nil
 	},
 	"get": func(c *Context, a []Object) (Object, error) {
-		ar, ok := firstItem(arg(a, 0)).(*Array)
-		if !ok {
-			return nil, fmt.Errorf("err:XPTY0004: array:get requires an array")
-		}
+		ar := arrayParam(a, 0)
 		// $position is exactly one xs:integer (array-get-007: a plural
 		// position is XPTY0004).
 		i, err := sqIntegerArg("array:get", arg(a, 1))
@@ -1372,10 +1270,7 @@ var arrayFuncs = map[string]coreFunc{
 		return ar.Get(i), nil
 	},
 	"append": func(c *Context, a []Object) (Object, error) {
-		ar, ok := firstItem(arg(a, 0)).(*Array)
-		if !ok {
-			return emptySeq, nil
-		}
+		ar := arrayParam(a, 0)
 		return ar.Append(arg(a, 1)), nil
 	},
 	"flatten": func(c *Context, a []Object) (Object, error) {
@@ -1428,10 +1323,7 @@ var arrayFuncs = map[string]coreFunc{
 		return NewArray(members), nil
 	},
 	"for-each": func(c *Context, a []Object) (Object, error) {
-		ar, ok := firstItem(arg(a, 0)).(*Array)
-		if !ok {
-			return emptySeq, nil
-		}
+		ar := arrayParam(a, 0)
 		fn, err := hofFuncArg("array:for-each", arg(a, 1), 1)
 		if err != nil {
 			return nil, err

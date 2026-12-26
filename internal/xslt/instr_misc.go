@@ -270,9 +270,7 @@ func itemPopulated(n *xmltree.Node) bool {
 		return !n.Atomic() || n.Value != ""
 	}
 	switch n.Kind {
-	case xmltree.KindText:
-		return n.Value != ""
-	case xmltree.KindComment, xmltree.KindPI:
+	case xmltree.KindText, xmltree.KindComment, xmltree.KindPI, xmltree.KindAttribute, xmltree.KindNamespace:
 		return n.Value != ""
 	case xmltree.KindElement, xmltree.KindDocument:
 		// An element/document-node item is populated iff it has at least one
@@ -611,12 +609,17 @@ func vacuous(n *xmltree.Node) bool {
 		return vacuous(v)
 	case *xpath.Array:
 		for _, it := range xpath.Flatten([]xpath.Item{v}) {
-			if nd, ok := it.(*xmltree.Node); ok {
-				if !vacuous(nd) {
+			switch m := it.(type) {
+			case *xmltree.Node:
+				if !vacuous(m) {
 					return false
 				}
-			} else if a, ok := it.(*xpath.Atomic); !ok || a.Lexical() != "" {
+			case *xpath.Map, *xpath.Function:
 				return false
+			default: // an atomic value; a literal is a plain Go string
+				if xpath.ToString(xpath.FromItems([]xpath.Item{it})) != "" {
+					return false
+				}
 			}
 		}
 		return true

@@ -11,12 +11,9 @@ import (
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
 
-// validate checks a raw lexical value against the simple type, applying the
-// type's effective whiteSpace processing first.
-func (st *SimpleType) validate(raw string) error { return st.validateIn(raw, nil) }
-
-// validateIn is validate carrying the INSTANCE NODE whose value is being
-// checked. One facet needs it: an enumeration over xs:QName or xs:NOTATION
+// validateIn checks a raw lexical value against the simple type, applying the
+// type's effective whiteSpace processing first. It carries the INSTANCE NODE
+// whose value is being checked (or nil). One facet needs it: an enumeration over xs:QName or xs:NOTATION
 // constrains the VALUE space (XSD 1.0 Part 2 §4.3.5), whose members are
 // EXPANDED names — so "one:mp3" and "smokey:mp3" are the same value when both
 // prefixes are bound to the same namespace, and the instance's own bindings
@@ -215,8 +212,6 @@ func xmlFields(s string) []string {
 	})
 }
 
-func (st *SimpleType) check(v string) error { return st.checkIn(v, nil) }
-
 func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 	if st == absentType {
 		// Using a declaration whose type reference never resolved IS the error
@@ -266,15 +261,7 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 		if hasAsserts {
 			// $value is the SEQUENCE of typed items (assert-simple005:
 			// count($value) over a list of xs:integer).
-			itemPrim := xpath.XSuntypedAtomic
-			if st.item != nil {
-				itemPrim = st.item.resolvePrim()
-			}
-			seq := make([]xpath.Item, 0, len(items))
-			for _, it := range items {
-				seq = append(seq, typedSimpleValue(it, itemPrim))
-			}
-			val := xpath.FromItems(seq)
+			val := typedValueOf(st, v)
 			for s := st; s != nil; s = s.base {
 				if err := evalSimpleAssertions(s.assertions, val); err != nil {
 					return err
@@ -321,8 +308,7 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 			if len(s.assertions) > 0 {
 				// $value carries the ACCEPTING member's type (assert-simple006:
 				// string($value) of a date/dateTime member).
-				mv := applyWhiteSpace(acc.effectiveWhiteSpace(), v)
-				if err := evalSimpleAssertions(s.assertions, typedSimpleValue(mv, acc.resolvePrim())); err != nil {
+				if err := evalSimpleAssertions(s.assertions, typedValueOf(acc, v)); err != nil {
 					return err
 				}
 			}

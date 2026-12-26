@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -130,6 +129,11 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 	// Registry-based XSLT context functions (current-group, current-merge-*,
 	// accumulator-before/after, …) registered by instr_*.go via init().
 	if fn, ok := xsltFuncs[local]; ok {
+		if ctx != nil && strings.HasPrefix(local, "accumulator-") {
+			if err := acc2focus(ctx); err != nil {
+				return nil, true, err
+			}
+		}
 		if err := eng.checkCapturedFocus(local, ctx); err != nil {
 			return nil, true, err
 		}
@@ -229,10 +233,24 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		} else if n, ok := argN(args, 1).(*xmltree.Node); ok {
 			// One plain node, as evalFunc hands a string parameter its path
 			// argument.
-			values = append(values, ks.canon(keyNodeString(n), collURI))
+			if n.Untyped() {
+				values = append(values, ks.canon(n.StringValue(), collURI))
+			} else {
+				values = keyNodeStrings(values, n)
+				for i, v := range values {
+					values[i] = ks.canon(v, collURI)
+				}
+			}
 		} else if ns, ok := xpath.ToNodeSet(argN(args, 1)); ok {
 			for _, n := range ns {
-				values = append(values, ks.canon(keyNodeString(n), collURI))
+				if n.Untyped() {
+					values = append(values, n.StringValue())
+				} else {
+					values = keyNodeStrings(values, n)
+				}
+			}
+			for i, v := range values {
+				values[i] = ks.canon(v, collURI)
 			}
 		} else {
 			// A typed atomic search value (e.g. xs:dateTime(...), xs:double(...))
@@ -339,26 +357,6 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		}
 		return xpath.NodeSet{env.current}, true, nil
 
-	case "generate-id":
-		// Zero-arity generate-id() uses the CONTEXT node (".", which inside a
-		// predicate is the node being tested), not current().
-		node := env.current
-		if ctx != nil && ctx.Node != nil {
-			node = ctx.Node
-		}
-		if len(args) > 0 {
-			if ns, ok := xpath.ToNodeSet(args[0]); ok {
-				if len(ns) == 0 {
-					return "", true, nil
-				}
-				node = ns[0]
-			}
-		}
-		if node == nil {
-			return "", true, nil
-		}
-		return "id" + strconv.Itoa(node.Order()), true, nil
-
 	case "document":
 		// document($uri-sequence[, $base-node]) — XSLT's legacy analog of
 		// fn:doc, extended (2.0+) to accept a general sequence (XSLT 1.0
@@ -368,9 +366,6 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		// of the stylesheet element containing this call (ctx.BaseURI,
 		// document-0107/0111/0203). The result never contains duplicate
 		// nodes (document-0401).
-		if len(args) == 0 {
-			return xpath.NodeSet{}, true, nil
-		}
 		atomicBase := ctx.StaticBase()
 		haveBaseNode := false
 		if len(args) > 1 {
@@ -828,8 +823,8 @@ func (eng *engine) callUserFunc(fd *FuncDef, args []xpath.Object, env *evalEnv) 
 		// before it can ever actually be CALLED (use-package-295: the
 		// override never happens, and the call is reached only through
 		// another function, so this can only be caught here, dynamically,
-		// not by the static XTSE3080/checkAbstractRefs check, which covers
-		// only a direct xsl:call-template reference in the SAME module).
+		// not by the static XTSE3080 checks, finishHidden and
+		// checkOwnAbstract).
 		return nil, true, errAt(fd.el, "err:XTDE3052: function %s#%d is abstract and has no implementation", clarkName(fd.name), len(fd.params))
 	}
 	// Everything the call changes on the engine is undone here, after the
@@ -876,10 +871,11 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	// the RESULT ITSELF is reused — which is what makes repeated calls deliver
 	// the same node identities (function-1025/1026) and what makes a naively
 	// exponential recursion finish at all (function-1031's fib(92)).
-	memoKey, memoOK := "", false
+	key, memoOK := "", false
+	var held []*xmltree.Node
 	if fd.memoize {
-		if memoKey, memoOK = funcMemoKey(fd, args); memoOK {
-			if hit, ok := eng.funcMemo[memoKey]; ok {
+		if key, held, memoOK = funcMemoKey(fd, args); memoOK {
+			if hit, ok := eng.funcMemo[key]; ok {
 				return hit.val, hit.confident, nil
 			}
 		}
@@ -912,8 +908,10 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 		// function-conversion rules (e.g. xs:anyURI → xs:string, numeric
 		// promotion) — function-1015. A supplied value the conversion
 		// rules cannot reconcile with the declared type is XPTY0004, as for
-		// any function call (XSLT 3.0 §10.3.1 refers to XPath)
+		// any function call (XSLT 3.0 §10.3.2 refers to XPath)
 		// (function-1019: 'banana' passed where xs:integer is declared).
+		// The rules are those without XPath 1.0 compatibility mode, also
+		// for a call written where that mode is on (§10.3.2).
 		if p.as != "" {
 			cv, ok := eng.coerceAs(p.as, v, p.el)
 			if !ok {
@@ -947,7 +945,12 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	// XTDE0560 rather than a continuation of the caller's rule.
 	savedApply := eng.applyStack
 	eng.applyStack = nil
+	// So are the current group and the current grouping key (§14.2.1, §14.2.2:
+	// a function call "sets the current group to absent").
+	savedGroupOK := eng.curGroupOK
+	eng.curGroupOK = false
 	result, err := eng.evalFuncBody(fd, r)
+	eng.curGroupOK = savedGroupOK
 	eng.applyStack = savedApply
 	eng.curMode = savedMode
 	eng.regexGroups = savedGroups
@@ -970,7 +973,7 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 		if eng.funcMemo == nil {
 			eng.funcMemo = map[string]memoResult{}
 		}
-		eng.funcMemo[memoKey] = memoResult{val: result, confident: true}
+		eng.funcMemo[key] = memoResult{val: result, confident: true, held: held}
 	}
 	return result, true, nil
 }
@@ -1120,7 +1123,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 			// treatment an xsl:variable's RTF gets at transform.go:2139 —
 			// a function's returned value is just as reachable as a
 			// standalone sequence a caller may later sort/union/compare.
-			xmltree.AssignOrder(frag)
+			numberValue(frag)
 			return fragAsSequence(frag), nil
 		}
 	}
@@ -1191,7 +1194,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 	// tree is finished it is an independently-reachable value, so it needs
 	// real document-order numbering before any later union/sort/compare of
 	// the returned nodes — see xmltree.AssignOrder's doc comment.
-	xmltree.AssignOrder(frag)
+	numberValue(frag)
 	if fragHasMarkup(frag) {
 		return fnUntypeAtomics(fragAsSequence(frag)), nil
 	}
@@ -1502,103 +1505,6 @@ func (eng *engine) funcAvailable(env *evalEnv, name string, arity int, hasArity 
 	}
 	return stdFuncAvailable(uri, local, arity, hasArity)
 }
-
-// formatNumber implements a useful subset of format-number(): #, 0, decimal
-// separator, grouping separator (','), and a literal prefix/suffix. Subpatterns
-// (positive;negative) are not yet supported.
-func formatNumber(value float64, pattern string) string {
-	// Split optional prefix/suffix around the number pattern.
-	start, end := 0, len(pattern)
-	for start < len(pattern) && !isPatternChar(pattern[start]) {
-		start++
-	}
-	for end > start && !isPatternChar(pattern[end-1]) {
-		end--
-	}
-	prefix := pattern[:start]
-	suffix := pattern[end:]
-	core := pattern[start:end]
-
-	intPart, fracPart := core, ""
-	if i := strings.IndexByte(core, '.'); i >= 0 {
-		intPart, fracPart = core[:i], core[i+1:]
-	}
-
-	minFrac := strings.Count(fracPart, "0")
-	maxFrac := len(strings.ReplaceAll(fracPart, ",", ""))
-	grouped := strings.Contains(intPart, ",")
-
-	neg := value < 0
-	if neg {
-		value = -value
-	}
-	// Round to maxFrac digits.
-	s := strconv.FormatFloat(value, 'f', maxFrauxClamp(maxFrac), 64)
-	ip, fp := s, ""
-	if i := strings.IndexByte(s, '.'); i >= 0 {
-		ip, fp = s[:i], s[i+1:]
-	}
-	// Trim/pad fraction to [minFrac, maxFrac].
-	for len(fp) > minFrac && strings.HasSuffix(fp, "0") {
-		fp = fp[:len(fp)-1]
-	}
-	for len(fp) < minFrac {
-		fp += "0"
-	}
-	if grouped {
-		ip = group(ip)
-	}
-	var b strings.Builder
-	b.WriteString(prefix)
-	if neg {
-		b.WriteByte('-')
-	}
-	b.WriteString(ip)
-	if fp != "" {
-		b.WriteByte('.')
-		b.WriteString(fp)
-	}
-	b.WriteString(suffix)
-	return b.String()
-}
-
-func maxFrauxClamp(n int) int {
-	if n < 0 {
-		return 0
-	}
-	if n > 15 {
-		return 15
-	}
-	return n
-}
-
-func isPatternChar(c byte) bool {
-	return c == '#' || c == '0' || c == '.' || c == ','
-}
-
-func group(intPart string) string {
-	n := len(intPart)
-	if n <= 3 {
-		return intPart
-	}
-	var b strings.Builder
-	rem := n % 3
-	if rem > 0 {
-		b.WriteString(intPart[:rem])
-		if n > rem {
-			b.WriteByte(',')
-		}
-	}
-	for i := rem; i < n; i += 3 {
-		b.WriteString(intPart[i : i+3])
-		if i+3 < n {
-			b.WriteByte(',')
-		}
-	}
-	return b.String()
-}
-
-var _ = fmt.Sprintf
 
 // nodeInSubtree reports whether n is top or a descendant of top (attributes
 // count via their owner element).
@@ -1957,40 +1863,99 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 type memoResult struct {
 	val       xpath.Object
 	confident bool
+	held      []*xmltree.Node // the nodes its key names (memoKey.held)
 }
 
-// funcMemoKey builds the cache key for one call of a memoizable function: the
-// declaration's identity plus every argument's typed value. It reports ok=false
-// — meaning "do not memoize this call" — when any argument carries a node, map,
-// array or function item: those have IDENTITY rather than just a value, so two
-// calls with equal-looking arguments are not necessarily the same call
-// (function-1032 distinguishes input nodes by identity).
-func funcMemoKey(fd *FuncDef, args []xpath.Object) (string, bool) {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%p", fd)
+// memoKey builds the cache key for one call of a memoizable function: the
+// declaration's identity plus every argument's value, so that two calls have
+// one key only where their arguments are identical in the sense of F&O 3.1
+// §1.7.4 — atomic values by type and value, nodes by identity, and maps and
+// arrays entry by entry. The last two are written out only for a function
+// that must be deterministic (new-each-time="no"): cache="yes" alone is a
+// hint, and the key of a large map costs more than it may save. ok=false
+// means "do not memoize this call".
+type memoKey struct {
+	b    strings.Builder
+	deep bool
+	// held are the nodes the key names by address: whoever stores the key
+	// keeps them, so that no other node can get one of the addresses.
+	held []*xmltree.Node
+}
+
+func funcMemoKey(fd *FuncDef, args []xpath.Object) (key string, held []*xmltree.Node, ok bool) {
+	k := memoKey{deep: fd.deterministic}
+	fmt.Fprintf(&k.b, "%p", fd)
 	for _, a := range args {
-		b.WriteByte(0x1e)
-		for _, it := range xpath.Items(a) {
-			switch it.(type) {
-			case *xmltree.Node, *xpath.Map, *xpath.Array, *xpath.Function:
-				return "", false
-			}
-			tag, ok := xpath.ItemAtomTypeTag(it)
-			if ok && xpath.AtomType(tag) == xpath.XSqname {
-				// A QName's key string is its lexical form, which drops the
-				// namespace URI — two DIFFERENT QNames sharing a local name
-				// would collide (function-1034's x:qn-qn over x:alpha in two
-				// namespaces). Do not memoize such a call.
-				return "", false
-			}
-			if ok {
-				fmt.Fprintf(&b, "%d:", tag)
-			}
-			b.WriteString(xpath.KeyString(it))
-			b.WriteByte(0x1f)
+		if !k.value(a) {
+			return "", nil, false
 		}
 	}
-	return b.String(), true
+	return k.b.String(), k.held, true
+}
+
+func (k *memoKey) value(o xpath.Object) bool {
+	k.b.WriteByte('(')
+	for _, it := range xpath.Items(o) {
+		if !k.item(it) {
+			return false
+		}
+	}
+	k.b.WriteByte(')')
+	return true
+}
+
+func (k *memoKey) item(it xpath.Item) bool {
+	switch v := it.(type) {
+	case *xmltree.Node:
+		if v.Atomic() || v.RealItem() != nil || v.Root().Streamed() {
+			return false // no node of a finished tree
+		}
+		if v.Kind == xmltree.KindNamespace && v.Parent != nil {
+			// A namespace node is made each time it is selected.
+			k.held = append(k.held, v.Parent)
+			fmt.Fprintf(&k.b, "n%p:%d:%s", v.Parent, len(v.Local()), v.Local())
+			return true
+		}
+		k.held = append(k.held, v)
+		fmt.Fprintf(&k.b, "@%p", v)
+	case *xpath.Map:
+		if !k.deep {
+			return false
+		}
+		// The order of the entries says nothing.
+		entries := make([]string, 0, v.Size())
+		ok := true
+		v.Range(func(key xpath.Item, val xpath.Object) bool {
+			e := memoKey{deep: true}
+			ok = e.item(key) && e.value(val)
+			entries = append(entries, e.b.String())
+			k.held = append(k.held, e.held...)
+			return ok
+		})
+		if !ok {
+			return false
+		}
+		sort.Strings(entries)
+		k.b.WriteString("{" + strings.Join(entries, "") + "}")
+	case *xpath.Array:
+		if !k.deep {
+			return false
+		}
+		k.b.WriteByte('[')
+		for _, m := range v.Members() {
+			if !k.value(m) {
+				return false
+			}
+		}
+		k.b.WriteByte(']')
+	case *xpath.Function:
+		return false // whether two are equivalent is not known
+	default:
+		tag, _ := xpath.ItemAtomTypeTag(it)
+		s := xpath.KeyString(it)
+		fmt.Fprintf(&k.b, "%d:%d:%s", tag, len(s), s)
+	}
+	return true
 }
 
 // fnUntypeAtomics restores the real atomic value of every item a construction

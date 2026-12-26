@@ -111,8 +111,6 @@ func validBlockFinal(elem, attr, v string, ver Version) bool {
 		} else {
 			allowed = blockFinalSet("extension", "restriction", "list", "union")
 		}
-	default:
-		allowed = blockFinalSet("extension", "restriction", "substitution", "list", "union")
 	}
 	for _, tok := range xmltree.Fields(v) {
 		if !allowed[tok] {
@@ -445,8 +443,7 @@ func (c *compiler) checkAttrDerivation() error {
 			if !ok {
 				continue
 			}
-			if bu.hasFixed && (!du.hasFixed ||
-				applyWhiteSpace("collapse", du.fixed) != applyWhiteSpace("collapse", bu.fixed)) {
+			if bu.hasFixed && (!du.hasFixed || !sameFixed(bu.decl.typ, du.fixed, bu.fixed, du.vcScope, bu.vcScope)) {
 				return invalidf("", "attribute %s must keep the base fixed value", du.decl.name.Local)
 			}
 			if bu.required && !du.required {
@@ -556,16 +553,9 @@ func (c *compiler) parseOpenContent(node *xmltree.Node) (*openContent, error) {
 	if mode == "none" {
 		return &openContent{mode: "none"}, nil
 	}
-	anyEl := firstXSChild(node, "any")
-	if anyEl == nil {
-		return nil, invalidf("", "xs:openContent with mode %q requires an xs:any child", mode)
-	}
-	wc, err := c.parseWildcard(anyEl)
+	wc, err := c.parseWildcard(firstXSChild(node, "any")) // there is one (checkDeclConstraints)
 	if err != nil {
 		return nil, err
-	}
-	if wc.process == "" {
-		wc.process = "lax"
 	}
 	return &openContent{mode: mode, wc: wc}, nil
 }
@@ -620,10 +610,7 @@ func (c *compiler) applyDefaultAttrs(ct *ComplexType, node *xmltree.Node) error 
 		attrIs(node, "defaultAttributesApply", "false") {
 		return nil
 	}
-	ag, ok := c.attrGroups[sd.defaultAttrs]
-	if !ok {
-		return invalidf("src-resolve", "defaultAttributes group %s does not resolve", sd.defaultAttrs)
-	}
+	ag := c.attrGroups[sd.defaultAttrs] // resolved in compile
 	seen := map[xname]bool{}
 	for _, u := range ct.attrUses {
 		seen[u.decl.name] = true
@@ -657,9 +644,6 @@ func (c *compiler) parseSimpleContent(ct *ComplexType, sc *xmltree.Node) error {
 	ct.derivation = "extension"
 	if body == nil {
 		body, ct.derivation = res, "restriction"
-	}
-	if body == nil {
-		return invalidf("", "simpleContent without extension/restriction")
 	}
 	if res != nil {
 		// The simpleContent restriction content model orders facets strictly before
@@ -787,9 +771,6 @@ func (c *compiler) parseComplexContent(ct *ComplexType, cc *xmltree.Node, mixed 
 	ct.derivation = "extension"
 	if body == nil {
 		body, ct.derivation = res, "restriction"
-	}
-	if body == nil {
-		return invalidf("", "complexContent without extension/restriction")
 	}
 	baseRef, _ := body.AttrLocal("base")
 	base, err := c.resolveType(body, baseRef)
@@ -1403,9 +1384,7 @@ func (c *compiler) checkAllRestrictions() error {
 		// The restriction's own attribute wildcard may only narrow the base's
 		// (Schema Component Constraint: Attribute Wildcard Subset).
 		if rw := ct.attrWildcard; rw != nil {
-			if _, bw := c.sch.effectiveAttrs(base); bw == nil || !nsSubset(rw, bw) ||
-				wcProcessRank(rw.process) < wcProcessRank(bw.process) ||
-				!wcNameSubsetOK(rw, bw) {
+			if _, bw := c.sch.effectiveAttrs(base); bw == nil || !c.sch.attrWildcardRestricts(rw, bw) {
 				return invalidf("", "attribute wildcard is not a valid restriction of base type %s", base.name)
 			}
 		}
@@ -1511,7 +1490,7 @@ func (c *compiler) checkOpenContentDerivation(ct *ComplexType) error {
 			return invalidf("derivation-ok-restriction",
 				"open content mode cannot loosen suffix to interleave in a restriction of %s", base.name)
 		}
-		if !nsSubset(own.wc, bEff.wc) || !wcNameSubsetOK(own.wc, bEff.wc) ||
+		if !c.sch.nsSubset(own.wc, bEff.wc) || !wcNameSubsetOK(own.wc, bEff.wc) ||
 			wcProcessRank(own.wc.process) < wcProcessRank(bEff.wc.process) {
 			return invalidf("derivation-ok-restriction",
 				"open-content wildcard is not a valid restriction of the base's (%s)", base.name)
@@ -1545,7 +1524,7 @@ func (c *compiler) baseAdmitsOpenWildcard(base *ComplexType, own *openContent) b
 	}
 	covers := func(q *particle) bool {
 		w, ok := q.term.(*wildcard)
-		return ok && q.max == unbounded && nsSubset(own.wc, w) && wcNameSubsetOK(own.wc, w) &&
+		return ok && q.max == unbounded && c.sch.nsSubset(own.wc, w) && wcNameSubsetOK(own.wc, w) &&
 			wcProcessRank(own.wc.process) >= wcProcessRank(w.process)
 	}
 	// the particles the base's content model consists of at its top level
@@ -1583,13 +1562,28 @@ func wcUnionExpressible10(a, b *wildcard) bool {
 	return !inexpressible(a, b) && !inexpressible(b, a)
 }
 
+// attrWildcardRestricts reports whether an attribute wildcard may restrict
+// another (Derivation Valid (Restriction, Complex), clause 4 in 1.0): it admits
+// no more names and its {process contents} is not weaker.
+func (s *Schema) attrWildcardRestricts(r, b *wildcard) bool {
+	return s.nsSubset(r, b) && wcProcessRank(r.process) >= wcProcessRank(b.process) && wcNameSubsetOK(r, b)
+}
+
 func wcNameSubsetOK(a, b *wildcard) bool {
-	if b.notDefined && !a.notDefined {
+	if excludesDefined(b) && !excludesDefined(a) {
 		return false
 	}
 	for _, n := range b.notNames {
 		if wildcardMatches(a, n) {
 			return false
+		}
+	}
+	for _, p := range b.parts {
+		// A union excludes what one part excludes and no other takes.
+		for _, n := range p.notNames {
+			if wildcardMatches(a, n) && !wildcardMatches(b, n) {
+				return false
+			}
 		}
 	}
 	return true
@@ -1656,6 +1650,9 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 			case *ComplexType:
 				if v == nil || v.baseType == nil {
 					return false // reached the anyType root without meeting the base
+				}
+				if restrictionOnly && v.derivation == "extension" {
+					return false // Type Derivation OK (Complex) 1, as above
 				}
 				cur = v.baseType
 			case *SimpleType:
@@ -1727,24 +1724,6 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 	return xpath.AtomDerivesFrom(ds.resolvePrim(), bp)
 }
 
-func collectContentDeclMap(p *particle, out map[xname]*ElementDecl, seen map[*modelGroup]bool) {
-	if p == nil {
-		return
-	}
-	switch t := p.term.(type) {
-	case *ElementDecl:
-		out[t.name] = t
-	case *modelGroup:
-		if seen[t] {
-			return
-		}
-		seen[t] = true
-		for _, sub := range t.particles {
-			collectContentDeclMap(sub, out, seen)
-		}
-	}
-}
-
 // checkGroupCycles rejects a circular (infinite) model-group reference, e.g. a
 // group whose content references itself directly or transitively.
 func (c *compiler) checkGroupCycles() error {
@@ -1791,27 +1770,16 @@ func (c *compiler) parseGroupBody(node *xmltree.Node) (*modelGroup, error) {
 // schema's target namespace requires @form absent and a containing complex
 // type derived by RESTRICTION (src-element 5 / src-attribute 4 — target002/
 // target004 place it in an extension and are invalid).
-func localTargetNS(ch *xmltree.Node, ver Version, tns string) (string, bool, error) {
+func localTargetNS(ch *xmltree.Node, tns string) (string, bool, error) {
 	v, ok := ch.AttrLocal("targetNamespace")
 	if !ok {
 		return "", false, nil
-	}
-	if ver == Version10 {
-		// The attribute does not exist in the 1.0 schema for schemas
-		// (s3_2_3si05s runs under 1.0 too and expects rejection).
-		return "", false, invalidf("src-element", "@targetNamespace on a local declaration is an XSD 1.1 feature")
 	}
 	v = applyWhiteSpace("collapse", v)
 	if v == tns {
 		return v, true, nil
 	}
-	if _, hasForm := ch.AttrLocal("form"); hasForm {
-		return "", false, invalidf("src-element", "@targetNamespace and @form are mutually exclusive")
-	}
 	for n := ch.Parent; n != nil && n.Kind == xmltree.KindElement; n = n.Parent {
-		if n.Space() != xsNS {
-			continue
-		}
 		switch n.Local() {
 		case "restriction":
 			// A restriction OF xs:anyType is no restriction context at all —
@@ -1834,16 +1802,10 @@ func localTargetNS(ch *xmltree.Node, ver Version, tns string) (string, bool, err
 
 func (c *compiler) parseLocalElement(ch *xmltree.Node) (*ElementDecl, error) {
 	if ref, ok := ch.AttrLocal("ref"); ok {
-		if _, hasName := ch.AttrLocal("name"); hasName {
-			return nil, invalidf("", "xs:element has both ref and name")
-		}
 		if _, hasTN := ch.AttrLocal("targetNamespace"); hasTN {
 			// @targetNamespace belongs to a local DECLARATION, never a
 			// reference (s3_2_3si10).
 			return nil, invalidf("src-element", "xs:element ref cannot carry targetNamespace")
-		}
-		if _, hasType := ch.AttrLocal("type"); hasType {
-			return nil, invalidf("", "xs:element ref cannot also have a type")
 		}
 		rn := resolveQName(ch, ref)
 		if ed, ok := c.sch.elements[rn]; ok {
@@ -1866,7 +1828,7 @@ func (c *compiler) parseLocalElement(ch *xmltree.Node) (*ElementDecl, error) {
 	} else if c.elementQualified {
 		ns = c.tns
 	}
-	if tn, ok, err := localTargetNS(ch, c.sch.version, c.tns); err != nil {
+	if tn, ok, err := localTargetNS(ch, c.tns); err != nil {
 		return nil, err
 	} else if ok {
 		ns = tn
@@ -1973,11 +1935,6 @@ func (c *compiler) parseWildcard(ch *xmltree.Node) (*wildcard, error) {
 				if !validQNameLexical(tok) {
 					return nil, invalidf("", "invalid QName in notQName %q", tok)
 				}
-				if i := strings.IndexByte(tok, ':'); i >= 0 {
-					if _, ok := ch.LookupPrefix(tok[:i]); !ok {
-						return nil, invalidf("", "undeclared prefix in notQName %q", tok)
-					}
-				}
 				n := resolveQName(ch, tok)
 				// A name that the wildcard would not admit anyway cannot be
 				// excluded from it (XSD 1.1 Schema Representation Constraint:
@@ -2083,6 +2040,12 @@ func (c *compiler) fillAllWildcardSiblings() {
 // parseAttributes collects the attribute uses (and any attribute wildcard) that
 // are direct children of node (a complexType, extension, restriction, or
 // attributeGroup).
+// errWildcardIntersection: src-ct.4 and src-attribute_group.2 of XSD 1.0. The
+// two constraints are one rule for two places; the code names the first.
+func errWildcardIntersection(node *xmltree.Node) error {
+	return invalidAt(node, "src-ct.4", "the intersection of the attribute wildcards is not expressible in XSD 1.0")
+}
+
 func (c *compiler) parseAttributes(node *xmltree.Node) ([]*attrUse, *wildcard, error) {
 	var uses []*attrUse
 	var wc *wildcard
@@ -2130,36 +2093,39 @@ func (c *compiler) parseAttributes(node *xmltree.Node) ([]*attrUse, *wildcard, e
 				seen[gu.decl.name] = true
 				uses = append(uses, gu)
 			}
+			if c.sch.version == Version10 && !wcIntersectionExpressible10(wc, ag.wildcard) {
+				return nil, nil, errWildcardIntersection(ch)
+			}
 			wc = intersectWildcards(wc, ag.wildcard)
 		case isXS(ch, "anyAttribute"):
 			w, err := c.parseWildcard(ch)
 			if err != nil {
 				return nil, nil, err
 			}
-			wc = intersectWildcards(wc, w)
+			if c.sch.version == Version10 && !wcIntersectionExpressible10(w, wc) {
+				return nil, nil, errWildcardIntersection(ch)
+			}
+			wc = intersectWildcards(w, wc)
 		}
 	}
 	return uses, wc, nil
 }
 
-// intersectWildcards combines the attribute wildcards a complex type collects
-// from its own xs:anyAttribute and from each attributeGroup it references. XSD
-// §3.4.2 makes the type's "complete wildcard" their INTERSECTION, not the last
-// one seen: two groups admitting disjoint namespaces together admit nothing.
+// intersectWildcards is the Attribute Wildcard Intersection of two wildcards
+// (1.0 §3.10.6, 1.1 §3.10.6.4) a complex type or attribute group collects from
+// its own xs:anyAttribute and the attribute groups it refers to: two groups
+// admitting disjoint namespaces together admit nothing. {process contents} is
+// that of a: the wildcard written in the place itself, if there is one, else
+// the first group's (1.0 §3.4.2, 1.1 §3.6.2.2). Neither is ever a union, which
+// only an extension makes.
 func intersectWildcards(a, b *wildcard) *wildcard {
 	switch {
 	case a == nil:
 		return b
 	case b == nil:
 		return a
-	case len(a.parts) > 0 || len(b.parts) > 0:
-		return a // a union operand: leave the (already computed) result alone
 	}
-	proc := a.process
-	if proc != b.process {
-		proc = "strict" // the stronger requirement wins
-	}
-	out := &wildcard{process: proc, targetNS: a.targetNS,
+	out := &wildcard{process: a.process, nsMode: a.nsMode, namespaces: a.namespaces, targetNS: a.targetNS,
 		notNS:    append(append([]string{}, a.notNS...), b.notNS...),
 		notNames: append(append([]xname{}, a.notNames...), b.notNames...),
 		// ##defined survives an INTERSECTION when either operand carries it —
@@ -2168,24 +2134,19 @@ func intersectWildcards(a, b *wildcard) *wildcard {
 		notDefined:  a.notDefined || b.notDefined,
 		notDefNames: append(append([]xname{}, a.notDefNames...), b.notDefNames...)}
 	switch {
-	case a.nsMode == "any":
-		out.nsMode, out.namespaces = b.nsMode, b.namespaces
-		out.targetNS = b.targetNS
+	case a.nsMode == "any", a.nsMode == "other" && b.nsMode == "other" && a.targetNS == "":
+		out.nsMode, out.namespaces, out.targetNS = b.nsMode, b.namespaces, b.targetNS
 	case b.nsMode == "any":
-		out.nsMode, out.namespaces = a.nsMode, a.namespaces
 	case a.nsMode == "other" && b.nsMode == "other":
-		out.nsMode = "other"
-		if a.targetNS != b.targetNS {
-			// Two different ##other constraints: not expressible as one, so fall
-			// back to the empty set rather than admitting too much.
-			out.nsMode, out.namespaces = "list", nil
+		if b.targetNS != "" && b.targetNS != a.targetNS {
+			out.notNS = append(out.notNS, b.targetNS) // see wcIntersectionExpressible10
 		}
 	case a.nsMode == "other":
 		out.nsMode, out.namespaces = "list", excludeNS(b.namespaces, a.targetNS)
 	case b.nsMode == "other":
-		out.nsMode, out.namespaces = "list", excludeNS(a.namespaces, b.targetNS)
+		out.namespaces = excludeNS(a.namespaces, b.targetNS)
 	default: // both lists
-		out.nsMode = "list"
+		out.namespaces = nil
 		for _, ns := range a.namespaces {
 			if containsStr(b.namespaces, ns) {
 				out.namespaces = append(out.namespaces, ns)
@@ -2193,6 +2154,14 @@ func intersectWildcards(a, b *wildcard) *wildcard {
 		}
 	}
 	return out
+}
+
+// wcIntersectionExpressible10 reports whether XSD 1.0 can express the
+// intersection of two wildcards: not that of the negations of two different
+// namespace names (Attribute Wildcard Intersection, clause 5).
+func wcIntersectionExpressible10(a, b *wildcard) bool {
+	return a == nil || b == nil || a.nsMode != "other" || b.nsMode != "other" ||
+		a.targetNS == b.targetNS || a.targetNS == "" || b.targetNS == ""
 }
 
 func excludeNS(list []string, drop string) []string {
@@ -2288,12 +2257,6 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 	// referenced declaration's (cta0012); resolved after the decl below.
 	useInh, hasUseInh := ch.AttrLocal("inheritable")
 	if ref, ok := ch.AttrLocal("ref"); ok {
-		if _, hasName := ch.AttrLocal("name"); hasName {
-			return nil, invalidf("", "xs:attribute has both ref and name")
-		}
-		if _, hasType := ch.AttrLocal("type"); hasType {
-			return nil, invalidf("", "xs:attribute ref cannot also have a type")
-		}
 		rn := resolveQName(ch, ref)
 		ad, ok := c.sch.attributes[rn]
 		if ok && !c.reachableNS(rn.Space) {
@@ -2320,7 +2283,7 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 		} else if c.attributeQualified {
 			ns = c.tns
 		}
-		if tn, tok, err := localTargetNS(ch, c.sch.version, c.tns); err != nil {
+		if tn, tok, err := localTargetNS(ch, c.tns); err != nil {
 			return nil, err
 		} else if tok {
 			ns = tn
@@ -2383,7 +2346,7 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 		switch {
 		case u.hasDefault:
 			return nil, invalidf("au-props-correct.2", "attribute %s is fixed in its declaration and cannot take a default", u.decl.name)
-		case u.hasFixed && applyWhiteSpace("collapse", u.fixed) != applyWhiteSpace("collapse", u.decl.fixed):
+		case u.hasFixed && !sameFixed(u.decl.typ, u.fixed, u.decl.fixed, u.vcScope, u.decl.vcScope):
 			return nil, invalidf("au-props-correct.2", "attribute %s must keep the fixed value of its declaration", u.decl.name)
 		}
 	}
@@ -2401,27 +2364,15 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 // most one leading annotation, and exactly one derivation (restriction XOR list
 // XOR union).
 func checkSimpleTypeStructure(node *xmltree.Node) error {
-	var nAnnot, nDeriv int
-	sawDeriv := false
+	nDeriv := 0
 	for _, ch := range node.Children {
 		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 			continue
 		}
 		switch ch.Local() {
-		case "annotation":
-			nAnnot++
-			if sawDeriv {
-				return invalidf("", "xs:annotation must be the first child of xs:simpleType")
-			}
 		case "restriction", "list", "union":
 			nDeriv++
-			sawDeriv = true
-		default:
-			sawDeriv = true
 		}
-	}
-	if nAnnot > 1 {
-		return invalidf("", "xs:simpleType has more than one annotation")
 	}
 	if nDeriv != 1 {
 		return invalidf("", "xs:simpleType must have exactly one of restriction/list/union")
@@ -2432,9 +2383,6 @@ func checkSimpleTypeStructure(node *xmltree.Node) error {
 	topLevel := node.Parent != nil && (isXS(node.Parent, "schema") || isXS(node.Parent, "redefine") || isXS(node.Parent, "override"))
 	if named && !topLevel {
 		return invalidf("st-props-correct", "a local xs:simpleType must not have a name")
-	}
-	if !named && topLevel {
-		return invalidf("st-props-correct", "a top-level xs:simpleType requires a name")
 	}
 	// The derivation itself takes its base either by reference or inline, never
 	// both, and never twice.
@@ -2506,15 +2454,6 @@ func hasFacetChildren(node *xmltree.Node) bool {
 		}
 	}
 	return false
-}
-
-// absentGroup is the stand-in for a model group reference that resolves to
-// nothing: it admits any content, so an incomplete schema constrains nothing
-// through the missing group instead of being rejected outright.
-func absentGroup() *modelGroup {
-	return &modelGroup{compositor: cSeq, particles: []*particle{
-		{min: 0, max: unbounded, term: &wildcard{nsMode: "any", process: "skip"}},
-	}}
 }
 
 // checkSubstitutionGroups enforces the constraints on substitution-group

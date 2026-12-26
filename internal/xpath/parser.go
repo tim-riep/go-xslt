@@ -1122,8 +1122,18 @@ func (p *parser) parseElemAttrTestBody(nt *NodeTest) error {
 	}
 	if p.cur().kind == tComma {
 		p.next()
-		if p.cur().kind == tName {
+		if p.cur().kind != tName {
+			return fmt.Errorf("err:XPST0003: expected a type name, got %q", p.cur().text)
+		} else {
 			nt.TypeName = p.next().text
+			if isXSDName(nt.TypeName) && !kindTestTypeKnown(localOfEQName(nt.TypeName)) {
+				// The type must be one of the in-scope schema types (XPath
+				// 3.1 §2.5.5.3, §2.5.5.5).
+				return fmt.Errorf("err:XPST0008: there is no type %s", nt.TypeName)
+			}
+			if err := p.checkSchemaPrefix(nt.TypeName); err != nil {
+				return err
+			}
 			// A user-defined type is resolved to its identity HERE, once —
 			// see schema_names.go. A name the lookup does not know (every
 			// name at all when no schema is imported) leaves SchemaType nil
@@ -1146,6 +1156,20 @@ func (p *parser) parseElemAttrTestBody(nt *NodeTest) error {
 	return nil
 }
 
+// kindTestTypeKnown reports whether local names a type of the XML Schema
+// namespace: the abstract ones, xs:untyped, the list types and the atomic ones.
+func kindTestTypeKnown(local string) bool {
+	switch local {
+	case "anyType", "anySimpleType", "untyped":
+		return true
+	}
+	if _, ok := xsListItemType(local); ok {
+		return true
+	}
+	_, ok := AtomTypeByName(local)
+	return ok
+}
+
 // parseSchemaCompTest parses the argument of schema-element(N) /
 // schema-attribute(N) and resolves N against the imported schema components.
 // The test carries the declaration's EXPANDED name (so prefix resolution is
@@ -1158,6 +1182,9 @@ func (p *parser) parseSchemaCompTest(nt *NodeTest, name string) error {
 		return fmt.Errorf("err:XPST0008: %s is not schema-declared", name)
 	}
 	lexical := p.next().text
+	if err := p.checkSchemaPrefix(lexical); err != nil {
+		return err
+	}
 	var (
 		decl xmltree.Name
 		typ  xmltree.SchemaTypeName
@@ -1177,6 +1204,25 @@ func (p *parser) parseSchemaCompTest(nt *NodeTest, name string) error {
 	// declaration must not silently pick up the default element namespace.
 	nt.URI, nt.Braced, nt.Local = decl.Space, true, decl.Local
 	nt.SchemaType = &typ
+	return nil
+}
+
+// checkSchemaPrefix is XPST0081 for the name of a schema component whose prefix
+// has no binding: here where the host's lookup can say so (PrefixLookup), else
+// with the other names of the expression. A conventional prefix stands for
+// itself.
+func (p *parser) checkSchemaPrefix(name string) error {
+	if strings.HasPrefix(name, "Q{") {
+		return nil
+	}
+	prefix, _ := splitQName(name)
+	if _, known := nsForKnownPrefix(prefix); known {
+		return nil
+	}
+	if l, ok := p.schema.(PrefixLookup); ok && !l.BindsPrefix(prefix) {
+		return fmt.Errorf("err:XPST0081: the prefix %q has no namespace binding", prefix)
+	}
+	p.usePrefix(prefix)
 	return nil
 }
 
@@ -1539,6 +1585,9 @@ func (p *parser) parsePrimary() (Expr, error) {
 			arity, err := p.expect(tNumber)
 			if err != nil {
 				return nil, err
+			}
+			if strings.ContainsAny(arity.text, ".eE") {
+				return nil, fmt.Errorf("err:XPST0003: the arity %s of a function reference is no integer literal", arity.text)
 			}
 			n, err := strconv.Atoi(arity.text)
 			if err != nil {

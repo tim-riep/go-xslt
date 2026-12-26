@@ -190,9 +190,9 @@ func xsdBlockComplementBody(name string) (string, bool) {
 		return "", false
 	}
 	if len(rr) == 0 { // surrogate block — every scalar value is outside it
-		return emitRanges([][2]rune{{0, 0x10ffff}}), true
+		return classBody(clipSurrogates([][2]rune{{0, 0x10ffff}})), true
 	}
-	return emitRanges(complementRanges(rr)), true
+	return complementBody(rr), true
 }
 
 // blockClass renders a translated block range as RE2 syntax, honouring negation

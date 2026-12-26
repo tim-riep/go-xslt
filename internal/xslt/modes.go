@@ -262,76 +262,6 @@ func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
 	return nil
 }
 
-// checkAbstractRefs implements XTSE3080: a top-level (executable) package may
-// not contain a symbolic reference to a component whose visibility is
-// abstract. Every xsl:package the engine compiles IS a top-level package — a
-// library package reached through xsl:use-package is not supported — so a
-// reference to an abstract named template is always an error here.
-func checkAbstractRefs(roots []*xmltree.Node) error {
-	abstract := map[string]bool{}
-	concrete := map[string]bool{}
-	var scan func(el *xmltree.Node)
-	scan = func(el *xmltree.Node) {
-		if el.Kind == xmltree.KindElement && el.Space() == NS && el.Local() == "template" {
-			if n, ok := el.AttrLocal("name"); ok {
-				name := clarkName(resolveQName(el, n))
-				if v, ok := el.AttrLocal("visibility"); ok && xmltree.TrimSpace(v) == "abstract" {
-					abstract[name] = true
-				} else {
-					// A CONCRETE (non-abstract) declaration of the same name
-					// also exists — almost always an xsl:override supplying
-					// the abstract original's implementation (accept-040:
-					// "OK to have a hidden function that isn't called, even
-					// if the original function is abstract" covers the same
-					// idea for a template named "t1" that IS called, once
-					// overridden). Per XSLT 3.0 §3.5.4, an override always
-					// resolves in place of the used package's own
-					// declaration, so a reference to that name is no longer
-					// a reference to the abstract one.
-					concrete[name] = true
-				}
-			}
-		}
-		for _, ch := range el.Children {
-			if ch.Kind == xmltree.KindElement {
-				scan(ch)
-			}
-		}
-	}
-	for _, r := range roots {
-		scan(r)
-	}
-	for name := range concrete {
-		delete(abstract, name)
-	}
-	if len(abstract) == 0 {
-		return nil
-	}
-	var walk func(el *xmltree.Node) error
-	walk = func(el *xmltree.Node) error {
-		if el.Kind == xmltree.KindElement && el.Space() == NS && el.Local() == "call-template" {
-			if n, ok := el.AttrLocal("name"); ok && abstract[clarkName(resolveQName(el, n))] {
-				return errAt(el, "err:XTSE3080: a top-level package cannot reference the abstract component %q", xmltree.TrimSpace(n))
-			}
-		}
-		for _, ch := range el.Children {
-			if ch.Kind != xmltree.KindElement {
-				continue
-			}
-			if err := walk(ch); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	for _, r := range roots {
-		if err := walk(r); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // knownModeName reports whether mode (already resolved to Clark form, or the
 // empty string for #default) is a mode the stylesheet actually declares:
 // named by an xsl:mode declaration, or the explicit @mode of some template.
@@ -712,7 +642,13 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 		eng.patternDepth++
 		ok, err := t.pattern.Match(node, ctx)
 		eng.patternDepth--
-		if err != nil || !ok {
+		if err != nil {
+			if eng.circularPattern(err) {
+				return nil
+			}
+			continue
+		}
+		if !ok {
 			continue
 		}
 		if first == nil {
@@ -725,6 +661,29 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 		cands = append(cands, t)
 	}
 	return rankTemplates(first, cands)
+}
+
+// circularPattern: an error in a pattern means "no match", a circularity does
+// not (§5.5.4, last paragraph); it is kept for the caller to report.
+func (eng *engine) circularPattern(err error) bool {
+	if !strings.Contains(err.Error(), "XTDE0640") {
+		return false
+	}
+	eng.pendingErr = err
+	return true
+}
+
+// patternAnswer is what matching a pattern says of a node: with an error the
+// node does not match, only a circularity is an error of the transformation
+// (XSLT 3.0 §5.5.4), and so is a limit of this engine.
+func patternAnswer(ok bool, err error) (bool, error) {
+	if err == nil {
+		return ok, nil
+	}
+	if msg := err.Error(); strings.Contains(msg, "XTDE0640") || strings.Contains(msg, "XPDY0130") {
+		return false, err
+	}
+	return false, nil
 }
 
 // rankTemplates orders the matches of a matchingTemplates call best-first
@@ -765,25 +724,6 @@ func (eng *engine) staticMatchCtx(dns string) *xpath.Context {
 	return &p.ctx
 }
 
-// matchTemplate returns the single best-matching template (or nil).
-func (eng *engine) matchTemplate(node *xmltree.Node, mode string) *Template {
-	c := eng.matchingTemplates(node, mode)
-	if len(c) == 0 {
-		return nil
-	}
-	// on-multiple-match="fail": conflict resolution leaving two rules of the
-	// SAME import precedence and priority is XTDE0540 rather than a silent
-	// "last one wins" (error-0540a). The error is raised lazily by the caller
-	// via eng.pendingErr so this signature stays unchanged.
-	if len(c) > 1 && c[0].importPrec == c[1].importPrec && c[0].priority == c[1].priority &&
-		c[0].el != c[1].el && eng.sheet.modeDef(mode).attrs["on-multiple-match"] == "fail" {
-		if eng.pendingErr == nil {
-			eng.pendingErr = errAt(c[0].el, "err:XTDE0540: more than one template rule matches and the mode specifies on-multiple-match=\"fail\"")
-		}
-	}
-	return c[0]
-}
-
 // builtinTemplate applies the built-in template rule for the mode's on-no-match.
 // params/callerR are the with-params (and their evaluation context) supplied
 // to the apply-templates/next-match/apply-imports instruction that fell
@@ -794,31 +734,20 @@ func (eng *engine) matchTemplate(node *xmltree.Node, mode string) *Template {
 // several built-in-rule hops down can still receive them (as-0601/0702/0703/
 // 0901/1001/1101).
 func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree.Node, params []*VarDef, callerR rt) error {
-	// There is no built-in rule for a function item: reaching one here means
-	// no template rule matched it, which is XTDE0555 (higher-order-functions-
-	// 069 supplies function items that DO match a rule and must not error).
-	if node != nil && node.RealItem() != nil {
-		if _, isFn := node.RealItem().(*xpath.Function); isFn {
-			return errAt(nil, "err:XTDE0555: no template rule matches a function item and there is no built-in rule for one")
-		}
-	}
 	policy := eng.sheet.modeDef(mode).onNoMatch
-	if node != nil && node.RealItem() != nil {
-		if arr, isArr := node.RealItem().(*xpath.Array); isArr {
-			// The built-in rule for an array applies templates to its members
-			// (xsl:apply-templates select="?*"), under every policy except the
-			// two that process nothing / refuse.
-			switch policy {
-			case "deep-skip":
-				return nil
-			case "fail":
-				return errAt(nil, "err:XTDE0555: no template rule matches an array and the mode's on-no-match is fail")
-			}
+	if item := node.RealItem(); item != nil && (policy == "" || policy == "text-only-copy" || policy == "shallow-skip") {
+		// Of the items that are no nodes, these two process the members of an
+		// array and do nothing for a function or map (§6.7.1, §6.7.5); the
+		// others treat every item alike.
+		switch item := item.(type) {
+		case *xpath.Array:
 			var items []xpath.Item
-			for _, m := range arr.Members() {
+			for _, m := range item.Members() {
 				items = append(items, xpath.Items(m)...)
 			}
 			return eng.applyToNodes(itemsAsNodes(items), mode, out, params, callerR)
+		case *xpath.Function, *xpath.Map:
+			return nil
 		}
 	}
 	switch policy {
@@ -901,9 +830,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		if err := eng.applyToNodes(childrenOf(node), mode, el, params, callerR); err != nil {
 			return err
 		}
-		if !el.Finished() {
-			xmltree.FinishContent(el)
-		}
+		xmltree.FinishContent(el)
 		return nil
 	case xmltree.KindDocument:
 		if out.KeepDocItems() {
@@ -922,9 +849,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 			if len(d.Attrs) > 0 || len(d.NSDecls()) > 0 {
 				return errAt(nil, "err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
 			}
-			if !d.Finished() {
-				xmltree.FinishContent(d)
-			}
+			xmltree.FinishContent(d)
 			out.Append(d)
 			mergeUnparsed(out, node)
 			return nil

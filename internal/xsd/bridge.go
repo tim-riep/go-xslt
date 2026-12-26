@@ -612,7 +612,7 @@ func (s *Schema) validateAttributeValue(a *xmltree.Node, t Type) error {
 	if !ok || st == nil {
 		return invalidf("cvc-attribute.2", "attribute %s cannot be validated against a complex type", nameOf(a))
 	}
-	if err := s.yearZeroOK(st, a.Value); err != nil {
+	if err := s.yearZeroOKSimple(st, a.Value); err != nil {
 		return err
 	}
 	if err := st.validateIn(a.Value, a); err != nil {
@@ -620,14 +620,6 @@ func (s *Schema) validateAttributeValue(a *xmltree.Node, t Type) error {
 	}
 	s.noteNodeType(a, st)
 	return nil
-}
-
-// isWholeDocument reports whether el is the document element of its own tree
-// (as opposed to a subtree plucked out of a larger one) — see ValidateNode for
-// what that decides.
-func isWholeDocument(el *xmltree.Node) bool {
-	p := el.Parent
-	return p == nil || p.Kind == xmltree.KindDocument
 }
 
 // unparsedOf returns the unparsed (NDATA) entity names declared by the DTD of
@@ -657,7 +649,7 @@ func unparsedOf(n *xmltree.Node) map[string]bool {
 //
 // Three separate reasons the walk cannot run on the caller's own nodes:
 //
-//   - TEXT SHAPE. The validator inspects children one by one (hasNonWSText,
+//   - TEXT SHAPE. The validator inspects children one by one (nonWSText,
 //     elementText, elementHasContent) on the shape Parse
 //     always produces: no empty text nodes, no two adjacent ones. Constructed
 //     XSLT content violates both routinely (one text node per xsl:value-of,
@@ -848,12 +840,16 @@ func nsFixupPrefix(el *xmltree.Node, space string) string {
 		return "xml"
 	}
 	inScope := el.InScopeNamespaces()
+	best := ""
 	for pfx, uri := range inScope {
 		// The default namespace (empty prefix) never governs an attribute
 		// name, so a binding of it cannot serve as this attribute's prefix.
-		if pfx != "" && uri == space {
-			return pfx
+		if pfx != "" && uri == space && (best == "" || pfx < best) {
+			best = pfx // the first in order: a map has none of its own
 		}
+	}
+	if best != "" {
+		return best
 	}
 	pfx := ""
 	for i := 1; ; i++ {
@@ -1139,7 +1135,7 @@ func xpathDerivesFrom(at, et Type, depth int) bool {
 // simpleDerivesFrom excludes it — a member type escapes those facets, so
 // treating it as an instance of the restricted union would be unsound.
 func isPureUnionType(st *SimpleType, depth int) bool {
-	if st == nil || st.variety != vUnion || st.facets.any() || depth > 16 {
+	if st == nil || st.variety != vUnion || unionFacets(st) || depth > 16 {
 		return false
 	}
 	for _, m := range st.members {
