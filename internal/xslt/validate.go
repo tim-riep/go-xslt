@@ -721,9 +721,9 @@ func validateXSLTElement(el *xmltree.Node) error {
 				return errAt(el, "err:%s: xsl:%s is not allowed inside xsl:%s", misplacedCode(el.Local()), el.Local(), p.Local())
 			}
 			// Literal result elements cannot contain these either (extension
-			// elements in other namespaces are given the benefit of the doubt
-			// only for sort/with-param).
-			if p.Space() != NS && el.Local() != "sort" && el.Local() != "with-param" {
+			// instructions are given the benefit of the doubt for
+			// sort/with-param).
+			if p.Space() != NS && !((el.Local() == "sort" || el.Local() == "with-param") && isExtensionElement(p)) {
 				return errAt(el, "err:%s: xsl:%s is not allowed inside a literal result element", misplacedCode(el.Local()), el.Local())
 			}
 		}

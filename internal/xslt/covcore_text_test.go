@@ -22,6 +22,10 @@ func TestCoreStylesheetText(t *testing.T) {
 		{body: `<xsl:document type="xs:date"/>`, code: "XTSE1660"},
 		{body: `<xsl:param name="p" select="$p"/><xsl:template match="/"/>`, code: "XPST0008"},
 		{body: `<xsl:function name="f:f" xmlns:f="urn:f"><xsl:param name="a" as="xs:none"/></xsl:function><xsl:template match="/"/>`, code: "XPST0051"},
+		// §3.3, §13: a literal result element has no xsl:sort or xsl:with-param.
+		{body: `<e><xsl:sort select="1"/></e>`, code: "XTSE0010"},
+		{body: `<e>1<xsl:with-param name="a"/></e>`, code: "XTSE0010"},
+		{body: `<x:e xmlns:x="urn:x" xsl:extension-element-prefixes="x"><xsl:sort/><xsl:with-param name="a"/><xsl:fallback>1</xsl:fallback></x:e>`, want: "1"},
 		{body: `<e xsl:extension-element-prefixes="#default"/>`, code: "XTSE1430"},
 		{body: `<e xmlns="urn:e" xsl:extension-element-prefixes="#default"/>`, code: "XTDE1450"},
 		{body: `<xsl:text extension-element-prefixes="#default"/>`, code: "XTSE1430"},
