@@ -699,13 +699,6 @@ type Entry struct {
 	output *Output
 }
 
-func (e Entry) suppliedParams() *suppliedParams {
-	if len(e.ParamSelects) == 0 && len(e.ParamDocuments) == 0 && len(e.paramValues) == 0 {
-		return nil
-	}
-	return &suppliedParams{selects: e.ParamSelects, docs: e.ParamDocuments, values: e.paramValues}
-}
-
 // filesOr is the file guard a run with entry e uses.
 func (e Entry) filesOr(ss *Stylesheet) *fsaccess.Guard {
 	if e.Files != nil {
@@ -844,7 +837,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	}
 	res.setCollections(e.Collections)
 	res.setDocValidation(e.DocValidation, e.SourceSchemas)
-	eng := &engine{sheet: ss, doc: doc, globals: map[string]xpath.Object{}, baseDir: baseDir, resolver: res, now: time.Now().UTC(), principalSealedAt: -1, supplied: e.suppliedParams(), outURI: e.BaseOutputURI, srcSchemas: e.SourceSchemas}
+	eng := &engine{sheet: ss, doc: doc, globals: map[string]xpath.Object{}, baseDir: baseDir, resolver: res, now: time.Now().UTC(), principalSealedAt: -1, outURI: e.BaseOutputURI, srcSchemas: e.SourceSchemas}
 	eng.budget, eng.depth = e.budget, e.startDepth
 	if eng.budget == nil {
 		eng.budget = newBudget(e.Limits, e.Context)
@@ -873,7 +866,9 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	// place BEFORE the globals are resolved — evalGlobal consults it first,
 	// falling back to the untypedAtomic Params text. Without this assignment
 	// the typed form was silently never used (assert-010, key-085a/b).
-	eng.supplied = e.suppliedParams()
+	if len(e.ParamSelects) > 0 || len(e.ParamDocuments) > 0 || len(e.paramValues) > 0 {
+		eng.params = &suppliedParams{selects: e.ParamSelects, docs: e.ParamDocuments, values: e.paramValues}
+	}
 
 	ctxNode := doc
 	// InitialItems: the host handed over the initial context item / match
@@ -1455,7 +1450,7 @@ type engine struct {
 	// have no context item (streamable-116).
 	streamedVarsNoFocus bool
 	origGlobals         map[*VarDef]xpath.Object // cached values of overridden globals read as $xsl:original
-	supplied            *suppliedParams          // top-level params supplied other than as text (nil: none)
+	params              *suppliedParams          // top-level params supplied as expressions, documents or values (nil: none)
 	evaluateDepth       int                      // >0 while evaluating an xsl:evaluate @xpath expression
 	pendingErr          error                    // error raised in a context without an error channel
 	regexGroups         [][]string               // xsl:analyze-string group stack
@@ -1850,24 +1845,10 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 		return vd.staticVal, nil
 	}
 	if vd.isParam {
-		if v, ok, err := eng.documentParam(vd); ok {
+		if v, ok, err := eng.suppliedValue(vd); ok {
 			return v, err
 		}
-		supplied := eng.supplied
-		if supplied == nil {
-			supplied = &suppliedParams{}
-		}
-		if v, ok := supplied.values[clark(vd.name.Space, vd.name.Local)]; ok {
-			if vd.as != "" {
-				cv, ok := eng.coerceAs(vd.as, v, vd.el)
-				if !ok {
-					return nil, errAt(vd.el, "err:XTTE0590: the value supplied for parameter $%s does not match its declared type %q", vd.name.Local, vd.as)
-				}
-				v = cv
-			}
-			return v, nil
-		}
-		if sel, ok := supplied.selects[vd.name.Local]; ok {
+		if sel, ok := eng.paramSelect(vd.name.Local); ok {
 			if p, perr := xpath.Parse(sel); perr == nil {
 				if v, verr := p.Eval(&xpath.Context{NoFocus: true}); verr == nil {
 					if vd.as != "" {

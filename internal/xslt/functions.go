@@ -815,8 +815,8 @@ func (eng *engine) callUserFunc(fd *FuncDef, args []xpath.Object, env *evalEnv) 
 		// before it can ever actually be CALLED (use-package-295: the
 		// override never happens, and the call is reached only through
 		// another function, so this can only be caught here, dynamically,
-		// not by the static XTSE3080/checkAbstractRefs check, which covers
-		// only a direct xsl:call-template reference in the SAME module).
+		// not by the static XTSE3080 checks, finishHidden and
+		// checkOwnAbstract).
 		return nil, true, errAt(fd.el, "err:XTDE3052: function %s#%d is abstract and has no implementation", clarkName(fd.name), len(fd.params))
 	}
 	// Everything the call changes on the engine is undone here, after the

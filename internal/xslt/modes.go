@@ -262,76 +262,6 @@ func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
 	return nil
 }
 
-// checkAbstractRefs implements XTSE3080: a top-level (executable) package may
-// not contain a symbolic reference to a component whose visibility is
-// abstract. Every xsl:package the engine compiles IS a top-level package — a
-// library package reached through xsl:use-package is not supported — so a
-// reference to an abstract named template is always an error here.
-func checkAbstractRefs(roots []*xmltree.Node) error {
-	abstract := map[string]bool{}
-	concrete := map[string]bool{}
-	var scan func(el *xmltree.Node)
-	scan = func(el *xmltree.Node) {
-		if el.Kind == xmltree.KindElement && el.Space() == NS && el.Local() == "template" {
-			if n, ok := el.AttrLocal("name"); ok {
-				name := clarkName(resolveQName(el, n))
-				if v, ok := el.AttrLocal("visibility"); ok && xmltree.TrimSpace(v) == "abstract" {
-					abstract[name] = true
-				} else {
-					// A CONCRETE (non-abstract) declaration of the same name
-					// also exists — almost always an xsl:override supplying
-					// the abstract original's implementation (accept-040:
-					// "OK to have a hidden function that isn't called, even
-					// if the original function is abstract" covers the same
-					// idea for a template named "t1" that IS called, once
-					// overridden). Per XSLT 3.0 §3.5.4, an override always
-					// resolves in place of the used package's own
-					// declaration, so a reference to that name is no longer
-					// a reference to the abstract one.
-					concrete[name] = true
-				}
-			}
-		}
-		for _, ch := range el.Children {
-			if ch.Kind == xmltree.KindElement {
-				scan(ch)
-			}
-		}
-	}
-	for _, r := range roots {
-		scan(r)
-	}
-	for name := range concrete {
-		delete(abstract, name)
-	}
-	if len(abstract) == 0 {
-		return nil
-	}
-	var walk func(el *xmltree.Node) error
-	walk = func(el *xmltree.Node) error {
-		if el.Kind == xmltree.KindElement && el.Space() == NS && el.Local() == "call-template" {
-			if n, ok := el.AttrLocal("name"); ok && abstract[clarkName(resolveQName(el, n))] {
-				return errAt(el, "err:XTSE3080: a top-level package cannot reference the abstract component %q", xmltree.TrimSpace(n))
-			}
-		}
-		for _, ch := range el.Children {
-			if ch.Kind != xmltree.KindElement {
-				continue
-			}
-			if err := walk(ch); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	for _, r := range roots {
-		if err := walk(r); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // knownModeName reports whether mode (already resolved to Clark form, or the
 // empty string for #default) is a mode the stylesheet actually declares:
 // named by an xsl:mode declaration, or the explicit @mode of some template.
@@ -733,6 +663,19 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 	return rankTemplates(first, cands)
 }
 
+// patternAnswer is what matching a pattern says of a node: with an error the
+// node does not match, only a circularity is an error of the transformation
+// (XSLT 3.0 §5.5.4), and so is a limit of this engine.
+func patternAnswer(ok bool, err error) (bool, error) {
+	if err == nil {
+		return ok, nil
+	}
+	if msg := err.Error(); strings.Contains(msg, "XTDE0640") || strings.Contains(msg, "XPDY0130") {
+		return false, err
+	}
+	return false, nil
+}
+
 // rankTemplates orders the matches of a matchingTemplates call best-first
 // by (import precedence desc, priority desc, document order desc).
 func rankTemplates(first *Template, cands []*Template) []*Template {
@@ -769,25 +712,6 @@ func (eng *engine) staticMatchCtx(dns string) *xpath.Context {
 	p := eng.patState()
 	p.ctx.DefaultElemNS = dns
 	return &p.ctx
-}
-
-// matchTemplate returns the single best-matching template (or nil).
-func (eng *engine) matchTemplate(node *xmltree.Node, mode string) *Template {
-	c := eng.matchingTemplates(node, mode)
-	if len(c) == 0 {
-		return nil
-	}
-	// on-multiple-match="fail": conflict resolution leaving two rules of the
-	// SAME import precedence and priority is XTDE0540 rather than a silent
-	// "last one wins" (error-0540a). The error is raised lazily by the caller
-	// via eng.pendingErr so this signature stays unchanged.
-	if len(c) > 1 && c[0].importPrec == c[1].importPrec && c[0].priority == c[1].priority &&
-		c[0].el != c[1].el && eng.sheet.modeDef(mode).attrs["on-multiple-match"] == "fail" {
-		if eng.pendingErr == nil {
-			eng.pendingErr = errAt(c[0].el, "err:XTDE0540: more than one template rule matches and the mode specifies on-multiple-match=\"fail\"")
-		}
-	}
-	return c[0]
 }
 
 // builtinTemplate applies the built-in template rule for the mode's on-no-match.

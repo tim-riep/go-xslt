@@ -145,7 +145,7 @@ var xsltElemSpecs = map[string]*vSpec{
 	"non-matching-substring": {attrs: ""},
 	"fallback":               {attrs: ""},
 	"where-populated":        {attrs: ""},
-	"fork":                   {attrs: "", children: "sequence for-each-group", noText: true},
+	"fork":                   {attrs: "", children: "sequence for-each-group fallback", noText: true},
 	"on-empty":               {attrs: "select"},
 	"on-non-empty":           {attrs: "select"},
 	"iterate":                {attrs: "select", required: "select"},

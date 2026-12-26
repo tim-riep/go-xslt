@@ -26,18 +26,23 @@ func (ss *Stylesheet) documentSource(e *Entry) (*xmltree.Node, error) {
 	return d, nil
 }
 
-// documentParam returns the value of the global parameter vd that the host
-// supplied as a document (Entry.ParamDocuments).
-func (eng *engine) documentParam(vd *VarDef) (v xpath.Object, ok bool, err error) {
-	doc := eng.paramDocs()[vd.name.Local]
-	if doc == nil {
+// suppliedValue returns the value of the global parameter vd that the host
+// supplied as a value (Entry.paramValues) or a document (Entry.ParamDocuments).
+func (eng *engine) suppliedValue(vd *VarDef) (v xpath.Object, ok bool, err error) {
+	if eng.params == nil {
 		return nil, false, nil
 	}
-	v = xpath.NodeSet{doc.Root()}
+	if v, ok = eng.params.values[clark(vd.name.Space, vd.name.Local)]; !ok {
+		doc := eng.params.docs[vd.name.Local]
+		if doc == nil {
+			return nil, false, nil
+		}
+		v = xpath.NodeSet{doc.Root()}
+	}
 	if vd.as != "" {
 		cv, fits := eng.coerceAs(vd.as, v, vd.el)
 		if !fits {
-			return nil, true, errAt(vd.el, "err:XTTE0590: the document supplied for parameter $%s does not match the required type %q", vd.name.Local, vd.as)
+			return nil, true, errAt(vd.el, "err:XTTE0590: the value supplied for parameter $%s does not match the required type %q", vd.name.Local, vd.as)
 		}
 		v = cv
 	}
@@ -45,19 +50,19 @@ func (eng *engine) documentParam(vd *VarDef) (v xpath.Object, ok bool, err error
 }
 
 // suppliedParams are the parameters the host gave as XPath expressions
-// (Entry.ParamSelects) and as documents, by local name, and those fn:transform
-// passes on as values, by expanded name.
+// (Entry.ParamSelects) and documents, by local name, and as values, by expanded
+// name.
 type suppliedParams struct {
 	selects map[string]string
 	docs    map[string]*xmltree.Document
 	values  map[string]xpath.Object
 }
 
-func (eng *engine) paramDocs() map[string]*xmltree.Document {
-	if eng.supplied == nil {
-		return nil
+func (eng *engine) paramSelect(name string) (sel string, ok bool) {
+	if eng.params != nil {
+		sel, ok = eng.params.selects[name]
 	}
-	return eng.supplied.docs
+	return sel, ok
 }
 
 // finishDocument is finishRun for a run whose result is wanted as a document
@@ -69,6 +74,9 @@ func (ss *Stylesheet) finishDocument(eng *engine, root *xmltree.Node) (*RunResul
 	}
 	if outputIsRaw(cfg) {
 		return nil, fmt.Errorf("the result of the output method %s is not a tree and cannot be a document", cfg.Method)
+	}
+	if err := checkResultContent(cfg, root); err != nil {
+		return nil, err
 	}
 	doc := (*xmltree.Document)(nil)
 	if !cfg.HasItemSeparator {

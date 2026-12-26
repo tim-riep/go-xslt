@@ -424,6 +424,9 @@ type Stylesheet struct {
 	// used packages declare the same name, use-package-176).
 	pkgGlobals map[string]map[string]*VarDef
 	usesPkg    map[string][]string
+	// keptFrom: per using and used package, the symbolic names of the
+	// components the used one keeps to itself (hiddenFrom, scope.go).
+	keptFrom map[[2]string]map[string]bool
 	// implicitPrivateModes: modes named only by a template's @mode that an
 	// xsl:expose made private (so they are not eligible initial modes).
 	implicitPrivateModes map[string]bool
@@ -960,6 +963,12 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 			up := pkgKeyOf(true, c.pkgOf, using)
 			for _, ur := range usedRoots {
 				ss.usesPkg[up] = append(ss.usesPkg[up], pkgKeyOf(true, c.pkgOf, ur))
+			}
+		}
+		ss.keptFrom = map[[2]string]map[string]bool{}
+		for using, vis := range c.useVis {
+			for _, uv := range vis {
+				ss.keptFrom[[2]string{pkgKeyOf(true, c.pkgOf, using), pkgKeyOf(true, c.pkgOf, uv.root)}] = uv.hidden
 			}
 		}
 	}

@@ -499,12 +499,6 @@ func checkAs(el *xmltree.Node, as string) error {
 	return nil
 }
 
-// parsePatternFor is parseXPathFor for an XSLT match pattern.
-func parsePatternFor(el *xmltree.Node, src string) (*xpath.Pattern, error) {
-	p, err := xpath.ParsePatternSchemaAware(src, schemaLookupFor(el))
-	return p, patternError(err)
-}
-
 // patternError gives an error in a pattern that has no code of its own, or the
 // one of an expression, the code of a pattern.
 func patternError(err error) error {
@@ -616,6 +610,16 @@ func (a *schemaAdapter) LookupSchemaAttribute(lexical string) (xmltree.Name, xml
 	}
 	t, found := a.sch.AttributeDeclared(ns, local)
 	return xmltree.Name{Space: ns, Local: local}, t, found
+}
+
+// BindsPrefix implements xpath.PrefixLookup; without a stylesheet element
+// there is nothing to say against a prefix.
+func (a *schemaAdapter) BindsPrefix(prefix string) bool {
+	if a.el == nil {
+		return true
+	}
+	_, ok := a.el.LookupPrefix(prefix)
+	return ok
 }
 
 // expand turns a lexical EQName into an expanded one. An UNPREFIXED name takes
