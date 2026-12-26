@@ -50,12 +50,8 @@ func (s *Schema) effParticle(ct *ComplexType, seen ctSeen) *particle {
 				// (which would impose an order between them).
 				if s.version == Version11 {
 					if bg, eg := allGroupOf(bp), allGroupOf(ct.particle); bg != nil && eg != nil {
-						min := bp.min
-						if ct.particle.min > min {
-							min = ct.particle.min
-						}
 						merged := append(append([]*particle{}, bg.particles...), eg.particles...)
-						return &particle{min: min, max: 1, term: &modelGroup{
+						return &particle{min: ct.particle.min, max: 1, term: &modelGroup{ // the base has the same (cos-ct-extends)
 							compositor: cAll, particles: merged}}
 					}
 				}

@@ -1655,7 +1655,7 @@ Desktop GUI (**run from `desktop/`**):
   `ElementDecl` that changes how a child is validated goes in there), nil for
   nearly every model, where the lookup by name stays the answer. For a split
   name the counting matcher's record is taken (cleared when its run failed), and
-  `attributeDecls` follows the children through the automaton of explain.go for
+  `attributeDecls` asks the automaton of modelauto.go (`takers`) for
   the rest. `TestAttributionMatchesCounting` compares the two.
 - **Round 28's shortcuts and their contracts** (internal/xpath). `loopTest`
   (looptest.go; `disableLoopTest`) is a predicate prepared for one loop: an

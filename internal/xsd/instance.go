@@ -1457,11 +1457,8 @@ type childModel struct {
 	// under its own name is decl's answer for that name (bigRun.decls).
 	uniqueDecls bool
 	// split holds the names whose declaration in decls need not be the one
-	// governing a child (declmatch.go), nil for nearly every model. nfa is the
-	// model's automaton, made when the children of one must be followed.
+	// governing a child (declmatch.go), nil for nearly every model.
 	split                   map[xname]bool
-	nfa                     *nfa
-	nfaTried                bool
 	fixedsByName            map[xname][]string
 	skipWc, laxWc, strictWc []*wildcard
 	asserts                 []*assertion // the type's effective assertions (1.1)
