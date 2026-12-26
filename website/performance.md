@@ -2142,7 +2142,11 @@ libxslt's time to where it is now:
   stylesheet of 2,000 small templates with 10 % fewer instructions. JSON output
   of integers and decimals makes no object of its own.
 
-The sixth to forty-sixth rounds were each measured on Linux (a 4-core x86-64
+- a forty-seventh round compared *identity constraints* (`xs:key`, `xs:keyref`,
+  `xs:unique`) of random schemas with a second validator. It is about results
+  alone; the validation workloads take the same time.
+
+The sixth to forty-seventh rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured with version 0.5.1, after the thirty-third.
 

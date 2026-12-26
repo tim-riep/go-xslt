@@ -1245,7 +1245,7 @@ func (c *compiler) parseGlobalAttribute(node *xmltree.Node) error {
 	ad.inheritable = boolAttrTrue(node, "inheritable")
 	c.sch.hasInheritable = c.sch.hasInheritable || ad.inheritable
 	if d, ok := node.AttrLocal("default"); ok {
-		ad.def, ad.hasDefault = d, true
+		ad.def, ad.hasDefault, ad.vcScope = d, true, nsScope(node)
 	}
 	if f, ok := node.AttrLocal("fixed"); ok {
 		ad.fixed, ad.hasFixed, ad.vcScope = f, true, nsScope(node)

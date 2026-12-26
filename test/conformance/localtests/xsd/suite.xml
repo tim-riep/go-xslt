@@ -5,6 +5,9 @@
   <testSetRef xlink:type="simple" xlink:href="identity/key-nillable.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="datatypes/duration-bounds.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="identity/key-alternative.testSet"/>
+  <testSetRef xlink:type="simple" xlink:href="identity/key-values.testSet"/>
+  <testSetRef xlink:type="simple" xlink:href="identity/key-defaults.testSet"/>
+  <testSetRef xlink:type="simple" xlink:href="identity/key-tables.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="content/validation-path.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="content/restriction.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="datatypes/facet-values.testSet"/>

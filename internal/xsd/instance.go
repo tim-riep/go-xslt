@@ -838,7 +838,11 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	// reads a nil map as the empty one.
 	childScopes := scopes
 	var ownScopes map[xname]*keyTable
+	icMark := len(s.icTables)
 	if len(decl.constraints) > 0 {
+		if s.icHost == nil && slices.ContainsFunc(decl.constraints, func(ic *identityConstraint) bool { return ic.kind == "keyref" }) {
+			s.icHost = el
+		}
 		childScopes = cloneScopes(scopes)
 		ownScopes = make(map[xname]*keyTable, len(decl.constraints))
 		for _, ic := range decl.constraints {
@@ -851,6 +855,9 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			}
 			childScopes[ic.name] = tbl
 			ownScopes[ic.name] = tbl
+			if s.icHost != nil && s.icHost != el && ic.referred {
+				s.icTables = append(s.icTables, icTable{el, ic.name, tbl})
+			}
 		}
 	}
 
@@ -916,9 +923,13 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		if ic.kind != "keyref" {
 			continue
 		}
-		if err := s.checkKeyref(ic, el, ownScopes); err != nil {
+		if err := s.checkKeyref(ic, el, ownScopes, s.icTables[icMark:]); err != nil {
 			return err
 		}
+	}
+	if s.icHost == el {
+		clear(s.icTables)
+		s.icTables, s.icHost = s.icTables[:0], nil
 	}
 	return nil
 }

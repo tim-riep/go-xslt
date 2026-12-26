@@ -301,8 +301,7 @@ type identityConstraint struct {
 	refer    xname             // keyref only
 	selector *xpath.Parsed     // restricted XPath, relative to the scope element
 	fields   []*xpath.Parsed   // one per <field>
-	fieldRaw []string          // the fields' raw XPath (for absent-attr defaults)
-	fieldSrc []string          // each field's source XPath, for value-constraint lookup
+	attrs    []fieldAttrs      // the attributes each field can select (keydefaults.go)
 	ns       map[string]string // in-scope namespaces for the XPath
 	selNS    string            // resolved xpathDefaultNamespace for the selector (1.1)
 	fieldNS  []string          // resolved xpathDefaultNamespace per field (1.1)
@@ -311,6 +310,8 @@ type identityConstraint struct {
 	// 044, ibm s2_2_4). A ref use is NOT a re-declaration.
 	refName    xname
 	refPending bool
+	// referred: a keyref refers to this key or unique.
+	referred bool
 }
 
 // AttributeDecl is a compiled attribute declaration.
@@ -418,6 +419,9 @@ type Schema struct {
 	// without a single xs:assert, leaves the map nil and records nothing
 	// (recording cost a map entry per simple-typed element).
 	hasAsserts bool
+	// attrDefaults: some attribute use has a default or fixed value (compile
+	// time; keydefaults.go).
+	attrDefaults bool
 	// assertAnnos: per-Validate-call typed-XDM annotations (element or
 	// attribute -> what its simple content validated against); consumed by
 	// assertTree, which copies them onto the assertion tree. One entry per
@@ -478,7 +482,11 @@ type Schema struct {
 	// through the receiver rather than a pointer stored in the copy, which
 	// would make the copy itself escape to the heap.
 	scratchBuf validateScratch
-	perCall    bool
+	// icTables are the node tables built below the open element icHost, the
+	// outermost one with a keyref (keytables.go).
+	icTables []icTable
+	icHost   *xmltree.Node
+	perCall  bool
 }
 
 // loadedDoc is one read of a schema document: its text, or why there is none.

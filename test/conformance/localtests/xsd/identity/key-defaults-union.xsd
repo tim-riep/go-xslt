@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" maxOccurs="unbounded"><xs:complexType><xs:attribute name="id" type="xs:string"/></xs:complexType></xs:element>
+        <xs:element name="b" minOccurs="0" maxOccurs="unbounded"><xs:complexType><xs:sequence><xs:element name="c" type="xs:string" minOccurs="0"/></xs:sequence><xs:attribute name="p" type="xs:string" default="x"/><xs:attribute name="q" type="xs:string"/></xs:complexType></xs:element>
+      </xs:sequence>
+    </xs:complexType>
+    <xs:key name="k"><xs:selector xpath="a"/><xs:field xpath="@id"/></xs:key>
+    <xs:unique name="u"><xs:selector xpath="b"/><xs:field xpath="c|@p"/></xs:unique>
+  </xs:element>
+</xs:schema>

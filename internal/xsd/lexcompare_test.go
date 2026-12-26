@@ -148,6 +148,9 @@ func TestCanonLexicalShortForms(t *testing.T) {
 				} else if _, _, ok := shortDecimal(v); ok {
 					short++
 				}
+				if prim == xpath.XSdouble && a.Float() == 0 {
+					want = "x0" // -0 is the same value
+				}
 				if string(got) != want {
 					t.Errorf("%s %q: key %q, want %q", prim, v, got, want)
 				}

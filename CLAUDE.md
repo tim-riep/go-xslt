@@ -159,8 +159,7 @@ dragging in the GUI's Wails/CGo dependencies:
   4.2.3 (`fieldOnNillable`, silent where the declaration cannot be told).
   A field that selects an element with neither element nor character children
   (white space is content), not nilled, takes its declaration's default/fixed
-  value (`defaultedContent`, §3.11.4), for a keyref too — unlike an ABSENT
-  attribute's default, which only key/unique use (idH015/016, idK004). Key
+  value (`defaultedContent`, §3.11.4). Key
   tables are built before the subtree is validated, so the declaration comes
   from `elementDeclOf`: by name in the parent's model like `elementTypeOf`
   (`declByName`), by position (`matchedDecls`, through `attributeDecls`) for a
@@ -2048,6 +2047,20 @@ Desktop GUI (**run from `desktop/`**):
   alternative; `vSpec` holds what the tables of validate.go say of an element,
   taken apart once in `init`. Tests: `TestUndeclaredNamesAreStaticErrors`,
   `TestSeesLocalMatchesWalk`, `TestStandaloneNamesAreChecked`.
+- **Round 47's rules** (identity constraints, compared with a second validator
+  on random schemas; Structures 1.1 §3.11.4 and §3.11.5). An absent attribute
+  whose use has a default or fixed value is an attribute of its element for every
+  field (keydefaults.go): for a keyref as for a key, in a union, under `@*` and
+  at the end of a path, and it counts for "at most one node" (`fieldAttrs`; `one`
+  marks the plain `@name`, the only form decided without looking for it when the
+  instance has the attribute). An element's node table also holds what its
+  children's tables hand up (keytables.go), so a keyref reaches a key declared
+  further down; a key-sequence two children have is left out. Tables are recorded
+  only while an element with a keyref is open (`icHost`) and read only when its
+  own table has no answer. `appendFieldKey` is a value's key: of a union the key
+  of the member that takes it, of a list the keys of its items (joined by U+0001,
+  which no value contains), of a zero always "0". Tests: `localtests/xsd/identity`
+  (key-tables, key-defaults, key-values).
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

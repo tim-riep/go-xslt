@@ -2351,7 +2351,7 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 		u.prohibited = true
 	}
 	if d, ok := ch.AttrLocal("default"); ok {
-		u.def, u.hasDefault = d, true
+		u.def, u.hasDefault, u.vcScope = d, true, nsScope(ch)
 	}
 	if fx, ok := ch.AttrLocal("fixed"); ok {
 		u.fixed, u.hasFixed, u.vcScope = fx, true, nsScope(ch)
@@ -2373,9 +2373,10 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 		case u.decl.hasFixed:
 			u.fixed, u.hasFixed, u.vcScope = u.decl.fixed, true, u.decl.vcScope
 		case u.decl.hasDefault:
-			u.def, u.hasDefault = u.decl.def, true
+			u.def, u.hasDefault, u.vcScope = u.decl.def, true, u.decl.vcScope
 		}
 	}
+	c.sch.attrDefaults = c.sch.attrDefaults || u.hasDefault || u.hasFixed
 	// au-props-correct.2: a reference may repeat the declaration's fixed value
 	// but not change it, and may not turn it into a default.
 	if u.decl != nil && u.decl.hasFixed {
