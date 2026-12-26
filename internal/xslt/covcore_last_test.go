@@ -26,21 +26,40 @@ func TestCoreIllegalCharacterWritten(t *testing.T) {
 	}
 }
 
-// The end of what the encoding writer has gathered reaches the destination, or
-// its error the caller.
+// Wherever the destination fails, the caller learns of it.
 func TestCoreEncodedOutputErrors(t *testing.T) {
 	for name, sheet := range map[string]string{
-		"xml":  coreSheetOut(`encoding="utf-16"`, `<xsl:template match="/"><e/></xsl:template>`),
-		"json": coreSheetOut(`method="json" encoding="utf-16"`, `<xsl:template match="/"><xsl:sequence select="1"/></xsl:template>`),
+		"xml":  coreSheetOut(`encoding="utf-16"`, `<xsl:template match="/"><e>text</e></xsl:template>`),
+		"json": coreSheetOut(`method="json" encoding="utf-16"`, `<xsl:template match="/"><xsl:sequence select="1 to 1"/></xsl:template>`),
 	} {
 		ss, err := Compile(sheet)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ss.TransformEntryTo(&coreFailWriter{}, "<r/>", Entry{EncodeOutput: true}, "", true); !errors.Is(err, errCoreWrite) {
-			t.Errorf("%s: %v", name, err)
+		var b bytes.Buffer
+		if _, err := ss.TransformEntryTo(&b, "<r/>", Entry{EncodeOutput: true}, "", false); err != nil {
+			t.Fatal(err)
+		}
+		for n := range b.Len() {
+			if _, err := ss.TransformEntryTo(&coreFailWriter{n}, "<r/>", Entry{EncodeOutput: true}, "", false); !errors.Is(err, errCoreWrite) {
+				t.Errorf("%s, %d octets taken: %v", name, n, err)
+			}
 		}
 	}
+}
+
+// Errors in the parts of a constructor, whatever way it is evaluated.
+func TestCoreConstructorErrors(t *testing.T) {
+	coreRun(t, []coreCase{
+		{body: `<xsl:attribute-set name="s"><xsl:attribute name="x">1</xsl:attribute></xsl:attribute-set><xsl:template match="/"><e xsl:use-attribute-sets="s" a="{1 div 0}"/></xsl:template>`, code: "FOAR0001"},
+		{body: `<xsl:attribute-set name="s"><xsl:attribute name="x">1</xsl:attribute></xsl:attribute-set><xsl:template match="/"><e xsl:use-attribute-sets="s" x="2"/></xsl:template>`, want: `<e x="2"/>`},
+		{body: `<xsl:variable name="v" as="xs:integer"><xsl:variable name="w" select="0"/><xsl:sequence select="1 idiv $w"/></xsl:variable><xsl:value-of select="$v"/>`, code: "FOAR0001"},
+		{body: `<xsl:variable name="v" as="xs:integer"><xsl:if test="true()"><xsl:sequence><xsl:sequence select="1"/></xsl:sequence></xsl:if></xsl:variable><xsl:value-of select="$v"/>`, want: "1"},
+	})
+	coreFeatRun(t, "", "3.0", Features{SchemaAware: true}, []coreCase{
+		{body: `<xsl:copy type="xs:date" validation="strict"/>`, code: "XTSE1505"},
+		{body: `<xsl:copy-of select="." type="xs:date" validation="strict"/>`, code: "XTSE1505"},
+	})
 }
 
 // Names in expressions (§3.9.1, §5.1.1, §5.5.2) and with-param (§8.3).
