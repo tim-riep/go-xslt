@@ -6229,38 +6229,23 @@ func rootOfNode(n *xmltree.Node) *xmltree.Node {
 	return n
 }
 
-// keyNodeString returns the canonical xsl:key index/lookup string for one
-// item of a NodeSet-shaped use/search value. A genuine document or
-// constructed-tree node compares by its own string-value, as always. But an
-// xsl:for-each/filter/analyze-string context item over an ATOMIC sequence is
-// modelled as a synthetic, parentless text node stamped with
-// ItemAtomTypeTag (see execForEach) purely so "." can address it — it is not
-// a real node and must compare with the item's actual type (KeyString),
-// not its raw digit/lexical text, or a typed use value (dateTime, a number)
-// can never be found via such a context item (key-073/074/075: "97 to 105"
-// range items looked up against an xs:integer(.)-typed use).
-func keyNodeString(n *xmltree.Node) string {
-	if n.Kind == xmltree.KindText && xpath.IsTypeAnnotated(n) {
-		return xpath.KeyString(n)
+// keyNodeStrings appends the canonical xsl:key index/lookup strings of one
+// node of a use or search value, whose typed value is what is compared
+// (XSLT 3.0 §20.2.1): the string of an untyped node, else the KeyString of
+// each item of the typed value. That is one item for the synthetic text node
+// that stands for an atomic context item (key-073/074/075: "97 to 105" looked
+// up against an xs:integer(.)-typed use) and for most validated nodes (an
+// xs:QName is its expanded name, notation-0305), any number for a list, and
+// none for an element that has no typed value.
+func keyNodeStrings(dst []string, n *xmltree.Node) []string {
+	if xpath.NodeAtomizesUntyped(n) {
+		return append(dst, n.StringValue())
 	}
-	// A REAL node annotated xs:QName/xs:NOTATION is the one other case whose
-	// string value provably does not determine its value: the value is the
-	// EXPANDED name, and the prefix written in the document is lexical
-	// spelling only (XSD 1.0 Part 2 §3.2.18/§3.2.19). Three attributes
-	// spelled one:mp3, first:mp3 and mp3 in a default-namespaced document all
-	// hold the same value and must index under one key (notation-0305).
-	// Deliberately narrow: every other annotation's string value is a
-	// perfectly good key already, and routing those through KeyString would
-	// re-tag them ("n:" for numerics) out of reach of an untyped lookup.
-	if at, ok := xpath.NodeAnnotation(n); ok && (at == xpath.XSqname || at == xpath.XSnotation) {
-		return xpath.KeyString(n)
+	items, _ := xpath.Atomize(xpath.NodeSet{n})
+	for _, it := range items {
+		dst = append(dst, xpath.KeyString(it))
 	}
-	return n.StringValue()
-}
-
-func (eng *engine) keyIndexFor(name string) map[string][]*xmltree.Node {
-	idx, _ := eng.keyIndexOn(name, eng.doc)
-	return idx
+	return dst
 }
 
 // evalKeyUse computes an xsl:key declaration's value for the current node:
@@ -6481,9 +6466,12 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 				useNodes, isNodes = xpath.ToNodeSet(val)
 			}
 			if isNodes {
+				var buf [1]string
 				for _, u := range useNodes {
-					k := ks.canon(keyNodeString(u), kd.collURI)
-					idx[k] = eng.keyAppend(idx[k], node, len(idx))
+					for _, k := range keyNodeStrings(buf[:0], u) {
+						k = ks.canon(k, kd.collURI)
+						idx[k] = eng.keyAppend(idx[k], node, len(idx))
+					}
 				}
 			} else {
 				// A non-node (typed atomic) use value: index the node under
