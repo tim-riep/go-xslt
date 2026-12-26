@@ -1963,6 +1963,11 @@ func checkFacetConsistency(st *SimpleType, ver Version) error {
 			bv, bok := scalarFacet(&b.facets, name)
 			dv, dok := scalarFacet(f, name)
 			if bok && dok && dv != bv {
+				if strings.HasSuffix(name, "clusive") { // the bounds are values, not literals
+					if c, ok := cmp(dv, bv); ok && c == 0 {
+						continue
+					}
+				}
 				return invalidf("", "facet %s is fixed to %q in the base type", name, bv)
 			}
 		}
