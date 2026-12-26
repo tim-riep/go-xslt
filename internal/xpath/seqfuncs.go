@@ -650,12 +650,12 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 						return nil, fmt.Errorf("err:FODT0002: duration overflow in %s", op)
 					}
 					tot.Months += a.durv().Months
-					tot.Secs += a.durv().Secs
+					tot.Secs = addSecs(tot.Secs, a.durv().Secs)
 				}
 				if op == "avg" {
 					n := float64(len(atoms))
 					tot.Months = int(math.Round(float64(tot.Months) / n))
-					tot.Secs /= n
+					tot.Secs = normSecs(tot.Secs / n)
 				}
 				return NewDuration(dt, tot), nil
 			}

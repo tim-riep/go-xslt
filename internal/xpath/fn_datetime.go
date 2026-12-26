@@ -2,7 +2,6 @@ package xpath
 
 import (
 	"fmt"
-	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -315,55 +314,38 @@ func dtMonthsFromDuration(c *Context, a []Object) (Object, error) {
 
 func dtDaysFromDuration(c *Context, a []Object) (Object, error) {
 	return dtDurationComponent(func(d Duration) Object {
-		secs := d.Secs
-		if secs < 0 {
-			secs = -secs
-		}
-		return NewInteger(int64(dtSign(d)) * int64(secs/86400))
+		secs, _, _ := splitSecs(d.Secs)
+		return NewInteger(int64(dtSign(d)) * (secs / 86400))
 	})(c, a)
 }
 
 func dtHoursFromDuration(c *Context, a []Object) (Object, error) {
 	return dtDurationComponent(func(d Duration) Object {
-		secs := d.Secs
-		if secs < 0 {
-			secs = -secs
-		}
-		hours := int64(secs/3600) % 24
+		secs, _, _ := splitSecs(d.Secs)
+		hours := secs / 3600 % 24
 		return NewInteger(int64(dtSign(d)) * hours)
 	})(c, a)
 }
 
 func dtMinutesFromDuration(c *Context, a []Object) (Object, error) {
 	return dtDurationComponent(func(d Duration) Object {
-		secs := d.Secs
-		if secs < 0 {
-			secs = -secs
-		}
-		mins := int64(secs/60) % 60
+		secs, _, _ := splitSecs(d.Secs)
+		mins := secs / 60 % 60
 		return NewInteger(int64(dtSign(d)) * mins)
 	})(c, a)
 }
 
 func dtSecondsFromDuration(c *Context, a []Object) (Object, error) {
 	return dtDurationComponent(func(d Duration) Object {
-		secs := d.Secs
-		if secs < 0 {
-			secs = -secs
-		}
-		if secs >= 9.2e9 { // beyond int64 nanoseconds: float fallback
-			rem := secs - float64(int64(secs/60)*60)
-			return dtDecimalFromFloat(float64(dtSign(d)) * rem)
-		}
-		// Decompose in integer nanoseconds so the fraction stays exact
-		// (P3DT8H2M1.03S -> 1.03, not 1.0300000000279397 —
-		// K-SecondsFromDurationFunc-5/6/7).
-		ns := int64(math.Round(secs*1e9)) % (60 * 1e9)
-		lex := strconv.FormatInt(ns/1e9, 10)
-		if frac := ns % 1e9; frac != 0 {
+		// The fraction stays exact (P3DT8H2M1.03S -> 1.03, not
+		// 1.0300000000279397 — K-SecondsFromDurationFunc-5/6/7).
+		secs, frac, _ := splitSecs(d.Secs)
+		secs %= 60
+		lex := strconv.FormatInt(secs, 10)
+		if frac != 0 {
 			lex += "." + strings.TrimRight(fmt.Sprintf("%09d", frac), "0")
 		}
-		if dtSign(d) < 0 && ns != 0 {
+		if dtSign(d) < 0 && (secs != 0 || frac != 0) {
 			lex = "-" + lex
 		}
 		dec, _ := NewDecimalFromString(lex)

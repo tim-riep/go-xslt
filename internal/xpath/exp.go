@@ -104,9 +104,25 @@ func log10(x float64) float64 {
 
 // pow is math.Pow, with the powers to a whole exponent worked out in twice the
 // precision: math.Pow rounds after every step, 10^255 is off by three units.
+// Halves, quarters, eighths and sixteenths go by way of the square root.
 func pow(x, y float64) float64 {
-	n := int(math.Abs(math.Min(math.Max(y, -2000), 2000)))
-	if n < 2 || y == 2 || float64(n) != math.Abs(y) {
+	exp := math.Abs(y)
+	if !(exp <= 2000) {
+		return math.Pow(x, y)
+	}
+	bh, bl := x, 0.0
+	if exp != math.Trunc(exp) && x > 1e-250 && x < 1e250 {
+		// A half (quarter, …) of an exponent is a whole exponent of the square
+		// root, which a double and its remainder hold to twice the precision:
+		// 9^1.5 is 27.
+		for i := 0; i < 4 && exp != math.Trunc(exp); i++ {
+			root := math.Sqrt(bh)
+			bl = (math.FMA(-root, root, bh) + bl) / float64(2*root)
+			bh, exp = root, 2*exp
+		}
+	}
+	n := int(exp)
+	if float64(n) != exp || n < 2 && bl == 0 && bh == x || y == 2 {
 		return math.Pow(x, y)
 	}
 	mul := func(ah, al, bh, bl float64) (float64, float64) {
@@ -115,7 +131,7 @@ func pow(x, y float64) float64 {
 		s := p + e
 		return s, e - float64(s-p)
 	}
-	rh, rl, bh, bl := 1.0, 0.0, x, 0.0
+	rh, rl := 1.0, 0.0
 	for {
 		if n&1 != 0 {
 			rh, rl = mul(rh, rl, bh, bl)

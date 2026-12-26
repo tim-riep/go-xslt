@@ -2074,6 +2074,19 @@ Desktop GUI (**run from `desktop/`**):
   values: a new function with an xs:string parameter goes into its list.
   `validateElementAgainstIn` keeps identity constraints in `openScope` and
   `closeScope`: nothing for them belongs into the path of every element.
+- **Round 49's rules** (long durations; internal/xpath/durseconds.go). The
+  seconds of a duration are a float64 that stands for the shortest decimal
+  reading back as it. Whoever takes them apart uses `splitSecs`, whoever adds
+  two uses `addSecs`, whoever scales them `normSecs`: never `secs * 1e9`, which
+  is noise from 104 days on, and never one `time.Duration` for a whole duration,
+  which ends at 292 years. A date/time result beyond nine digits of a year is
+  FODT0001. `TestDurationSecondsAreDecimals`, `TestLongDurations`.
+  fn:serialize (fn_json.go) makes text nodes of atomic values and separators
+  (Serialization 3.1 §2) and leaves escaping, character maps, the DOCTYPE and
+  normalization to the serializer; the declaration and the DOCTYPE stand once.
+  `serCheckDocument` is SEPM0004. A new parameter goes into `serApply` AND into
+  the options `fnJSSerialize` hands on. `pow` takes halves, quarters, eighths
+  and sixteenths by way of square roots held to twice the precision.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

@@ -381,7 +381,7 @@ func dateDurationArith(op string, a, b *Atomic) (Object, error) {
 		}
 		// Not time.Sub: a time.Duration saturates at ±292 years, which
 		// truncates 0001-01-01 − 2005-07-06 (op-subtract-dates-yielding-DTD-8).
-		secs := float64(a.tmv().Unix()-b.tmv().Unix()) + float64(a.tmv().Nanosecond()-b.tmv().Nanosecond())/1e9
+		secs := addSecs(float64(a.tmv().Unix()-b.tmv().Unix()), joinSecs(0, int64(a.tmv().Nanosecond()-b.tmv().Nanosecond())))
 		return NewDuration(XSdayTimeDuration, Duration{Secs: secs}), nil
 	case isDurationType(a.T) && isDurationType(b.T):
 		// +/-/div require the SAME duration subtype: yearMonth with yearMonth
@@ -395,9 +395,9 @@ func dateDurationArith(op string, a, b *Atomic) (Object, error) {
 		}
 		switch op {
 		case "+":
-			return durationResult(a.T, float64(a.durv().Months)+float64(b.durv().Months), a.durv().Secs+b.durv().Secs)
+			return durationResult(a.T, float64(a.durv().Months)+float64(b.durv().Months), addSecs(a.durv().Secs, b.durv().Secs))
 		case "-":
-			return durationResult(a.T, float64(a.durv().Months)-float64(b.durv().Months), a.durv().Secs-b.durv().Secs)
+			return durationResult(a.T, float64(a.durv().Months)-float64(b.durv().Months), addSecs(a.durv().Secs, -b.durv().Secs))
 		case "div":
 			// duration div duration → xs:decimal ratio (same duration subtype),
 			// computed EXACTLY: a float64 quotient rounded back to a decimal
@@ -482,17 +482,7 @@ func durationResult(t AtomType, months, secs float64) (Object, error) {
 	if months == 0 {
 		months = 0 // never -0
 	}
-	return NewDuration(t, Duration{Months: int(months), Secs: normDurSecs(secs)}), nil
-}
-
-// normDurSecs rounds a seconds value to whole nanoseconds, removing the
-// binary noise of float arithmetic (3.1 + 56.303 → 59.403 exactly enough to
-// compare equal to the parsed literal — K-DayTimeDurationAdd-3).
-func normDurSecs(s float64) float64 {
-	if math.Abs(s) > 1e15 {
-		return s
-	}
-	return math.Round(s*1e9) / 1e9
+	return NewDuration(t, Duration{Months: int(months), Secs: normSecs(secs)}), nil
 }
 
 // secondsRat is a number of seconds as the decimal it stands for: PT0.3S is
@@ -527,6 +517,12 @@ func addDurationToDate(d *Atomic, dur *Atomic, subtract bool) (Object, error) {
 		months, secs = -months, -secs
 	}
 	tm := d.tmv()
+	// F&O 3.1 §9.1.1: FODT0001 for a result beyond the years the engine has
+	// (the nine digits of buildTime). The bounds here keep the arithmetic
+	// from wrapping before that is asked.
+	if months > 1e11 || months < -1e11 || math.Abs(secs) > 1e17 {
+		return nil, fmt.Errorf("err:FODT0001: date/time arithmetic overflow")
+	}
 	if months != 0 {
 		// XML Schema Appendix E: the day is clamped to the length of the
 		// target month rather than overflowing into the next one
@@ -545,7 +541,24 @@ func addDurationToDate(d *Atomic, dur *Atomic, subtract bool) (Object, error) {
 		}
 		tm = time.Date(y, time.Month(mo+1), day, tm.Hour(), tm.Minute(), tm.Second(), tm.Nanosecond(), tm.Location())
 	}
-	tm = tm.Add(time.Duration(secs * float64(time.Second)))
+	if secs != 0 {
+		// Not one time.Add: a time.Duration ends at 292 years. The zones have
+		// fixed offsets, so a day is 24 hours.
+		whole, ns, _ := splitSecs(secs)
+		if secs < 0 {
+			whole, ns = -whole, -ns
+		}
+		if d.T == XStime { // only the clock counts
+			whole %= 86400
+		}
+		if days := whole / 86400; days > 1e5 || days < -1e5 {
+			tm, whole = tm.AddDate(0, 0, int(days)), whole%86400
+		}
+		tm = tm.Add(time.Duration(whole)*time.Second + time.Duration(ns))
+	}
+	if y := tm.Year(); y > 999999999 || y < -999999999 {
+		return nil, fmt.Errorf("err:FODT0001: date/time arithmetic overflow")
+	}
 	switch d.T {
 	case XStime:
 		// xs:time arithmetic wraps modulo 24h: only the clock survives, on

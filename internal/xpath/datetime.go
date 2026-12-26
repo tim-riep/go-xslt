@@ -488,59 +488,20 @@ func formatDayTime(secs float64) string {
 	return b.String()
 }
 
-// writeDayTimeFloat is the float-based fallback for huge durations whose
-// nanosecond count overflows int64.
-func writeDayTimeFloat(b *strings.Builder, secs float64, forceZero bool) {
-	days := int64(secs / 86400)
-	rem := secs - float64(days)*86400
-	hours := int64(rem / 3600)
-	rem -= float64(hours) * 3600
-	mins := int64(rem / 60)
-	rem -= float64(mins) * 60
-	if days > 0 {
-		unit(b, days, 'D')
-	}
-	if hours == 0 && mins == 0 && rem == 0 {
-		if days == 0 && forceZero {
-			b.WriteString("T0S")
-		}
-		return
-	}
-	b.WriteByte('T')
-	if hours > 0 {
-		unit(b, hours, 'H')
-	}
-	if mins > 0 {
-		unit(b, mins, 'M')
-	}
-	if rem != 0 {
-		if rem == math.Trunc(rem) {
-			unit(b, int64(rem), 'S')
-		} else {
-			b.WriteString(strconv.FormatFloat(rem, 'f', -1, 64) + "S")
-		}
-	}
-}
-
 func writeDayTime(b *strings.Builder, secs float64, forceZero bool) {
 	// Decompose in integer NANOSECONDS so no binary drift reaches the output
 	// (P31DT3H2M10.001S must round-trip; PT1M1231.432S -> PT21M31.432S —
-	// K-SeqExprCast-163/186+). Beyond int64-ns range (~9.2e9 s), a value can
-	// only have come from a huge lexical anyway — fall back to float
-	// rendering (date-073's P1234567890DT...S).
-	if math.Abs(secs) >= 9.2e9 {
-		writeDayTimeFloat(b, secs, forceZero)
+	// K-SeqExprCast-163/186+).
+	total, frac, ok := splitSecs(secs)
+	if !ok { // beyond int64: only the days say anything
+		b.WriteString(strconv.FormatFloat(math.Trunc(secs/86400), 'f', -1, 64) + "D")
 		return
 	}
-	totalNs := int64(math.Round(secs * 1e9))
-	days := totalNs / (86400 * 1e9)
-	rem := totalNs % (86400 * 1e9)
-	hours := rem / (3600 * 1e9)
-	rem %= 3600 * 1e9
-	mins := rem / (60 * 1e9)
-	rem %= 60 * 1e9
-	wholeSec := rem / 1e9
-	frac := rem % 1e9
+	days := total / 86400
+	rem := total % 86400
+	hours := rem / 3600
+	mins := rem / 60 % 60
+	wholeSec := rem % 60
 	if days > 0 {
 		unit(b, days, 'D')
 	}

@@ -325,7 +325,7 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 	// SEPM0016: a doctype-public value containing a character outside the XML
 	// PubidChar repertoire is not a legal public identifier (output-0284, per
 	// XSLT 2.0 Erratum E3).
-	if isXML && cfg.DoctypePublic != "" && !validPubidLiteral(cfg.DoctypePublic) {
+	if isXML && cfg.DoctypePublic != "" && !xpath.ValidPubidLiteral(cfg.DoctypePublic) {
 		return fmt.Errorf("err:SEPM0016: doctype-public %q is not a valid public identifier", cfg.DoctypePublic)
 	}
 
@@ -340,7 +340,7 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 	// 0192/0193 — "fully-normalized" is spec-legal but requires normalization
 	// analysis this engine doesn't implement, so it's treated as unsupported
 	// too, one of the two error codes output-0193 explicitly accepts).
-	if cfg.NormalizationForm != "" && !supportedNormalizationForm(cfg.NormalizationForm) {
+	if cfg.NormalizationForm != "" && !xpath.SupportedNormalizationForm(cfg.NormalizationForm) {
 		return fmt.Errorf("err:SESU0011: unsupported normalization-form %q", cfg.NormalizationForm)
 	}
 
@@ -410,30 +410,6 @@ func htmlVersionAtLeast5(cfg Output) bool {
 	}
 	f, err := strconv.ParseFloat(v, 64)
 	return err == nil && f >= 5
-}
-
-// validPubidLiteral reports whether s consists solely of XML PubidChars
-// (the grammar for a DOCTYPE PUBLIC identifier literal): #x20 | #xD | #xA |
-// [a-zA-Z0-9] | [-'()+,./:=?;!*#@$_%].
-func validPubidLiteral(s string) bool {
-	for _, r := range s {
-		switch {
-		case r == ' ' || r == '\r' || r == '\n':
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		case strings.ContainsRune("-'()+,./:=?;!*#@$_%", r):
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func supportedNormalizationForm(v string) bool {
-	switch v {
-	case "none", "NFC", "NFD", "NFKC", "NFKD":
-		return true
-	}
-	return false
 }
 
 // serializationTopLevel mirrors xmltree's own topLevel: the nodes actually

@@ -1371,6 +1371,9 @@ type serParams struct {
 	nodeMethod    string // json-node-output-method
 	encoding      string
 	undeclarePfx  bool // undeclare-prefixes
+	doctypePublic string
+	doctypeSystem string
+	normForm      string // normalization-form
 }
 
 // serBool interprets a serialization-parameter boolean ("yes"/"no"/"true"/"false").
@@ -1413,6 +1416,18 @@ func serApply(p *serParams, name, val string) error {
 		p.encoding = val
 	case "undeclare-prefixes":
 		p.undeclarePfx = serBool(val)
+	case "doctype-public":
+		if !ValidPubidLiteral(val) {
+			return fmt.Errorf("err:SEPM0016: doctype-public %q is not a valid public identifier", val)
+		}
+		p.doctypePublic = val
+	case "doctype-system":
+		p.doctypeSystem = val
+	case "normalization-form":
+		if !SupportedNormalizationForm(val) {
+			return fmt.Errorf("err:SESU0011: unsupported normalization-form %q", val)
+		}
+		p.normForm = val
 	}
 	return nil
 }
@@ -1750,18 +1765,29 @@ func serReadCharMapElement(p *serParams, uc *xmltree.Node) error {
 
 // fnJSSerialize implements fn:serialize($seq, $params?). Nodes serialize as XML
 // (or HTML/text) text; the json method renders maps/arrays/atomics as JSON; an
-// item-separator joins the sequence; atomic values use their string value.
+// item-separator joins the sequence; atomic values become text nodes.
 func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 	in := arg(args, 0)
 	p, err := serReadParams(arg(args, 1))
 	if err != nil {
 		return nil, err
 	}
+	xmlLike := p.method == "" || p.method == "xml" || p.method == "xhtml"
+	if xmlLike && p.omitXMLDecl { // Serialization 3.1 §5.1.7
+		if p.standalone != "" {
+			return nil, fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with standalone=%q", p.standalone)
+		}
+		if p.doctypeSystem != "" && p.version != "" && p.version != "1.0" {
+			return nil, fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with doctype-system at version %q", p.version)
+		}
+	}
 	if jsIsEmpty(in) {
 		if p.method == "json" {
 			return NewString("null"), nil
 		}
-		return NewString(""), nil
+		if !xmlLike || p.omitXMLDecl {
+			return NewString(""), nil
+		}
 	}
 	if p.method == "json" {
 		v, err := jsToJSONValue(in, &p)
@@ -1794,6 +1820,10 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		SuppressIndentation: p.suppressInd,
 		XMLVersion:          p.version,
 		UndeclarePrefixes:   p.undeclarePfx,
+		CharacterMap:        serCharMap(p.charMaps),
+		DoctypePublic:       p.doctypePublic,
+		DoctypeSystem:       p.doctypeSystem,
+		NormalizationForm:   p.normForm,
 	}
 	if p.method == "html" {
 		opts.HTMLVersion = p.htmlVersion
@@ -1806,12 +1836,33 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 	// flattened by calling the function array:flatten() before being
 	// copied."
 	items := Flatten(Items(in))
+	if xmlLike && (p.doctypeSystem != "" || p.standalone != "") {
+		if err := serCheckDocument(items, &p); err != nil {
+			return nil, err
+		}
+	}
 	var b strings.Builder
+	write := func(n *xmltree.Node) {
+		b.WriteString(xmltree.Serialize(n, opts))
+		opts.OmitXMLDeclaration = true // it stands once, in front
+		if n.Kind == xmltree.KindElement || n.Kind == xmltree.KindDocument {
+			opts.DoctypePublic, opts.DoctypeSystem = "", "" // before the first element
+		}
+	}
+	// The atomic values and the separators are strings, which steps 3 and 4
+	// make text nodes: a "&" in them is written as a node's is.
+	text := ""
+	flush := func() {
+		if text != "" {
+			write(xmltree.NewText(text))
+			text = ""
+		}
+	}
 	prevAtomic := false
 	for i, it := range items {
 		_, isNode := it.(*xmltree.Node)
 		if i > 0 && (p.hasItemSep || (prevAtomic && !isNode)) {
-			b.WriteString(sep)
+			text += sep
 		}
 		prevAtomic = !isNode
 		switch n := it.(type) {
@@ -1824,15 +1875,17 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 			if n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace {
 				return nil, fmt.Errorf("err:SENR0001: cannot serialize a lone attribute or namespace node")
 			}
-			if len(p.charMaps) > 0 {
-				n = serApplyCharMaps(n, p.charMaps)
-			}
-			b.WriteString(xmltree.Serialize(n, opts))
+			flush()
+			write(n)
 		case *Map, *Function:
 			return nil, fmt.Errorf("err:SENR0001: cannot serialize a %T with method %q", it, p.method)
 		default:
-			b.WriteString(itemString(it))
+			text += itemString(it)
 		}
+	}
+	flush()
+	if b.Len() == 0 && xmlLike && !opts.OmitXMLDeclaration {
+		write(xmltree.NewText("")) // the declaration alone
 	}
 	return NewString(b.String()), nil
 }
@@ -1870,15 +1923,15 @@ func serNodeString(n *xmltree.Node, p *serParams) (jsNodeText, error) {
 	if method == "text" {
 		return jsNodeText(n.StringValue()), nil
 	}
-	if p != nil && len(p.charMaps) > 0 {
-		n = serApplyCharMaps(n, p.charMaps)
-	}
 	// An html/xhtml json-node-output-method writes the content-type <meta>
 	// the same way the standalone html serializer does (output-0702,
 	// result-document-1402: the nested document's <head> must gain
 	// http-equiv="Content-Type"); include-content-type defaults to yes and
 	// there is no way to spell it separately for the nested serialization.
 	opts := xmltree.SerializeOptions{Method: method, OmitXMLDeclaration: true}
+	if p != nil {
+		opts.CharacterMap = serCharMap(p.charMaps)
+	}
 	if method == "html" || method == "xhtml" {
 		opts.IncludeContentType = true
 		opts.HTMLVersion = p.htmlVersion
@@ -2742,42 +2795,75 @@ func jsCheckNoDupKeys(v any) error {
 	return nil
 }
 
-// serApplyCharMaps returns a copy of n with use-character-maps substitutions
-// applied to text and attribute values (serialize-xml-138b: {'x':'j','m':'so',
-// 'l':'n'} turns <e>xml</e> into <e>json</e>).
-func serApplyCharMaps(n *xmltree.Node, maps map[string]string) *xmltree.Node {
-	mapStr := func(s string) string {
-		var b strings.Builder
-		for _, r := range s {
-			if rep, ok := maps[string(r)]; ok {
-				b.WriteString(rep)
-			} else {
-				b.WriteRune(r)
+// serCharMap is a character map as the serializer takes it. The replacement is
+// written as it is, without escaping (Serialization 3.1 §11).
+func serCharMap(maps map[string]string) map[rune]string {
+	if len(maps) == 0 {
+		return nil
+	}
+	m := make(map[rune]string, len(maps))
+	for k, v := range maps {
+		for _, r := range k {
+			m[r] = v
+		}
+	}
+	return m
+}
+
+// ValidPubidLiteral reports whether s consists solely of XML PubidChars
+// (the grammar for a DOCTYPE PUBLIC identifier literal): #x20 | #xD | #xA |
+// [a-zA-Z0-9] | [-'()+,./:=?;!*#@$_%].
+func ValidPubidLiteral(s string) bool {
+	for _, r := range s {
+		switch {
+		case r == ' ' || r == '\r' || r == '\n':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune("-'()+,./:=?;!*#@$_%", r):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// SupportedNormalizationForm reports whether v is a value of the
+// normalization-form parameter that this serializer carries out.
+func SupportedNormalizationForm(v string) bool {
+	switch v {
+	case "none", "NFC", "NFD", "NFKC", "NFKD":
+		return true
+	}
+	return false
+}
+
+// serCheckDocument makes the tests of Serialization 3.1 §5.1 for a document
+// that has a document type declaration or says standalone="…": such a one is a
+// single element with nothing but comments and processing instructions beside it.
+func serCheckDocument(items []Item, p *serParams) error {
+	elements, text := 0, p.hasItemSep && p.itemSeparator != "" && len(items) > 1
+	count := func(n *xmltree.Node) {
+		switch n.Kind {
+		case xmltree.KindElement:
+			elements++
+		case xmltree.KindText:
+			text = text || xmltree.TrimSpace(n.Value) != ""
+		}
+	}
+	for _, it := range items {
+		n, ok := it.(*xmltree.Node)
+		switch {
+		case !ok:
+			text = text || itemString(it) != ""
+		case n.Kind == xmltree.KindDocument:
+			for _, c := range n.Children {
+				count(c)
 			}
+		default:
+			count(n)
 		}
-		return b.String()
 	}
-	var clone func(x *xmltree.Node, parent *xmltree.Node) *xmltree.Node
-	clone = func(x *xmltree.Node, parent *xmltree.Node) *xmltree.Node {
-		cp := *x
-		cp.CloneExt()
-		cp.Parent = parent
-		if x.Kind == xmltree.KindText {
-			cp.Value = mapStr(x.Value)
-		}
-		cp.Attrs = make([]*xmltree.Node, len(x.Attrs))
-		for i, a := range x.Attrs {
-			ac := *a
-			ac.CloneExt()
-			ac.Parent = &cp
-			ac.Value = mapStr(a.Value)
-			cp.Attrs[i] = &ac
-		}
-		cp.Children = make([]*xmltree.Node, len(x.Children))
-		for i, ch := range x.Children {
-			cp.Children[i] = clone(ch, &cp)
-		}
-		return &cp
+	if text || elements > 1 {
+		return fmt.Errorf("err:SEPM0004: a document with doctype-system or standalone is a single element without text beside it")
 	}
-	return clone(n, n.Parent)
+	return nil
 }
