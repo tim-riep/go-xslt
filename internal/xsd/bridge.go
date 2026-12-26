@@ -64,6 +64,21 @@ func typeIsComplex(t Type) bool {
 	return ok && c != nil
 }
 
+// schemaContent says for a complex type without simple content what content it
+// has.
+func (s *Schema) schemaContent(t Type) xmltree.SchemaContent {
+	ct, ok := t.(*ComplexType)
+	switch {
+	case !ok || ct == nil || ct.kind == contentSimple:
+		return xmltree.ContentUnknown
+	case ct.kind == contentMixed:
+		return xmltree.ContentMixed
+	case s.effectiveOpenContent(ct) == nil && s.emptyContentType(ct):
+		return xmltree.ContentEmpty
+	}
+	return xmltree.ContentElementOnly
+}
+
 // typeNameOf renders a compiled type as the import-free identity xmltree
 // carries. An ANONYMOUS type has no QName to render, so the result is the zero
 // name — which annotate() turns into a nil Node.SchemaType rather than a
@@ -87,7 +102,7 @@ func (s *Schema) typeNameOf(t Type) xmltree.SchemaTypeName {
 	if n.zero() {
 		n = s.anonName(t)
 	}
-	return xmltree.SchemaTypeName{Namespace: n.Space, Local: n.Local, Complex: typeIsComplex(t)}
+	return xmltree.SchemaTypeName{Namespace: n.Space, Local: n.Local, Complex: typeIsComplex(t), Content: s.schemaContent(t)}
 }
 
 // anonTypeNS is the namespace the synthetic names of ANONYMOUS types live in.
@@ -201,7 +216,7 @@ func (s *Schema) TypeByName(namespace, local string) (xmltree.SchemaTypeName, bo
 	// The name the CALLER asked for is authoritative: a built-in materializes a
 	// fresh unnamed sentinel struct (see resolveType), so typeNameOf would
 	// report the zero name for xs:string.
-	return xmltree.SchemaTypeName{Namespace: namespace, Local: local, Complex: typeIsComplex(t)}, true
+	return xmltree.SchemaTypeName{Namespace: namespace, Local: local, Complex: typeIsComplex(t), Content: s.schemaContent(t)}, true
 }
 
 // ElementDeclared reports whether namespace/local names a global element

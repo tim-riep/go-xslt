@@ -686,6 +686,7 @@ Desktop GUI (**run from `desktop/`**):
   (`Limits` — MaxSteps 20 M, MaxDepth 10,000, lower only), which nested
   `fn:transform` runs SHARE. All limit errors are XPDY0130 (not XTDE0040,
   which means "no such initial template"). `engine/limits_test.go`'s
+  The regex backtracker keeps a stack of its own, bounded in steps and size.
   `TestNoStackOverflow` pins the crash inputs. A new recursive walk over
   input-controlled structure needs the same treatment.
   Entity expansion is bounded the same way: `expansionLimit` (8 × the
@@ -1969,6 +1970,32 @@ Desktop GUI (**run from `desktop/`**):
   an XML version other than 1.0 and 1.1. Tests: `TestOutputSpecMarkup`,
   `TestOutputSpecEncoding`, `TestOutputWriterOctets`,
   `TestEscapersMatchDefinition`.
+- **Round 44's rules** (regular expressions, compared with another processor on
+  random patterns, flags and texts; F&O 3.1 §5.6, XSD 1.1 Part 2 appendix G).
+  A `Regex` (regex_backtrack.go) is RE2 where RE2 gives the right answer, else
+  the `backtracker`: back-references, repetitions RE2 does not count
+  (`beyondRE2`), and under "m" a match that reaches the end of a string ending in
+  a newline (`lineEnds`: neither "^" nor "$" matches behind that newline). Its
+  machine has a stack of its own; beyond `maxBacktrackSteps`/`maxBacktrackStack`
+  it is an ERROR (XPDY0130), never "no match", so every caller takes an error
+  from `MatchString`, `FindAll`, `Split`. A program without counted loops and
+  back-references is `plain` and remembers what it has tried, which makes it
+  linear. `classSet` (regex_set.go) works a class expression out as a set of
+  characters (subtractions nested to any depth, negation); "i" adds the case
+  variants of characters and ranges as WRITTEN, never of an escape
+  (`[\p{Lu}]` stays upper case), and a variant is what fn:lower-case and
+  fn:upper-case say (`caseVariantExceptions` holds where unicode.SimpleFold
+  differs). `FacetPattern` (regex_facet.go) is an XSD pattern facet: after
+  `patternWarm` matches it becomes a table of states (`patternDFA`), which has no
+  answer for patterns that need too many; its answer must stay RE2's
+  (`TestFacetPatternTableMatchesRE2`). The typed value of an element with a
+  complex type follows `SchemaTypeName.Content` (`schemaContent`, internal/xsd;
+  XDM 3.1 §6.2.2: empty content is the empty sequence, element-only FOTY0012,
+  mixed the string), never the children it happens to have: whoever makes a
+  `SchemaTypeName` for a complex type fills it in. Tests:
+  `TestBacktrackerMatchesRE2`, `TestClassSetMatchesReference`,
+  `TestCaseVariantsMatchDefinition`, `TestTypedValueByContentType`,
+  `localtests/xsd/datatypes/pattern.testSet`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change
@@ -2254,13 +2281,9 @@ Desktop GUI (**run from `desktop/`**):
     `fn:local-name-from-QName`/`namespace-uri-from-QName` enforce the
     `xs:QName?` argument's singleton cardinality (XPTY0004 on a multi-node
     selection) like every other optional-singleton argument already does;
-    a bounded-repeat regex quantifier too large for RE2 to compile
-    (`a{2147483647}`) is safely clamped to `len(input)+1` before compiling
-    — provably equivalent, not a behavior change, and specifically
-    engineered to introduce no path that could allocate proportional to
-    the raw count; the `m` flag's exact F&O 3.1 §5.6.2 carve-out (neither
-    `^` nor `$` may match right after a string's own trailing newline,
-    unlike Go's native `(?m)`) is implemented.
+    regular expressions beyond RE2 (back-references, repetitions over 1000,
+    the end of a string under the `m` flag) go to a backtracker of our own
+    (Round 44).
   - Collation: `caseFirst=upper`, `caseLevel=yes`, `backwards=yes` (and
     fr-CA's default backwards) are real, layered over x/text's collators in
     `collLayered` (x/text cannot express them); `reorder=` is not applied and

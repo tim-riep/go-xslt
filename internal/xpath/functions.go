@@ -1,9 +1,11 @@
 package xpath
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"regexp/syntax"
 	"strconv"
 	"strings"
 	"sync"
@@ -1013,7 +1015,11 @@ var coreFuncs = func() map[string]coreFunc {
 			if matchesEmpty {
 				return nil, fmt.Errorf("err:FORX0003: the pattern matches a zero-length string")
 			}
-			return stringsToSeq(re.Split(input, -1)), nil
+			parts, err := re.Split(input)
+			if err != nil {
+				return nil, err
+			}
+			return stringsToSeq(parts), nil
 		},
 		"distinct-values": fnDistinctValues,
 		"reverse":         fnReverse,
@@ -1920,97 +1926,21 @@ func fnMatches(c *Context, a []Object) (Object, error) {
 	}
 	input := ToString(arg(a, 0))
 	re, err := compileRegexForXSDVersion(pattern, flags, xsdVersion)
-	if err != nil && isInvalidRepeatCountErr(err) {
-		// A bounded repeat quantifier {n}/{n,m} whose count is larger than
-		// Go's RE2 engine will even compile (cbcl-matches-038:
-		// 'a{2147483647}') can never be satisfied by THIS input anyway: no
-		// input longer than its own length + 1 could ever supply that many
-		// repetitions of a single-character atom, so clamping every such
-		// huge bound down to len(input)+1 is a provably-equivalent rewrite
-		// for this call — not a behavior change — while staying well under
-		// RE2's own repeat-count ceiling (no allocation/iteration
-		// proportional to the original, astronomically large count).
-		clamped := clampRegexRepeats(pattern, len([]rune(input))+1)
-		if re2, err2 := compileRegexForXSDVersion(clamped, flags, xsdVersion); err2 == nil {
-			re, err = re2, nil
-		}
-	}
 	if err != nil {
 		return nil, err
 	}
-	matchSubject := input
-	if strings.Contains(flags, "m") && strings.HasSuffix(matchSubject, "\n") {
-		// F&O 3.1 §5.6.2's 'm' flag gives '^'/'$' a narrower meaning at the
-		// SUBJECT STRING'S OWN trailing newline than Go's native (?m) does:
-		// '^' matches "the position immediately after a newline character
-		// other than a newline that appears as the last character in the
-		// string", and '$' matches "the position immediately before a
-		// newline character, and the end of the entire string if there is
-		// no newline character at the end of the string" — so neither
-		// anchor may ever match at position len(input) when input ends in
-		// a newline, while Go's (?m) always allows both there regardless
-		// (fn-matches-26: "abcd\ndefg\n" against "^$" must be false, not
-		// true). Dropping exactly the one trailing newline before matching
-		// removes precisely that one over-permitted position — every other
-		// position both engines already agree on (verified by hand against
-		// the spec text for several trailing-newline shapes, including
-		// fn-matches-27/28's siblings) — and stays sound for a
-		// BOOLEAN-only caller: fn:matches never reports offsets or
-		// substrings, so the dropped character can never leak into a
-		// result the way it would for fn:tokenize/fn:replace/
-		// fn:analyze-string (deliberately NOT touched here).
-		matchSubject = matchSubject[:len(matchSubject)-1]
+	ok, err := re.MatchString(input)
+	if err != nil {
+		return nil, err
 	}
-	return re.MatchString(matchSubject), nil
+	return ok, nil
 }
 
-// isInvalidRepeatCountErr reports whether err is Go's regexp/syntax error for
-// a {n}/{n,m} quantifier whose count exceeds RE2's own compiled-program size
-// limit — the specific, narrow failure clampRegexRepeats exists to recover
-// from, not a stand-in for "any regex compile error".
-func isInvalidRepeatCountErr(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "invalid repeat count")
-}
-
-// regexRepeatBound matches a bounded repeat quantifier {n} or {n,m} (with an
-// optional open upper bound {n,}). Used only by clampRegexRepeats, itself
-// only reached after the ORIGINAL pattern already failed to compile because
-// RE2 rejected an unreasonably large count outright.
-var regexRepeatBound = regexp.MustCompile(`\{(\d+)(,(\d*))?\}`)
-
-// clampRegexRepeats rewrites every {n}/{n,m} bound greater than maxReps down
-// to maxReps. Sound specifically as a same-call fallback: maxReps is the
-// caller's own input length (in runes) plus one, and no repeat count larger
-// than that can ever be satisfied by that same input, so the rewrite cannot
-// change the match outcome for THIS call, only make the pattern compilable.
-func clampRegexRepeats(pattern string, maxReps int) string {
-	return regexRepeatBound.ReplaceAllStringFunc(pattern, func(m string) string {
-		sub := regexRepeatBound.FindStringSubmatch(m)
-		n, err := strconv.Atoi(sub[1])
-		if err != nil {
-			return m
-		}
-		if n > maxReps {
-			n = maxReps
-		}
-		if sub[2] == "" {
-			return fmt.Sprintf("{%d}", n)
-		}
-		if sub[3] == "" {
-			return fmt.Sprintf("{%d,}", n)
-		}
-		mx, err := strconv.Atoi(sub[3])
-		if err != nil {
-			return m
-		}
-		if mx > maxReps {
-			mx = maxReps
-		}
-		if mx < n {
-			mx = n
-		}
-		return fmt.Sprintf("{%d,%d}", n, mx)
-	})
+// beyondRE2 reports whether err says that a pattern exceeds a limit of RE2's
+// own: a repeat count above 1000, or a program too large.
+func beyondRE2(err error) bool {
+	var e *syntax.Error
+	return errors.As(err, &e) && (e.Code == syntax.ErrInvalidRepeatSize || e.Code == syntax.ErrLarge)
 }
 
 // fnReplace implements replace(input, pattern, replacement [, flags]).
@@ -2045,7 +1975,7 @@ func fnReplace(c *Context, a []Object) (Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			return re.ReplaceAllString(in, strings.ReplaceAll(replStr, "$", "$$")), nil
+			return re.replaceAll(in, strings.ReplaceAll(replStr, "$", "$$"))
 		}
 		return strings.ReplaceAll(in, pat, replStr), nil
 	}
@@ -2059,7 +1989,7 @@ func fnReplace(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FORX0003: the pattern matches a zero-length string")
 	}
 	repl := xpathReplToGo(replStr, re.NumSubexp())
-	return re.ReplaceAllString(ToString(arg(a, 0)), repl), nil
+	return re.replaceAll(ToString(arg(a, 0)), repl)
 }
 
 // fnStringJoin implements string-join(seq [, sep]).
@@ -2184,8 +2114,8 @@ func CompileRegex(pattern, flags string) (*regexp.Regexp, error) {
 	if err != nil {
 		return nil, err
 	}
-	rx, ok := re.(*regexp.Regexp)
-	if !ok {
+	rx := re.re
+	if rx == nil {
 		return nil, fmt.Errorf("err:FORX0002: back-references are not allowed in this pattern")
 	}
 	return rx, nil
@@ -2194,7 +2124,7 @@ func CompileRegex(pattern, flags string) (*regexp.Regexp, error) {
 // CompileRegexStrict is the XPath-3.1 regex entry point for the host's
 // matches/replace/tokenize/analyze-string (xsl:analyze-string): a bare
 // '{' or '}' is a grammar error there (FORX0002 — analyze-string-097).
-func CompileRegexStrict(pattern, flags string) (Regex, error) {
+func CompileRegexStrict(pattern, flags string) (*Regex, error) {
 	return compileRegexOpts(pattern, flags, true, true, GrammarXPath)
 }
 
@@ -2202,7 +2132,7 @@ func CompileRegexStrict(pattern, flags string) (Regex, error) {
 // analyze-string): the XPath 3.1 regex grammar is XSD 1.1's, where a bare
 // '{' or '}' is not a NormalChar, so those are rejected here. The exported
 // CompileRegex stays lenient: XSD 1.0 patterns may still use them literally.
-func compileRegex(pattern, flags string) (Regex, error) {
+func compileRegex(pattern, flags string) (*Regex, error) {
 	return compileRegexOpts(pattern, flags, true, true, GrammarXPath)
 }
 
@@ -2213,7 +2143,7 @@ func compileRegex(pattern, flags string) (Regex, error) {
 // under 1.0, but legal under 1.1's rewritten charGroupPart production — see
 // RegexGrammar's own doc comment for why the engine defaults to the lenient
 // 1.1 reading absent this signal).
-func compileRegexForXSDVersion(pattern, flags, xsdVersion string) (Regex, error) {
+func compileRegexForXSDVersion(pattern, flags, xsdVersion string) (*Regex, error) {
 	g := GrammarXPath
 	if xsdVersion == "1.0" {
 		g = GrammarXSD10
@@ -2271,7 +2201,7 @@ func checkRegexBraces(p string) error {
 // RE2 regexp. Supported flags: i (case-insensitive), s (dot-all), m
 // (multiline), x (whitespace-insensitive), q (literal). strictBraces applies
 // checkRegexBraces.
-func compileRegexOpts(pattern, flags string, strictBraces, allowBackref bool, grammar RegexGrammar) (Regex, error) {
+func compileRegexOpts(pattern, flags string, strictBraces, allowBackref bool, grammar RegexGrammar) (*Regex, error) {
 	r := compileRegexCached(pattern, flags, strictBraces, allowBackref, grammar)
 	return r.re, r.err
 }
@@ -2280,7 +2210,7 @@ func compileRegexOpts(pattern, flags string, strictBraces, allowBackref bool, gr
 // matches a zero-length string (FORX0003 for fn:tokenize, fn:replace and
 // fn:analyze-string), which is decided once per cached pattern rather than
 // by a match per call.
-func compileRegexEmpty(pattern, flags string) (Regex, bool, error) {
+func compileRegexEmpty(pattern, flags string) (*Regex, bool, error) {
 	r := compileRegexCached(pattern, flags, true, true, GrammarXPath)
 	if r.err != nil {
 		return nil, false, r.err
@@ -2288,7 +2218,7 @@ func compileRegexEmpty(pattern, flags string) (Regex, bool, error) {
 	e := r.empty.Load()
 	if e == 0 {
 		e = 1
-		if r.re.MatchString("") {
+		if ok, _ := r.re.MatchString(""); ok {
 			e = 2
 		}
 		r.empty.Store(e)
@@ -2333,14 +2263,14 @@ type regexKey struct {
 }
 
 type regexResult struct {
-	re  Regex
+	re  *Regex
 	err error
 	// empty records, once asked, whether re matches a zero-length string:
 	// 0 not yet known, 1 no, 2 yes (see compileRegexEmpty).
 	empty *atomic.Int32
 }
 
-func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool, grammar RegexGrammar) (Regex, error) {
+func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool, grammar RegexGrammar) (*Regex, error) {
 	var goFlags string
 	literal := false
 	ignoreWS := false
@@ -2357,7 +2287,7 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 		}
 	}
 	if literal {
-		pattern = regexp.QuoteMeta(pattern)
+		pattern = quoteLiteral(regexp.QuoteMeta(pattern), strings.Contains(goFlags, "i"))
 	} else {
 		if ignoreWS {
 			// F&O 3.1 §5.6.2's own worked example: the 'x' flag strips every
@@ -2385,7 +2315,6 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 				return nil, fmt.Errorf("err:FORX0002: %v", err)
 			}
 		}
-		pattern = expandClassSubtraction(pattern)
 		var err error
 		var sawBackref bool
 		pattern, sawBackref, err = xsdRegexToGo(pattern, ignoreWS, strings.Contains(goFlags, "s"), strings.Contains(goFlags, "i"), allowBackref)
@@ -2395,7 +2324,7 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 		if sawBackref {
 			// RE2 has no back-references at all; this pattern gets the
 			// backtracking matcher instead (see regex_backref.go).
-			return compileBackref(pattern, goFlags)
+			return backrefRegex(pattern, goFlags)
 		}
 	}
 	goPattern := pattern
@@ -2403,20 +2332,33 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 		goPattern = "(?" + goFlags + ")" + pattern
 	}
 	re, err := regexp.Compile(goPattern)
-	if err != nil && !literal && allowBackref && isInvalidRepeatCountErr(err) {
+	if err != nil && !literal && allowBackref && beyondRE2(err) {
 		// XSD/XPath regular expressions put no limit on a {n,m} count; 1000 is
 		// RE2's own. The backtracking matcher counts repetitions instead of
 		// unrolling them (unicode90-Ll-021: \p{Ll}{2063}).
-		return compileBackref(pattern, goFlags)
+		return backrefRegex(pattern, goFlags)
 	}
-	return re, err
+	if err != nil {
+		return nil, fmt.Errorf("err:FORX0002: %v", err)
+	}
+	r := &Regex{re: re}
+	if strings.Contains(goFlags, "m") && !literal && hasAnchor(pattern) {
+		r.lineEnds = sync.OnceValue(func() *backtracker {
+			b, err := compileBackref(pattern, goFlags)
+			if err != nil {
+				return nil
+			}
+			return b
+		})
+	}
+	return r, nil
 }
 
 // xsdRegexToGo translates the XSD-regex-specific constructs our RE2 engine does
 // not understand natively: the multi-character escapes \i \I \c \C, and (under
 // the 'x' flag) whitespace removal that respects character classes and escapes.
-// Constructs RE2 cannot express at all (back-references, class subtraction) are
-// left for regexp.Compile to reject. Outside dot-all mode the XSD/XPath '.'
+// A class RE2 cannot say (a subtraction, any class under the "i" flag) is
+// written as its set (regex_set.go); back-references are reported to the caller. Outside dot-all mode the XSD/XPath '.'
 // excludes BOTH #xA and #xD (RE2's excludes only #xA), so it becomes [^\n\r]
 // (fn-replace-43).
 //
@@ -2431,8 +2373,21 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 	var b strings.Builder
 	inClass := false
 	rs := []rune(p)
+	// The escapes for a set of characters are "unaffected by the i flag"
+	// (F&O 3.1 §5.6.2).
+	exact, exactEnd := "", ""
+	if caseInsensitive {
+		exact, exactEnd = "(?-i:", ")"
+	}
 	for i := 0; i < len(rs); i++ {
 		r := rs[i]
+		if r == '[' && !inClass && (caseInsensitive || hasSubtraction(rs, i)) {
+			if set, end, ok := classSet(rs, i, caseInsensitive); ok {
+				b.WriteString(setToGo(set, caseInsensitive))
+				i = end
+				continue
+			}
+		}
 		if r == '\\' && i+1 < len(rs) {
 			n := rs[i+1]
 			switch n {
@@ -2457,9 +2412,9 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 						b.WriteString(cls)
 					}
 				} else if neg {
-					b.WriteString("[^" + cls + "]")
+					b.WriteString(exact + "[^" + cls + "]" + exactEnd)
 				} else {
-					b.WriteString("[" + cls + "]")
+					b.WriteString(exact + "[" + cls + "]" + exactEnd)
 				}
 				i++
 				continue
@@ -2490,14 +2445,14 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 					// \w = ¬(P∪Z∪C) = exactly L∪M∪N∪S — no underscore (reZ002)
 					b.WriteString(`\p{L}\p{M}\p{N}\p{S}`)
 				case n == 'w':
-					b.WriteString(`[\p{L}\p{M}\p{N}\p{S}]`)
+					b.WriteString(exact + `[\p{L}\p{M}\p{N}\p{S}]` + exactEnd)
 				case inClass && n == 'S':
 					// \S = ¬{space, tab, nl, cr}, emitted as explicit ranges (reG25)
 					b.WriteString(`\x00-\x08\x0B\x0C\x0E-\x1F\x{21}-\x{10FFFF}`)
 				case neg:
-					b.WriteString("[^" + body + "]")
+					b.WriteString(exact + "[^" + body + "]" + exactEnd)
 				default:
-					b.WriteString("[" + body + "]")
+					b.WriteString(exact + "[" + body + "]" + exactEnd)
 				}
 				i++
 				continue
@@ -2532,7 +2487,7 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 						if inClass {
 							b.WriteString(body)
 						} else {
-							b.WriteString("[" + body + "]")
+							b.WriteString(exact + "[" + body + "]" + exactEnd)
 						}
 						i = j
 						continue
@@ -2553,7 +2508,11 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 						if !ok {
 							return "", false, fmt.Errorf("err:FORX0002: unknown Unicode block %q", name)
 						}
-						b.WriteString(blockClass(body, neg, inClass))
+						if inClass {
+							b.WriteString(blockClass(body, neg, inClass))
+						} else {
+							b.WriteString(exact + blockClass(body, neg, inClass) + exactEnd)
+						}
 						i = j
 						continue
 					}
@@ -2630,6 +2589,12 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 		case ' ', '\t', '\n', '\r':
 			if ignoreWS && !inClass {
 				continue // 'x' flag: ignore whitespace outside classes
+			}
+		}
+		if caseInsensitive && !inClass {
+			if f := foldLiteral(r); f != "" {
+				b.WriteString(f)
+				continue
 			}
 		}
 		b.WriteRune(r)

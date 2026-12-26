@@ -142,7 +142,7 @@ type valRequest struct {
 // is xs:untypedAtomic, which this engine represents as an ABSENT annotation
 // (TypeAnno 0, SchemaType nil) — the same representation an unvalidated node
 // has always had.
-var anyTypeName = xmltree.SchemaTypeName{Namespace: xsdNS, Local: "anyType", Complex: true}
+var anyTypeName = xmltree.SchemaTypeName{Namespace: xsdNS, Local: "anyType", Complex: true, Content: xmltree.ContentMixed}
 
 // --- compile time -----------------------------------------------------------
 

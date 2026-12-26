@@ -5,7 +5,6 @@ import (
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"maps"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -2261,7 +2260,7 @@ func (c *compiler) parseUnion(st *SimpleType, u *xmltree.Node) error {
 }
 
 func (c *compiler) parseFacets(st *SimpleType, r *xmltree.Node) error {
-	var patternGroup []*regexp.Regexp
+	var patternGroup []*xpath.FacetPattern
 	var patternSrc []string
 	seen := map[string]bool{}
 	for _, f := range r.Children {
@@ -2367,7 +2366,7 @@ func (c *compiler) parseFacets(st *SimpleType, r *xmltree.Node) error {
 		}
 	}
 	if len(patternGroup) > 0 {
-		st.facets.patterns = [][]*regexp.Regexp{patternGroup}
+		st.facets.patterns = [][]*xpath.FacetPattern{patternGroup}
 		if c.keepDocs {
 			st.facets.patternSrc = [][]string{patternSrc}
 		}

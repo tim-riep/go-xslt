@@ -6366,7 +6366,10 @@ func (eng *engine) execAnalyzeString(n *analyzeString, r rt, out *xmltree.Node) 
 		matching bool
 		groups   []string
 	}
-	matches := re.FindAllStringSubmatchIndex(input, -1)
+	matches, err := re.FindAll(input)
+	if err != nil {
+		return errAt(n.el, "%v", err)
+	}
 	segs := make([]segment, 0, 2*len(matches)+1)
 	last := 0
 	for _, m := range matches {

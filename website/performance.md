@@ -2124,8 +2124,14 @@ libxslt's time to where it is now:
   errors as the principal one. Escaping goes straight into the output buffer in
   one pass, which takes 3 % of the instructions and 4 % of the allocations out of
   the `html` workload.
+- a forty-fourth round went through *regular expressions*. A pattern facet of a
+  schema that is used often becomes a table with one step per character: a
+  match takes 8 to 60 ns instead of 70 to 500. Patterns with back-references
+  no longer depend on the depth of the program's stack, repetitions have no upper
+  limit, in schemas either, and case-insensitive matching, nested class
+  subtraction and the anchors under the `m` flag follow the specification.
 
-The sixth to forty-third rounds were each measured on Linux (a 4-core x86-64
+The sixth to forty-fourth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured with version 0.5.1, after the thirty-third.
 

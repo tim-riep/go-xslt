@@ -948,18 +948,13 @@ func validateXSDRegex(pat string, ver Version) error {
 	return nil
 }
 
-// compileXSDPattern translates an XSD pattern to a whole-value Go matcher. XSD
-// patterns match the entire value, so the translated Go regex is anchored with
-// \A…\z (XSD's own ^/$ are literal characters, handled by the translator).
-func compileXSDPattern(pat string, ver Version) (*regexp.Regexp, error) {
+// compileXSDPattern compiles an XSD pattern, which matches the whole of a value.
+// XSD's own ^ and $ are literal characters.
+func compileXSDPattern(pat string, ver Version) (*xpath.FacetPattern, error) {
 	if ver == Version11 {
 		pat = rewriteUnknownBlocks(pat)
 	}
-	re, err := xpath.CompileRegex(escapeXSDAnchors(pat), "")
-	if err != nil {
-		return nil, err
-	}
-	return regexp.Compile(`\A(?:` + re.String() + `)\z`)
+	return xpath.CompileFacetPattern(escapeXSDAnchors(pat))
 }
 
 // rewriteUnknownBlocks replaces top-level \\p{IsX}/\\P{IsX} atoms naming a

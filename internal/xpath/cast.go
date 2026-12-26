@@ -218,7 +218,13 @@ func atomizeOne(o Object) (a Item, n int, err error) {
 		if x.Kind == xmltree.KindElement && x.Nilled() {
 			return nil, 0, nil
 		}
-		if x.ListTyped() || isElementOnlyCandidate(x) {
+		if x.ListTyped() {
+			return nil, 2, nil
+		}
+		switch complexContent(x) {
+		case xmltree.ContentEmpty:
+			return nil, 0, nil
+		case xmltree.ContentElementOnly:
 			return nil, 2, nil
 		}
 	}
@@ -320,21 +326,10 @@ func atomizeItem(out []Item, it Item) ([]Item, error) {
 				out = append(out, items...)
 				return out, nil
 			}
-			// A validated element whose type has no simple content at
-			// all — element-only complex content, with TypeAnno left at
-			// zero because there is no built-in primitive to atomize
-			// through (see internal/xsd/bridge.go's typeAnnoFor) — has
-			// no typed value: F&O 3.1's atomization rule raises
-			// err:FOTY0012 rather than falling back to a lenient
-			// untypedAtomic reading (fn-normalize-space-24,
-			// fn-string-length-23). Scoped to a node with at least one
-			// ELEMENT child and no non-whitespace text of its own, so a
-			// genuinely MIXED-content type (whose typed value IS the
-			// untypedAtomic string value, not an error — this engine
-			// has no separate "mixed vs element-only" bit on
-			// SchemaTypeName to tell the two apart from the annotation
-			// alone) is not misclassified merely for lacking one.
-			if isElementOnlyCandidate(nd) {
+			switch complexContent(nd) {
+			case xmltree.ContentEmpty:
+				return out, nil
+			case xmltree.ContentElementOnly:
 				return out, fmt.Errorf("err:FOTY0012: element %q has element-only content and no typed value", nd.Local())
 			}
 		}
@@ -347,31 +342,19 @@ func atomizeItem(out []Item, it Item) ([]Item, error) {
 	return out, nil
 }
 
-// isElementOnlyCandidate reports whether a validated element's simple-content
-// facts (SchemaType.Complex true, no simple typed value at all — see the
-// caller in Atomize) make it a genuine element-only-content case rather than
-// a mixed-content one, which this engine cannot otherwise tell apart from the
-// annotation alone. An element with at least one ELEMENT child and no
-// non-whitespace text of its own is exactly what element-only content always
-// looks like (character data other than whitespace is not permitted there at
-// all); a mixed-content element, by contrast, ordinarily carries real text.
-func isElementOnlyCandidate(nd *xmltree.Node) bool {
-	if nd.Kind != xmltree.KindElement || nd.SchemaType() == nil || !nd.SchemaType().Complex ||
-		nd.TypeAnno() != 0 || nd.ListTyped() {
-		return false
+// complexContent is the content an element has by its type: ContentUnknown for
+// one that has a typed value of its own (not validated, a simple type, simple
+// content). XDM 3.1 §6.2.2 (dm:typed-value): the typed value is empty for empty
+// content, the string value for mixed content and does not exist for
+// element-only content.
+func complexContent(nd *xmltree.Node) xmltree.SchemaContent {
+	if nd.Kind != xmltree.KindElement {
+		return xmltree.ContentUnknown
 	}
-	hasElem := false
-	for _, c := range nd.Children {
-		switch c.Kind {
-		case xmltree.KindElement:
-			hasElem = true
-		case xmltree.KindText:
-			if xmltree.TrimSpace(c.Value) != "" {
-				return false
-			}
-		}
+	if st := nd.SchemaType(); st != nil && nd.TypeAnno() == 0 && !nd.ListTyped() {
+		return st.Content
 	}
-	return hasElem
+	return xmltree.ContentUnknown
 }
 
 // CastTo casts an atomic item to the target type, returning an *Atomic or an

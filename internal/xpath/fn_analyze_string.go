@@ -21,7 +21,7 @@ var (
 	asNonMatch = asName("non-match")
 	asGroup    = asName("group")
 	asNr       = &xmltree.Name{Local: "nr"}
-	asAnyType  = &xmltree.SchemaTypeName{Namespace: nsXS, Local: "anyType", Complex: true}
+	asAnyType  = &xmltree.SchemaTypeName{Namespace: nsXS, Local: "anyType", Complex: true, Content: xmltree.ContentMixed}
 )
 
 // asName builds a name in the fn namespace.
@@ -94,7 +94,10 @@ func fnAnalyzeString(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FORX0003: the pattern matches a zero-length string")
 	}
 	parents := asGroupParents(ToString(arg(a, 1)), flags)
-	locs := re.FindAllStringSubmatchIndex(input, -1)
+	locs, err := re.FindAll(input)
+	if err != nil {
+		return nil, err
+	}
 	var b asBuilder
 	b.size(locs, len(input))
 	doc := b.Node()

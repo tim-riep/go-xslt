@@ -253,7 +253,11 @@ func (f *facetSet) checkPatternEnumIn(v string, prim xpath.AtomType, at *xmltree
 	for _, group := range f.patterns {
 		ok := false
 		for _, re := range group {
-			if re.MatchString(v) {
+			m, err := re.Match(v)
+			if err != nil {
+				return ErrUnsupported // the matcher's bound: no verdict
+			}
+			if m {
 				ok = true
 				break
 			}

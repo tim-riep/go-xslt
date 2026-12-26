@@ -5,7 +5,6 @@ import (
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 
 	"fmt"
-	"regexp"
 	"sync"
 
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -102,7 +101,7 @@ type SimpleType struct {
 
 // facetSet holds the constraining facets declared at one restriction step.
 type facetSet struct {
-	patterns [][]*regexp.Regexp
+	patterns [][]*xpath.FacetPattern
 	// patternSrc is patterns' source text, group for group (CompileWithDocs only).
 	patternSrc [][]string
 

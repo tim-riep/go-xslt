@@ -1588,7 +1588,8 @@ func checkAssert(a fotsAssert, env assertEnv, result xpath.Object, resErr error,
 		if err != nil {
 			return "fail", "regex"
 		}
-		return pass(re.MatchString(got))
+		ok, err = re.MatchString(got)
+		return pass(ok && err == nil)
 	case "assert-serialization-error":
 		// The query must run without error; only serializing its result fails.
 		if resErr != nil {

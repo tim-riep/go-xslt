@@ -46,7 +46,20 @@ type SchemaTypeName struct {
 	// compared on its own, before any node is annotated with it at all
 	// (@as="element(x, myns:Foo)" resolves myns:Foo at compile time).
 	Complex bool
+	// Content is the content of a complex type as the typed value of an
+	// element asks for it (XDM 3.1 §6.2.2).
+	Content SchemaContent
 }
+
+// SchemaContent is the kind of content a complex type has.
+type SchemaContent uint8
+
+const (
+	ContentUnknown     SchemaContent = iota // a simple type, or nothing said
+	ContentEmpty                            // the typed value is the empty sequence
+	ContentElementOnly                      // there is no typed value (FOTY0012)
+	ContentMixed                            // the string value, as xs:untypedAtomic
+)
 
 // Node is a single node in the tree. Not all fields apply to all kinds:
 //   - Document/Element: Children (and Attrs/NS for Element)

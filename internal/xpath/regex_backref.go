@@ -2,35 +2,23 @@ package xpath
 
 import (
 	"fmt"
+	"math"
 	"regexp"
+	"regexp/syntax"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-// This file implements the one XPath/XSD regex feature RE2 cannot express:
-// BACK-REFERENCES (\1 … \9, and multi-digit forms). A pattern that uses one is
-// compiled here into a small backtracking matcher instead of an RE2 program;
-// every other pattern still goes straight to regexp.Compile, so the RE2 path —
-// and with it the XSD pattern-facet validator, which forbids back-references
-// outright — is completely untouched.
+// This file reads the patterns RE2 cannot run — those with a back-reference
+// (\1 … \9, and multi-digit forms) and those beyond its limits, such as
+// \d{2000} — for the backtracking matcher of regex_backtrack.go. Every other
+// pattern goes to regexp.Compile, and so do all of XSD's pattern facets, which
+// know no back-references.
 //
-// The matcher deliberately delegates every SINGLE-CHARACTER decision (literals,
-// escapes, character classes, \p{…} categories, the translated '.') back to
-// RE2: each leaf atom is compiled on its own as ^(?:atom)$ and tested against
-// one rune. Only the control structure — concatenation, alternation, groups,
-// quantifiers, anchors and the back-references themselves — is interpreted
-// here, which keeps the character-level semantics identical to the RE2 path.
-
-// Regex is the compiled-regex handle the XPath regex functions use. Both
-// *regexp.Regexp and the back-reference engine below satisfy it.
-type Regex interface {
-	MatchString(s string) bool
-	FindAllStringSubmatchIndex(s string, n int) [][]int
-	Split(s string, n int) []string
-	ReplaceAllString(src, repl string) string
-	NumSubexp() int
-}
+// Every SINGLE-CHARACTER atom (a literal, an escape, a character class, the
+// translated '.') is parsed by regexp/syntax into the set of characters it
+// matches, so that its meaning is the same on both ways.
 
 // ---- AST -------------------------------------------------------------------
 
@@ -47,7 +35,7 @@ type brGroup struct {
 	idx  int // 1-based capture index; 0 = non-capturing
 	body brNode
 }
-type brLeaf struct{ re *regexp.Regexp } // matches exactly one rune
+type brLeaf struct{ set *runeSet } // matches exactly one character
 type brBackref struct {
 	n  int
 	ci bool
@@ -68,6 +56,7 @@ type brParser struct {
 	src    []rune
 	pos    int
 	ngroup int
+	depth  int  // of open groups
 	ci     bool // 'i' in scope
 	multi  bool // 'm' in scope (affects the anchors)
 	// closed holds the capture groups whose ')' has already been consumed. A
@@ -84,7 +73,7 @@ type brParser struct {
 // compileBackref builds the backtracking matcher for an ALREADY-TRANSLATED
 // pattern (Go regexp syntax, as produced by xsdRegexToGo) plus the global
 // flag letters that would otherwise have been written as a (?…) prefix.
-func compileBackref(pattern, goFlags string) (Regex, error) {
+func compileBackref(pattern, goFlags string) (*backtracker, error) {
 	p := &brParser{
 		src:    []rune(pattern),
 		ci:     strings.Contains(goFlags, "i"),
@@ -99,7 +88,7 @@ func compileBackref(pattern, goFlags string) (Regex, error) {
 	if p.pos != len(p.src) {
 		return nil, fmt.Errorf("err:FORX0002: unexpected %q in regular expression", string(p.src[p.pos]))
 	}
-	return &backrefRegex{root: node, ngroup: p.ngroup, multi: p.multi}, nil
+	return newBacktracker(node, p.ngroup, p.multi), nil
 }
 
 func (p *brParser) parseAlt() (brNode, error) {
@@ -182,10 +171,7 @@ func parseBrace(rs []rune, i int) (min, max, next int, ok bool) {
 	if j == start {
 		return 0, 0, 0, false
 	}
-	min, err := strconv.Atoi(string(rs[start:j]))
-	if err != nil {
-		return 0, 0, 0, false
-	}
+	min = repeatCount(rs[start:j])
 	max = min
 	if j < len(rs) && rs[j] == ',' {
 		j++
@@ -196,16 +182,22 @@ func parseBrace(rs []rune, i int) (min, max, next int, ok bool) {
 		if j == start {
 			max = -1
 		} else {
-			max, err = strconv.Atoi(string(rs[start:j]))
-			if err != nil {
-				return 0, 0, 0, false
-			}
+			max = repeatCount(rs[start:j])
 		}
 	}
 	if j >= len(rs) || rs[j] != '}' {
 		return 0, 0, 0, false
 	}
 	return min, max, j + 1, true
+}
+
+// repeatCount is the number the digits name, or one no text is long enough for.
+func repeatCount(digits []rune) int {
+	n, err := strconv.Atoi(string(digits))
+	if err != nil || n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return n
 }
 
 func (p *brParser) parseAtom() (brNode, error) {
@@ -250,6 +242,10 @@ func (p *brParser) parseAtom() (brNode, error) {
 }
 
 func (p *brParser) parseGroup() (brNode, error) {
+	if p.depth++; p.depth > 1000 { // regexp/syntax's own bound
+		return nil, fmt.Errorf("err:FORX0002: the regular expression nests too deeply")
+	}
+	defer func() { p.depth-- }()
 	p.pos++ // '('
 	idx := 0
 	savedCI, savedMulti := p.ci, p.multi
@@ -367,18 +363,21 @@ func (p *brParser) parseEscape() (brNode, error) {
 	return p.leaf(src)
 }
 
-// leaf compiles one single-character atom as its own RE2 program, so every
-// character-level decision keeps exactly the semantics the RE2 path has.
+// leaf reads one single-character atom.
 func (p *brParser) leaf(src string) (brNode, error) {
-	pat := "^(?:" + src + ")$"
+	flags := syntax.Perl
 	if p.ci {
-		pat = "(?i)" + pat
+		flags |= syntax.FoldCase
 	}
-	re, err := regexp.Compile(pat)
+	re, err := syntax.Parse(src, flags)
 	if err != nil {
 		return nil, fmt.Errorf("err:FORX0002: invalid regular expression: %v", err)
 	}
-	return &brLeaf{re: re}, nil
+	set, ok := newRuneSet(re)
+	if !ok {
+		return nil, fmt.Errorf("err:FORX0002: %q is not a single character", src)
+	}
+	return &brLeaf{set}, nil
 }
 
 // scanClass returns the index just past the character class starting at i.
@@ -401,257 +400,6 @@ func scanClass(rs []rune, i int) (int, error) {
 		j++
 	}
 	return 0, fmt.Errorf("err:FORX0002: unterminated character class")
-}
-
-// ---- matcher ---------------------------------------------------------------
-
-// backrefRegex is the compiled back-reference-capable pattern.
-type backrefRegex struct {
-	root   brNode
-	ngroup int
-	multi  bool
-}
-
-func (r *backrefRegex) NumSubexp() int { return r.ngroup }
-
-// brRun is one match attempt's mutable state.
-type brRun struct {
-	in    []rune
-	caps  []int // 2*(ngroup+1) rune positions; -1 = not set
-	steps int
-	multi bool
-}
-
-// maxBackrefSteps bounds one match attempt so a pathological pattern fails to
-// match rather than running forever.
-const maxBackrefSteps = 4_000_000
-
-func (m *brRun) match(n brNode, pos int, k func(int) bool) bool {
-	m.steps++
-	if m.steps > maxBackrefSteps {
-		return false
-	}
-	switch v := n.(type) {
-	case *brSeq:
-		return m.matchSeq(v.items, pos, k)
-	case *brAlt:
-		for _, a := range v.alts {
-			saved := append([]int(nil), m.caps...)
-			if m.match(a, pos, k) {
-				return true
-			}
-			copy(m.caps, saved)
-		}
-		return false
-	case *brGroup:
-		if v.idx == 0 {
-			return m.match(v.body, pos, k)
-		}
-		oldS, oldE := m.caps[2*v.idx], m.caps[2*v.idx+1]
-		ok := m.match(v.body, pos, func(end int) bool {
-			ps, pe := m.caps[2*v.idx], m.caps[2*v.idx+1]
-			m.caps[2*v.idx], m.caps[2*v.idx+1] = pos, end
-			if k(end) {
-				return true
-			}
-			m.caps[2*v.idx], m.caps[2*v.idx+1] = ps, pe
-			return false
-		})
-		if !ok {
-			m.caps[2*v.idx], m.caps[2*v.idx+1] = oldS, oldE
-		}
-		return ok
-	case *brRepeat:
-		return m.matchRepeat(v, pos, 0, k)
-	case *brLeaf:
-		if pos < len(m.in) && v.re.MatchString(string(m.in[pos])) {
-			return k(pos + 1)
-		}
-		return false
-	case *brBackref:
-		s, e := m.caps[2*v.n], m.caps[2*v.n+1]
-		if s < 0 || e < 0 {
-			// An unmatched group's back-reference matches the zero-length
-			// string (F&O 5.6.1, and the XSD errata).
-			return k(pos)
-		}
-		want := m.in[s:e]
-		if pos+len(want) > len(m.in) {
-			return false
-		}
-		for i, w := range want {
-			got := m.in[pos+i]
-			if got == w {
-				continue
-			}
-			if v.ci && foldEqual(got, w) {
-				continue
-			}
-			return false
-		}
-		return k(pos + len(want))
-	case *brAnchor:
-		if v.end {
-			if pos == len(m.in) || (m.multi && m.in[pos] == '\n') {
-				return k(pos)
-			}
-			return false
-		}
-		if pos == 0 || (m.multi && m.in[pos-1] == '\n') {
-			return k(pos)
-		}
-		return false
-	}
-	return false
-}
-
-func (m *brRun) matchSeq(items []brNode, pos int, k func(int) bool) bool {
-	if len(items) == 0 {
-		return k(pos)
-	}
-	return m.match(items[0], pos, func(next int) bool {
-		return m.matchSeq(items[1:], next, k)
-	})
-}
-
-func (m *brRun) matchRepeat(v *brRepeat, pos, count int, k func(int) bool) bool {
-	m.steps++
-	if m.steps > maxBackrefSteps {
-		return false
-	}
-	canMore := v.max < 0 || count < v.max
-	more := func() bool {
-		if !canMore {
-			return false
-		}
-		return m.match(v.item, pos, func(next int) bool {
-			if next == pos && count >= v.min {
-				return false // zero-width repetition: stop rather than loop
-			}
-			return m.matchRepeat(v, next, count+1, k)
-		})
-	}
-	if count < v.min {
-		return more()
-	}
-	if v.greedy {
-		if more() {
-			return true
-		}
-		return k(pos)
-	}
-	if k(pos) {
-		return true
-	}
-	return more()
-}
-
-// foldEqual reports whether two runes are equal under simple case folding.
-func foldEqual(a, b rune) bool {
-	return strings.EqualFold(string(a), string(b))
-}
-
-// findAt attempts a match anchored at rune position start, returning the
-// capture vector (in rune positions) or nil.
-func (r *backrefRegex) findAt(in []rune, start int) []int {
-	m := &brRun{in: in, caps: make([]int, 2*(r.ngroup+1)), multi: r.multi}
-	for i := range m.caps {
-		m.caps[i] = -1
-	}
-	end := -1
-	if !m.match(r.root, start, func(e int) bool { end = e; return true }) {
-		return nil
-	}
-	out := make([]int, 2*(r.ngroup+1))
-	copy(out, m.caps)
-	out[0], out[1] = start, end
-	return out
-}
-
-func (r *backrefRegex) MatchString(s string) bool {
-	in := []rune(s)
-	for i := 0; i <= len(in); i++ {
-		if r.findAt(in, i) != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// FindAllStringSubmatchIndex mirrors regexp.Regexp's method, returning BYTE
-// offsets into s.
-func (r *backrefRegex) FindAllStringSubmatchIndex(s string, n int) [][]int {
-	in := []rune(s)
-	byteOf := runeByteOffsets(s, len(in))
-	var out [][]int
-	pos := 0
-	for pos <= len(in) {
-		if n >= 0 && len(out) >= n {
-			break
-		}
-		caps := r.findAt(in, pos)
-		if caps == nil {
-			pos++
-			continue
-		}
-		bcaps := make([]int, len(caps))
-		for i, v := range caps {
-			if v < 0 {
-				bcaps[i] = -1
-			} else {
-				bcaps[i] = byteOf[v]
-			}
-		}
-		out = append(out, bcaps)
-		if caps[1] == caps[0] {
-			pos = caps[1] + 1
-		} else {
-			pos = caps[1]
-		}
-	}
-	return out
-}
-
-// runeByteOffsets maps rune index -> byte offset (with a final entry for the
-// end of the string).
-func runeByteOffsets(s string, nrunes int) []int {
-	offs := make([]int, 0, nrunes+1)
-	for i := range s {
-		offs = append(offs, i)
-	}
-	offs = append(offs, len(s))
-	return offs
-}
-
-func (r *backrefRegex) Split(s string, n int) []string {
-	matches := r.FindAllStringSubmatchIndex(s, -1)
-	var out []string
-	prev := 0
-	for _, m := range matches {
-		if n >= 0 && len(out) >= n-1 {
-			break
-		}
-		out = append(out, s[prev:m[0]])
-		prev = m[1]
-	}
-	out = append(out, s[prev:])
-	return out
-}
-
-func (r *backrefRegex) ReplaceAllString(src, repl string) string {
-	matches := r.FindAllStringSubmatchIndex(src, -1)
-	if len(matches) == 0 {
-		return src
-	}
-	var b strings.Builder
-	prev := 0
-	for _, m := range matches {
-		b.WriteString(src[prev:m[0]])
-		b.WriteString(expandRepl(repl, src, m))
-		prev = m[1]
-	}
-	b.WriteString(src[prev:])
-	return b.String()
 }
 
 // expandRepl expands the Go-style $N / ${N} references in a replacement

@@ -400,6 +400,7 @@ func TestTyAnnotatedNodes(t *testing.T) {
 	unEl.SetValueType(&hs)
 	eo := xmltree.NewElement(xmltree.Name{Local: "eo"})
 	base := tyT("Base")
+	base.Content = xmltree.ContentElementOnly
 	eo.SetSchemaType(&base)
 	eo.Append(xmltree.NewText("\n "))
 	eo.Append(xmltree.NewElement(xmltree.Name{Local: "child"}))
