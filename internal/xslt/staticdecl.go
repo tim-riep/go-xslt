@@ -251,8 +251,8 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 		return nil, "", "", false
 	}
 	hrefBase := baseDir
-	if el.Base() != "" {
-		hrefBase = filepath.Dir(fileuri.StripFile(el.Base()))
+	if ent := el.EntityBase(); ent != "" { // as gatherModules
+		hrefBase = filepath.Dir(fileuri.StripFile(ent))
 	}
 	path := href
 	if strings.IndexByte(path, '#') >= 0 {
