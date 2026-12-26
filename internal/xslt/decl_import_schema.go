@@ -499,12 +499,6 @@ func checkAs(el *xmltree.Node, as string) error {
 	return nil
 }
 
-// parsePatternFor is parseXPathFor for an XSLT match pattern.
-func parsePatternFor(el *xmltree.Node, src string) (*xpath.Pattern, error) {
-	p, err := xpath.ParsePatternSchemaAware(src, schemaLookupFor(el))
-	return p, patternError(err)
-}
-
 // patternError gives an error in a pattern that has no code of its own, or the
 // one of an expression, the code of a pattern.
 func patternError(err error) error {

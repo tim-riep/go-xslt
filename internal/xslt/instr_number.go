@@ -1352,15 +1352,6 @@ func num2ToDigitFamily(s string, zero rune) string {
 	return b.String()
 }
 
-func num2allDigits(s string) bool {
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return s != ""
-}
-
 func num2abs(n int64) int64 {
 	if n < 0 {
 		return -n
