@@ -130,3 +130,21 @@ func TestInsTests(t *testing.T) {
 	}
 	insEnv{}.check(t, cases)
 }
+
+// An item for which a pattern is in error does not match it; only a
+// circularity is an error of the transformation (XSLT 3.0 §5.5.4).
+func TestInsErrorsInPatterns(t *testing.T) {
+	const src = `<l><e k="0"/><e k="1"/><e k="x"/></l>`
+	const bad = `e[(1 idiv xs:integer(@k)) = 1]` // an error for 0 and x
+	const circular = `<xsl:variable name="c" select="$d"/><xsl:variable name="d" select="$c"/>`
+	insEnv{}.check(t, []insCase{
+		{name: "xsl:number/@count", src: src, want: "010", sheet: insOne(`<xsl:for-each select="l/e"><xsl:value-of select="'0'[current()/@k != '1']"/><xsl:number count="` + bad + `" format="1"/></xsl:for-each>`)},
+		{name: "xsl:number/@from", src: src, want: "123", sheet: insOne(`<xsl:for-each select="l/e"><xsl:number level="any" from="l[1 div 0]"/></xsl:for-each>`)},
+		{name: "group-starting-with", src: src, want: "1;2;", sheet: insOne(`<xsl:for-each-group select="l/e" group-starting-with="` + bad + `"><xsl:value-of select="count(current-group())"/>;</xsl:for-each-group>`)},
+		{name: "group-ending-with", src: src, want: "2;1;", sheet: insOne(`<xsl:for-each-group select="l/e" group-ending-with="` + bad + `"><xsl:value-of select="count(current-group())"/>;</xsl:for-each-group>`)},
+		{name: "an accumulator rule", src: src, want: "1", sheet: `<xsl:accumulator name="a" initial-value="0"><xsl:accumulator-rule match="` + bad + `" select="$value + 1"/></xsl:accumulator><xsl:mode use-accumulators="a"/><xsl:template match="/"><xsl:value-of select="accumulator-after('a')"/></xsl:template>`},
+		{name: "a circularity in xsl:number", src: src, code: "XTDE0640", sheet: circular + insOne(`<xsl:for-each select="l/e"><xsl:number count="e[$c]"/></xsl:for-each>`)},
+		{name: "a circularity in a grouping", src: src, code: "XTDE0640", sheet: circular + insOne(`<xsl:for-each-group select="l/e" group-starting-with="e[$c]">1</xsl:for-each-group>`)},
+		{name: "a circularity in an accumulator rule", src: src, code: "XTDE0640", sheet: circular + `<xsl:accumulator name="a" initial-value="0"><xsl:accumulator-rule match="e[$c]" select="1"/></xsl:accumulator><xsl:mode use-accumulators="a"/><xsl:template match="/"><xsl:value-of select="accumulator-after('a')"/></xsl:template>`},
+	})
+}

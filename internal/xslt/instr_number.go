@@ -507,7 +507,7 @@ func (m *num2matcher) match(p *xpath.Pattern, static bool, node *xmltree.Node) (
 	eng.patternDepth++
 	ok, err := p.Match(node, ctx)
 	eng.patternDepth--
-	return ok, err
+	return patternAnswer(ok, err)
 }
 
 // matchesCount reports whether node satisfies @count. When @count is absent the

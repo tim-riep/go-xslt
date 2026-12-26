@@ -733,6 +733,19 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 	return rankTemplates(first, cands)
 }
 
+// patternAnswer is what matching a pattern says of a node: with an error the
+// node does not match, only a circularity is an error of the transformation
+// (XSLT 3.0 §5.5.4), and so is a limit of this engine.
+func patternAnswer(ok bool, err error) (bool, error) {
+	if err == nil {
+		return ok, nil
+	}
+	if msg := err.Error(); strings.Contains(msg, "XTDE0640") || strings.Contains(msg, "XPDY0130") {
+		return false, err
+	}
+	return false, nil
+}
+
 // rankTemplates orders the matches of a matchingTemplates call best-first
 // by (import precedence desc, priority desc, document order desc).
 func rankTemplates(first *Template, cands []*Template) []*Template {
