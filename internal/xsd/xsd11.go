@@ -31,7 +31,7 @@ func (c *compiler) parseAsserts(node *xmltree.Node) ([]*assertion, error) {
 
 func (c *compiler) parseAssert(ch *xmltree.Node) (*assertion, error) {
 	test, _ := ch.AttrLocal("test")
-	p, err := xpath.Parse(test)
+	p, err := parseSchemaXPath(test, ch, "value")
 	if err != nil {
 		// A STATIC XPath error in @test is a schema error (s3_12si04-06's
 		// deliberately malformed expressions); no valid suite schema carries
@@ -42,6 +42,24 @@ func (c *compiler) parseAssert(ch *xmltree.Node) (*assertion, error) {
 	a.defaultNS = c.resolveXPathDefaultNS(ch)
 	a.msgs = assertMessages(ch)
 	return a, nil
+}
+
+// parseSchemaXPath parses the test of an assertion or a type alternative at
+// node. It "does not produce any static error" (Structures §3.13.6.2, XPath
+// Valid): the variables in scope are none but variable, the namespaces those of
+// node.
+func parseSchemaXPath(test string, node *xmltree.Node, variable string) (*xpath.Parsed, error) {
+	var names xpath.NameUses
+	p, err := xpath.ParseNames(test, nil, &names)
+	if err != nil {
+		return nil, err
+	}
+	for _, u := range names.List {
+		if u.Kind == xpath.UseVar && (u.Prefix != "" || u.Local != variable) {
+			return nil, invalidf("XPST0008", "the variable $%s is not declared", u)
+		}
+	}
+	return p, nil
 }
 
 // resolveXPathDefaultNS resolves the effective xpathDefaultNamespace for an
@@ -100,7 +118,7 @@ func (c *compiler) parseAlternatives(node *xmltree.Node) ([]*typeAlternative, er
 		alt := &typeAlternative{ns: ch.InScopeNamespaces()}
 		alt.defaultNS = c.resolveXPathDefaultNS(ch)
 		if test, ok := ch.AttrLocal("test"); ok {
-			p, err := xpath.Parse(test)
+			p, err := parseSchemaXPath(test, ch, "")
 			if err != nil {
 				return nil, invalidf("", "invalid XPath in xs:alternative/@test: %v", err)
 			}
@@ -623,14 +641,14 @@ func typedValueOf(st *SimpleType, raw string) xpath.Object {
 	v := applyWhiteSpace(st.effectiveWhiteSpace(), raw)
 	switch st.variety {
 	case vList:
-		itemPrim := xpath.XSuntypedAtomic
-		if st.item != nil {
-			itemPrim = st.item.resolvePrim()
-		}
 		items := xmlFields(v)
 		seq := make([]xpath.Item, 0, len(items))
-		for _, it := range items {
-			seq = append(seq, typedSimpleValue(it, itemPrim))
+		for _, it := range items { // an item of a union type has its member's type
+			if st.item.variety == vUnion {
+				seq = append(seq, xpath.Items(typedValueOf(st.item, it))...)
+			} else {
+				seq = append(seq, typedSimpleValue(it, st.item.resolvePrim()))
+			}
 		}
 		return xpath.FromItems(seq)
 	case vUnion:
@@ -646,9 +664,9 @@ func typedValueOf(st *SimpleType, raw string) xpath.Object {
 // selectAlternativeType applies conditional type assignment: it returns the type
 // selected by the element declaration's alternatives (1.1 only), or nil to keep
 // the declared type.
-func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) (Type, error) {
+func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) Type {
 	if s.version != Version11 || len(decl.alternatives) == 0 {
-		return nil, nil
+		return nil
 	}
 	// CTA tests see the element's INHERITED attributes too (§3.4.4.1 —
 	// cta0009/cta0014: @type declared inheritable on an ancestor); asserts do
@@ -675,7 +693,7 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) (Typ
 	el = cp
 	for _, alt := range decl.alternatives {
 		if alt.test == nil {
-			return alt.typ, nil // default alternative
+			return alt.typ // default alternative
 		}
 		if ctx.Captured() {
 			ctx = &xpath.Context{} // (and the next element gets a pair of its own)
@@ -694,8 +712,8 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) (Typ
 			continue
 		}
 		if xpath.ToBool(obj) {
-			return alt.typ, nil
+			return alt.typ
 		}
 	}
-	return nil, nil
+	return nil
 }
