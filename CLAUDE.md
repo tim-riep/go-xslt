@@ -2126,6 +2126,13 @@ Desktop GUI (**run from `desktop/`**):
   implementation therefore reads them with `stringParam`, `mapParam`,
   `arrayParam`, `hofFunc` and does not check again; for xs:QName, numeric and
   xs:anyAtomicType it must, since the mode leaves those to it.
+  The mode is for STATIC calls only: a function item, a partial application or a
+  call made by fn:for-each has a context without it (`Context.forItem`), and
+  whoever makes a new kind of function item takes that context too. `pass10` says
+  that compat10 has nothing to do, so a change to one is made in the other;
+  `sigForm.self10` (fn:concat) skips both, for an implementation that answers
+  every argument exactly as compat10 would. `TestCompat10StaticCallsOnly`,
+  `TestCompat10EmptyArguments`.
   *DTDs* (internal/xmltree): declarations are found by the scanner, never by
   searching the text, so a comment, PI or literal hides what it contains;
   a default of an attribute has its references expanded and white space
