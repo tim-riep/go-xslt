@@ -152,8 +152,9 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		// pass too, but reporting that from evalFusedArg — a result more,
 		// a word carried across the loop — cost every call more than the
 		// test it saved: sort read 0.25 % more.) Under 1.0 compatibility
-		// checkSig has rules of its own (compat10).
-		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || !bc && f.argsPass(args, n.pass.Load())) {
+		// checkSig has rules of its own (compat10), for an argument that
+		// is not of the type expected: one that passes is left alone.
+		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || f.argsPass(args, n.pass.Load())) {
 			args, err = checkSig(sig, nsFn, n.Local, args, ctx)
 		}
 		if err == nil {

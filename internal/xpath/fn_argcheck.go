@@ -440,8 +440,8 @@ func (f *sigForm) compat10(fname string, args []Object, ctx *Context) ([]Object,
 	var out []Object
 	for i, a := range args {
 		p := f.spec(i)
-		if p == nil || p.st.Empty {
-			continue
+		if p == nil || p.st.Empty || p.fast(a) {
+			continue // of the type expected (or nothing to check)
 		}
 		if p.occ == '*' || p.occ == '+' {
 			if p.kind == akNode || p.kind == akOther {
@@ -456,7 +456,7 @@ func (f *sigForm) compat10(fname string, args []Object, ctx *Context) ([]Object,
 		if n > 1 {
 			v, n, changed = FromItems([]Item{itemAt(a, 0)}), 1, true
 		}
-		if (p.kind == akNode || p.kind == akOther) && !p.fast(v) {
+		if p.kind == akNode || p.kind == akOther {
 			if _, _, err := p.convert(fname, i, v, ctx); err != nil {
 				return nil, err
 			}

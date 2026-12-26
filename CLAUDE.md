@@ -2118,6 +2118,23 @@ Desktop GUI (**run from `desktop/`**):
   suite wants (si-fork-006); `xsl:call-template` of a template with
   `<xsl:context-item use="absent"/>` has no context operand (§19.8.4.9). Tests:
   space_test.go, `TestAccumulatorApplicability`.
+- **Rules of the coverage round** (tests for what the W3C suites do not reach;
+  spec_*_test.go in internal/xpath, ins_*_test.go in internal/xslt).
+  *Arguments* are checked in ONE place, in 1.0 compatibility mode too
+  (`sigForm.compat10`): there a parameter for a node, a map, an array or a
+  function refuses another value, one for xs:string or xs:double converts. An
+  implementation therefore reads them with `stringParam`, `mapParam`,
+  `arrayParam`, `hofFunc` and does not check again; for xs:QName, numeric and
+  xs:anyAtomicType it must, since the mode leaves those to it.
+  *DTDs* (internal/xmltree): declarations are found by the scanner, never by
+  searching the text, so a comment, PI or literal hides what it contains;
+  a default of an attribute has its references expanded and white space
+  normalized before it is used.
+  *Patterns*: an error while matching means "no match" for every pattern of the
+  stylesheet (§5.5.4), through `patternAnswer`, which lets a circular key and a
+  limit of the engine pass. *Packages*: `hiddenFrom` says what a used package
+  keeps to itself; a lookup in `usesPkg` must ask it. Global parameters given by
+  the host are read through `suppliedValue`/`paramSelect`.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

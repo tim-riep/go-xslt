@@ -4161,10 +4161,6 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 		}
 		r := rt{node: node, pos: i + 1, size: size}
 		cands := eng.matchingTemplates(node, mode)
-		if err := eng.pendingErr; err != nil && cands == nil && strings.Contains(err.Error(), "XTDE0640") {
-			eng.pendingErr = nil
-			return err // a circularity found by a pattern (§5.5.4)
-		}
 		// on-multiple-match="fail": conflict resolution leaving two rules of
 		// the SAME import precedence and priority is XTDE0540 rather than a
 		// silent "last one wins" (error-0540a). Two branches of ONE union
@@ -4176,6 +4172,10 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 			return errAt(cands[0].el, "err:XTDE0540: more than one template rule matches and the mode specifies on-multiple-match=\"fail\"")
 		}
 		if len(cands) == 0 {
+			if err := eng.pendingErr; err != nil && strings.Contains(err.Error(), "XTDE0640") {
+				eng.pendingErr = nil
+				return err // a circularity found by a pattern (§5.5.4)
+			}
 			// Per XSLT spec §6.6: "If the built-in rule was invoked with
 			// parameters, those parameters are passed on in the implicit
 			// xsl:apply-templates instruction" — non-tunnel with-params
