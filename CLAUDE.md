@@ -2177,6 +2177,12 @@ Desktop GUI (**run from `desktop/`**):
   `ruleIndexCalls` nodes, every later one uses the index from its first node.
   What a run remembers of a node goes into its own `rulePicks`. It belongs to
   the Stylesheet, never to a global map. `TestSharedRuleIndex`.
+- **Measured on the `schematron` workload and dropped**: an index of the
+  elements by local name for `//name` (0.96 of the instructions, no time gained
+  on a small document, 7 % on one of 2,000 lines for 18 % more memory: a path
+  from the root is remembered per expression already, so each is walked once);
+  compiling expressions to closures (the dispatch over the expression tree is
+  2.4 % of the run); checking the step names once per path (1.4 %).
 - **Elements share their list of namespace declarations** (`xmltree.NSList`,
   nscover.go): the results of a literal result element, the copies of one
   source scope and every deep copy of such an element point to ONE immutable
