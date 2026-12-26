@@ -947,13 +947,12 @@ func strmExpr(e Expr, cp Posture, env *StreamContext) (Posture, Sweep) {
 		return PostureGrounded, sweep
 
 	case *ArrayExpr:
-		// The draft has no array entry. Arrays hold items the same way maps
-		// do, so members get map:entry's value usage (navigation): an array
-		// may not carry streamed nodes.
+		// §19.8.8: [N, N, ...] and array{N, N, ...}, so an array may not carry
+		// streamed nodes.
 		ops := make([]StreamOperand, 0, len(v.Items))
 		for _, it := range v.Items {
 			p, s := strmExpr(it, cp, env)
-			ops = append(ops, StreamOperand{P: p, S: s, U: UsageNavigation})
+			ops = append(ops, StreamOperand{P: p, S: s, U: UsageNavigation, RECUsage: true})
 		}
 		p, s := strmGeneral(ops, false, env)
 		if !Streamable(p, s) {

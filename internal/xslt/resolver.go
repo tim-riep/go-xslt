@@ -21,7 +21,14 @@ import (
 type fileResolver struct {
 	baseDir string
 	docs    map[string]*xmltree.Node
-	ss      *Stylesheet // for xsl:strip-space, applied to every resolved document too (document-1502)
+	ss      *Stylesheet
+	// space are the xsl:strip-space rules applied to every resolved document
+	// too (document-1502): the principal package's, but for the resolvers
+	// withSpace makes for packages with other rules. Those are in views, each
+	// with documents of its own, and point back through main.
+	space *spaceRules
+	views map[*spaceRules]*fileResolver
+	main  *fileResolver
 	// collections holds the host-supplied fn:collection() bindings, keyed by
 	// resolved absolute path ("" = the default collection).
 	collections map[string][]string
@@ -52,11 +59,36 @@ func newFileResolver(baseDir string, ss *Stylesheet) *fileResolver {
 	if abs, err := filepath.Abs(baseDir); err == nil {
 		baseDir = abs
 	}
-	r := &fileResolver{baseDir: baseDir, docs: map[string]*xmltree.Node{}, ss: ss}
+	r := &fileResolver{baseDir: baseDir, docs: map[string]*xmltree.Node{}, ss: ss, space: keepAllSpace}
 	if ss != nil {
 		r.files = ss.files
+		r.space = &ss.space
 	}
 	return r
+}
+
+// withSpace is the resolver for a package with the given white space rules.
+func (r *fileResolver) withSpace(rules *spaceRules) *fileResolver {
+	if r.main != nil {
+		r = r.main
+	}
+	if rules == r.space || len(rules.strip) == 0 && len(r.space.strip) == 0 {
+		return r
+	}
+	if len(rules.strip) == 0 {
+		rules = keepAllSpace
+	}
+	v := r.views[rules]
+	if v == nil {
+		c := *r
+		v = &c
+		v.docs, v.views, v.space, v.main = map[string]*xmltree.Node{}, nil, rules, r
+		if r.views == nil {
+			r.views = map[*spaceRules]*fileResolver{}
+		}
+		r.views[rules] = v
+	}
+	return v
 }
 
 // setDocValidation records the host's per-document validation requests (see
@@ -125,8 +157,19 @@ func (r *fileResolver) ResolveText(uri string) (string, bool) {
 // has already been read via fn:doc/document() during this run — used to
 // detect a read/write conflict on xsl:result-document (err:XTDE1500).
 func (r *fileResolver) WasRead(uri string) bool {
-	_, ok := r.docs[r.docKey(uri)]
-	return ok
+	if r.main != nil {
+		r = r.main
+	}
+	key := r.docKey(uri)
+	if _, ok := r.docs[key]; ok {
+		return true
+	}
+	for _, v := range r.views {
+		if _, ok := v.docs[key]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // docKey is the document-identity key of uri: the filesystem path for a local
@@ -151,20 +194,18 @@ func (r *fileResolver) resolveNetDoc(key string) (*xmltree.Node, bool) {
 	if err != nil {
 		return nil, false
 	}
-	var strip xmltree.StripSpaceHook
-	if r.ss != nil {
-		strip = r.ss.stripSpaceHook()
-	}
-	doc, err := xmltree.ParseLenient11WithBaseStripSpace(string(resp.Body), "", strip)
+	doc, err := xmltree.ParseLenient11WithBaseStripSpace(string(resp.Body), "", r.stripHook())
 	if err != nil || !hasDocumentElement(doc) {
 		return nil, false
 	}
-	if r.ss != nil {
-		r.ss.applyStripSpace(doc)
-	}
+	r.space.apply(doc)
 	doc.SetBase(key)
 	r.docs[key] = doc
 	return doc, true
+}
+
+func (r *fileResolver) stripHook() xmltree.StripSpaceHook {
+	return r.space.hook(r.ss != nil && r.ss.feat.SchemaAware)
 }
 
 // hasDocumentElement reports whether a parsed resource is a well-formed XML
@@ -201,6 +242,11 @@ func (r *fileResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 	}
 	b, err := r.files.ReadFile(p)
 	if err != nil {
+		if r.main != nil {
+			// A document the host supplied (the source, under its URI).
+			d, ok := r.main.docs[p]
+			return d, ok
+		}
 		return nil, false
 	}
 	// Parsed with its OWN directory as the base, so a DOCTYPE naming an
@@ -210,13 +256,9 @@ func (r *fileResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 	// xsl:strip-space is a whitespace-stripping rule for every tree the
 	// stylesheet processes, not just the principal source document — a
 	// document() / fn:doc() result is subject to it exactly like the primary
-	// input (document-1502), so this parse gets the same stripSpaceHook
-	// early-skip transformEntryInto's own source-document parse does.
-	var strip xmltree.StripSpaceHook
-	if r.ss != nil {
-		strip = r.ss.stripSpaceHook()
-	}
-	doc, err := xmltree.ParseLenient11WithBaseStripSpaceFS(string(b), filepath.Dir(p), r.files, strip)
+	// input (document-1502), so this parse gets the same early skip
+	// transformEntryInto's own source-document parse does.
+	doc, err := xmltree.ParseLenient11WithBaseStripSpaceFS(string(b), filepath.Dir(p), r.files, r.stripHook())
 	if err != nil || !hasDocumentElement(doc) {
 		return nil, false
 	}
@@ -233,8 +275,8 @@ func (r *fileResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 				return nil, false
 			}
 		}
-		r.ss.applyStripSpace(doc)
 	}
+	r.space.apply(doc)
 	// This document's own retrieval location becomes its intrinsic base-uri
 	// (fn:base-uri of any node in it, absent a closer xml:base override) AND
 	// its document-uri (a genuinely retrieved resource, unlike a constructed

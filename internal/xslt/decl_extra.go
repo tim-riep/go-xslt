@@ -33,7 +33,7 @@ func init() {
 		if err != nil {
 			return err
 		}
-		decl := attrSetDecl{body: body}
+		decl := attrSetDecl{el: el, body: body}
 		if v, ok := el.AttrLocal("visibility"); ok && xmltree.TrimSpace(v) == "abstract" {
 			decl.abstract = true
 		}
@@ -103,8 +103,9 @@ func init() {
 }
 
 // applyAttrSets executes the named attribute-sets into el (adding attributes).
-// An undeclared name is XTSE0710; a circular reference is XTSE0720.
-func (eng *engine) applyAttrSets(names []string, r rt, el *xmltree.Node) error {
+// at is the stylesheet element that names them. An undeclared name is
+// XTSE0710; a circular reference is XTSE0720.
+func (eng *engine) applyAttrSets(names []string, at *xmltree.Node, r rt, el *xmltree.Node) error {
 	// Only top-level (global) variables/params are visible inside an
 	// xsl:attribute-set's own body — never the calling instruction's local
 	// variables (attribute-set-1802): hide the local scope stack for the
@@ -112,7 +113,7 @@ func (eng *engine) applyAttrSets(names []string, r rt, el *xmltree.Node) error {
 	prevScopes := eng.scopes
 	eng.scopes = nil
 	defer func() { eng.scopes = prevScopes }()
-	return eng.applyAttrSetsRec(names, r, el, map[string]bool{})
+	return eng.applyAttrSetsRec(names, at, r, el, map[string]bool{})
 }
 
 // applyAttrDecls runs attribute-set declarations as units (each one's own
@@ -120,7 +121,7 @@ func (eng *engine) applyAttrSets(names []string, r rt, el *xmltree.Node) error {
 func (eng *engine) applyAttrDecls(decls []attrSetDecl, r rt, el *xmltree.Node, active map[string]bool) error {
 	for _, d := range decls {
 		if len(d.uses) > 0 {
-			if err := eng.applyAttrSetsRec(d.uses, r, el, active); err != nil {
+			if err := eng.applyAttrSetsRec(d.uses, d.el, r, el, active); err != nil {
 				return err
 			}
 		}
@@ -131,16 +132,16 @@ func (eng *engine) applyAttrDecls(decls []attrSetDecl, r rt, el *xmltree.Node, a
 	return nil
 }
 
-func (eng *engine) applyAttrSetsRec(names []string, r rt, el *xmltree.Node, active map[string]bool) error {
+func (eng *engine) applyAttrSetsRec(names []string, at *xmltree.Node, r rt, el *xmltree.Node, active map[string]bool) error {
 	for _, name := range names {
-		decls, ok := eng.sheet.attrSets[name]
+		decls, key, ok := eng.sheet.attrSetAt(at, name)
 		if !ok {
 			return errAt(nil, "err:XTSE0710: no xsl:attribute-set named %q", name)
 		}
-		if active[name] {
+		if active[key] {
 			return errAt(nil, "err:XTSE0720: circular xsl:attribute-set reference %q", name)
 		}
-		active[name] = true
+		active[key] = true
 		// Two or more xsl:attribute-set elements sharing this name (merged at
 		// the same import precedence) are applied as separate units in
 		// document order — each declaration's own use-attribute-sets expands
@@ -163,7 +164,7 @@ func (eng *engine) applyAttrSetsRec(names []string, r rt, el *xmltree.Node, acti
 					}
 					plain = append(plain, u)
 				}
-				if err := eng.applyAttrSetsRec(plain, r, el, active); err != nil {
+				if err := eng.applyAttrSetsRec(plain, decl.el, r, el, active); err != nil {
 					return err
 				}
 			}
@@ -171,7 +172,7 @@ func (eng *engine) applyAttrSetsRec(names []string, r rt, el *xmltree.Node, acti
 				return err
 			}
 		}
-		delete(active, name)
+		delete(active, key)
 	}
 	return nil
 }
@@ -266,8 +267,8 @@ func checkAttributeSetRefsAt(ss *Stylesheet, el *xmltree.Node) error {
 		if name == clark(NS, "original") && el.Space() == NS && el.Local() == "attribute-set" {
 			continue // xsl:original in an overriding set: expanded at run time
 		}
-		decls, exists := ss.attrSets[name]
-		if exists && ss.hiddenRef(el, "attribute-set#"+name) {
+		decls, key, exists := ss.attrSetAt(el, name)
+		if exists && key == name && ss.hiddenRef(el, "attribute-set#"+name) {
 			exists = false // hidden by the used package
 		}
 		if !exists {

@@ -587,7 +587,15 @@ func (req *valRequest) schemaFor() *xsd.Schema {
 // that from the declaration lookup is exact, where pattern-matching a
 // validator's diagnostic string would not be.
 func (eng *engine) validateNode(req *valRequest, n *xmltree.Node, docScope bool) error {
-	return eng.validateNodeAgainst(req, n, docScope, req.schemaFor())
+	sch := req.schemaFor()
+	if len(eng.srcSchemas) > 0 && eng.sheet != nil {
+		if el := validationTarget(n); el != nil && el.Kind == xmltree.KindElement && (sch == nil || !declaredTopLevel(sch, el)) {
+			if s := eng.sheet.sourceValidationSchema(eng.srcSchemas, el); s != nil {
+				sch = s
+			}
+		}
+	}
+	return eng.validateNodeAgainst(req, n, docScope, sch)
 }
 
 // validateNodeAgainst is validateNode with the schema chosen by the caller,

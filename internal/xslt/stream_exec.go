@@ -1167,8 +1167,9 @@ func (n *strbConsumer) exec(eng *engine, r rt, out *xmltree.Node) error {
 
 // strbRun is the live state of one streamed source-document.
 type strbRun struct {
-	rd   *xmltree.StreamReader
-	plan *strbPlan
+	space *spaceRules // those of the package that reads the document
+	rd    *xmltree.StreamReader
+	plan  *strbPlan
 	// onPath is how much of the record path the currently open element chain
 	// matches; a record is an element entered at depth len(path) with the whole
 	// prefix already matched.
@@ -1301,7 +1302,7 @@ func (run *strbRun) drive(eng *engine, inner instruction, out *xmltree.Node) err
 					return errAt(strbConsumerEl(inner), "err:FODC0002: %v", err)
 				}
 				run.onPath = d - 1
-				strbStripRecord(eng, ev.Node)
+				strbStripRecord(run.space, ev.Node)
 				keep, err := run.keepRecord(eng, ev.Node)
 				if err != nil {
 					return err
@@ -1474,8 +1475,8 @@ func (run *strbRun) captureTo(rec *xmltree.Node) error {
 // strbStripRecord applies xsl:strip-space to a freshly completed record, the
 // per-subtree equivalent of the whole-document pass ResolveDoc runs. The
 // inherited xml:space state has to come from the (retained) ancestor spine.
-func strbStripRecord(eng *engine, rec *xmltree.Node) {
-	if eng.sheet == nil || len(eng.sheet.strip) == 0 {
+func strbStripRecord(rules *spaceRules, rec *xmltree.Node) {
+	if len(rules.strip) == 0 {
 		return
 	}
 	preserve := false
@@ -1488,7 +1489,7 @@ func strbStripRecord(eng *engine, rec *xmltree.Node) {
 			preserve = v == "preserve"
 		}
 	}
-	eng.sheet.stripWalk(rec, preserve)
+	rules.walk(rec, preserve)
 }
 
 // strbDispatch is the per-record state of the consumer being driven: one
@@ -1788,7 +1789,7 @@ func strbTryStream(eng *engine, sd *sdSourceDocument, href string, out *xmltree.
 		doc.SetBase(fileURI(fr.path(href)))
 	}
 	strbStreamedRuns.Add(1)
-	run := &strbRun{rd: rd, plan: plan}
+	run := &strbRun{rd: rd, plan: plan, space: eng.sheet.spaceRulesAt(sd.el)}
 	undo := strbPushRun(eng, run)
 	defer undo()
 	defer eng.restrictAccumulators(doc, sd.el)()

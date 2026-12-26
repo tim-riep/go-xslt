@@ -155,6 +155,15 @@ export interface Request {
     "baseDir": string;
 
     /**
+     * EncodeOutput makes TransformTo write the octets of the output encoding
+     * the stylesheet asks for (xsl:output/@encoding), which is what the XML
+     * declaration of the result names. Without it w receives UTF-8 text
+     * whatever the declaration says. No effect on Transform, whose Output is
+     * a Go string (see EncodeText).
+     */
+    "encodeOutput"?: boolean;
+
+    /**
      * SourceURI is the URI (or file path) the Source document was read from.
      * It becomes the document URI and the base URI of the source document
      * (fn:document-uri, fn:base-uri, and relative references resolved from

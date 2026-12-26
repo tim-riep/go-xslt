@@ -154,7 +154,7 @@ func (n *sdSourceDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 			}
 		}
 	}
-	doc, ok := eng.resolver.ResolveDoc(href)
+	doc, ok := eng.resolverAt(n.el).ResolveDoc(href)
 	if !ok {
 		return fmt.Errorf("err:FODC0002: cannot retrieve document %q", href)
 	}

@@ -692,7 +692,7 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 			env, ctx = &sc.env, &sc.ctx
 		}
 		*env = evalEnv{eng: eng, el: t.el, current: node}
-		*ctx = xpath.Context{Node: node, CtxItem: item, Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: eng.templateDefaultNS(t), Now: eng.now, SchemaTypes: schemaTypesFor(t.el), ArgStack: eng.patArgs()}
+		*ctx = xpath.Context{Node: node, CtxItem: item, Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: eng.templateDefaultNS(t), Now: eng.now, SchemaTypes: schemaTypesFor(t.el), ArgStack: eng.patArgs()}
 		eng.patternDepth++
 		ok, err := t.pattern.Match(node, ctx)
 		eng.patternDepth--

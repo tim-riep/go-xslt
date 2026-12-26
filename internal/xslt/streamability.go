@@ -225,6 +225,13 @@ func (a *strmAnalyzer) strmInstr(in instruction, sc xpath.StreamContext) (xpath.
 		return a.reject(nil, "instruction %T has no streamability rule", in)
 	}
 	shape := sh.strmShape()
+	if ct, ok := in.(*callTemplate); ok && a.ss != nil {
+		// §19.8.4.9: a template that takes no context item has no implicit
+		// operand for it.
+		if t := a.ss.namedClark[clarkName(resolveQName(ct.el, ct.name))]; t != nil && t.ctxItem != nil && t.ctxItem.use == "absent" {
+			shape.ops = shape.ops[1:]
+		}
+	}
 	// XSLT 3.0 §3.9.1: an instruction processed in 1.0 compatibility mode is
 	// roaming and free-ranging — a rule stated unconditionally, so a body it
 	// disqualifies is reported (streamable-141). Only where this run actually
@@ -679,6 +686,9 @@ func (a *strmAnalyzer) strmForEachGroup(sh strmShape, sc xpath.StreamContext) (x
 		return a.rejectREC(sc, sh.el, "xsl:for-each-group body consumes a crawling population")
 	}
 	if !xpath.Streamable(sp, ss) || !xpath.Streamable(bp, bs) {
+		if sh.groupBy {
+			return a.rejectREC(sc, sh.el, "xsl:for-each-group is not streamable")
+		}
 		return a.reject(sh.el, "xsl:for-each-group is not streamable")
 	}
 	return bp, strmWider(ss, bs)
@@ -817,9 +827,18 @@ func (a *strmAnalyzer) strmFork(sh strmShape, sc xpath.StreamContext) (xpath.Pos
 		return xpath.PostureGrounded, xpath.SweepMotionless
 	}
 	sweep := xpath.SweepMotionless
+	streamed := 0
+	for _, br := range sh.forkBranches {
+		if p, s := a.strmInstr(br, sc); p != xpath.PostureGrounded && s == xpath.SweepConsuming {
+			streamed++
+		}
+	}
 	for _, br := range sh.forkBranches {
 		p, s := a.strmInstr(br, sc)
 		if p != xpath.PostureGrounded {
+			if streamed > 1 {
+				return a.rejectREC(sc, sh.el, "more than one xsl:fork branch returns streamed nodes, which cannot be reordered")
+			}
 			// §19.8.4.20, third ordered rule: "If there is a child
 			// xsl:sequence instruction whose posture is not grounded, then
 			// roaming and free-ranging", with the Note giving the reason
@@ -1260,11 +1279,11 @@ func (a *strmAnalyzer) strmAttrSets(names []string, el *xmltree.Node, sc xpath.S
 	}
 	var ops []xpath.StreamOperand
 	for _, name := range names {
-		if a.setsInProgress[name] {
+		decls, key, ok := a.ss.attrSetAt(el, name)
+		if a.setsInProgress[key] {
 			// XTSE0720 territory; here it only has to terminate.
 			continue
 		}
-		decls, ok := a.ss.attrSets[name]
 		if !ok {
 			a.reject(el, "xsl:attribute-set %s is not declared", name)
 			return 0, 0, false
@@ -1279,12 +1298,12 @@ func (a *strmAnalyzer) strmAttrSets(names []string, el *xmltree.Node, sc xpath.S
 				return 0, 0, false
 			}
 		}
-		a.setsInProgress[name] = true
+		a.setsInProgress[key] = true
 		for _, decl := range decls {
 			if len(decl.uses) > 0 {
-				p, s, ok := a.strmAttrSets(decl.uses, el, sc)
+				p, s, ok := a.strmAttrSets(decl.uses, decl.el, sc)
 				if !ok {
-					delete(a.setsInProgress, name)
+					delete(a.setsInProgress, key)
 					return 0, 0, false
 				}
 				ops = append(ops, xpath.StreamOperand{P: p, S: s, U: xpath.UsageTransmission})
@@ -1292,7 +1311,7 @@ func (a *strmAnalyzer) strmAttrSets(names []string, el *xmltree.Node, sc xpath.S
 			p, s := a.strmBody(decl.body, sc)
 			ops = append(ops, xpath.StreamOperand{P: p, S: s, U: xpath.UsageTransmission})
 		}
-		delete(a.setsInProgress, name)
+		delete(a.setsInProgress, key)
 	}
 	p, s := xpath.StreamGeneralRules(ops)
 	if !xpath.Streamable(p, s) {

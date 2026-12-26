@@ -1,6 +1,6 @@
 # XSLT 3.0
 
-By default go-xslt is an XSLT 3.0 **basic processor**, and 99.8% of the
+By default go-xslt is an XSLT 3.0 **basic processor**, and 99.9% of the
 applicable W3C test cases pass. Beyond that, it implements streaming,
 schema-awareness and XSLT 1.0 backwards-compatible processing, three of the
 optional features of the specification.
@@ -30,7 +30,10 @@ several sources and typed merge keys.
 
 **Functions and keys.** `xsl:function` with overloading by arity and
 `new-each-time`/`cache`, `xsl:key` with composite and collation-aware keys,
-`xsl:accumulator`, `xsl:analyze-string`, `xsl:evaluate`.
+`xsl:accumulator`, `xsl:analyze-string`, `xsl:evaluate`. For the source document
+an accumulator is only applicable if the `xsl:mode` declaration of the initial
+mode names it: `<xsl:mode use-accumulators="#all"/>`. Without it a call is the
+error `XTDE3362`, as XSLT 3.0 §18.2.2 requires.
 
 **Maps.** `xsl:map` and `xsl:map-entry`.
 

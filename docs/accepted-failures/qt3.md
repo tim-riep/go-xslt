@@ -24,7 +24,11 @@
 **Status:** Accepted (decision).
 They load XQuery library modules (`fn:load-xquery-module`). go-xslt is an
 XPath and XSLT processor and has no XQuery grammar (prolog, `declare
-function`, `import module`). It would mean building an XQuery front end.
+function`, `import module`). It would mean building an XQuery front end. The
+function exists and raises FOQM0006, the error F&O 3.1 §16.3.1 has for a
+processor without XQuery; the suite asks for exactly that in the cases -901 to
+-915, which pass. The cases listed here declare the optional feature
+`fn-load-xquery-module` and need the module loaded.
 
 ### XPath static typing
 `fn-filter-007`, `fn-filter-016`, `fn-filter-019`, `fn-filter-022`,

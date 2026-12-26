@@ -502,7 +502,7 @@ func (m *num2matcher) match(p *xpath.Pattern, static bool, node *xmltree.Node) (
 		env := &m.sc.env
 		ctx = &m.sc.ctx
 		*env = evalEnv{eng: eng, el: m.el, current: node}
-		*ctx = xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolver, NoOutputURI: true, DefaultElemNS: m.dns, Now: eng.now, SchemaTypes: m.st, ArgStack: eng.patArgs()}
+		*ctx = xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: m.dns, Now: eng.now, SchemaTypes: m.st, ArgStack: eng.patArgs()}
 	}
 	eng.patternDepth++
 	ok, err := p.Match(node, ctx)

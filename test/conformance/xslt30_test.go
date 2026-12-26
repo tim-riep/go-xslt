@@ -1187,11 +1187,16 @@ func runXSLTCase(tc xsltCase, set xsltSet, dir string, cache *ssCache) (string, 
 // written against the RESULT TREE in the W3C's own runner — e.g. maps-017 sets
 // method="json" but asserts /out = '...', which only makes sense against the
 // tree — so for those the tree is serialized as XML instead, exactly as the
-// reference runner's tree-valued assertions see it. Every other output method
-// serializes its tree either way, so nothing else is affected.
+// reference runner's tree-valued assertions see it. The html and xhtml methods
+// add a meta element that is not in the tree (include-content-type), so the
+// same holds for them unless an assertion is about the serialized form.
 func treeAssertionOutput(tc xsltCase, rr *xslt.RunResult) string {
 	switch rr.Method {
 	case "json", "adaptive":
+	case "html", "xhtml":
+		if assertsSerialization(tc.Result.Children) {
+			return rr.Output
+		}
 	default:
 		return rr.Output
 	}
@@ -1201,7 +1206,19 @@ func treeAssertionOutput(tc xsltCase, rr *xslt.RunResult) string {
 	if rr.Root == nil {
 		return rr.Output
 	}
-	return xmltree.Serialize(rr.Root, xmltree.SerializeOptions{Method: "xml"})
+	return xmltree.Serialize(rr.Root, xmltree.SerializeOptions{Method: "xml", SeparateItems: rr.SeparateItems, ItemSeparator: rr.ItemSeparator})
+}
+
+// assertsSerialization reports whether an assertion, at any depth, is about the
+// serialized form of the result.
+func assertsSerialization(as []fotsAssert) bool {
+	return slices.ContainsFunc(as, func(a fotsAssert) bool {
+		switch a.XMLName.Local {
+		case "assert-serialization", "serialization-matches", "assert-serialization-error":
+			return true
+		}
+		return assertsSerialization(a.Children)
+	})
 }
 
 // nsMapResolver resolves namespace prefixes collected from xmlns:* attributes

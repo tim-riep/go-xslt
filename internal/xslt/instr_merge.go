@@ -749,7 +749,7 @@ func (eng *engine) mrgAnchors(src *mrgSource, r rt) ([]rt, error) {
 			if eng.resolver == nil {
 				return nil, errAt(src.el, "err:FODC0002: cannot retrieve document %q", href)
 			}
-			doc, ok := eng.resolver.ResolveDoc(href)
+			doc, ok := eng.resolverAt(src.el).ResolveDoc(href)
 			if !ok {
 				return nil, errAt(src.el, "err:FODC0002: cannot retrieve document %q", href)
 			}

@@ -347,7 +347,8 @@ Desktop GUI (**run from `desktop/`**):
   `govulncheck` on push/PR to `main`. Both `go.mod` files keep `go 1.25.0`
   (the minimum for library users) plus a `toolchain` line, which is what
   CI and the release builds actually use: setup-go's `go-version-file`
-  reads only the `go` line, so each job first extracts the `toolchain`
+  read only the `go` line before its version 6, and the caches need the version
+  in their key, so each job first extracts the `toolchain`
   version with `sed` and passes it as `go-version` (otherwise 1.25.0 is
   installed, and tools built outside the module — the wails3 CLI,
   govulncheck — are compiled with it and warn "file requires newer Go
@@ -2087,6 +2088,30 @@ Desktop GUI (**run from `desktop/`**):
   `serCheckDocument` is SEPM0004. A new parameter goes into `serApply` AND into
   the options `fnJSSerialize` hands on. `pow` takes halves, quarters, eighths
   and sixteenths by way of square roots held to twice the precision.
+- **Round 50's rules** (the documented exceptions read again against the W3C
+  text). *White space per package* (internal/xslt/space.go; XSLT 3.0 §4.4): the
+  strip and preserve rules are `Stylesheet.space` for the principal package and
+  `spacePkg` for the others; whoever reads a document asks `eng.resolverAt(el)`
+  with the element that reads it, never `eng.resolver`. A package with rules of
+  its own gets a `withSpace` view of the resolver with its own document cache,
+  so one file is two trees for two packages whose rules differ. *Attribute sets*
+  are looked up with `attrSetAt(el, name)` (scope.go): the set of the package `el`
+  is written in first, private or not. *Accumulators* (§18.2.2): for the
+  documents of the initial match selection only those the initial mode's
+  `xsl:mode/@use-accumulators` names are applicable, without it none
+  (`restrictInitialAccumulators`, at both entry points); a copy that takes the
+  accumulators along asks its original, every other tree has all of them. The
+  mode in force when the function is called says nothing. *The content-type
+  meta* is added by html and xhtml also where the method was chosen from the
+  result (Serialization 3.1 §6.1, §7.4.13); the harness checks tree assertions
+  against the result tree, not the serialized text. Strict validation looks for
+  a declaration in the schemas of the host (`Entry.SourceSchemas`) after the
+  imported ones (§3.15). *Streamability*: two `xsl:fork` branches that return
+  streamed nodes, a group-by body in a fork that is not streamable, and an array
+  of streamed nodes are definite (XTSE3430); one such branch alone runs, as the
+  suite wants (si-fork-006); `xsl:call-template` of a template with
+  `<xsl:context-item use="absent"/>` has no context operand (§19.8.4.9). Tests:
+  space_test.go, `TestAccumulatorApplicability`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change
@@ -2145,8 +2170,8 @@ Desktop GUI (**run from `desktop/`**):
   `XSLT30_BYVER=1` for a per-version breakdown; `XSLT30_FULL=1` additionally
   claims streaming + schema-awareness + backwards-compatibility together —
   see below):
-  - **Default (basic processor): 99.8% (8,634/8,647)**. **Combined
-    (`XSLT30_FULL=1`): 99.8% (12,287/12,317)**. (`date-018`
+  - **Default (basic processor): 99.9% (8,641/8,647)**. **Combined
+    (`XSLT30_FULL=1`): 99.9% (12,300/12,317)**. (`date-018`
     expects 2026-12-23 to lie in the future: it fails since that day.)
   - `<test><package role="principal"></test>` catalog entries (347 cases)
     used to be hard-skipped unconditionally; the engine already accepted a
@@ -2225,33 +2250,14 @@ Desktop GUI (**run from `desktop/`**):
     skips:
     `spec:XSLT20`-only cases, features not claimed in a given mode,
     `feat-not:*` cases that want a processor WITHOUT a feature we implement.
-  - **Residual, default mode** (13 fails, one of them `date-018`, whose date has passed; not winnable without
-    disproportionate effort, or genuinely impossible — do not re-attempt
-    without new evidence): network-dependent assertions (`unparsed-text-2002/
-    2003` — they read live w3.org pages; with `XSLT30_NETWORK=1` both pass,
-    see the network entry under Conventions); XInclude (`base-uri-052`, unimplemented);
-    per-package `xsl:strip-space` scoping (`collection-006`, `document-2401/
-    2402` — needs a "current package" identity threaded through every
-    `document()`/`collection()`/`fn:doc` call site down to the resolver, a
-    large, high-blast-radius change for 3 tests, declined by the user);
-    proven suite self-contradictions (`output-0130/0715`'s stale reference
-    fixtures vs. a live check with an independent reference processor; `copy-3002`'s own catalog entry says
-    "the test should fail"); `copy-1220/1221`'s ambient-namespace-on-copy gap
-    (the only known fix is measured net-negative, repeatedly); and
-    `override-as-005` (two PRIVATE attribute sets of one name in two
-    packages: attribute-set references are resolved without their package,
-    so scoping them means threading it through every `use-attribute-sets`
-    site and the streamability analysis).
-  - **Additional combined-mode-only residual** (~26 more): `catalog-005/005b`
-    (needs a schema in scope the stylesheet never imports — a global
-    schema cache, not what §3.16 provides); `square-array-201`
-    (the reference results assume lazy evaluation of globals, this engine evaluates eagerly — both orderings
-    are spec-permitted, cross-tree document order is implementation-defined);
-    broad `xsl:source-document` static enforcement (measured net-negative
-    every time it's been tried); a handful of streaming/backwards-compat
-    edge cases individually root-caused and reported, not forced (e.g.
-    `backwards-018` needs the same undecided XHTML meta-tag heuristic as
-    `output-0130/0715`, not a real backwards-compat gap). Streamability now
+  - **Residual** (default 6 fails, combined 17; every one was checked against
+    the REC in round 50, reasons in docs/accepted-failures/xslt30.md): network
+    (`unparsed-text-2002/2003`, both pass with `XSLT30_NETWORK=1`), XInclude
+    (`base-uri-052`), a date gone by (`date-018`), and cases that contradict
+    the REC: `copy-1220/1221` (a copied element does inherit the default
+    namespace of its new parent, §5.7.1), `accumulator-073`, `su-ascent-903`,
+    `si-fork-953`, `streamable-100..102`, `sf-reverse-001`, `strip-space-009`,
+    `validation-0201`; `docbook-001/002` call `exsl:node-set`. Streamability now
     also reports (definite, so XTSE3430): an instruction processed in 1.0
     compatibility mode (§3.9.1 — roaming/free-ranging), and an xsl:for-each
     whose select WRITES a descendant step (`//a/b`) over a consuming body;
@@ -2287,15 +2293,6 @@ Desktop GUI (**run from `desktop/`**):
     (`strmEnforce`, only the conformance harness sets it) — a real caller
     gets genuine bounded-memory execution for a qualifying `streamable="yes"`
     construct regardless of whether strict enforcement is on.
-  - **Residual** (~44 cases): mostly broad `xsl:source-document` static
-    enforcement (see above, deliberately off), a handful of individually
-    root-caused REC-non-derivable or suite-asks-more-than-the-minimum cases
-    (`su-ascent-903`, `si-fork-953`, `sf-reverse-001` — the last cites a live
-    upstream XPath bug number confirming the tension is unresolved
-    upstream), and the `streaming-fallback` test set (its own description
-    wants a processor configured to silently fall back from an unprovable
-    `streamable="yes"`, the literal opposite of what strict enforcement
-    configures — no single configuration can honestly pass both).
 - 🟢 **XSLT 3.0 schema-awareness** — schema-only conformance **99.8%
   (8,446/8,461)** under the `XSLT30_FULL=1` claim (not the default, which
   stays untouched by construction).
@@ -2318,7 +2315,7 @@ Desktop GUI (**run from `desktop/`**):
     exists because 31 currently-passing conformance cases explicitly require
     a **non**-schema-aware processor (`TestXSLT30SchemaUnawareCases` pins
     all 31 as a canary, checked in both claim states after any change here).
-  - **Residual** (~15 cases): `catalog-005/005b` (see above); union-type
+  - **Once open**: union-type
     atomization and casting-to-a-list-type both need the same
     compute-on-demand reframe list-type atomization already got (a
     documented once-thought architectural wall that turned out not to be

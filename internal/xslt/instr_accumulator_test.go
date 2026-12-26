@@ -5,6 +5,7 @@ import "testing"
 func TestAccumulator(t *testing.T) {
 	const hdr = `<?xml version="1.0"?>
 <xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:mode use-accumulators="#all"/>
   <xsl:output method="text"/>`
 
 	cases := []struct {
@@ -90,6 +91,7 @@ func TestAccumulator(t *testing.T) {
 func TestAccumulatorEndPhase(t *testing.T) {
 	const hdr = `<?xml version="1.0"?>
 <xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:mode use-accumulators="#all"/>
   <xsl:output method="text"/>`
 
 	sheet := hdr + `

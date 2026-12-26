@@ -296,17 +296,20 @@ type Stylesheet struct {
 	namedClark   map[string]*Template // expanded-QName key, for XTSE0660 duplicate detection only
 	output       Output
 	globals      []*VarDef
-	strip        []spaceTest // xsl:strip-space element name-tests
-	preserve     []spaceTest // xsl:preserve-space element name-tests
+	space        spaceRules             // the principal package's xsl:strip-space and xsl:preserve-space
+	spacePkg     map[string]*spaceRules // those of the packages it uses, by package key (space.go)
 	keys         []*KeyDef
-	functions    map[string]*FuncDef                       // by funcKey(name, arity) — see funcKey
-	modes        map[string]*ModeDef                       // mode name ("" = unnamed) -> EFFECTIVE declaration (populated by resolveModeDecls)
-	modeDecls    map[string][]*ModeDef                     // every raw xsl:mode declaration, by name, before precedence resolution
-	attrSets     map[string][]attrSetDecl                  // xsl:attribute-set name -> its declarations, in document order
-	decFmts      map[string]xpath.DecimalFormat            // xsl:decimal-format name ("" = default) — final, resolved values (checkDecimalFormatConflicts)
-	decFmtsPkg   map[string]map[string]xpath.DecimalFormat // per-package formats when several packages take part (scope.go)
-	decFmtDecls  map[string][]decFmtDecl                   // every raw declaration seen, by name, before precedence resolution
-	charMaps     map[string]*xmltree.Node                  // xsl:character-map declarations by name (resolved lazily)
+	functions    map[string]*FuncDef   // by funcKey(name, arity) — see funcKey
+	modes        map[string]*ModeDef   // mode name ("" = unnamed) -> EFFECTIVE declaration (populated by resolveModeDecls)
+	modeDecls    map[string][]*ModeDef // every raw xsl:mode declaration, by name, before precedence resolution
+	// attrSetsPkg holds, by package key, the declarations of a set that more
+	// than one package declares (splitAttrSets).
+	attrSetsPkg map[string]map[string][]attrSetDecl
+	attrSets    map[string][]attrSetDecl                  // xsl:attribute-set name -> its declarations, in document order
+	decFmts     map[string]xpath.DecimalFormat            // xsl:decimal-format name ("" = default) — final, resolved values (checkDecimalFormatConflicts)
+	decFmtsPkg  map[string]map[string]xpath.DecimalFormat // per-package formats when several packages take part (scope.go)
+	decFmtDecls map[string][]decFmtDecl                   // every raw declaration seen, by name, before precedence resolution
+	charMaps    map[string]*xmltree.Node                  // xsl:character-map declarations by name (resolved lazily)
 	// NoNextMatch reports that no module of the stylesheet — used packages
 	// and overrides included, since one compiler compiles them all — holds
 	// an xsl:next-match or xsl:apply-imports instruction: nothing can ever
@@ -351,14 +354,6 @@ type Stylesheet struct {
 	// default-method override); false changes nothing.
 	principalVersionIsOne bool
 	charMapPrec           map[string]int // xsl:character-map: name -> import precedence it was declared at (XTSE1580)
-	// hasOutputDecl records whether the stylesheet has at least one unnamed
-	// xsl:output declaration, even one that sets no @method. It distinguishes
-	// "an xsl:output element is present" (character-map-017: include-
-	// content-type still applies to an auto-detected xhtml/html method) from
-	// "no xsl:output at all" (the legacy auto-detect heuristic used by
-	// bug-1301/1901/2401/select-6201/sequence-0601, which must NOT gain the
-	// content-type meta).
-	hasOutputDecl bool
 	// defaultMode is the DEFAULT INITIAL MODE: the default mode in scope for
 	// the principal stylesheet module's root element ([xsl:]default-mode,
 	// XSLT 3.0). "" (the unnamed mode) when the attribute is absent, which is
@@ -437,6 +432,7 @@ type Stylesheet struct {
 // declaration's use-attribute-sets ahead of every declaration's body —
 // attribute-set-1512 pins down the exact interleaving this produces.
 type attrSetDecl struct {
+	el   *xmltree.Node
 	uses []string
 	body []instruction
 	// streamable records the declaration's own streamable="yes", which
@@ -1062,6 +1058,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	if err := checkStripPreserveConflict(ss); err != nil {
 		return nil, err
 	}
+	ss.splitAttrSets()
 	if err := checkStaticRefs(ss, mods); err != nil {
 		return nil, err
 	}
@@ -1436,7 +1433,6 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 				if err := c.applyParameterDocument(&ss.output, child); err != nil {
 					return err
 				}
-				ss.hasOutputDecl = true
 			}
 		case "param":
 			vd, err := c.compileVarDef(child, true)
@@ -1466,11 +1462,11 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 			c.notePkgGlobal(ss, vd, child)
 			ss.globals = append(ss.globals, vd)
 		case "strip-space":
-			if err := addNames(&ss.strip, child, c.importPrec); err != nil {
+			if err := addNames(&c.spaceRulesFor(ss, child).strip, child, c.importPrec); err != nil {
 				return err
 			}
 		case "preserve-space":
-			if err := addNames(&ss.preserve, child, c.importPrec); err != nil {
+			if err := addNames(&c.spaceRulesFor(ss, child).preserve, child, c.importPrec); err != nil {
 				return err
 			}
 		case "key":
@@ -2114,8 +2110,20 @@ func isNameTest(tok string) bool {
 // in both an xsl:strip-space and an xsl:preserve-space declaration at the
 // same import precedence.
 func checkStripPreserveConflict(ss *Stylesheet) error {
-	for _, a := range ss.strip {
-		for _, b := range ss.preserve {
+	if err := ss.space.checkConflict(); err != nil {
+		return err
+	}
+	for _, r := range ss.spacePkg {
+		if err := r.checkConflict(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *spaceRules) checkConflict() error {
+	for _, a := range s.strip {
+		for _, b := range s.preserve {
 			if a.importPrec == b.importPrec && a.kind == b.kind && a.space == b.space &&
 				a.local == b.local && a.anyNS == b.anyNS {
 				return errAt(b.el, "err:XTSE0270: conflicting xsl:strip-space/xsl:preserve-space declarations at the same import precedence")

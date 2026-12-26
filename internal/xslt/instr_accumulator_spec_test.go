@@ -148,9 +148,6 @@ func TestAccumulatorSpecErrors(t *testing.T) {
 		// XTTE3360: the context item is an attribute, or not a node.
 		{"XTTE3360-attribute", mtECount + ``, `<xsl:value-of select="parse-xml('&lt;a b=&quot;1&quot;/&gt;')/a/@b/accumulator-before('n')"/>`, []string{"XTTE3360"}},
 		{"XTTE3360-atomic", mtECount, `<xsl:for-each select="1 to 2"><xsl:value-of select="accumulator-before('n')"/></xsl:for-each>`, []string{"XTTE3360"}},
-		// XTDE3362: the mode's use-accumulators list does not include it.
-		{"XTDE3362-mode", mtECount + `<xsl:mode name="none" use-accumulators=""/>`,
-			`<xsl:apply-templates select="doc" mode="none"/></xsl:template><xsl:template match="doc" mode="none"><xsl:value-of select="accumulator-before('n')"/>`, []string{"XTDE3362"}},
 		// The declared type applies to the initial value and every rule
 		// result (function conversion rules; XPTY0004 when impossible).
 		{"as-initial", `<xsl:accumulator name="x" initial-value="'s'" as="xs:integer">
@@ -197,5 +194,39 @@ func TestAccumulatorSpecErrors(t *testing.T) {
 			}
 			t.Errorf("want one of %v, got %v", c.codes, err)
 		})
+	}
+}
+
+// TestAccumulatorApplicability: of the documents holding the initial match
+// selection the initial mode's xsl:mode decides, and without one no
+// accumulator is applicable; a copy that takes the accumulators along has
+// those of its original; to every other tree all are applicable (§18.2.2).
+func TestAccumulatorApplicability(t *testing.T) {
+	const bad = "XTDE3362"
+	cases := []struct{ name, mode, body, want string }{
+		{"no declaration", "", `<xsl:value-of select="doc/accumulator-after('n')"/>`, bad},
+		{"no attribute", `<xsl:mode/>`, `<xsl:value-of select="doc/accumulator-after('n')"/>`, bad},
+		{"named", `<xsl:mode use-accumulators="n"/>`, `<xsl:value-of select="doc/accumulator-after('n')"/>`, "3"},
+		{"another", `<xsl:mode use-accumulators="m"/>`, `<xsl:value-of select="doc/accumulator-after('n')"/>`, bad},
+		{"a later mode does not decide", `<xsl:mode use-accumulators="#all"/><xsl:mode name="b" use-accumulators=""/>`,
+			`<xsl:apply-templates select="doc" mode="b"/>`, "3"},
+		{"temporary tree", "", `<xsl:variable name="v"><p/><p/></xsl:variable><xsl:value-of select="$v/accumulator-after('n')"/>`, "2"},
+		{"copy with accumulators", "", `<xsl:variable name="v" as="element()"><xsl:copy-of select="doc" copy-accumulators="yes"/></xsl:variable><xsl:value-of select="$v/accumulator-after('n')"/>`, bad},
+		{"copy without", "", `<xsl:variable name="v" as="element()"><xsl:copy-of select="doc"/></xsl:variable><xsl:value-of select="$v/accumulator-after('n')"/>`, "3"},
+	}
+	for _, c := range cases {
+		sheet := `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+<xsl:output method="text"/>` + c.mode + mtECount + strings.ReplaceAll(mtECount, `name="n"`, `name="m"`) +
+			`<xsl:template match="/">` + c.body + `</xsl:template>
+<xsl:template match="doc" mode="b"><xsl:value-of select="accumulator-after('n')"/></xsl:template></xsl:stylesheet>`
+		out, err := mtERun(t, sheet, mtEAccSrc)
+		switch {
+		case c.want == bad:
+			if err == nil || !strings.Contains(err.Error(), bad) {
+				t.Errorf("%s: want %s, got %q, %v", c.name, bad, out, err)
+			}
+		case err != nil || out != c.want:
+			t.Errorf("%s: want %q, got %q, %v", c.name, c.want, out, err)
+		}
 	}
 }
