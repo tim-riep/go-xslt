@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -807,6 +808,9 @@ func jsReadOptions(o Object) (jsOptions, error) {
 		return opts, nil
 	}
 	if dv := m.Get(NewString("duplicates")); !jsIsEmpty(dv) {
+		if a, ok := firstItem(dv).(*Atomic); ok && !isStringType(a.T) && a.T != XSuntypedAtomic && a.T != XSanyURI {
+			return opts, fmt.Errorf("err:XPTY0004: the option 'duplicates' is a string, not %s", a.T)
+		}
 		d := itemString(firstItem(dv))
 		switch d {
 		case "reject", "use-first", "use-last", "use-any":
@@ -868,6 +872,13 @@ func jsBoolOption(m *Map, key string) (val, present bool, err error) {
 	case *Atomic:
 		if b.T == XSboolean {
 			return b.Bool(), true, nil
+		}
+		if b.T == XSuntypedAtomic { // F&O 3.1 §1.5: the function conversion rules
+			bv, err := CastTo(b, XSboolean)
+			if err != nil {
+				return false, true, err
+			}
+			return bv.Bool(), true, nil
 		}
 	}
 	return false, true, fmt.Errorf("err:XPTY0004: option %q must be an xs:boolean", key)
@@ -1003,7 +1014,20 @@ func jsDecodeString(raw, decoded string, opts jsOptions) (string, error) {
 			if err != nil {
 				return err
 			}
-			b.WriteString(ToString(res))
+			// The option is a function(xs:string) as xs:string (F&O 3.1 §17.5.1),
+			// which holds for what a coerced function returns, too.
+			items, err := Atomize(res)
+			if err != nil {
+				return err
+			}
+			if len(items) == 1 {
+				if a, ok := items[0].(*Atomic); ok &&
+					(isStringType(a.T) || a.T == XSuntypedAtomic || a.T == XSanyURI) {
+					b.WriteString(a.Lexical())
+					return nil
+				}
+			}
+			return fmt.Errorf("err:XPTY0004: the fallback function must return one xs:string")
 		}
 		return nil
 	}
@@ -1519,6 +1543,18 @@ func serSetMapValue(p *serParams, name string, v Object) error {
 			return fmt.Errorf("err:XPTY0004: serialize: html-version must be numeric")
 		}
 	}
+	if name == "method" || name == "json-node-output-method" {
+		// The methods without a namespace are those of the specification (F&O
+		// 3.1 §14.1.3, note 2; Serialization 3.1 §3); json and adaptive write no node.
+		a, _ := it.(*Atomic)
+		switch m := itemString(it); {
+		case a != nil && a.T == XSqname && a.qnv().Space != "":
+		case a != nil && a.T == XSqname,
+			!slices.Contains([]string{"xml", "xhtml", "html", "text", "json", "adaptive"}, m),
+			name != "method" && (m == "json" || m == "adaptive"):
+			return fmt.Errorf("err:SEPM0016: serialize: invalid %s %q", name, m)
+		}
+	}
 	return serApply(p, name, itemString(it))
 }
 
@@ -1773,6 +1809,9 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		return nil, err
 	}
 	xmlLike := p.method == "" || p.method == "xml" || p.method == "xhtml"
+	if xmlLike && p.undeclarePfx && (p.version == "" || p.version == "1.0") { // Serialization 3.1 §5.1.8
+		return nil, fmt.Errorf("err:SEPM0010: undeclare-prefixes=yes requires version 1.1")
+	}
 	if xmlLike && p.omitXMLDecl { // Serialization 3.1 §5.1.7
 		if p.standalone != "" {
 			return nil, fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with standalone=%q", p.standalone)
