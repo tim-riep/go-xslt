@@ -2087,6 +2087,20 @@ Desktop GUI (**run from `desktop/`**):
   `serCheckDocument` is SEPM0004. A new parameter goes into `serApply` AND into
   the options `fnJSSerialize` hands on. `pow` takes halves, quarters, eighths
   and sixteenths by way of square roots held to twice the precision.
+- **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
+  Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
+  and ":a", two attributes of one name (as written or as expanded), misuse of
+  xml and xmlns, a colon in a PI target. BOTH readers report it with line and
+  column; the tokenizer itself stays as lax as encoding/xml and only notes a
+  name written twice (`tokenizer.twice`, which sets `attrNS` so that the readers
+  see it in their pass over the declarations). An undeclared prefix, and two
+  prefixes for one namespace (`nameTable.twins`), are found where a name is
+  resolved, once per name and scope, and put into `nameTable.bad`: whoever calls
+  `element` or `attribute` looks at it. The known names are compared by pointer,
+  so the table is never cleared within a tag. A new check goes into these cold
+  paths, never into the loop over tags. `restoreError` puts repaired 5th-edition
+  names back into a message. `TestNamespaceWellFormed`,
+  `engine/namespacewf_test.go`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

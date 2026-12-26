@@ -46,7 +46,11 @@ type canceled struct{ err error }
 func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, maxErrors int) (res *Result, rerr error) {
 	doc, err := xmltree.ParseLenient11(instance)
 	if err != nil {
-		return &Result{Valid: false, Errors: []Error{{Message: "instance not well-formed: " + err.Error()}}}, nil
+		e := Error{Message: "instance not well-formed: " + err.Error()}
+		if pe, ok := err.(*xmltree.ParseError); ok {
+			e.Line, e.Col = pe.Line, pe.Col
+		}
+		return &Result{Valid: false, Errors: []Error{e}}, nil
 	}
 	root := xmltree.RootElement(doc)
 	if root == nil {
