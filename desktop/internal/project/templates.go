@@ -142,6 +142,8 @@ func uniqueLibraryDir(name string) (string, error) {
 		full := filepath.Join(root, candidate)
 		if _, err := os.Stat(full); os.IsNotExist(err) {
 			return full, nil
+		} else if err != nil { // a name the file system refuses, with any number
+			return "", err
 		}
 	}
 }
