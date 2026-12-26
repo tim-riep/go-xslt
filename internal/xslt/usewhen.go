@@ -40,7 +40,9 @@ func (e *staticEnv) ResolveNS(prefix string) (string, bool) {
 
 func (e *staticEnv) ResolveVar(prefix, local string) (xpath.Object, bool) {
 	uri := ""
-	if prefix != "" {
+	if strings.HasPrefix(prefix, "Q{") && strings.HasSuffix(prefix, "}") {
+		uri = prefix[2 : len(prefix)-1] // $Q{uri}local, as in evalEnv.ResolveVar
+	} else if prefix != "" {
 		uri, _ = e.el.LookupPrefix(prefix)
 	}
 	key := clark(uri, local)
@@ -59,18 +61,15 @@ func (e *staticEnv) ResolveFunc(prefix, local string, args []xpath.Object, _ *xp
 	switch local {
 	case "system-property":
 		name := xpath.ToString(arg0(args))
-		if !isLexicalQName(name) && !strings.HasPrefix(name, "Q{") {
-			return nil, true, errAt(e.el, "err:XTDE1390: %q is not a valid QName", name)
+		if err := checkQNameArg(&evalEnv{el: e.el}, name, "XTDE1390"); err != nil {
+			return nil, true, err
 		}
 		uri, local := resolveAvailableName(e.el, name, "")
 		return staticSystemProperty(uri, local, featuresAt(e.el)), true, nil
 	case "function-available":
 		name := xpath.ToString(arg0(args))
-		if !isLexicalQName(name) {
-			return nil, true, errAt(nil, "err:XTDE1400: %q is not a valid QName", name)
-		}
-		if err := checkPrefixBound(e.el, name); err != nil {
-			return nil, true, errAt(nil, "err:XTDE1400: unbound prefix in %q", name)
+		if err := checkQNameArg(&evalEnv{el: e.el}, name, "XTDE1400"); err != nil {
+			return nil, true, err
 		}
 		hasArity := len(args) > 1
 		arity := 0
@@ -100,16 +99,16 @@ func (e *staticEnv) ResolveFunc(prefix, local string, args []xpath.Object, _ *xp
 		// available; an extension namespace it knows nothing about is not
 		// (use-when-0108's vendor extension instruction, use-when-0214's t:values-of).
 		name := xpath.ToString(arg0(args))
-		if !isLexicalQName(name) && !strings.HasPrefix(name, "Q{") {
-			return nil, true, errAt(e.el, "err:XTDE1440: %q is not a valid QName", name)
+		if err := checkQNameArg(&evalEnv{el: e.el}, name, "XTDE1440"); err != nil {
+			return nil, true, err
 		}
 		uri, local := elementAvailableName(e.el, name)
 		_, known := xsltElemSpecs[local]
 		return uri == NS && known, true, nil
 	case "type-available":
 		name := xpath.ToString(arg0(args))
-		if !isLexicalQName(name) && !strings.HasPrefix(name, "Q{") {
-			return nil, true, errAt(e.el, "err:XTDE1425: %q is not a valid QName", name)
+		if err := checkQNameArg(&evalEnv{el: e.el}, name, "XTDE1428"); err != nil {
+			return nil, true, err
 		}
 		uri, local := resolveAvailableName(e.el, name, "")
 		// A static expression is evaluated before any xsl:import-schema has been
@@ -287,7 +286,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 		// declaration entirely (never added to c.staticParams), same as an
 		// ordinary element use-when-pruned elsewhere in the tree.
 		if uw, ok := useWhenAttr(ch); ok {
-			env := &staticEnv{el: ch, params: c.staticParams}
+			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
 			v, err := env.eval(uw)
 			if err != nil {
 				return errAt(ch, "use-when: %v", err)
@@ -790,8 +789,8 @@ func staticHomeDoc(el *xmltree.Node) *xmltree.Node {
 
 // coerceStaticValue applies a static xsl:param/xsl:variable's own declared @as
 // to the value bound to it, under the function-conversion rules. A value that
-// cannot be reconciled with the declared type is XTTE0590, exactly as for a
-// runtime parameter — it is simply detected at compile time here because a
+// cannot be reconciled with the declared type is XTTE0590 (XTTE0570 for a
+// variable), exactly as for a runtime one — it is simply detected at compile time here because a
 // static parameter is bound at compile time (static-013c supplies the STRING
 // "111" to a parameter declared as="xs:integer").
 func coerceStaticValue(el *xmltree.Node, name string, v xpath.Object) (xpath.Object, error) {
@@ -801,7 +800,11 @@ func coerceStaticValue(el *xmltree.Node, name string, v xpath.Object) (xpath.Obj
 	}
 	cv, ok := coerceAs(as, v, el)
 	if !ok {
-		return nil, errAt(el, "err:XTTE0590: value of static xsl:%s %q does not match declared type %q", el.Local(), name, as)
+		code := "XTTE0590"
+		if el.Local() == "variable" {
+			code = "XTTE0570"
+		}
+		return nil, errAt(el, "err:%s: value of static xsl:%s %q does not match declared type %q", code, el.Local(), name, as)
 	}
 	return cv, nil
 }
