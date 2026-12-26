@@ -6,9 +6,28 @@ run the same XSLT 1.0 stylesheets on the same document, so they do the same
 work; each run is timed as a whole process (start, parse, transform,
 serialize).
 
-go-xslt 0.5.1, libxslt 1.1.39 / libxml2 2.9.14 (Ubuntu 24.04), on a 4-core
-x86-64 virtual machine (Intel Xeon, 2.3 GHz); input 200,000 records, 37 MB;
-median of 7 runs, measured in December 2026.
+go-xslt 0.5.1, measured in December 2026: input 200,000 records, 37 MB; median
+of 7 runs.
+
+Apple M4, macOS, libxslt 1.1.35 / libxml2 2.9.13:
+
+| Workload | go-xslt | libxslt / libxml2 | ratio | peak memory go-xslt | peak memory libxml2 |
+|---|---|---|---|---|---|
+| copy the whole document | 0.29 s | 0.72 s | 0.41× | 1,106 MB | 1,067 MB |
+| recursive apply-templates, rebuilding every node | 0.41 s | 1.27 s | 0.32× | 1,113 MB | 1,074 MB |
+| sort all records by two keys, text output | 0.37 s | 19.00 s * | — | 653 MB | 586 MB |
+| Muenchian grouping with `xsl:key` | 0.29 s | 0.94 s | 0.30× | 617 MB | 538 MB |
+| predicates, string and number functions | 0.28 s | 0.86 s | 0.33× | 645 MB | 590 MB |
+| XSD 1.0 validation | 0.25 s | 0.59 s | 0.42× | 595 MB | 539 MB |
+
+\* Not a sorting measurement. Almost all of libxslt's time here goes into
+building the 5.6 MB text output: the libxslt 1.1.35 that macOS ships appends
+each piece to one text node and measures that node's whole length again
+every time, which grows quadratically. Current libxslt releases avoid this, as
+the second table shows.
+
+A 4-core x86-64 virtual machine (Intel Xeon, 2.3 GHz), Ubuntu 24.04, libxslt
+1.1.39 / libxml2 2.9.14:
 
 | Workload | go-xslt | libxslt / libxml2 | ratio | peak memory go-xslt | peak memory libxml2 |
 |---|---|---|---|---|---|
@@ -21,17 +40,14 @@ median of 7 runs, measured in December 2026.
 
 The times are elapsed time. go-xslt collects garbage on other cores while it
 works, which libxslt, a single thread, has no counterpart for. Held to one
-core, go-xslt takes 1.5 to 1.9 s for the second row, against 2.3 to 2.7 s.
-
-Before 0.5.1 this page showed a table from an Apple M4 with an older version of
-go-xslt. Absolute times there are less than half of these; the ratios were
-0.53 to 0.81.
+core of the virtual machine, go-xslt takes 1.5 to 1.9 s for the second row,
+against 2.3 to 2.7 s.
 
 ## What 0.5.1 changed
 
-The table above holds workloads whose cost grows with the input, and 0.5.1
+The tables above hold workloads whose cost grows with the input, and 0.5.1
 hardly moves them. It is about expressions whose cost grew with the *square* of
-the input. The same machine, 4,000 items (and 4,000 references to them), whole
+the input. On the same virtual machine, 4,000 items (and 4,000 references to them), whole
 process:
 
 | Shape | 0.5.0 | 0.5.1 |
@@ -46,8 +62,7 @@ process:
 ## Reading the numbers
 
 - go-xslt is faster than the C libraries on every workload both can run,
-  validation included. It needs about as much memory: a little less for the
-  copies, 5 to 10 % more for the others.
+  validation included. It needs between 4 % less and 15 % more memory.
 - The comparison is limited to what both can do. go-xslt also implements
   XSLT 3.0, XPath 3.1 and XSD 1.1, which libxslt and libxml2 do not.
 - For documents too large for memory, XSLT 3.0
@@ -2027,8 +2042,8 @@ libxslt's time to where it is now:
   released.
 
 The sixth to thirty-third rounds were each measured on Linux (a 4-core x86-64
-virtual machine) against the version before, not against libxslt. The table at
-the top was measured after all of them.
+virtual machine) against the version before, not against libxslt. The tables
+at the top were measured after all of them.
 
 An earlier version of this page put a third of the time into the operating
 system's memory calls. That came from the CPU profiler on macOS, which books

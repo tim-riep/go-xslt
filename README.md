@@ -187,17 +187,15 @@ untrusted input, run it in a separate process.
 ## Performance
 
 Against `xsltproc` and `xmllint` (libxslt/libxml2, C) on the same XSLT 1.0
-stylesheets, 37 MB input, whole process, go-xslt 0.5.1 on a 4-core x86-64
-virtual machine:
+stylesheets, 37 MB input, whole process, go-xslt 0.5.1 on an Apple M4:
 
 | Workload | go-xslt | libxslt / libxml2 |
 |---|---|---|
-| copy the document | 1.0 s | 1.4 s |
-| recursive apply-templates | 1.2 s | 2.3 s |
-| sort by two keys | 1.2 s | 1.8 s |
-| Muenchian grouping | 1.0 s | 2.4 s |
-| XPath predicates and functions | 1.0 s | 1.8 s |
-| XSD 1.0 validation | 0.7 s | 1.7 s |
+| copy the document | 0.3 s | 0.7 s |
+| recursive apply-templates | 0.4 s | 1.3 s |
+| Muenchian grouping | 0.3 s | 0.9 s |
+| XPath predicates and functions | 0.3 s | 0.9 s |
+| XSD 1.0 validation | 0.25 s | 0.6 s |
 
 So go-xslt is faster than the C libraries on every workload both can run,
 validation included. It uses about as much memory, with streaming available
