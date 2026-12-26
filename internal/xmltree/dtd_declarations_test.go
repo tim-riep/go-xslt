@@ -150,3 +150,38 @@ func TestDefaultValueExpansionIsBounded(t *testing.T) {
 		t.Errorf("40 MB of default value: %v", err)
 	}
 }
+
+// A declaration that is not one supplies nothing, and what follows it counts.
+func TestIncompleteDeclarationsSupplyNothing(t *testing.T) {
+	for _, bad := range []string{
+		"<!ATTLIST>", "<!ATTLIST a k>", "<!ATTLIST a k CDATA>", "<!ATTLIST a k CDATA #FIXED>", "<!ATTLIST a k CDATA v>",
+		"<!ATTLIST a k (x", "<!ELEMENT a>", "<!ELEMENT>", "<!ENTITY>", "<!ENTITY k>",
+	} {
+		src := "<!DOCTYPE a [" + bad + "<!ATTLIST a l CDATA 'd'><!ELEMENT b (c)>]><a/>"
+		d, err := attlistDefaults(src, nil)
+		if _, made := d["a"]["k"]; err != nil || made {
+			t.Errorf("%s: %v %v", bad, d, err)
+		}
+		if !strings.HasSuffix(bad, ">") {
+			continue // it swallows what follows
+		}
+		if len(d["a"]) != 1 || d["a"]["l"].value != "d" {
+			t.Errorf("%s: the next declaration is lost: %v", bad, d)
+		}
+		if only := elementOnlyDecls(src, "", nil); !only["b"] || only["a"] {
+			t.Errorf("%s: element content %v", bad, only)
+		}
+	}
+}
+
+// XML 1.0 §4.2: the first declaration of an entity is binding, an unparsed
+// one's too; §4.4.1: a parameter entity in a file needs a place to be read from.
+func TestFirstDeclarationBinds(t *testing.T) {
+	doc, err := Parse(`<!DOCTYPE a [<!NOTATION n SYSTEM "n"><!ENTITY u SYSTEM "1" NDATA n><!ENTITY u SYSTEM "2" NDATA n><!ENTITY % p SYSTEM "x.dtd">]><a/>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := doc.Unparsed()["u"]; u.SystemID != "1" {
+		t.Errorf("the second declaration counts: %+v", u)
+	}
+}

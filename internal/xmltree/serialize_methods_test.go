@@ -30,7 +30,7 @@ func ser(t *testing.T, src string, opts SerializeOptions) string {
 // name is written as the name alone, on the elements that have it.
 func TestHTMLBooleanAttributes(t *testing.T) {
 	for attr, elems := range map[string]string{
-		"hidden": "p div", "itemscope": "p",
+		"hidden": "p div", "itemscope": "p", "required": "input select textarea", "open": "details dialog",
 		"autoplay": "audio video", "controls": "audio video", "loop": "audio video", "muted": "audio video",
 		"autofocus": "button input select textarea", "formnovalidate": "button input", "async": "script",
 		"novalidate": "form", "reversed": "ol", "default": "track", "scoped": "style", "sortable": "table",
