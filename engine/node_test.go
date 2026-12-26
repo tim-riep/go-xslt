@@ -36,7 +36,7 @@ func outline(n Node, depth int, b *strings.Builder) {
 }
 
 func TestNodeReads(t *testing.T) {
-	doc := mustParseDocument(t, DocumentRequest{Source: nodeSource, SourceURI: "/tmp/a.xml"})
+	doc := mustParseDocument(t, DocumentRequest{Source: nodeSource, SourceURI: "http://example.com/a.xml"})
 	var b strings.Builder
 	outline(doc.Root(), 0, &b)
 	const want = `document {}: "\n  one & twox<\n  \n" 0:0
@@ -61,7 +61,7 @@ func TestNodeReads(t *testing.T) {
 	if got := b.String(); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	if doc.SourceURI() != "file:///tmp/a.xml" {
+	if doc.SourceURI() != "http://example.com/a.xml" {
 		t.Errorf("SourceURI %q", doc.SourceURI())
 	}
 
