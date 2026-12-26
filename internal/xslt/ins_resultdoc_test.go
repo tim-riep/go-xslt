@@ -1,6 +1,9 @@
 package xslt
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The default output method (XSLT 3.0 §26.1), of the principal result and of
 // one an xsl:result-document writes.
@@ -35,4 +38,19 @@ func TestInsDefaultMethod(t *testing.T) {
 			t.Errorf("%s: the principal result is %q, the other %q", c.name, res.Output, res.Secondary[0].Content)
 		}
 	}
+}
+
+// XML 1.0 has no way to write a character such as #x1 (Serialization 3.1 §5.1,
+// SERE0006); XML 1.1 has.
+func TestInsControlCharacterInSecondaryResult(t *testing.T) {
+	const src = `<?xml version="1.1"?><a>&#1;</a>`
+	res := func(attrs string) string {
+		return insOne(`<xsl:result-document href="o.xml" method="xml" ` + attrs + `><xsl:copy-of select="a"/></xsl:result-document>ok`)
+	}
+	insEnv{}.check(t, []insCase{
+		{name: "version 1.0", src: src, sheet: res(``), code: "SERE0006"},
+		{name: "version 1.0 without a tree", src: src, sheet: res(`build-tree="no"`), code: "SERE0006"},
+		{name: "version 1.1", src: src, sheet: res(`output-version="1.1"`), want: "ok"},
+		{name: "text", src: src, sheet: strings.Replace(res(``), `method="xml"`, `method="text"`, 1), want: "ok"},
+	})
 }

@@ -304,3 +304,14 @@ func TestInsOverrideUnionTypes(t *testing.T) {
 		{name: "a node test", sheet: sheet("u0*", "element()*"), code: "XTSE3070"},
 	})
 }
+
+// Errors in a package that a used package uses (XSLT 3.0 §3.5.2).
+func TestInsPackagesOfPackages(t *testing.T) {
+	use := func(name string) string { return `<xsl:use-package name="` + name + `"/>` }
+	const main = `<xsl:use-package name="urn:p"/><xsl:template match="/">x</xsl:template>`
+	insPkgCheck(t, []insPkgCase{
+		{name: "a package that is not there", main: main, pkgs: []string{pkAPkg("urn:p", "1", use("urn:none"))}, code: "XTSE3000"},
+		{name: "packages that use each other", main: main, pkgs: []string{pkAPkg("urn:p", "1", use("urn:q")), pkAPkg("urn:q", "1", use("urn:p"))}, code: "XTSE3005"},
+		{name: "an error in what it exposes", main: main, pkgs: []string{pkAPkg("urn:p", "1", use("urn:q")), pkAPkg("urn:q", "1", `<xsl:expose component="template" names="none" visibility="public"/>`)}, code: "XTSE3020"},
+	})
+}
