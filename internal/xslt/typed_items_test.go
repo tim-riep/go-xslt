@@ -155,3 +155,32 @@ func TestConstructedContentIsNormal(t *testing.T) {
 <xsl:template match="/"><out><xsl:document>` + empty + `</xsl:document><xsl:on-empty>E</xsl:on-empty></out></xsl:template>`})
 	specRunAll(t, "", cases)
 }
+
+// TestConstructedNodesAreDistinct: the nodes of a constructed tree have an
+// identity of their own and an order (generate-id, <<, union, grouping),
+// whatever the tree came from.
+func TestConstructedNodesAreDistinct(t *testing.T) {
+	const inner = `&lt;xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:xs='http://www.w3.org/2001/XMLSchema'>&lt;xsl:template match='/'>&lt;e>&lt;x/>&lt;/e>&lt;e/>&lt;/xsl:template>&lt;xsl:template name='xsl:initial-template' as='element()*'>&lt;e>&lt;x/>&lt;/e>&lt;e/>&lt;/xsl:template>&lt;/xsl:stylesheet>`
+	var cases []specCase
+	for _, c := range [][2]string{
+		{`analyze-string`, `analyze-string('a1b2', '(\d)')`},
+		{`map entry`, `$m?1`},
+		{`accumulator`, `$d/r/accumulator-before('a')`},
+		{`typed accumulator`, `$d/r/accumulator-before('b')`},
+		{`transform, a document`, `transform(map{'stylesheet-text': $i, 'source-node': $d})?output`},
+		{`transform, raw`, `transform(map{'stylesheet-text': $i, 'source-node': $d, 'delivery-format': 'raw'})?output`},
+		{`transform, a typed template`, `transform(map{'stylesheet-text': $i, 'initial-template': QName('http://www.w3.org/1999/XSL/Transform', 'initial-template'), 'delivery-format': 'raw'})?output`},
+		{`json-to-xml`, `json-to-xml('[1, 2]')`},
+		{`parse-xml-fragment`, `parse-xml-fragment('&lt;a/>&lt;b/>')`},
+	} {
+		cases = append(cases, specCase{name: c[0], src: typedSrc, sheet: `<xsl:accumulator name="a" initial-value="()"><xsl:accumulator-rule match="r"><e><x/></e><e/></xsl:accumulator-rule></xsl:accumulator>
+<xsl:accumulator name="b" initial-value="()" as="element()*"><xsl:accumulator-rule match="r"><e><x/></e><e/></xsl:accumulator-rule></xsl:accumulator>
+<xsl:mode use-accumulators="#all"/>
+<xsl:template match="/"><xsl:variable name="d" select="."/><xsl:variable name="i">` + inner + `</xsl:variable>
+<xsl:variable name="m" as="map(*)"><xsl:map><xsl:map-entry key="1"><e><x/></e><e/></xsl:map-entry></xsl:map></xsl:variable>
+<xsl:variable name="n" select="(` + c[1] + `)/descendant-or-self::node()"/>
+<xsl:value-of select="count($n) gt 1, count(distinct-values($n/generate-id())) = count($n), count(($n | reverse($n))) = count($n), every $p in 2 to count($n) satisfies $n[$p - 1] &lt;&lt; $n[$p]"/></xsl:template>`,
+			want: "true true true true"})
+	}
+	specRunAll(t, "", cases)
+}

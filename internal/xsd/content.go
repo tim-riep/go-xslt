@@ -95,7 +95,26 @@ func (s *Schema) effAttrsDerived(ct *ComplexType) ([]*attrUse, *wildcard) {
 		return ct.attrUses, ct.attrWildcard
 	}
 	var buf [8]*ComplexType
-	return s.effAttrs(ct, buf[:0])
+	sc := s.scratchSpace()
+	if sc == nil {
+		return s.effAttrs(ct, buf[:0])
+	}
+	// Once per type and call: the uses are merged for every element otherwise.
+	e, ok := sc.effAttrs[ct]
+	if !ok {
+		e.uses, e.wc = s.effAttrs(ct, buf[:0])
+		if sc.effAttrs == nil {
+			sc.effAttrs = map[*ComplexType]effAttrSet{}
+		}
+		sc.effAttrs[ct] = e
+	}
+	return e.uses, e.wc
+}
+
+// effAttrSet is effectiveAttrs' answer for a derived type.
+type effAttrSet struct {
+	uses []*attrUse
+	wc   *wildcard
 }
 
 func (s *Schema) effAttrs(ct *ComplexType, seen ctSeen) ([]*attrUse, *wildcard) {
@@ -127,6 +146,9 @@ func (s *Schema) effAttrs(ct *ComplexType, seen ctSeen) ([]*attrUse, *wildcard) 
 // mergeAttrs overlays own uses onto base uses by attribute name; a prohibited use
 // removes the inherited one.
 func mergeAttrs(base, own []*attrUse) []*attrUse {
+	if len(own) == 0 {
+		return base[:len(base):len(base)]
+	}
 	out := make([]*attrUse, 0, len(base)+len(own))
 	// own is usually a handful of uses: a scan of it per base use, instead
 	// of a map built per call (see ctSeen on the hash seed a map costs);

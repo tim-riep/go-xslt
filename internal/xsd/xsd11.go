@@ -255,6 +255,10 @@ func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node
 	if !el.NSBarrier() && el.Parent != nil {
 		if sc.nsParent != el.Parent {
 			sc.nsParent, sc.nsScope = el.Parent, scopeOf(el.Parent, sc.nsScope[:0])
+			sc.nsNames = make([]xmltree.Name, len(sc.nsScope)) // the names of the nodes, shared by their trees
+			for i, b := range sc.nsScope {
+				sc.nsNames[i].Local = b.Local
+			}
 		}
 		above = sc.nsScope
 	}
@@ -269,14 +273,14 @@ func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node
 		own := root.NSDecls()
 		all := append(c.alloc.Ptrs(len(own)+len(above)), own...)
 	next:
-		for _, b := range above {
+		for i, b := range above {
 			for _, ns := range own {
 				if ns.Local() == b.Local {
 					continue next
 				}
 			}
 			ns := c.alloc.Node()
-			ns.Kind, ns.NameRef, ns.Value, ns.Parent = xmltree.KindNamespace, &xmltree.Name{Local: b.Local}, b.Space, root
+			ns.Kind, ns.NameRef, ns.Value, ns.Parent = xmltree.KindNamespace, &sc.nsNames[i], b.Space, root
 			all = append(all, ns)
 		}
 		c.alloc.Ext(root)
@@ -651,20 +655,27 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) (Typ
 	// value" (Part 1 §3.12.4 clause 1.1.2/1.2), so test="a" is false even
 	// when E has an <a> child. (The parent is kept: the element's in-scope
 	// namespaces are resolved through it.)
-	cp := *el
+	sc := s.scratchSpace()
+	if sc == nil {
+		sc = &validateScratch{}
+	}
+	if sc.ctaCtx == nil || sc.ctaCtx.Captured() {
+		sc.ctaEl, sc.ctaCtx = new(xmltree.Node), &xpath.Context{}
+	}
+	cp, ctx := sc.ctaEl, sc.ctaCtx
+	*cp = *el
 	cp.CloneExt()
 	cp.Children = nil
 	if inh := s.inheritedAttrs(el); len(inh) > 0 {
 		cp.Attrs = append(append([]*xmltree.Node{}, el.Attrs...), inh...)
 	}
-	el = &cp
-	ctx := &xpath.Context{}
+	el = cp
 	for _, alt := range decl.alternatives {
 		if alt.test == nil {
 			return alt.typ, nil // default alternative
 		}
 		if ctx.Captured() {
-			ctx = &xpath.Context{}
+			ctx = &xpath.Context{} // (and the next element gets a pair of its own)
 		}
 		*ctx = xpath.Context{
 			Node: el, Pos: 1, Size: 1,

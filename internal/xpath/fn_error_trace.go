@@ -92,7 +92,7 @@ func fnTrace(_ *Context, args []Object) (Object, error) {
 // mathExp10 implements math:exp10($x) = 10^x.
 func mathExp10(_ *Context, args []Object) (Object, error) {
 	if numIsEmpty(arg(args, 0)) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	return NewDouble(pow(10, ToNumber(arg(args, 0)))), nil
 }

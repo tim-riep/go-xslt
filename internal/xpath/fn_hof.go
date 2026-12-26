@@ -214,7 +214,7 @@ func hofFunctionName(_ *Context, args []Object) (Object, error) {
 		return nil, err
 	}
 	if fn.Name == "" {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	return NewQName(xmltree.Name{Local: fn.Name, Space: fn.NS, Prefix: prefixForNS(fn.NS)}), nil
 }
@@ -264,7 +264,7 @@ func hofFunctionLookup(ctx *Context, args []Object) (Object, error) {
 			return fn, nil
 		}
 	}
-	return Sequence{}, nil
+	return emptySeq, nil
 }
 
 // apply($f as function(*), $args as array(*)) as item()*

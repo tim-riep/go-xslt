@@ -728,7 +728,7 @@ func jsIsEmpty(o Object) bool {
 func jsConvert(v any) Object {
 	switch t := v.(type) {
 	case nil:
-		return Sequence{}
+		return emptySeq
 	case bool:
 		return NewBool(t)
 	case string:
@@ -754,7 +754,7 @@ func jsConvert(v any) Object {
 		}
 		return NewArray(members)
 	default:
-		return Sequence{}
+		return emptySeq
 	}
 }
 
@@ -1197,9 +1197,9 @@ func jsParseToken(dec *jsTokenizer, opts jsOptions) (Object, error) {
 	case bool:
 		return NewBool(t), nil
 	case nil:
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
-	return Sequence{}, nil
+	return emptySeq, nil
 }
 
 // jsPutMember puts the member key:val into m under the duplicates option,
@@ -1310,7 +1310,7 @@ func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
 	case jsTokFalse:
 		return NewBool(false), nil
 	}
-	return Sequence{}, nil
+	return emptySeq, nil
 }
 
 // fnJSParseJSON implements fn:parse-json($json as xs:string?, $options?).
@@ -1318,7 +1318,7 @@ func jsParseFast(dec *jsTokenizer, opts jsOptions) (Object, error) {
 func fnJSParseJSON(ctx *Context, args []Object) (Object, error) {
 	in := arg(args, 0)
 	if jsIsEmpty(in) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	opts, err := jsReadOptions(arg(args, 1))
 	if err != nil {
@@ -1333,7 +1333,7 @@ func fnJSParseJSON(ctx *Context, args []Object) (Object, error) {
 func fnJSJSONDoc(ctx *Context, args []Object) (Object, error) {
 	in := arg(args, 0)
 	if jsIsEmpty(in) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	uri := ToString(in)
 	if ctx == nil || ctx.Resolver == nil {
@@ -2321,7 +2321,7 @@ func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
 func fnJSXMLToJSON(ctx *Context, args []Object) (Object, error) {
 	in := arg(args, 0)
 	if jsIsEmpty(in) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	ns, ok := ToNodeSet(in)
 	if !ok || len(ns) == 0 {
@@ -2565,7 +2565,7 @@ func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
 func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 	in := arg(args, 0)
 	if jsIsEmpty(in) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	// Validate the options map: 'liberal'/'validate' must be xs:boolean.
 	reject, useFirst, validate := false, false, false

@@ -700,6 +700,17 @@ func (p *argSpec) convert(fname string, idx int, a Object, ctx *Context) (v Obje
 				fname, idx+1, p.name, itemKind(it))
 		}
 		// A node or an array: its atomized items.
+		if at, n, err := atomizeOne(it); err == nil && n == 1 {
+			if x, ok := at.(*Atomic); ok {
+				c, _, err := p.convertAtom(fname, idx, a, x, ctx)
+				if err != nil {
+					return nil, false, err
+				}
+				changed = true
+				out = append(out, c)
+				continue
+			}
+		}
 		atoms, err := Atomize(it)
 		if err != nil {
 			return nil, false, err

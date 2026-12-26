@@ -133,7 +133,7 @@ func init() {
 			return nil, true, errAt(nil, "err:XTDE1071: current-grouping-key() called when the current grouping key is absent (group-starting-with/group-ending-with)")
 		}
 		if eng.curKey == nil {
-			return xpath.Sequence{}, true, nil
+			return xpath.EmptySequence, true, nil
 		}
 		return eng.curKey, true, nil
 	}

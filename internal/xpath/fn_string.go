@@ -80,7 +80,7 @@ func strIsEmpty(o Object) bool {
 }
 
 // strEmptySeq is the canonical empty-sequence return value.
-func strEmptySeq() Object { return Sequence{} }
+func strEmptySeq() Object { return emptySeq }
 
 // fnStringToCodepoints implements fn:string-to-codepoints. It returns a
 // sequence of xs:integer Unicode code points (runes) for the input string.

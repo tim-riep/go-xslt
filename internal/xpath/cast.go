@@ -1018,37 +1018,48 @@ func CallConstructor(local string, arg Object) (Object, bool, error) {
 	if !ok {
 		return nil, false, nil
 	}
-	if itemCount(arg) == 0 {
-		return Sequence{}, true, nil
-	}
-	it := itemAt(arg, 0)
-	switch v := it.(type) {
-	case *Array, *Map, *Function:
-	case *xmltree.Node:
-		if !v.ListTyped() && !v.Nilled() {
-			it = nil
-		}
-	default:
-		it = nil
-	}
-	if it != nil {
-		// The parameter is xs:anyAtomicType?: what does not atomize to one
-		// value by itself goes the whole way.
-		items, err := Atomize(arg)
+	// A plain node (bareArgCall) is one untyped value.
+	if nd, ok := arg.(*xmltree.Node); ok && nd != nil && nd.Untyped() {
+		res, err := CastTo(nd, t)
 		if err != nil {
 			return nil, true, err
 		}
-		if len(items) == 0 {
-			return Sequence{}, true, nil
-		}
-		if len(items) > 1 {
-			return nil, true, fmt.Errorf("err:XPTY0004: xs:%s() requires a single atomic value, got %d items", local, len(items))
-		}
-		arg = FromItems(items)
+		return res, true, nil
 	}
-	res, err := CastTo(itemAt(arg, 0), t)
+	if itemCount(arg) == 0 {
+		return emptySeq, true, nil
+	}
+	it := itemAt(arg, 0)
+	if nd, ok := it.(*xmltree.Node); ok && (nd.ListTyped() || nd.Nilled()) {
+		return constructorOfMany(local, t, arg)
+	}
+	res, err := CastTo(it, t)
 	if err != nil {
+		switch it.(type) {
+		case *Array, *Map, *Function:
+			return constructorOfMany(local, t, arg)
+		}
 		return nil, true, err
 	}
 	return res, true, nil
+}
+
+// constructorOfMany is CallConstructor for an argument that need not atomize to
+// one value by itself: the parameter is xs:anyAtomicType?.
+func constructorOfMany(local string, t AtomType, arg Object) (Object, bool, error) {
+	items, err := Atomize(arg)
+	if err != nil {
+		return nil, true, err
+	}
+	switch len(items) {
+	case 0:
+		return emptySeq, true, nil
+	case 1:
+		res, err := CastTo(items[0], t)
+		if err != nil {
+			return nil, true, err
+		}
+		return res, true, nil
+	}
+	return nil, true, fmt.Errorf("err:XPTY0004: xs:%s() requires a single atomic value, got %d items", local, len(items))
 }

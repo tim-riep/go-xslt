@@ -651,7 +651,7 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 				return nil, err
 			}
 			if len(items) == 0 {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			return castInContext(items[0], XSanyURI, ctx)
 		}
@@ -667,7 +667,7 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 				return nil, err
 			}
 			if len(items) == 0 {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			return castInContext(items[0], t, ctx)
 		}
@@ -750,7 +750,7 @@ func schemaTypeConstructor(prefix, local string, args []Object, ctx *Context) (O
 	case 0:
 		// Every constructor's signature is ($arg as xs:anyAtomicType?) — the
 		// empty sequence in, the empty sequence out.
-		return Sequence{}, true, nil
+		return emptySeq, true, nil
 	case 1:
 	default:
 		return nil, true, fmt.Errorf("err:XPTY0004: %s() requires a single atomic value, got %d items",
@@ -791,7 +791,7 @@ func callListConstructor(local string, args []Object) (Object, bool, error) {
 		return nil, true, err
 	}
 	if len(items) == 0 {
-		return Sequence{}, true, nil
+		return emptySeq, true, nil
 	}
 	if len(items) > 1 {
 		return nil, true, fmt.Errorf("err:XPTY0004: xs:%s() requires a single atomic value", local)
@@ -836,7 +836,7 @@ func constructQName(ctx *Context, a Object) (Object, error) {
 		return nil, err
 	}
 	if len(items) == 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	at, ok := items[0].(*Atomic)
 	if !ok {
@@ -884,7 +884,7 @@ func firstArgOrEmpty(args []Object) Object {
 	if len(args) > 0 {
 		return args[0]
 	}
-	return Sequence{}
+	return emptySeq
 }
 
 type coreFunc func(ctx *Context, args []Object) (Object, error)
@@ -992,7 +992,7 @@ var coreFuncs = func() map[string]coreFunc {
 			// fn:tokenize on a zero-length input returns the empty sequence
 			// (not a single empty token, which is what re.Split would yield).
 			if input == "" {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			flags, err := flagsArg(a, 2)
 			if err != nil {
@@ -1022,7 +1022,7 @@ var coreFuncs = func() map[string]coreFunc {
 		"head": func(c *Context, a []Object) (Object, error) {
 			src := arg(a, 0)
 			if itemCount(src) == 0 {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			return itemRange(c, src, 0, 1), nil
 		},
@@ -1030,7 +1030,7 @@ var coreFuncs = func() map[string]coreFunc {
 			src := arg(a, 0)
 			n := itemCount(src)
 			if n <= 1 {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			return itemRange(c, src, 1, n), nil
 		},

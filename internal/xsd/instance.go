@@ -430,7 +430,7 @@ func (s *Schema) noteIDValuesSlow(st *SimpleType, value string, bind, src *xmltr
 		// The value belongs to the first member type it validates against; only
 		// that member decides whether it is an ID or an IDREF.
 		for _, m := range st.members {
-			if m.validate(value) == nil {
+			if m.accepts(value, nil) {
 				return s.noteIDValues(m, value, bind, src)
 			}
 		}

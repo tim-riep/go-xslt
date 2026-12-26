@@ -2,6 +2,7 @@ package xsd
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -77,11 +78,21 @@ func (st *SimpleType) fixedEqual(content, fixed string) bool {
 	}
 }
 
+// accepts reports whether v is a value of m, a member of a union: validateIn's
+// verdict, mostly without making an error of a "no". Each member applies its
+// OWN whiteSpace processing (a union has none of its own).
+func (m *SimpleType) accepts(v string, at *xmltree.Node) bool {
+	if m.cacheOK && m.variety == vAtomic && m.wsKind == wsCollapse && lexicallyOut(m.primCache, collapseWhiteSpace(v)) {
+		return false
+	}
+	return m.validateIn(v, at) == nil
+}
+
 // firstMemberRaw returns the first union member whose whiteSpace-normalized
 // reading of the raw lexical validates.
 func (st *SimpleType) firstMemberRaw(v string) *SimpleType {
 	for _, m := range st.members {
-		if m.validate(v) == nil {
+		if m.accepts(v, nil) {
 			return m
 		}
 	}
@@ -205,12 +216,7 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 	case vUnion:
 		var acc *SimpleType
 		for _, m := range st.members {
-			// Each member applies its OWN whiteSpace processing (a union has none of
-			// its own), so validate — not check — the value against the member.
-			if m.cacheOK && m.variety == vAtomic && m.wsKind == wsCollapse && lexicallyOut(m.primCache, collapseWhiteSpace(v)) {
-				continue
-			}
-			if m.validateIn(v, at) == nil {
+			if m.accepts(v, at) {
 				acc = m
 				break
 			}
@@ -990,7 +996,11 @@ func (sch *Schema) cacheSimpleTypes() {
 			}
 			prim, ws := tt.resolvePrim(), tt.effectiveWhiteSpace()
 			tt.noFacets, tt.yearZero = tt.facets.none(), yearZeroPrim(prim)
-			tt.idLike = tt.variety != vAtomic || prim == xpath.XSid || prim == xpath.XSidref || prim == xpath.XSentity
+			tt.idLike = prim == xpath.XSid || prim == xpath.XSidref || prim == xpath.XSentity
+			if tt.variety != vAtomic { // its item and members were visited before it
+				tt.idLike = tt.item != nil && (!tt.item.cacheOK || tt.item.idLike) ||
+					slices.ContainsFunc(tt.members, func(m *SimpleType) bool { return !m.cacheOK || m.idLike })
+			}
 			tt.primCache, tt.wsCache, tt.wsKind, tt.cacheOK = prim, ws, wsKindOf(ws), true
 			if tt.variety == vAtomic {
 				tt.facets.indexEnum(prim)

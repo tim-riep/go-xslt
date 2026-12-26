@@ -506,7 +506,7 @@ func (m *Map) Get(key Item) Object {
 	if e := m.root.find(mapHash(k), k); e != nil {
 		return e.val
 	}
-	return Sequence{}
+	return emptySeq
 }
 
 // hasStringKey reports whether the xs:string key s is present: the key of

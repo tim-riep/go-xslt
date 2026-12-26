@@ -256,7 +256,7 @@ func ndStepLabel(n *xmltree.Node) string {
 func fnPath(c *Context, a []Object) (Object, error) {
 	n := ndNodeArg(c, a, 0)
 	if n == nil {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	if n.Kind == xmltree.KindDocument {
 		return NewString("/"), nil

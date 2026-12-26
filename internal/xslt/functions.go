@@ -488,11 +488,11 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		// context where the XSLT dynamic context is not available at all, such
 		// as a match pattern or a dynamically-called function item (008/016/017).
 		if ctx != nil && ctx.NoOutputURI {
-			return xpath.Sequence{}, true, nil
+			return xpath.EmptySequence, true, nil
 		}
 		uri := eng.currentOutputURI()
 		if uri == "" {
-			return xpath.Sequence{}, true, nil
+			return xpath.EmptySequence, true, nil
 		}
 		return xpath.NewAnyURI(uri), true, nil
 
@@ -1206,7 +1206,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, conf
 		// is what a recursive helper call returns on its terminating branch,
 		// and a caller re-embedding it via xsl:sequence must see zero items
 		// contributed, not a spurious empty text node).
-		return xpath.Sequence{}, false, nil
+		return xpath.EmptySequence, false, nil
 	}
 	if fd.as == "" && len(frag.Children) == 1 &&
 		frag.Children[0].Kind == xmltree.KindText && !frag.Children[0].Atomic() {

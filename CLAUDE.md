@@ -1881,6 +1881,24 @@ Desktop GUI (**run from `desktop/`**):
   harmless, one missing is a bug. `applyValidation` and `topFrame` are small on
   purpose: the test is inlined, the work is behind it. Tests:
   `TestConstructedContentIsNormal`, `TestGroupsMatchReference`.
+- **Round 40's shortcuts and their contracts** (less garbage; trees of their own).
+  A tree a construct hands on as a value is NUMBERED before anything can see it
+  (`xmltree.AssignOrder`; `constructedValue` in instr_accumulator.go does it for
+  the frag of a body): an unnumbered one gives every node the same generate-id.
+  An accumulator rule's body is a sequence like any other (§18.2.2), never a
+  document around it. `emptySeq`/`xpath.EmptySequence` is the empty sequence
+  already boxed: return it instead of `Sequence{}`. `actionArgs` (ast.go) lists
+  the built-ins that only call their function argument and never hand it on: an
+  inline function written there (`InlineFunc.isAction`) is made without
+  `ctx.capture()`; a function goes into the list only after its implementation
+  was read (`TestActionFunctionsCapture`). `evalSequence` reads the paths of a
+  sequence in the scratch array and gathers their nodes as one node set; a set of
+  `growMin` nodes is copied out (`evalPart`), for joinSequence remembers it.
+  In internal/xsd, `accepts` asks a member of a union for a yes or no: what
+  `lexicallyOut` rules out needs no error value. `idLike` of a list or union says
+  whether any item or member can carry an ID. `validateScratch.nfas`, `effAttrs`,
+  `ctaEl`/`ctaCtx` and `nsNames` belong to ONE call of Validate: a ComplexType is
+  copied by value in loader.go, so it can hold no atomic field for a cache.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

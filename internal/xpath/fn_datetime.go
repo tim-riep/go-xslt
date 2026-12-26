@@ -104,7 +104,7 @@ func dtDecimalFromFloat(f float64) *Atomic {
 // sequence when the value carries no timezone.
 func dtTZDuration(tm time.Time, hasTZ bool) Object {
 	if !hasTZ {
-		return Sequence{}
+		return emptySeq
 	}
 	_, off := tm.Zone()
 	return NewDuration(XSdayTimeDuration, Duration{Secs: float64(off)})
@@ -141,7 +141,7 @@ func dtDateTime(c *Context, a []Object) (Object, error) {
 	d := arg(a, 0)
 	t := arg(a, 1)
 	if dtIsEmpty(d) || dtIsEmpty(t) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	dtm, dTZ, _, err := dtParseDT(d, XSdate)
 	if err != nil {
@@ -180,7 +180,7 @@ func dtComponent(def AtomType, f func(tm time.Time, hasTZ bool) Object) coreFunc
 	return func(c *Context, a []Object) (Object, error) {
 		o := arg(a, 0)
 		if dtIsEmpty(o) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		tm, hasTZ, _, err := dtParseDT(o, def)
 		if err != nil {
@@ -247,7 +247,7 @@ func dtDurationComponent(f func(d Duration) Object) coreFunc {
 	return func(c *Context, a []Object) (Object, error) {
 		o := arg(a, 0)
 		if dtIsEmpty(o) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		d, err := dtParseDur(o)
 		if err != nil {

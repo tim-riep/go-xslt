@@ -3058,7 +3058,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 			// insignificant whitespace, stripped like any other stylesheet
 			// text) is the empty SEQUENCE — matched by a "?"/"*" occurrence —
 			// not a one-item empty string (as-0129: @as="document-node()?").
-			return xpath.Sequence{}, nil
+			return xpath.EmptySequence, nil
 		}
 		return "", nil
 	}
@@ -3214,7 +3214,7 @@ func fragAsSequence(frag *xmltree.Node) xpath.Object {
 	}
 	emitOutOfBand(len(frag.Children), true)
 	if len(ns) == 0 {
-		return xpath.Sequence{}
+		return xpath.EmptySequence
 	}
 	// A child may be a carrier node standing in for a non-node item that
 	// cannot round-trip through the tree at all (a map, array, or function —
@@ -4572,7 +4572,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 // and diagnostics are those of executing it.
 func (eng *engine) bodyValue(body []instruction, r rt) (xpath.Object, error) {
 	if len(body) == 0 {
-		return xpath.Sequence{}, nil
+		return xpath.EmptySequence, nil
 	}
 	for len(body) > 1 {
 		if _, isVar := body[0].(*localVar); !isVar || disableValueBody {
@@ -4592,7 +4592,7 @@ func (eng *engine) bodyValue(body []instruction, r rt) (xpath.Object, error) {
 		}
 	case *ifInstr, *chooseInstr, *callTemplate:
 	case *localVar:
-		return xpath.Sequence{}, eng.execInstr(in, r, nil)
+		return xpath.EmptySequence, eng.execInstr(in, r, nil)
 	default:
 		return eng.bodyValueTree(body, r)
 	}
@@ -4620,7 +4620,7 @@ func (eng *engine) instrValue(in instruction, r rt) (xpath.Object, error) {
 			return nil, err
 		}
 		if !ok {
-			return xpath.Sequence{}, nil
+			return xpath.EmptySequence, nil
 		}
 		return eng.bodyValue(n.body, r)
 	case *chooseInstr:

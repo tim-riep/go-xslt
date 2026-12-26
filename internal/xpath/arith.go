@@ -20,7 +20,7 @@ func unaryArith(ctx *Context, o Object, negate bool) (Object, error) {
 		return nil, err
 	}
 	if a == nil {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	if !a.IsNumeric() {
 		return nil, fmt.Errorf("err:XPTY0004: %s is not a valid operand for a unary operator", a.T)
@@ -58,7 +58,11 @@ func evalArith(ctx *Context, op string, l, r Object) (Object, error) {
 		return nil, err
 	}
 	if la == nil || ra == nil {
-		return Sequence{}, nil
+		return emptySeq, nil
+	}
+
+	if la.IsNumeric() && ra.IsNumeric() {
+		return numericArith(op, la, ra)
 	}
 
 	// Only numeric, date/time and duration values take part in arithmetic
@@ -71,12 +75,7 @@ func evalArith(ctx *Context, op string, l, r Object) (Object, error) {
 			return nil, fmt.Errorf("err:XPTY0004: %s is not a valid arithmetic operand", a.T)
 		}
 	}
-
-	// date/time and duration arithmetic
-	if isDateTimeType(la.T) || isDurationType(la.T) || isDateTimeType(ra.T) || isDurationType(ra.T) {
-		return dateDurationArith(op, la, ra)
-	}
-	return numericArith(op, la, ra)
+	return dateDurationArith(op, la, ra)
 }
 
 // arithOperand atomizes a value to a single atomic (untyped → double), or nil
@@ -92,17 +91,17 @@ func arithOperand(ctx *Context, o Object) (*Atomic, error) {
 	// its own atomization, without the one-item sequence Atomize builds.
 	a, ok := o.(*Atomic)
 	if !ok {
-		items, err := Atomize(o)
+		it, n, err := atomizeOperand(o)
 		if err != nil {
 			return nil, err
 		}
-		if len(items) == 0 {
+		if n == 0 {
 			return nil, nil
 		}
-		if len(items) > 1 {
-			return nil, fmt.Errorf("err:XPTY0004: arithmetic operand is a sequence of %d items", len(items))
+		if n > 1 {
+			return nil, fmt.Errorf("err:XPTY0004: arithmetic operand is a sequence of %d items", n)
 		}
-		a = items[0].(*Atomic)
+		a = it.(*Atomic)
 	}
 	if a.T == XSuntypedAtomic {
 		return castToDouble(a, XSdouble)

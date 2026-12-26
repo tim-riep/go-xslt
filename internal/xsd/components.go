@@ -71,8 +71,8 @@ type SimpleType struct {
 	noFacets bool
 	yearZero bool
 	// idLike: noteIDValues has something to record for a value of this type
-	// (an atomic ID, IDREF or ENTITY, or a list or union, which it resolves
-	// itself); valid when cacheOK.
+	// (an atomic ID, IDREF or ENTITY, or a list or union with such an item or
+	// member, which it resolves itself); valid when cacheOK.
 	idLike bool
 	// allValid (cacheOK only): validateIn can reject nothing — an atomic
 	// string-family chain with no facet or assertion at any step
@@ -521,6 +521,7 @@ type validateScratch struct {
 	// element whose assertion tree was made last.
 	nsParent *xmltree.Node
 	nsScope  []xmltree.Name
+	nsNames  []xmltree.Name
 	// field is the array a field's node set is built in (fieldNodes).
 	field xpath.NodeSet
 	// declStack holds, for every element whose children are being
@@ -533,6 +534,15 @@ type validateScratch struct {
 	// the matcher (the explainer's, the A/B comparison's) records anything.
 	declStack  []*ElementDecl
 	matchDecls []*ElementDecl
+	// nfas keeps explainContent's automata: a document with one mistake often
+	// has it many times.
+	nfas map[any]*nfa
+	// effAttrs keeps effAttrsDerived's answers.
+	effAttrs map[*ComplexType]effAttrSet
+	// ctaEl and ctaCtx are the element as the tests of xs:alternative see it
+	// and their context (selectAlternativeType).
+	ctaEl  *xmltree.Node
+	ctaCtx *xpath.Context
 }
 
 // typeMemoEntry is one entry of Schema.typeMemo.

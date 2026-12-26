@@ -27,9 +27,9 @@ func init() {
 		if len(items) != 1 || !qnStringy(items[0]) {
 			return nil, fmt.Errorf("err:XPTY0004: environment-variable expects a single xs:string")
 		}
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
-	coreFuncs["available-environment-variables"] = func(c *Context, a []Object) (Object, error) { return Sequence{}, nil }
+	coreFuncs["available-environment-variables"] = func(c *Context, a []Object) (Object, error) { return emptySeq, nil }
 }
 
 // ResolveAgainstBase is the exported form of resolveAgainstBase, for a host
@@ -139,7 +139,7 @@ func fnUnparsedText(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FOUT1190: invalid encoding name %q", enc)
 	}
 	if !ok {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	uri := resolveAgainstBase(c.StaticBase(), href)
 	s, err := retrieveText(c, uri)
@@ -162,7 +162,7 @@ func fnUnparsedTextLines(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FOUT1190: invalid encoding name %q", enc)
 	}
 	if !ok {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	uri := resolveAgainstBase(c.StaticBase(), href)
 	s, err := retrieveText(c, uri)
@@ -173,7 +173,7 @@ func fnUnparsedTextLines(c *Context, a []Object) (Object, error) {
 	// [not(position()=last() and .='')] — an empty resource gives (), a lone
 	// newline one empty line.
 	if s == "" {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -258,7 +258,7 @@ func fnDoc(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	if !ok {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	uri := resolveAgainstBase(c.StaticBase(), href)
 	if c.HomeDoc != nil && (uri == "" || uri == c.HomeDoc.Base()) {
@@ -300,7 +300,7 @@ func fnDocAvailable(c *Context, a []Object) (Object, error) {
 func fnParseXML(c *Context, a []Object) (Object, error) {
 	in := arg(a, 0)
 	if len(Items(in)) == 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	doc, err := xmltree.Parse(ToString(in))
 	if err != nil {
@@ -368,7 +368,7 @@ func checkBoundPrefixes(n *xmltree.Node) error {
 func fnParseXMLFragment(c *Context, a []Object) (Object, error) {
 	in := arg(a, 0)
 	if len(Items(in)) == 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	s := ToString(in)
 	// A leading text declaration is allowed, but per the XML TextDecl grammar

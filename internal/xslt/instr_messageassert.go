@@ -211,9 +211,10 @@ func msgContentNodes(eng *engine, el *xmltree.Node, sel *xpath.Parsed, body []in
 	}
 	if len(body) > 0 {
 		if err := eng.execSequence(body, r, frag); err != nil {
-			return xpath.Sequence{}
+			return xpath.EmptySequence
 		}
 	}
+	xmltree.AssignOrder(frag)
 	return fragAsSequence(frag)
 }
 

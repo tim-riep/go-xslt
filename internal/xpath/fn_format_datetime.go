@@ -23,14 +23,14 @@ func fnFormatDateTime(c *Context, a []Object) (Object, error) { return formatDTA
 func formatDTArgs(a []Object) (Object, error) {
 	v := arg(a, 0)
 	if numIsEmpty(v) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	at := numFirstAtomic(v)
 	if at == nil || !isDateTimeType(at.T) {
 		// Atomize a node value if needed.
 		items, _ := Atomize(v)
 		if len(items) == 0 {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		var ok bool
 		at, ok = items[0].(*Atomic)

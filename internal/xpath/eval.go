@@ -618,6 +618,8 @@ func (p *Parsed) EvalNodesInto(ctx *Context, buf NodeSet) (ns NodeSet, v Object,
 			return ns, nil, true, false, nil
 		}
 		return nil, v, false, false, nil
+	} else if _, self := p.root.(*ContextItemExpr); self && ctx != nil && ctx.CtxItem == nil && ctx.Node != nil && !ctx.Node.SynthCtx() {
+		return append(buf, ctx.Node), nil, true, true, nil // "." as evalNodeContextItemExpr gives it
 	}
 	ns, v, isNodes, err = p.EvalNodes(ctx)
 	return ns, v, isNodes, false, err
@@ -886,7 +888,7 @@ func evalNodeContextItemExpr(n *ContextItemExpr, ctx *Context) (Object, error) {
 	if ctx.NoFocus {
 		return nil, fmt.Errorf("err:XPDY0002: the context item is absent")
 	}
-	return Sequence{}, nil
+	return emptySeq, nil
 }
 
 func evalNodeInstanceOfExpr(n *InstanceOfExpr, ctx *Context) (Object, error) {
@@ -975,7 +977,7 @@ func evalNodeNamedFuncRef(n *NamedFuncRef, ctx *Context) (Object, error) {
 		// being written at the point of a dynamic call, so it yields the
 		// empty sequence (current-output-uri-016, W3C bug 30411).
 		return sigApply(&Function{Arity: 0, Name: "current-output-uri", NS: ns, Call: func(args []Object) (Object, error) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}}), nil
 	}
 	if prefix == "" && ref.Arity == 0 {
@@ -1311,7 +1313,7 @@ func evalRange(n *RangeExpr, ctx *Context) (Object, error) {
 		// Two small integers and a short range: "1 to $n", "$a to $b".
 		if hi, ok := rangeOperandFast(toV); ok {
 			if lo > hi {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			if n := uint64(hi) - uint64(lo); n < rangeMemoMin-1 {
 				if n == 0 {
@@ -1330,7 +1332,7 @@ func evalRange(n *RangeExpr, ctx *Context) (Object, error) {
 		return nil, err
 	}
 	if !fromOK || !toOK || from.Cmp(to) > 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	// We model sequences eagerly, so a range is materialized; one too
 	// long for that ("65 to 65536*65536") is an implementation limit.
@@ -1559,7 +1561,9 @@ type callDepth struct{ n int }
 
 func evalInlineFunc(n *InlineFunc, ctx *Context) *Function {
 	captured := ctx
-	ctx.capture()
+	if !n.isAction(ctx) {
+		ctx.capture()
+	}
 	// The counter travels with the function value and into the contexts its
 	// body runs in, so a recursion through it — or through the inline
 	// functions created inside it — is counted on one counter.
@@ -1567,8 +1571,12 @@ func evalInlineFunc(n *InlineFunc, ctx *Context) *Function {
 	if calls == nil {
 		calls = &callDepth{}
 	}
-	f := &inlineFunc{def: n, ctx: captured, calls: calls}
-	return &Function{
+	made := &struct { // one allocation
+		Function
+		inlineFunc
+	}{inlineFunc: inlineFunc{def: n, ctx: captured, calls: calls}}
+	f := &made.inlineFunc
+	made.Function = Function{
 		Arity:    len(n.Params),
 		Name:     "", // inline functions are anonymous (function-name returns ())
 		Typed:    true,
@@ -1577,6 +1585,7 @@ func evalInlineFunc(n *InlineFunc, ctx *Context) *Function {
 		Call:     f.call,
 		readArgs: true,
 	}
+	return &made.Function
 }
 
 // inlineFunc is what an inline function item keeps: its expression and the
@@ -1640,7 +1649,7 @@ func (f *inlineFunc) eval(fr *inlineFrame, args []Object) (Object, error) {
 	n := f.def
 	locals := c.locals
 	for i, p := range n.Params {
-		var av Object = Sequence{}
+		av := emptySeq
 		if i < len(args) {
 			av = args[i]
 		}
@@ -3244,7 +3253,7 @@ func evalCast(n *CastExpr, ctx *Context) (Object, error) {
 				return allowEmpty, nil
 			}
 			if allowEmpty {
-				return Sequence{}, nil
+				return emptySeq, nil
 			}
 			return nil, fmt.Errorf("err:XPTY0004: cannot cast empty sequence")
 		}
@@ -3285,7 +3294,7 @@ func evalCast(n *CastExpr, ctx *Context) (Object, error) {
 	}
 	if len(items) == 0 {
 		if allowEmpty {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		return nil, fmt.Errorf("err:XPTY0004: cannot cast empty sequence")
 	}
@@ -3557,14 +3566,84 @@ func pathStepResult(items []Item) (Object, error) {
 
 // evalSequence evaluates (a, b, …).
 func evalSequence(n *SequenceExpr, ctx *Context) (Object, error) {
-	// Room for one item per part: a part that is itself a sequence
-	// grows it as before.
-	items := make([]Item, 0, len(n.Items))
-	for i, it := range n.Items {
-		v, err := evalExpr(it, ctx)
+	// The nodes in front are gathered as nodes: a sequence of paths is one
+	// node set, and each path's own set is only read (evalPart).
+	var nodes NodeSet
+	i := 0
+	for ; i < len(n.Items); i++ {
+		p, isPath := n.Items[i].(*PathExpr)
+		if !isPath {
+			break
+		}
+		ns, v, err := evalPart(p, ctx)
 		if err != nil {
 			return nil, err
 		}
+		if v != nil || len(ns) >= growMin || carrierIn(ns) {
+			if v == nil {
+				v = ns
+			}
+			return evalSequenceFrom(n, i, nodes, v, ctx)
+		}
+		if nodes == nil && len(ns) > 0 {
+			nodes = make(NodeSet, 0, len(ns)+len(n.Items)-i-1)
+		}
+		nodes = append(nodes, ns...)
+	}
+	if i == len(n.Items) {
+		if len(nodes) == 0 {
+			return emptySeq, nil
+		}
+		return nodes, nil
+	}
+	v, err := evalExpr(n.Items[i], ctx)
+	if err != nil {
+		return nil, err
+	}
+	return evalSequenceFrom(n, i, nodes, v, ctx)
+}
+
+// evalPart evaluates a path that is part of a sequence, whose nodes are read
+// before the next evaluation: in the scratch array where it can be. A set of
+// growMin nodes or more is the path's own, for joinSequence to remember.
+func evalPart(p *PathExpr, ctx *Context) (NodeSet, Object, error) {
+	if ctx != nil && ctx.ArgStack != nil {
+		if st := unionStep(p); st != nil {
+			if ns, ok, err := evalStepScratch(st, ctx, ctx.ArgStack.nodes); ok {
+				if err != nil {
+					return nil, nil, err
+				}
+				keepScratch(ctx, ns)
+				if len(ns) >= growMin {
+					ns = detachNodes(ns)
+				}
+				return ns, nil, nil
+			}
+		}
+	}
+	return evalPathCounted(p, ctx)
+}
+
+// carrierIn reports whether a node of ns stands for another item.
+func carrierIn(ns NodeSet) bool {
+	for _, n := range ns {
+		if n == nil || n.RealItem() != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// evalSequenceFrom is evalSequence from part i, whose value is v, after the
+// nodes front.
+func evalSequenceFrom(n *SequenceExpr, i int, front NodeSet, v Object, ctx *Context) (Object, error) {
+	// Room for one item per part: a part that is itself a sequence
+	// grows it as before.
+	items := make([]Item, 0, len(front)+len(n.Items)-i)
+	for _, nd := range front {
+		items = append(items, nd)
+	}
+	for {
 		switch x := v.(type) {
 		case nil:
 		case Sequence:
@@ -3580,8 +3659,14 @@ func evalSequence(n *SequenceExpr, ctx *Context) (Object, error) {
 		default:
 			items = append(items, v)
 		}
+		if i++; i == len(n.Items) {
+			return FromItems(items), nil
+		}
+		var err error
+		if v, err = evalExpr(n.Items[i], ctx); err != nil {
+			return nil, err
+		}
 	}
-	return FromItems(items), nil
 }
 
 // evalLongSequence goes on with evalSequence from part i, whose value long

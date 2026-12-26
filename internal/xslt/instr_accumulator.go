@@ -236,7 +236,7 @@ func isNCNameChar(c byte) bool {
 // the document, and returns the memoized value for the relevant node.
 func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xpath.Object, bool, error) {
 	if len(args) == 0 {
-		return xpath.Sequence{}, true, nil
+		return xpath.EmptySequence, true, nil
 	}
 	nameStr := xpath.ToString(args[0])
 	name := resolveQName(env.el, nameStr)
@@ -474,12 +474,12 @@ func (eng *engine) acc2valueFor(def *acc2Def, node *xmltree.Node, after bool) xp
 		return xpath.Sequence{} // break a circular accumulator/key dependency
 	}
 	if eng.accCache == nil {
-		return xpath.Sequence{}
+		return xpath.EmptySequence
 	}
 	if v, ok := eng.accCache[acc2cacheKey(def.clarkN, node, after)]; ok {
 		return v.(xpath.Object)
 	}
-	return xpath.Sequence{}
+	return xpath.EmptySequence
 }
 
 // acc2ensure evaluates the accumulator over the given tree's root (once per
@@ -687,7 +687,7 @@ func (eng *engine) acc2pureValue(body []instruction, r rt) (xpath.Object, bool, 
 			return nil, true, err
 		}
 		if !xpath.ToBool(tv) {
-			return xpath.Sequence{}, true, nil
+			return xpath.EmptySequence, true, nil
 		}
 		v, pure, err := eng.acc2pureValue(b.body, r)
 		if !pure && err == nil {
@@ -709,7 +709,7 @@ func (eng *engine) acc2pureValue(body []instruction, r rt) (xpath.Object, bool, 
 			}
 		}
 		if b.otherwise == nil {
-			return xpath.Sequence{}, true, nil
+			return xpath.EmptySequence, true, nil
 		}
 		v, pure, err := eng.acc2pureValue(b.otherwise, r)
 		if !pure && err == nil {
@@ -747,33 +747,25 @@ func (eng *engine) acc2eval(def *acc2Def, rule *acc2Rule, node *xmltree.Node, va
 	if v, ok, err := eng.acc2pureValue(rule.body, r); ok || err != nil {
 		return v, err
 	}
-	// A body that is NOT a pure value but whose declared @as asks for
-	// something other than nodes is the same shape an @as-typed
-	// xsl:variable/xsl:function body has: its instructions each contribute an
-	// ITEM, and those items — a map, an array, a typed atomic — are the
-	// accumulator's value, not the string value of a result-tree fragment. The
-	// RTF path below cannot carry them at all: a plain document collector
-	// refuses a map outright (checkSerializableItems' SENR0001), which is what
-	// an accumulator declared as="map(xs:QName, item()*)" hits the moment its
-	// rule body needs more than one instruction (evaluate-046 binds an
-	// xsl:variable first, then returns map:put($value, …)).
-	if def.as != "" && !xpath.SeqTypeWantsNodes(def.as) {
-		items, err := eng.sequenceFromBody(rule.body, r)
-		if err != nil {
-			return nil, err
-		}
-		return xpath.FromItems(items), nil
-	}
-	// Body: execute into a fragment and return it as a node-set RTF, mirroring
-	// evalVarDef's handling of body-valued variables. XSLT 3.0 "temporary
-	// output state" (5.7.1) forbids xsl:result-document here too
-	// (err:XTDE1480 — result-document-1144).
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
+	// Any other body is evaluated the same way: the new value is the SEQUENCE
+	// its instructions construct (§18.2.2), nodes, maps and atomic values each
+	// an item of its own, not a tree holding them. XSLT 3.0 "temporary output
+	// state" (5.7.1) forbids xsl:result-document here too (err:XTDE1480 —
+	// result-document-1144).
+	frag := newValueFrag()
 	eng.tempOutputDepth++
 	err := eng.execSequence(rule.body, r, frag)
 	eng.tempOutputDepth--
 	if err != nil {
 		return nil, err
 	}
-	return xpath.NodeSet{frag}, nil
+	return constructedValue(frag), nil
+}
+
+// constructedValue is the sequence a finished newValueFrag holds: every atomic
+// value, map, array and function as itself, and every node numbered, so that
+// it can be told from the others and compared in document order.
+func constructedValue(frag *xmltree.Node) xpath.Object {
+	xmltree.AssignOrder(frag)
+	return xpath.FromItems(xpath.RawResultItems(xpath.Items(fragAsSequence(frag))))
 }

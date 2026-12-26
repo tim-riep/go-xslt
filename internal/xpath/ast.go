@@ -59,7 +59,19 @@ func newFuncCall(prefix, local string, args []Expr) *FuncCall {
 			n.Holes++
 		}
 	}
+	if i, ok := actionArgs[local]; ok && i < len(args) && n.Holes == 0 {
+		if f, ok := args[i].(*InlineFunc); ok {
+			f.action, f.actionPrefix = true, prefix
+		}
+	}
 	return n
+}
+
+// actionArgs gives, for each built-in that calls a function item during its
+// own call only and never hands it on, which argument that is. The map: and
+// array: functions of these names take it in the same place.
+var actionArgs = map[string]int{
+	"for-each": 1, "filter": 1, "fold-left": 2, "fold-right": 2, "for-each-pair": 2, "sort": 2,
 }
 
 // BinaryExpr is an infix operation: and, or, =, !=, <, <=, >, >=, +, -, *, div, mod.
@@ -251,6 +263,32 @@ type InlineFunc struct {
 	ParamTypes []*SeqType // declared param types (nil element = untyped)
 	RetType    *SeqType   // declared "as" return type (nil = none)
 	Body       Expr
+	// action: the expression is written as the function argument of one of
+	// actionArgs, called as actionPrefix says (isAction).
+	action       bool
+	actionPrefix string
+}
+
+// isAction reports whether the function item lives no longer than the call of
+// the built-in it is an argument of: then it need not capture ctx, which stays
+// as it is during that call.
+func (n *InlineFunc) isAction(ctx *Context) bool {
+	if !n.action || ctx.ArgStack == nil {
+		return false
+	}
+	switch n.actionPrefix {
+	case "":
+		return true
+	case "fn", "map", "array":
+		want, _ := nsForKnownPrefix(n.actionPrefix)
+		if ctx.NS != nil {
+			if uri, ok := ctx.NS.ResolveNS(n.actionPrefix); ok {
+				return uri == want
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // LookupExpr is the postfix lookup operator: base?key (maps/arrays).

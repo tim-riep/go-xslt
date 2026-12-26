@@ -1301,7 +1301,7 @@ func emptyOr(err error) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Sequence{}, nil
+	return emptySeq, nil
 }
 
 func init() {
@@ -1347,7 +1347,7 @@ func numRoundHalfToEven(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 	if !ok {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 
 	precision := int(0)

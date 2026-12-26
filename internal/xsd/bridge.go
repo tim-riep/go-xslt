@@ -1030,7 +1030,7 @@ func typeAnnoForNode(t Type, n *xmltree.Node) xpath.AtomType {
 func acceptingUnionMember(st *SimpleType, v string, at *xmltree.Node) *SimpleType {
 	for cur := st; cur != nil; cur = cur.base {
 		for _, m := range cur.members {
-			if m.validateIn(v, at) == nil {
+			if m.accepts(v, at) {
 				return m
 			}
 		}

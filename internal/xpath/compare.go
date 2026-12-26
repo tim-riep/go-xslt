@@ -524,7 +524,7 @@ func nodeComparison(op string, l, r Object) (Object, error) {
 		return nil, fmt.Errorf("err:XPTY0004: node comparison %s requires node operands", op)
 	}
 	if len(ln) == 0 || len(rn) == 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	if len(ln) > 1 || len(rn) > 1 {
 		return nil, fmt.Errorf("err:XPTY0004: node comparison %s requires singleton operands", op)
@@ -574,7 +574,7 @@ func valueComparison(op string, l, r Object, ctx *Context) (Object, error) {
 // ln items (0, 1, or more than one), ra with rn.
 func valueComparisonAtoms(op string, la Item, ln int, ra Item, rn int, ctx *Context) (Object, error) {
 	if ln == 0 || rn == 0 {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	if ln > 1 || rn > 1 {
 		return nil, fmt.Errorf("err:XPTY0004: value comparison operand is not a singleton")

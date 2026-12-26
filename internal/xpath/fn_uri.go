@@ -135,7 +135,7 @@ func fnURIEscapeHTMLURI(c *Context, args []Object) (Object, error) {
 func fnURIResolveURI(c *Context, args []Object) (Object, error) {
 	rel := arg(args, 0)
 	if uriIsEmpty(rel) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	relStr := ToString(rel)
 
@@ -151,7 +151,7 @@ func fnURIResolveURI(c *Context, args []Object) (Object, error) {
 		if r := splitURIRef(relStr); r.hasScheme && uriRefValid(r) {
 			return NewAnyURI(relStr), nil
 		}
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	resolved, err := ResolveURIRef(relStr, baseStr)
 	if err != nil {

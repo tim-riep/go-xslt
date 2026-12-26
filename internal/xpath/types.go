@@ -210,7 +210,7 @@ func (a *Array) Size() int { return len(a.members) }
 // Get returns member i (1-based); empty sequence if out of range.
 func (a *Array) Get(i int) Object {
 	if i < 1 || i > len(a.members) {
-		return Sequence{}
+		return emptySeq
 	}
 	return a.members[i-1]
 }

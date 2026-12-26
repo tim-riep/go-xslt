@@ -25,7 +25,7 @@ func stringsToSeq(ss []string) Object {
 func stringItems(items []Item) Object {
 	switch len(items) {
 	case 0:
-		return Sequence{}
+		return emptySeq
 	case 1:
 		return items[0]
 	}
@@ -62,7 +62,7 @@ func fieldsToSeq(s string) Object {
 		}
 	}
 	if n == 0 {
-		return Sequence{}
+		return emptySeq
 	}
 	items := make([]Item, 0, n)
 	start := -1
@@ -312,12 +312,12 @@ func fnSubsequence(c *Context, a []Object) (Object, error) {
 		hi = lo + roundHalfUp(length)
 	}
 	if math.IsNaN(lo) || math.IsNaN(hi) {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	first := math.Max(lo, 1)
 	last := math.Min(hi-1, float64(n))
 	if first > last {
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 	return itemRange(c, src, int(first)-1, int(last)), nil
 }
@@ -593,10 +593,15 @@ func aggregatePlainNodes(ns NodeSet, op string) (Object, bool) {
 
 // aggregateGeneral is aggregate on atomized items.
 func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) int) (Object, error) {
-	var atoms []*Atomic
-	for _, it := range Items(o) {
-		as, err := Atomize(it)
-		if err != nil {
+	items := Items(o)
+	atoms := make([]*Atomic, 0, len(items))
+	for _, it := range items {
+		var one [1]Item
+		as := one[:]
+		x, n, err := atomizeOne(it)
+		if err == nil && n == 1 {
+			as[0] = x
+		} else if as, err = Atomize(it); err != nil {
 			return nil, err
 		}
 		for _, x := range as {
@@ -620,7 +625,7 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 			}
 			return NewInteger(0), nil
 		}
-		return Sequence{}, nil
+		return emptySeq, nil
 	}
 
 	allNum := true
@@ -868,6 +873,9 @@ func fnForEach(c *Context, a []Object) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
+		if out == nil {
+			out = make([]Item, 0, min(n-i, 8)) // most give an item each
+		}
 		out = appendItems(out, r)
 	}
 	return FromItems(out), nil
@@ -1061,7 +1069,7 @@ func parseFloatOK(s string) (float64, bool) {
 func math1(f func(float64) float64) coreFunc {
 	return func(c *Context, a []Object) (Object, error) {
 		if numIsEmpty(arg(a, 0)) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		return NewDouble(f(ToNumber(arg(a, 0)))), nil
 	}
@@ -1077,7 +1085,7 @@ var mathFuncs = map[string]coreFunc{
 	"log10": math1(log10),
 	"pow": func(c *Context, a []Object) (Object, error) {
 		if numIsEmpty(arg(a, 0)) {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		return NewDouble(pow(ToNumber(arg(a, 0)), ToNumber(arg(a, 1)))), nil
 	},
@@ -1168,7 +1176,7 @@ var mapFuncs = map[string]coreFunc{
 			}
 			return FromItems(m.Keys()), nil
 		}
-		return Sequence{}, nil
+		return emptySeq, nil
 	},
 	"put": func(c *Context, a []Object) (Object, error) {
 		m, err := mapArg("put", a, 0)
@@ -1304,7 +1312,7 @@ var mapFuncs = map[string]coreFunc{
 		m, ok := firstItem(arg(a, 0)).(*Map)
 		fn, ok2 := asFunc(arg(a, 1))
 		if !ok || !ok2 {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		var out []Item
 		call := callArgs{fn: fn}
@@ -1347,7 +1355,7 @@ var arrayFuncs = map[string]coreFunc{
 	"append": func(c *Context, a []Object) (Object, error) {
 		ar, ok := firstItem(arg(a, 0)).(*Array)
 		if !ok {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		return ar.Append(arg(a, 1)), nil
 	},
@@ -1403,7 +1411,7 @@ var arrayFuncs = map[string]coreFunc{
 	"for-each": func(c *Context, a []Object) (Object, error) {
 		ar, ok := firstItem(arg(a, 0)).(*Array)
 		if !ok {
-			return Sequence{}, nil
+			return emptySeq, nil
 		}
 		fn, err := hofFuncArg("array:for-each", arg(a, 1), 1)
 		if err != nil {

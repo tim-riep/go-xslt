@@ -2100,8 +2100,16 @@ libxslt's time to where it is now:
   14 to 28 instead of 19 to 39. It also corrected the text of constructed
   elements: adjacent text nodes are one node and empty ones are gone wherever an
   element or a document is built, as XSLT 3.0 §5.7.1 asks.
+- a fortieth round went on with it: functions given to `for-each`, `filter` and
+  `fold-left` cost 14, 21 and 10 objects instead of 27, 30 and 25,
+  `sum((a, b))` 5 instead of 12, `analyze-string` 12 instead of 39. A value of
+  an XSD union, list or `xs:alternative` is validated without an object of its
+  own, and an error in a content model costs 42 instead of 101. The nodes made
+  by `analyze-string`, `xsl:map-entry`, an accumulator rule and `transform`
+  now have identities of their own: `generate-id` gave all nodes of one tree the
+  same id.
 
-The sixth to thirty-ninth rounds were each measured on Linux (a 4-core x86-64
+The sixth to fortieth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The tables
 at the top were measured with version 0.5.1, after the thirty-third.
 

@@ -648,7 +648,7 @@ func xfPathOf(uri string) string {
 // An atomic value and the carrier of a map, array or function, which a raw
 // result may hold, are left alone.
 func xfMergeAdjacentText(n *xmltree.Node) {
-	if n == nil || len(n.Children) == 0 {
+	if n == nil {
 		return
 	}
 	plainText := func(c *xmltree.Node) bool {
@@ -663,6 +663,7 @@ func xfMergeAdjacentText(n *xmltree.Node) {
 		merged = append(merged, c)
 	}
 	n.Children = merged
+	xmltree.AssignOrder(n) // the tree is finished, and the caller may compare its nodes
 }
 
 // xfDeliver shapes one output document per the delivery-format option:
@@ -687,12 +688,12 @@ func xfDeliver(ss *Stylesheet, root *xmltree.Node, serialized, method string, ra
 			return rawValue, nil
 		}
 		if root == nil {
-			return xpath.Sequence{}, nil
+			return xpath.EmptySequence, nil
 		}
 		return fragAsSequence(root), nil
 	default:
 		if root == nil {
-			return xpath.Sequence{}, nil
+			return xpath.EmptySequence, nil
 		}
 		return xpath.NodeSet{root}, nil
 	}
