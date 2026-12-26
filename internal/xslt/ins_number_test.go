@@ -19,9 +19,9 @@ func TestInsNumberFormats(t *testing.T) {
 		{`value="0" format="α"`, "0", ""},
 		{`value="1,24,25,26" format="Α"`, "Α.Ω.ΑΑ.ΑΒ", ""}, // 24 capital letters
 		{`value="0" format="i"`, "0", ""},
-		{`value="12" format="1٠"`, "12", ""},                 // digits of two families are no token of their own
-		{`value="12345" format="٠٠٠٠٠٠"`, "٠١٢٣٤٥", ""},      // Arabic-Indic digits
-		{`value="12" format="ab"`, "12", ""},                 // a token not known: "1"
+		{`value="12" format="1٠"`, "12", ""},            // digits of two families are no token of their own
+		{`value="12345" format="٠٠٠٠٠٠"`, "٠١٢٣٤٥", ""}, // Arabic-Indic digits
+		{`value="12" format="ab"`, "12", ""},            // a token not known: "1"
 		{`value="1234567" grouping-separator="," grouping-size="3"`, "1,234,567", ""},
 		{`value="123" grouping-separator="," grouping-size="3"`, "123", ""},
 		{`value="1234567" grouping-separator=","`, "1234567", ""}, // both or none
@@ -176,6 +176,9 @@ func TestInsCircularKeyInPattern(t *testing.T) {
 		{name: "multiple from", sheet: insOne(`<xsl:for-each select="//p[1]"><xsl:number level="multiple" count="nothing" from="` + p + `"/></xsl:for-each>`)},
 		{name: "any count", sheet: insOne(`<xsl:for-each select="//p[1]"><xsl:number level="any" count="` + p + `"/></xsl:for-each>`)},
 		{name: "any from", sheet: insOne(`<xsl:for-each select="//p[1]"><xsl:number level="any" from="` + p + `"/></xsl:for-each>`)},
+		{name: "template rule", sheet: insOne(`<xsl:apply-templates select="//p[1]"/>`) + `<xsl:template match="` + p + `"/>`},
+		{name: "template rule after a match", sheet: insOne(`<xsl:apply-templates select="//p[1]"/>`) + `<xsl:template match="p" priority="9"/><xsl:template match="` + p + `"/>`},
+		{name: "template rule of a key", sheet: insOne(`<xsl:apply-templates select="//p[1]"/>`) + `<xsl:template match="key('circ', '1')"/>`},
 		{name: "group-starting-with", sheet: insOne(`<xsl:for-each-group select="//p" group-starting-with="` + p + `">1</xsl:for-each-group>`)},
 		{name: "group-ending-with", sheet: insOne(`<xsl:for-each-group select="//p" group-ending-with="` + p + `">1</xsl:for-each-group>`)},
 		{name: "accumulator-rule", sheet: insOne(`<xsl:value-of select="accumulator-after('c')"/>`) + `<xsl:mode use-accumulators="c"/><xsl:accumulator name="c" initial-value="0"><xsl:accumulator-rule match="` + p + `" select="1"/></xsl:accumulator>`},

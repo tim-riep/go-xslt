@@ -3741,6 +3741,13 @@ func flushItems(frag, out *xmltree.Node) error {
 		case ch.Kind == xmltree.KindText && ch.Atomic():
 			appendAtomicNode(out, ch)
 		case ch.Kind == xmltree.KindText && ch.RealItem() != nil:
+			if arr, ok := ch.RealItem().(*xpath.Array); ok {
+				// In content an array is replaced by its members (§5.7.1).
+				if err := emitSequenceValueRef(xpath.Sequence{arr}, out); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := appendAtomicItem(out, ch.RealItem()); err != nil {
 				return err
 			}
@@ -4072,6 +4079,10 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 		}
 		r := rt{node: node, pos: i + 1, size: size}
 		cands := eng.matchingTemplates(node, mode)
+		if err := eng.pendingErr; err != nil && cands == nil && strings.Contains(err.Error(), "XTDE0640") {
+			eng.pendingErr = nil
+			return err // a circularity found by a pattern (§5.5.4)
+		}
 		// on-multiple-match="fail": conflict resolution leaving two rules of
 		// the SAME import precedence and priority is XTDE0540 rather than a
 		// silent "last one wins" (error-0540a). Two branches of ONE union
@@ -5258,6 +5269,9 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 			srcNodes = append(srcNodes, nd)
 		}
 	}
+	if err := eng.checkSerializableItems(v, out); err != nil {
+		return err
+	}
 	// Arrays flatten into their members; nodes deep-copy, atomics become text.
 	if err := emitSequenceValue(v, out); err != nil {
 		return err
@@ -5571,9 +5585,11 @@ func appendLiteralText(out *xmltree.Node, s string, doe bool) {
 	out.Append(textNode(s, doe))
 }
 
-// checkSerializableItems reports SENR0001 when a map or array item would be
-// written straight into a RESULT TREE that is going to be serialized by a
-// method that has no representation for one (everything except json/adaptive).
+// checkSerializableItems reports SENR0001 when a map or another function item
+// would be written straight into a RESULT TREE that is going to be serialized
+// by a method that has no representation for one (everything except
+// json/adaptive). An array is not one: it is replaced by its members
+// (Serialization 3.1 §2, step 1; XSLT 3.0 §5.7.1, rule 2).
 // out is the principal result root (or an xsl:result-document root) exactly
 // when it is a plain document node — an @as-typed value collector carries
 // NoAtomicMerge/KeepDocItems and legitimately holds maps and arrays, and
@@ -5589,10 +5605,10 @@ func (eng *engine) checkSerializableItems(v xpath.Object, out *xmltree.Node) err
 	if ns, ok := v.(xpath.NodeSet); ok && !hasCarrier(ns) {
 		return nil // nodes only, and no carrier standing in for a map or array
 	}
-	for _, it := range xpath.Items(v) {
+	for _, it := range xpath.Flatten(xpath.Items(v)) {
 		switch it.(type) {
-		case *xpath.Map, *xpath.Array:
-			return errAt(nil, "err:SENR0001: a map or array cannot be serialized by the %q output method", eng.sheet.output.Method)
+		case *xpath.Map, *xpath.Function:
+			return errAt(nil, "err:SENR0001: a map or function cannot be serialized by the %q output method", eng.sheet.output.Method)
 		}
 	}
 	return nil

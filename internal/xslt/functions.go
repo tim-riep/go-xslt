@@ -947,7 +947,12 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	// XTDE0560 rather than a continuation of the caller's rule.
 	savedApply := eng.applyStack
 	eng.applyStack = nil
+	// So are the current group and the current grouping key (§14.2.1, §14.2.2:
+	// a function call "sets the current group to absent").
+	savedGroupOK := eng.curGroupOK
+	eng.curGroupOK = false
 	result, err := eng.evalFuncBody(fd, r)
+	eng.curGroupOK = savedGroupOK
 	eng.applyStack = savedApply
 	eng.curMode = savedMode
 	eng.regexGroups = savedGroups

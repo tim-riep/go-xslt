@@ -552,26 +552,20 @@ func CollatorForLang(lang, caseOrder string) func(a, b string) int {
 	if xmltree.TrimSpace(lang) == "" {
 		return nil
 	}
-	coll, err := resolveCollator(collUCA + "?fallback=yes;lang=" + xmltree.TrimSpace(lang))
+	uri := collUCA + "?fallback=yes;lang=" + xmltree.TrimSpace(lang)
+	// The case order is a property of the collation (its caseFirst): it
+	// decides between strings that differ in nothing but case.
+	switch caseOrder {
+	case "upper-first":
+		uri += ";caseFirst=upper"
+	case "lower-first":
+		uri += ";caseFirst=lower"
+	}
+	coll, err := resolveCollator(uri)
 	if err != nil {
 		return nil
 	}
-	if caseOrder != "upper-first" && caseOrder != "lower-first" {
-		return coll
-	}
-	// case-order breaks a tie the collation itself leaves, rather than
-	// replacing it: the caller's own case-order handling would otherwise have
-	// to be skipped entirely to let the tailored collation apply at all.
-	return func(a, b string) int {
-		if c := coll(a, b); c != 0 {
-			return c
-		}
-		c := strings.Compare(a, b)
-		if caseOrder == "lower-first" {
-			return -c
-		}
-		return c
-	}
+	return coll
 }
 
 func collationArg(o Object) (func(a, b string) int, error) {
