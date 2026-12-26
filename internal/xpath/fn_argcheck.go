@@ -31,8 +31,8 @@ import (
 // handed over untouched (no copy, no allocation — the common case is decided
 // by the type switch in argSpec.fast), the argument slice is copied only when
 // a value is actually replaced, and XSLT 1.0 backwards-compatible processing
-// (Context.BC10) keeps its own lenient conversions and skips the check
-// entirely.
+// (Context.BC10) has conversions of its own (sigForm.compat10) in place of
+// the check.
 //
 // Two conversions are VALIDITY checks only, not materialised: numeric
 // promotion (an xs:integer where xs:double is declared is accepted as it is —
@@ -429,10 +429,71 @@ func checkSig(sig *builtinSig, ns, local string, args []Object, ctx *Context) ([
 	if f == nil {
 		return nil, fmt.Errorf("err:XPST0017: %s() does not accept %d arguments", local, len(args))
 	}
-	if f.allSkip || len(args) == 0 || (ctx != nil && ctx.BC10) {
+	if f.allSkip || len(args) == 0 {
 		return args, nil
 	}
+	if ctx != nil && ctx.BC10 {
+		return f.compat10(args, ctx)
+	}
 	return f.convert(local, args, ctx)
+}
+
+// compat10 applies the conversions of XPath 1.0 compatibility mode (XPath 3.1
+// §3.1.5.2) to arguments: where a single item is expected the first one is
+// taken, where a string is expected a value of another kind becomes its
+// fn:string, where a double is expected its fn:number. The rest is left to
+// the implementation, which reads its arguments leniently in this mode.
+func (f *sigForm) compat10(args []Object, ctx *Context) ([]Object, error) {
+	var out []Object
+	for i, a := range args {
+		p := f.spec(i)
+		if p == nil || p.occ == '*' || p.occ == '+' || p.st.Empty {
+			continue
+		}
+		v, changed := a, false
+		n := itemCount(a)
+		if n > 1 {
+			v, n, changed = FromItems([]Item{itemAt(a, 0)}), 1, true
+		}
+		if p.kind == akAtomic && (n == 1 || p.occ == 0) {
+			switch p.atom {
+			case XSstring:
+				if n == 0 {
+					v, changed = NewString(""), true
+					break
+				}
+				switch x := firstItem(v).(type) {
+				case string, *xmltree.Node: // (read by its string value)
+				case *Atomic:
+					if !isComparableAsString(x) {
+						v, changed = NewString(x.Lexical()), true
+					}
+				default:
+					s, err := fnString(ctx, []Object{v})
+					if err != nil {
+						return nil, err
+					}
+					v, changed = NewString(ToString(s)), true
+				}
+			case XSdouble:
+				d, err := fnNumber(ctx, []Object{v})
+				if err != nil {
+					return nil, err
+				}
+				v, changed = d, true
+			}
+		}
+		if changed {
+			if out == nil {
+				out = append(make([]Object, 0, len(args)), args...)
+			}
+			out[i] = v
+		}
+	}
+	if out != nil {
+		return out, nil
+	}
+	return args, nil
 }
 
 // argsPass reports whether every argument already satisfies its parameter
@@ -954,8 +1015,8 @@ func (c *SigCatalog) Has(local string, n int) (known, arityOK bool) {
 
 // CheckCall is Has and Check in one lookup of local: known and arityOK as
 // Has reports them, and args converted as Check converts them (unchanged
-// when the function is unknown, has no form of this arity, takes no
-// arguments or ctx is in 1.0 compatibility mode).
+// when the function is unknown, has no form of this arity or takes no
+// arguments).
 func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out []Object, known, arityOK bool, err error) {
 	if c == nil {
 		return args, false, false, nil
@@ -968,10 +1029,14 @@ func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out [
 	if f == nil {
 		return args, true, false, nil
 	}
-	if len(args) == 0 || (ctx != nil && ctx.BC10) {
+	if len(args) == 0 {
 		return args, true, true, nil
 	}
-	out, err = f.convert(local, args, ctx)
+	if ctx != nil && ctx.BC10 {
+		out, err = f.compat10(args, ctx)
+	} else {
+		out, err = f.convert(local, args, ctx)
+	}
 	return out, true, true, err
 }
 
@@ -987,9 +1052,9 @@ func (c *SigCatalog) ArityRanges() map[string][2]int {
 // Check applies the function conversion rules to args for the catalogued
 // function local, returning the arguments to pass on. A function or arity not
 // in the catalogue is passed through unchecked (the host reports its own
-// arity errors), as is any call under XSLT 1.0 compatibility processing.
+// arity errors).
 func (c *SigCatalog) Check(local string, args []Object, ctx *Context) ([]Object, error) {
-	if c == nil || len(args) == 0 || (ctx != nil && ctx.BC10) {
+	if c == nil || len(args) == 0 {
 		return args, nil
 	}
 	s := c.set[local]
@@ -999,6 +1064,9 @@ func (c *SigCatalog) Check(local string, args []Object, ctx *Context) ([]Object,
 	f := s.form(len(args))
 	if f == nil {
 		return args, nil
+	}
+	if ctx != nil && ctx.BC10 {
+		return f.compat10(args, ctx)
 	}
 	return f.convert(local, args, ctx)
 }
