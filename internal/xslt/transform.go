@@ -2126,8 +2126,10 @@ func lookupLocal(scopes []*scopeFrame, key string) (xpath.Object, bool) {
 // closure created by evalInlineFunc captures that evalEnv by pointer, so the
 // frozen snapshot (not the live, by-then-popped stack) is what it sees.
 func (eng *engine) lookupVarIn(scopes []*scopeFrame, key string) (xpath.Object, bool) {
-	if v, ok := lookupLocal(scopes, key); ok {
-		return v, true
+	for i := len(scopes) - 1; i >= 0; i-- { // lookupLocal, in place
+		if v, ok := scopes[i].lookup(key); ok {
+			return v, true
+		}
 	}
 	if v, ok := eng.globals[key]; ok {
 		return v, true

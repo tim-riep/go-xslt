@@ -32,7 +32,11 @@ func init() {
 // arrayParam is argument i of a parameter declared array(*): one array, or the
 // argument check (checkSig) would have refused the call.
 func arrayParam(a []Object, i int) *Array {
-	ar, _ := firstItem(arg(a, i)).(*Array)
+	o := arg(a, i)
+	if ar, ok := o.(*Array); ok {
+		return ar
+	}
+	ar, _ := firstItem(o).(*Array)
 	return ar
 }
 

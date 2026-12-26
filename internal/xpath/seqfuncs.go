@@ -1031,7 +1031,11 @@ var mathFuncs = map[string]coreFunc{
 // mapParam is argument i of a parameter declared map(*): one map, or the
 // argument check (checkSig) would have refused the call.
 func mapParam(a []Object, i int) *Map {
-	m, _ := firstItem(arg(a, i)).(*Map)
+	o := arg(a, i)
+	if m, ok := o.(*Map); ok {
+		return m
+	}
+	m, _ := firstItem(o).(*Map)
 	return m
 }
 
