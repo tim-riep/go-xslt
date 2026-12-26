@@ -126,18 +126,19 @@ func (st *SimpleType) atomicEqual(a, b string) bool {
 
 // listEnumMatch reports whether the list value items equals one of the
 // enumerated lists item by item in the value space of the item type.
-func (f *facetSet) listEnumMatch(items []string, item *SimpleType) bool {
+func (f *facetSet) listEnumMatch(items []string, item *SimpleType, at *xmltree.Node) bool {
 	if item == nil {
 		return false
 	}
-	for _, e := range f.enumeration {
+	for n, e := range f.enumeration {
+		scope := f.scopeOf(n)
 		ev := xmlFields(e)
 		if len(ev) != len(items) {
 			continue
 		}
 		eq := true
 		for i := range ev {
-			if ev[i] != items[i] && !item.fixedEqual(items[i], ev[i], nil, nil) {
+			if (ev[i] != items[i] || scope != nil) && !item.fixedEqual(items[i], ev[i], at, scope) {
 				eq = false
 				break
 			}
@@ -153,19 +154,30 @@ func (f *facetSet) listEnumMatch(items []string, item *SimpleType) bool {
 // is one of the enumerated values: they are of the first member that takes them,
 // and equal by value, "+1" and "01" of a decimal member.
 func (st *SimpleType) unionEnumMatch(v string, acc *SimpleType, at *xmltree.Node) bool {
-	for _, e := range st.facets.enumeration {
-		if m := st.firstMemberRaw(e, nil); m != nil && sameValue(v, acc, e, m, at) {
+	for n, e := range st.facets.enumeration {
+		scope := st.facets.scopeOf(n)
+		if m := st.firstMemberRaw(e, scope); m != nil && sameValue(v, acc, e, m, at, scope) {
 			return true
 		}
 	}
 	return false
 }
 
-// sameValue compares a, of type ta, with b, of type tb. Values of two types are
+// scopeOf returns the namespaces for the n-th value of the enumeration, nil
+// where it needs none.
+func (f *facetSet) scopeOf(n int) *xmltree.Node {
+	if n < len(f.enumScope) {
+		return f.enumScope[n]
+	}
+	return nil
+}
+
+// sameValue compares a, of type ta, with b, of type tb, read with the
+// namespaces of at and scope. Values of two types are
 // equal if they are one value of the primitive type both are derived from.
-func sameValue(a string, ta *SimpleType, b string, tb *SimpleType, at *xmltree.Node) bool {
+func sameValue(a string, ta *SimpleType, b string, tb *SimpleType, at, scope *xmltree.Node) bool {
 	if ta == tb {
-		return ta.fixedEqual(a, b, at, nil)
+		return ta.fixedEqual(a, b, at, scope)
 	}
 	if ta.variety != vAtomic || tb.variety != vAtomic {
 		return false
@@ -177,6 +189,9 @@ func sameValue(a string, ta *SimpleType, b string, tb *SimpleType, at *xmltree.N
 		pa = xpath.XSdecimal
 	default:
 		return false
+	}
+	if (pa == xpath.XSqname || pa == xpath.XSnotation) && at != nil && scope != nil {
+		return resolveQName(at, a) == resolveQName(scope, b)
 	}
 	return valueEqual(applyWhiteSpace(ta.effectiveWhiteSpace(), a), applyWhiteSpace(tb.effectiveWhiteSpace(), b), pa)
 }
@@ -222,14 +237,18 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 			if err := s.facets.checkListLength(len(items)); err != nil {
 				return err
 			}
-			if err := s.facets.checkPatternEnumIn(v, xpath.XSstring, at); err != nil {
+			err := s.facets.checkPatternEnumIn(v, xpath.XSstring, at)
+			if err == nil && s.facets.enumScope != nil && at != nil && !s.facets.listEnumMatch(items, st.item, at) {
+				err = invalidf("cvc-enumeration-valid", "value %q is not in the enumeration", v)
+			}
+			if err != nil {
 				// The patterns passed (they are checked first); the
 				// enumeration compares VALUES — "Two lists A and B are equal
 				// if and only if they have the same length and their items
 				// are pairwise equal" (Datatypes §2.2.3) — so "01 2" is the
 				// enumerated "1 2" of an xs:int list.
 				if errCode(err) != "cvc-enumeration-valid" ||
-					!s.facets.listEnumMatch(items, st.item) {
+					!s.facets.listEnumMatch(items, st.item, at) {
 					return err
 				}
 			}
@@ -293,6 +312,8 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 				if errCode(err) == "cvc-enumeration-valid" && s.unionEnumMatch(v, acc, at) {
 					err = nil
 				}
+			} else if s.facets.enumScope != nil && at != nil && !s.unionEnumMatch(v, acc, at) {
+				err = invalidf("cvc-enumeration-valid", "value %q is not in the enumeration", v)
 			}
 			if err != nil {
 				return err

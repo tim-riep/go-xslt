@@ -122,6 +122,8 @@ func TestInstanceRules(t *testing.T) {
 	enum := func(base, values string) string {
 		return `<xs:element name="r" type="E"/><xs:simpleType name="U"><xs:union memberTypes="xs:int xs:hexBinary xs:string"/></xs:simpleType><xs:simpleType name="E"><xs:restriction base="` + base + `">` + values + `</xs:restriction></xs:simpleType>`
 	}
+	qnames := `<xs:element name="r" type="E"/><xs:simpleType name="Q"><xs:union><xs:simpleType><xs:union memberTypes="xs:QName xs:gYear"/></xs:simpleType></xs:union></xs:simpleType><xs:simpleType name="E"><xs:restriction base="Q"><xs:enumeration value="u:a"/></xs:restriction></xs:simpleType>`
+	qnameList := `<xs:element name="r" type="E"/><xs:simpleType name="Q"><xs:list itemType="xs:QName"/></xs:simpleType><xs:simpleType name="E"><xs:restriction base="Q"><xs:enumeration value="u:a u:b"/></xs:restriction></xs:simpleType>`
 	lax := model(`<xs:sequence><xs:any processContents="lax"/></xs:sequence>`)
 	strict := model(`<xs:sequence><xs:any processContents="strict"/></xs:sequence>`)
 	cases := []struct {
@@ -154,6 +156,11 @@ func TestInstanceRules(t *testing.T) {
 		{"enum-union-string", enum("U", `<xs:enumeration value="x1"/>`), `<t:r xmlns:t="t">x01</t:r>`, verBoth, false},
 		{"enum-hexBinary", enum("xs:hexBinary", `<xs:enumeration value="0a"/>`), `<t:r xmlns:t="t">0A</t:r>`, verBoth, true},
 		{"enum-no-timezone", enum("xs:date", `<xs:enumeration value="2024-01-01"/>`), `<t:r xmlns:t="t">2024-01-01Z</t:r>`, verBoth, false},
+
+		{"enum-union-qname", qnames, `<t:r xmlns:t="t" xmlns:p="u">p:a</t:r>`, verBoth, true},
+		{"enum-union-qname-other", qnames, `<t:r xmlns:t="t" xmlns:u="v">u:a</t:r>`, verBoth, false},
+		{"enum-list-qname", qnameList, `<t:r xmlns:t="t" xmlns:p="u">p:a p:b</t:r>`, verBoth, true},
+		{"enum-list-qname-other", qnameList, `<t:r xmlns:t="t" xmlns:u="v">u:a u:b</t:r>`, verBoth, false},
 
 		// A choice whose only optional member has maxOccurs="0" is not optional.
 		{"choice-branch-gone", model(`<xs:choice><xs:element name="b" minOccurs="0" maxOccurs="0"/>` + el("a") + `</xs:choice>`), `<t:r xmlns:t="t"/>`, verBoth, false},

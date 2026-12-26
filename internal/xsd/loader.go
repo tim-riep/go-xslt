@@ -1931,6 +1931,19 @@ func holdsList(st *SimpleType) bool {
 	return false
 }
 
+// holdsQName reports whether a value of st can be or hold an xs:QName or
+// xs:NOTATION.
+func holdsQName(st *SimpleType) bool {
+	switch st.variety {
+	case vList:
+		return st.item != nil && holdsQName(st.item)
+	case vUnion:
+		return slices.ContainsFunc(st.members, holdsQName)
+	}
+	p := st.resolvePrim()
+	return p == xpath.XSqname || p == xpath.XSnotation
+}
+
 // lengthFacets are the facets length, minLength and maxLength of a type, its
 // own or its base's; -1 for none.
 type lengthFacets struct{ length, min, max int }
@@ -1993,6 +2006,7 @@ func checkLengthFacets(st *SimpleType) error {
 // facets of the restriction r of st: each is read as a value of the base type
 // (Datatypes §4.3.5.2, §4.3.7.2), so it has to be one of its literals.
 func (c *compiler) checkFacetLiterals(st *SimpleType, r *xmltree.Node) error {
+	scoped := st.facets.hasEnum && st.base != nil && st.base.variety != vAtomic && holdsQName(st.base)
 	for _, f := range r.Children {
 		if f.Kind != xmltree.KindElement || f.Space() != xsNS {
 			continue
@@ -2001,6 +2015,9 @@ func (c *compiler) checkFacetLiterals(st *SimpleType, r *xmltree.Node) error {
 		switch f.Local() {
 		case "enumeration":
 			enum = true
+			if scoped {
+				st.facets.enumScope = append(st.facets.enumScope, nsScope(f))
+			}
 		case "minInclusive", "maxInclusive", "minExclusive", "maxExclusive":
 		default:
 			continue
