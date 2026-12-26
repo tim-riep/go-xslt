@@ -207,3 +207,34 @@ func TestMapEntriesGoToTheirMap(t *testing.T) {
 		{name: "two maps with a key", src: typedSrc, sheet: show(`<xsl:map-entry key="2" select="4"/><xsl:sequence select="f:g()"/>`, `$m?1`), code: "XTDE3365"},
 	})
 }
+
+// Attributes, namespace nodes and items that are no nodes, at their place in a
+// sequence (XSLT 3.0 §5.7.1, §5.7.2, §5.5.3).
+func TestPlaceInContent(t *testing.T) {
+	const sort = `<xsl:template name="v" as="item()*"><xsl:copy-of select="/r/i[1]"/><xsl:sequence select="/r/i/@n"/></xsl:template>`
+	in := func(body string) string { return sort + `<xsl:template match="/">` + body + `</xsl:template>` }
+	const kinds = `<xsl:value-of select="$v ! (if (. instance of element()) then 'e' else if (. instance of attribute()) then 'a' else if (. instance of namespace-node()) then 'n' else 't')" separator=""/>`
+	seq := func(body string) string {
+		return in(`<xsl:variable name="v" as="item()*">` + body + `</xsl:variable>` + kinds)
+	}
+	ser := func(body string) string {
+		return in(`<xsl:variable name="v">` + body + `</xsl:variable><xsl:value-of select="serialize($v)"/>`)
+	}
+	const late = "XTDE0410"
+	specRunAll(t, "", []specCase{
+		{name: "a namespace after a child", src: typedSrc, sheet: in(`<o>x<xsl:namespace name="p" select="'u'"/></o>`), code: late},
+		{name: "an attribute after a child", src: typedSrc, sheet: in(`<o><e/><xsl:attribute name="p" select="'u'"/></o>`), code: late},
+		{name: "after an empty text node", src: typedSrc, sheet: ser(`<o><xsl:value-of select="()"/><xsl:document/><xsl:attribute name="p" select="'u'"/></o>`), want: `<o p="u"/>`},
+		{name: "in what a template returns", src: typedSrc, sheet: in(`<o><xsl:call-template name="v"/></o>`), code: late},
+		{name: "in xsl:try", src: typedSrc, sheet: in(`<o>x<xsl:try><xsl:sequence select="/r/i/@n"/><xsl:catch/></xsl:try></o>`), code: late},
+		{name: "in a copied document", src: typedSrc, sheet: in(`<xsl:variable name="v" as="item()*"><xsl:copy><xsl:sequence select="/r/i/@n"/></xsl:copy></xsl:variable>` + kinds), code: "XTDE0420"},
+		{name: "namespaces in their place", src: typedSrc, sheet: seq(`<e/><xsl:namespace name="p" select="'u'"/><e/><xsl:attribute name="a"/><xsl:namespace name="p" select="'w'"/>x`), want: "eneant"},
+		{name: "in xsl:where-populated", src: typedSrc, sheet: seq(`<xsl:where-populated><e/><e>x</e><xsl:namespace name="p" select="'u'"/><e>x</e></xsl:where-populated>`), want: "ene"},
+		{name: "attributes in simple content", src: typedSrc, sheet: ser(`<o><xsl:attribute name="v" separator="-"><xsl:sequence select="1"/><xsl:attribute name="x" select="2"/><xsl:sequence select="3"/><xsl:namespace name="p" select="'u'"/></xsl:attribute></o>`), want: `<o v="1-2-3-u"/>`},
+		{name: "a processing instruction", src: typedSrc, sheet: ser(`<xsl:processing-instruction name=" p " select="'  a ?> '"/>`), want: `<?p a ? > ?>`},
+		{name: "a comment", src: typedSrc, sheet: ser(`<xsl:comment select="'a---'"/>`), want: `<!--a- - - -->`},
+		{name: "node() matches nodes only", src: typedSrc, sheet: `<xsl:template match="/"><xsl:apply-templates select="1, /r/i[1], 'x'" mode="m"/></xsl:template><xsl:template match="node()|text()" mode="m">N</xsl:template><xsl:template match=".[. instance of xs:anyAtomicType]" mode="m">A</xsl:template>`, want: "ANA"},
+		{name: "kind-only rules", src: typedSrc, sheet: `<xsl:template match="/"><xsl:apply-templates select="1, /r/i[1], 'x'" mode="m"/></xsl:template><xsl:template match="." priority="-9" mode="m">A</xsl:template><xsl:template match="node()|text()" mode="m">N</xsl:template>`, want: "ANA"},
+		{name: "groups", src: typedSrc, sheet: in(`<xsl:for-each-group select="1, /r/i[1], 2, 3" group-starting-with="node()"><xsl:value-of select="count(current-group())"/></xsl:for-each-group>`), want: "13"},
+	})
+}

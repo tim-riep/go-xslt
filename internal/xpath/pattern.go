@@ -47,6 +47,19 @@ const (
 // equals for every node and context (TestKindOnlyPatternsMatchLikeTheSteps).
 func (p *Pattern) KindMask() (mask uint8, ok bool) { return p.kinds, p.kindOnly }
 
+// KindItem is the bit of KindMask for an item that is not a node, which the
+// pattern "." matches and node() and text() do not.
+const KindItem = xmltree.KindNamespace + 1
+
+// MatchKind is the kind of n for KindMask: KindItem when n stands for an atomic
+// value, a map, an array or a function.
+func MatchKind(n *xmltree.Node) xmltree.Kind {
+	if n.Kind == xmltree.KindText && n.SynthCtx() {
+		return KindItem
+	}
+	return n.Kind
+}
+
 // classify decides kindOnly and kinds for the pattern as it is now (see
 // Pattern): it must give Match's own answer for every node, which
 // TestKindOnlyPatternsMatchLikeTheSteps checks over every kind of node,
@@ -58,7 +71,7 @@ func (p *Pattern) classify() {
 	}
 	const (
 		childKinds = 1<<xmltree.KindElement | 1<<xmltree.KindText | 1<<xmltree.KindComment | 1<<xmltree.KindPI
-		allKinds   = childKinds | 1<<xmltree.KindDocument | 1<<xmltree.KindAttribute | 1<<xmltree.KindNamespace
+		allKinds   = childKinds | 1<<xmltree.KindDocument | 1<<xmltree.KindAttribute | 1<<xmltree.KindNamespace | 1<<KindItem
 	)
 	var kinds uint8
 	for _, pe := range p.alts {
@@ -935,7 +948,9 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 		}
 	case "child", "descendant", "descendant-or-self":
 		if n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace ||
-			n.Kind == xmltree.KindDocument {
+			n.Kind == xmltree.KindDocument || n.SynthCtx() {
+			// (SynthCtx: the text node that stands for an item that is no
+			// node, which "." alone can match, §5.5.3.)
 			return false, nil
 		}
 	}

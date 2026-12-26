@@ -3547,7 +3547,9 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		// "-" (both would prematurely close an XML comment): the processor
 		// inserts a space to keep the serialized comment well-formed
 		// (construct-node-007).
-		s = strings.ReplaceAll(s, "--", "- -")
+		for strings.Contains(s, "--") {
+			s = strings.ReplaceAll(s, "--", "- -") // twice for "---"
+		}
 		if strings.HasSuffix(s, "-") {
 			s += " "
 		}
@@ -3558,7 +3560,8 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		if !isNCName(xmltree.TrimSpace(name)) || strings.EqualFold(xmltree.TrimSpace(name), "xml") {
+		name = xmltree.TrimSpace(name)
+		if !isNCName(name) || strings.EqualFold(name, "xml") {
 			return fmt.Errorf("err:XTDE0890: xsl:processing-instruction name %q is not a valid NCName", name)
 		}
 		s, err := eng.simpleContentValue(n.sel, n.body, n.el, r)
@@ -3568,7 +3571,8 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		// A constructed PI's content can never legally contain "?>" (it
 		// would prematurely close the PI): the processor inserts a space
 		// between the "?" and ">" to keep it well-formed (construct-node-022).
-		s = strings.ReplaceAll(s, "?>", "? >")
+		// Leading white space is no part of it (§5.7.2).
+		s = strings.TrimLeft(strings.ReplaceAll(s, "?>", "? >"), " \t\r\n")
 		out.Append(&xmltree.Node{Kind: xmltree.KindPI, NameRef: &xmltree.Name{Local: name}, Value: s})
 		return nil
 	case *sequenceInstr:
@@ -3770,28 +3774,45 @@ func appendContent(out, d *xmltree.Node) {
 	}
 }
 
+// afterChild reports whether out is an element whose content already holds a
+// child: an attribute or a namespace node added now is XTDE0410. A zero-length
+// text node is none; it is removed before the content is looked at (§5.7.1).
+func afterChild(out *xmltree.Node) bool {
+	return out.Kind == xmltree.KindElement && len(out.Children) > 0 && !out.NoAtomicMerge() && holdsChild(out)
+}
+
+func holdsChild(out *xmltree.Node) bool {
+	for _, c := range out.Children {
+		if c.Kind != xmltree.KindText || c.Value != "" || c.RealItem() != nil && !c.Atomic() {
+			return true
+		}
+	}
+	return false
+}
+
 // flushItems moves what a scratch collector (newValueFrag) holds to the
 // destination it was made for, as if it had been written there at once: the
 // attributes and namespaces at their places among the other items (XSLT 3.0
 // §5.7.1: none after a child), atomic values joined with their neighbours,
 // nodes contributed by reference copied into a tree.
 func flushItems(frag, out *xmltree.Node) error {
-	late := func(n *xmltree.Node) bool {
-		return out.Kind == xmltree.KindElement && !out.NoAtomicMerge() && (n.SeqIndex() > 0 || len(out.Children) > 0)
-	}
 	at := 0 // attributes written so far
+	ns := frag.NSDecls()
 	attrs := func(upTo int) error {
+		for ; len(ns) > 0 && ns[0].SeqIndex() <= upTo; ns = ns[1:] {
+			if afterChild(out) {
+				return errAt(nil, "err:XTDE0410: an attribute or namespace node cannot be added to an element after its children")
+			}
+			addNSItem(out, ns[0])
+		}
 		for ; at < len(frag.Attrs) && frag.Attrs[at].SeqIndex() <= upTo; at++ {
 			a := frag.Attrs[at]
-			if late(a) {
+			if afterChild(out) {
 				return errAt(nil, "err:XTDE0410: an attribute or namespace node cannot be added to an element after its children")
 			}
 			xmltree.CopyTypeInfo(appendAttrItem(out, a.NameRef, a.Value), a)
 		}
 		return nil
-	}
-	if ns := frag.NSDecls(); len(ns) > 0 {
-		out.AddNS(ns...)
 	}
 	for i, ch := range frag.Children {
 		if err := attrs(i); err != nil {
@@ -3799,6 +3820,9 @@ func flushItems(frag, out *xmltree.Node) error {
 		}
 		switch nd, isRef := ch.RealItem().(*xmltree.Node); {
 		case isRef && !out.KeepDocItems():
+			if (nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) && afterChild(out) {
+				return errAt(nil, "err:XTDE0410: an attribute or namespace node cannot be added to an element after its children")
+			}
 			deepCopyInto(nd, out)
 		case isRef:
 			out.Append(ch)
@@ -4525,8 +4549,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 			if out == nil {
 				return cv, nil
 			}
-			emitSequenceValueRef(cv, out)
-			return nil, nil
+			return nil, emitSequenceValueRef(cv, out)
 		}
 	}
 	// @as on xsl:template: the sequence constructor's result is converted to
@@ -4551,8 +4574,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 	// f:graft-to-parent hands back a child of a copied document node through
 	// a template declared as="node()", and root() of the node the caller
 	// receives must still be that document.
-	emitSequenceValueOpts(cv, out, true, true)
-	return nil, nil
+	return nil, emitSequenceValueOpts(cv, out, true, true)
 }
 
 // bodyValue evaluates the sequence constructor body of an @as-typed
@@ -4818,8 +4840,8 @@ func (eng *engine) execAttribute(n *attrInstr, r rt, out *xmltree.Node) error {
 	if !isLexicalQName(trimmedName) {
 		return errAt(n.el, "err:XTDE0850: xsl:attribute name %q is not a valid QName", name)
 	}
-	if out.Kind == xmltree.KindElement && len(out.Children) > 0 {
-		return errAt(n.el, "err:XTDE0420: cannot add an attribute after child nodes")
+	if afterChild(out) {
+		return errAt(n.el, "err:XTDE0410: cannot add an attribute after child nodes")
 	}
 	if n.ns == nil {
 		if trimmedName == "xmlns" {
@@ -5196,7 +5218,7 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		// already been added to the current element is XTDE0410 (copy-4701:
 		// xsl:copy of @* invoked, via apply-templates, after a <child/> was
 		// already appended by the calling template).
-		if out.Kind == xmltree.KindElement && len(out.Children) > 0 {
+		if afterChild(out) {
 			return errAt(n.el, "err:XTDE0410: cannot copy an attribute after non-attribute content")
 		}
 		cp := appendAttrItemFrom(&eng.nodes, out, node.NameRef, node.Value)
@@ -5212,10 +5234,10 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		// XSLT 3.0 §11.9.1: xsl:copy of a namespace node creates a copy of
 		// it, added to the element being constructed like any namespace node
 		// in its content (§5.7.1) — the same as xsl:copy-of does.
-		if out.Kind == xmltree.KindElement && len(out.Children) > 0 && !out.NoAtomicMerge() {
+		if afterChild(out) {
 			return errAt(n.el, "err:XTDE0410: cannot copy a namespace node after non-attribute content")
 		}
-		out.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: node.NameRef, Value: node.Value, Parent: out})
+		addNSItem(out, &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: node.NameRef, Value: node.Value, Parent: out})
 	case xmltree.KindComment:
 		out.Append(&xmltree.Node{Kind: xmltree.KindComment, Value: node.Value})
 	case xmltree.KindPI:
@@ -5239,6 +5261,9 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 				return err
 			}
 			xmltree.FinishContent(d)
+			if len(d.Attrs) > 0 || len(d.NSDecls()) > 0 {
+				return errAt(n.el, "err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
+			}
 			// §24.4.2: a document node's own validation request governs its
 			// single element child, not the document node itself.
 			if err := eng.applyValidation(n.val, d); err != nil {
@@ -5872,7 +5897,7 @@ func emitNode(nd, out *xmltree.Node, keepRaw, byRef bool) error {
 	// is not element content and legitimately holds attribute items
 	// in any position.
 	if (nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) &&
-		!out.NoAtomicMerge() && out.Kind == xmltree.KindElement && len(out.Children) > 0 {
+		afterChild(out) {
 		return errAt(nil, "err:XTDE0410: an attribute or namespace node cannot be added to an element after its children")
 	}
 	if byRef && out.KeepDocItems() && out.Kind == xmltree.KindDocument && !nd.SynthCtx() &&
@@ -6104,7 +6129,7 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		// (namespace-2001).
 		nn := alloc.New()
 		nn.Kind, nn.NameRef, nn.Value, nn.Parent = xmltree.KindNamespace, node.NameRef, node.Value, out
-		out.AddNS(nn)
+		addNSItem(out, nn)
 	case xmltree.KindComment:
 		c := alloc.New()
 		c.Kind, c.Value = xmltree.KindComment, node.Value
@@ -6143,6 +6168,16 @@ func appendAttrItem(out *xmltree.Node, name *xmltree.Name, value string) *xmltre
 		return a
 	}
 	return out.SetAttrRef(attrFixupName(out, name), value)
+}
+
+// addNSItem adds the new namespace node ns to out: to the scope of an element,
+// or as an item of a sequence being built, which remembers its place in it (as
+// appendAttrItem has it).
+func addNSItem(out, ns *xmltree.Node) {
+	if out.Kind != xmltree.KindElement {
+		ns.SetSeqIndex(len(out.Children))
+	}
+	out.AddNS(ns)
 }
 
 // nodeList returns an empty node list with room for k nodes (nil for none):
@@ -6893,8 +6928,22 @@ func (eng *engine) sequenceFromBody(body []instruction, r rt) ([]xpath.Item, err
 	if err := eng.execSequence(body, r, frag); err != nil {
 		return nil, err
 	}
-	items := make([]xpath.Item, 0, len(frag.Children)+len(frag.Attrs))
-	for _, c := range frag.Children {
+	attrs, ns := frag.Attrs, frag.NSDecls()
+	items := make([]xpath.Item, 0, len(frag.Children)+len(attrs)+len(ns))
+	// Attribute and namespace nodes are items of the sequence too, each at the
+	// place it was made (as in fragAsSequence), atomized like any other
+	// (namespace-2602: an xsl:namespace whose body is an xsl:attribute
+	// carrying the URI).
+	outOfBand := func(upTo int) {
+		for ; len(attrs) > 0 && attrs[0].SeqIndex() <= upTo; attrs = attrs[1:] {
+			items = append(items, attrs[0])
+		}
+		for ; len(ns) > 0 && ns[0].SeqIndex() <= upTo; ns = ns[1:] {
+			items = append(items, ns[0])
+		}
+	}
+	for i, c := range frag.Children {
+		outOfBand(i)
 		if nd, ok := c.RealItem().(*xmltree.Node); ok {
 			// A node xsl:sequence contributed by reference (see
 			// emitSequenceValueOpts) — the item is that node, not its
@@ -6905,13 +6954,7 @@ func (eng *engine) sequenceFromBody(body []instruction, r rt) ([]xpath.Item, err
 		}
 		items = append(items, c)
 	}
-	// An attribute node produced directly by the body is an item of the result
-	// sequence too, atomized like any other (namespace-2602: an xsl:namespace
-	// whose body is an xsl:attribute carrying the URI). The fragment keeps
-	// attributes out-of-band, so they are appended after the child items.
-	for _, a := range frag.Attrs {
-		items = append(items, a)
-	}
+	outOfBand(len(frag.Children))
 	return items, nil
 }
 

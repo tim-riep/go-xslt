@@ -471,7 +471,7 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 		mk.decide(eng, mode)
 	}
 	if mk.all {
-		return mk.cands[node.Kind]
+		return mk.cands[xpath.MatchKind(node)]
 	}
 	return eng.matchingTemplatesWalk(node, mk.rulesFor(eng, node, mode))
 }
@@ -515,7 +515,7 @@ func (eng *engine) patArgs() *xpath.ArgStack {
 type modeKinds struct {
 	decided bool
 	all     bool
-	cands   [8][]*Template // by xmltree.Kind
+	cands   [8][]*Template // by xpath.MatchKind
 	// rules are the mode's rules and index files them, once the mode has
 	// been asked for calls times (ruleIndex).
 	rules []*Template
@@ -579,6 +579,9 @@ func (mk *modeKinds) decide(eng *engine, mode string) {
 	mk.all = true
 	for k := range mk.cands {
 		n := &xmltree.Node{Kind: xmltree.Kind(k)}
+		if n.Kind == xpath.KindItem {
+			n = itemText("", true)
+		}
 		c := eng.matchingTemplatesWalk(n, mk.rulesFor(eng, n, mode))
 		mk.cands[k] = c[:len(c):len(c)]
 	}
@@ -603,7 +606,7 @@ func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) 
 		// A pattern that reads only a node's kind (@*|node(), text(), *)
 		// is answered from its kind mask; anything else is matched.
 		if mask, kindOnly := t.pattern.KindMask(); kindOnly {
-			if mask&(1<<node.Kind) == 0 {
+			if mask&(1<<xpath.MatchKind(node)) == 0 {
 				continue
 			}
 		} else if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
@@ -659,7 +662,7 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 	for _, t := range rules {
 		if t.ctxFree {
 			if mask, kindOnly := t.pattern.KindMask(); kindOnly {
-				if mask&(1<<node.Kind) == 0 {
+				if mask&(1<<xpath.MatchKind(node)) == 0 {
 					continue
 				}
 			} else if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
@@ -873,7 +876,13 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 				return err
 			}
 		}
-		return eng.applyToNodes(childrenOf(node), mode, el, params, callerR)
+		if err := eng.applyToNodes(childrenOf(node), mode, el, params, callerR); err != nil {
+			return err
+		}
+		if !el.Finished() {
+			xmltree.FinishContent(el)
+		}
+		return nil
 	case xmltree.KindDocument:
 		if out.KeepDocItems() {
 			// Same distinction xsl:copy draws for a document node: in a
@@ -888,15 +897,47 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 			if err := eng.applyToNodes(childrenOf(node), mode, d, params, callerR); err != nil {
 				return err
 			}
+			if len(d.Attrs) > 0 || len(d.NSDecls()) > 0 {
+				return errAt(nil, "err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
+			}
+			if !d.Finished() {
+				xmltree.FinishContent(d)
+			}
 			out.Append(d)
 			mergeUnparsed(out, node)
 			return nil
 		}
-		return eng.applyToNodes(childrenOf(node), mode, out, params, callerR)
-	case xmltree.KindText, xmltree.KindComment, xmltree.KindPI, xmltree.KindAttribute:
+		// The content goes straight to out, where a sink may take it on its
+		// way. It is a document's all the same: no attribute may be in it, and
+		// an atomic value in it is not next to one outside (appendContent).
+		attrs, ns := len(out.Attrs), len(out.NSDecls())
+		apart(out)
+		if err := eng.applyToNodes(childrenOf(node), mode, out, params, callerR); err != nil {
+			return err
+		}
+		if len(out.Attrs) > attrs || len(out.NSDecls()) > ns {
+			return errAt(nil, "err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
+		}
+		apart(out)
+		return nil
+	case xmltree.KindAttribute:
+		if afterChild(out) {
+			return errAt(nil, "err:XTDE0410: cannot copy an attribute after non-attribute content")
+		}
+		deepCopyInto(node, out)
+	case xmltree.KindText, xmltree.KindComment, xmltree.KindPI:
 		deepCopyInto(node, out)
 	}
 	return nil
+}
+
+// apart keeps an atomic value at the end of out's content from being joined
+// with one that follows: a zero-length text node stands between them until the
+// content is finished.
+func apart(out *xmltree.Node) {
+	if n := len(out.Children); n > 0 && out.Children[n-1].Atomic() {
+		out.Append(xmltree.NewText(""))
+	}
 }
 
 // templateDefaultNS returns the template's xpath-default-namespace, walking

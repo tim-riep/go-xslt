@@ -49,6 +49,9 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return err
 	}
+	if afterChild(out) {
+		return errAt(n.el, "err:XTDE0410: cannot add a namespace node after child nodes")
+	}
 	const xmlNS = "http://www.w3.org/XML/1998/namespace"
 	switch {
 	case prefix == "xmlns":
@@ -79,6 +82,9 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// binding and a conflicting xsl:namespace for the same prefix is a real
 	// conflict — XTDE0430 (namespace-2618), not a silent rename.
 	for i, ns := range out.ScopeDecls() {
+		if out.Kind != xmltree.KindElement {
+			break // items of a sequence do not get in each other's way
+		}
 		if ns.Local() == prefix && ns.Value != uri {
 			if ns.Local() == out.Prefix() && ns.Value == out.Space() {
 				if n.el.Parent != nil {
@@ -95,7 +101,7 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 			return errAt(n.el, "err:XTDE0905: conflicting namespace binding for prefix %q", prefix)
 		}
 	}
-	out.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri, Parent: out})
+	addNSItem(out, &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri, Parent: out})
 	return nil
 }
 
@@ -188,11 +194,16 @@ func (n *wherePopulated) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 	}
 	frag.Attrs = attrs
+	ns := frag.NSDecls()
 	kept := frag.Children[:0]
 	for i, ch := range frag.Children {
 		for len(attrs) > 0 && attrs[0].SeqIndex() <= i {
 			attrs[0].SetSeqIndex(len(kept))
 			attrs = attrs[1:]
+		}
+		for len(ns) > 0 && ns[0].SeqIndex() <= i {
+			ns[0].SetSeqIndex(len(kept))
+			ns = ns[1:]
 		}
 		if itemPopulated(ch) {
 			kept = append(kept, ch)
@@ -200,6 +211,9 @@ func (n *wherePopulated) exec(eng *engine, r rt, out *xmltree.Node) error {
 	}
 	for _, a := range attrs {
 		a.SetSeqIndex(len(kept))
+	}
+	for _, n := range ns {
+		n.SetSeqIndex(len(kept))
 	}
 	frag.Children = kept
 	return flushItems(frag, out)
