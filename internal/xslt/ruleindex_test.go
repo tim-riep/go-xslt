@@ -15,7 +15,8 @@ import (
 // and every node of a document.
 func TestRuleIndexMatchesWalk(t *testing.T) {
 	r := rand.New(rand.NewSource(26))
-	patterns := []string{"a", "b", "c", "p:a", "*:b", "p:*", "*", "node()", "@x", "@*", "@p:x", "text()", "/", "/r", "r/a", "a//b", "a|b", "b|@x|text()", "a|*[@x='1']", "comment()", "processing-instruction('q')", "processing-instruction()",
+	patterns := []string{"a[b='1']", "a[p:b='1' and c='2']", "*['2'=b]", "b[contains(b, '1')]", "*[starts-with(*:b, ' ')]", "a[b!='1']", "a[Q{}b='']", "p:a[b='1'][1]", "a[b/c='1']", "a[b=1]", "a[child::b='1']", "a[descendant::b='1']", "a[b[1]='1']",
+		"a", "b", "c", "p:a", "*:b", "p:*", "*", "node()", "@x", "@*", "@p:x", "text()", "/", "/r", "r/a", "a//b", "a|b", "b|@x|text()", "a|*[@x='1']", "comment()", "processing-instruction('q')", "processing-instruction()",
 		"a[@x='1']", "a[@x='2']", "*[@x='1']", "*['2'=@x]", "a[@x='1' and @y='2']", "a[@y='1'][@x='3']", "*[contains(@y, 'to')]", "*[contains(@y, ' topic/p ')]", "b[contains(@y, 'x')][1]", "*[starts-with(@x, '1')]", "a[starts-with(@y,' t')]",
 		"b[@x!='1']", "a[@x='1' or @y='2']", "a[not(@x='1')]", "*[@p:x='1']", "a[contains(@y, '')]", "*[@x=1]", "a[@x='1']/b", "a[2]", "b[@x]", "a[@x=('1','2')]", "*[last()]", "key('k','1')", "key('k','1')/b", "$v", "$v/a", "id('i')", "(a|b)[@x='1']", "a except b", "r/@x", "a[@x='']", ".[. instance of element(b)]", "element(a)", "element()", "attribute(x)", "a[*]", "document-node()", "Q{}a", "Q{u}a", "a[current()/@x='1']", "descendant::a", "a/descendant::b"}
 	var nodes []*xmltree.Node
@@ -37,6 +38,9 @@ func TestRuleIndexMatchesWalk(t *testing.T) {
 		if r.Intn(3) == 0 {
 			b.WriteString(`<b x="1"/><a/><!--c--><?q z?>`)
 		}
+		// (A child of its own, none, several, one of another namespace, one
+		// that holds more than a text.)
+		b.WriteString([]string{"", "", "<b>1</b>", "<b>2</b>", "<b/>", "<b> 1</b>", "<p:b>1</p:b>", "<b>1</b><c>2</c>", "<b>2</b><b>1</b>", "<b>1</b><p:b>3</p:b>", "<b><c>1</c></b>", "<b>1<!--c--></b>", "<b><!--c--></b>", "<b>1<c>2</c></b>"}[r.Intn(14)])
 		fmt.Fprintf(&b, "</%s>", n)
 	}
 	b.WriteString("</r>")
@@ -64,7 +68,7 @@ func TestRuleIndexMatchesWalk(t *testing.T) {
 		for i := 2 + r.Intn(60); i > 0; i-- {
 			p := patterns[r.Intn(len(patterns))]
 			if round%3 == 0 { // many asking for one attribute's value
-				p = fmt.Sprintf([]string{"*[contains(@y, '%s')]", "a[@y='%s']", "b[starts-with(@y, '%s') and @x]"}[r.Intn(3)], []string{"1", " topic/p ", "to", "ph", "zz"}[r.Intn(5)])
+				p = fmt.Sprintf([]string{"*[b = '%s']", "a[p:b='%s' and @x]", "a[contains(b, '%s')]", "*[starts-with(b, '%s')]", "*[contains(@y, '%s')]", "a[@y='%s']", "b[starts-with(@y, '%s') and @x]"}[(round/3%2)*4+r.Intn(3+(1-round/3%2))], []string{"1", " topic/p ", "to", "ph", "zz", "2", "", "12"}[r.Intn(8)])
 				if r.Intn(5) == 0 {
 					p = patterns[r.Intn(len(patterns))]
 				}

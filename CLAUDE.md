@@ -1627,9 +1627,11 @@ Desktop GUI (**run from `desktop/`**):
 - **Round 26's shortcuts and their contracts.** `ruleIndex` (ruleindex.go, one
   per mode, made after `ruleIndexCalls` nodes) picks the rules worth trying
   for a node by kind and local name (`Pattern.LastNames`: every name the last
-  step can match, or none claimed) and then by the value of one attribute
-  (`Pattern.AttrNeeds`: conditions a match IMPLIES, never ones it might not
-  need); `matchingTemplatesWalk` still matches each one, so a rule too many is
+  step can match, or none claimed) and then by the value of one attribute or
+  child element (`Pattern.ValueNeeds`: conditions a match IMPLIES, never ones
+  it might not need; a child is looked up by its local name, and where there
+  are several of that name, or one that holds more than a text, `childValue`
+  says "not known" and every rule is tried); `matchingTemplatesWalk` still matches each one, so a rule too many is
   harmless and one missing is a bug — a new pattern shape declines in those
   two functions (`TestRuleIndexMatchesWalk`).
   *Shared namespaces* (xmltree/nscover.go): the copy that got a node for

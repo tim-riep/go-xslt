@@ -13,7 +13,8 @@ import (
 // rules for its name and those for any, not against every rule of the
 // stylesheet: a document type's stylesheet has hundreds, one element each.
 // Rules that ask for an attribute's value ([@type='a'], and DITA's
-// *[contains(@class, ' topic/p ')]) are picked by that value as well.
+// *[contains(@class, ' topic/p ')]) or for that of a child element (a
+// Schematron's ram:Tax[ram:Code = 'S']) are picked by that value as well.
 //
 // The lists keep the rules in the stylesheet's order and leave out only
 // rules that cannot match: the walk over a list gives what the walk over all
@@ -32,19 +33,20 @@ type ruleKey struct {
 	local string
 }
 
-// ruleList is a list of rules, picked from further by the value of attr, the
-// attribute most of them ask for ("" for a list not picked from).
+// ruleList is a list of rules, picked from further by the value of key, the
+// attribute or child element most of them ask for (without a name for a list
+// not picked from).
 type ruleList struct {
 	all   []*Template
-	attr  string
-	needs []*xpath.AttrNeed // per rule its need of attr, nil for none
-	no    int               // its place among the lists picked from
+	key   xpath.NeedKey
+	needs []*xpath.ValueNeed // per rule its need of key, nil for none
+	no    int                // its place among the lists picked from
 }
 
 // rulePicks is what one run has picked from a list.
 type rulePicks struct {
 	byVal map[string][]*Template
-	none  []*Template // for an element without the attribute
+	none  []*Template // for an element without the attribute or child
 	made  bool        // none was made
 	asked int
 }
@@ -52,7 +54,7 @@ type rulePicks struct {
 const (
 	ruleIndexMin   = 6    // rules of a mode from which it is indexed
 	ruleIndexCalls = 32   // calls after which the index is made
-	ruleNeedsMin   = 6    // rules asking for one attribute's value
+	ruleNeedsMin   = 6    // rules asking for the value of one attribute or child
 	ruleValuesMax  = 1024 // values remembered per list
 )
 
@@ -110,7 +112,7 @@ func newRuleIndex(rules []*Template) *ruleIndex {
 }
 
 func (x *ruleIndex) number(l *ruleList) {
-	if l.attr != "" {
+	if l.key.Name != "" {
 		l.no = x.picked
 		x.picked++
 	}
@@ -121,28 +123,28 @@ func newRuleList(rules []*Template) *ruleList {
 	if len(rules) < ruleNeedsMin {
 		return l
 	}
-	needs := make([][]xpath.AttrNeed, len(rules))
-	count := map[string]int{}
+	needs := make([][]xpath.ValueNeed, len(rules))
+	count := map[xpath.NeedKey]int{}
 	for i, t := range rules {
-		needs[i] = t.pattern.AttrNeeds(nil)
+		needs[i] = t.pattern.ValueNeeds(nil)
 		for j := range needs[i] {
-			count[needs[i][j].Name]++
+			count[needs[i][j].NeedKey]++
 		}
 	}
 	best := 0
-	for name, n := range count {
-		if n > best || n == best && name < l.attr {
-			best, l.attr = n, name
+	for k, n := range count {
+		if n > best || n == best && (k.Name < l.key.Name || k.Name == l.key.Name && !k.Child) {
+			best, l.key = n, k
 		}
 	}
 	if best < ruleNeedsMin {
-		l.attr = ""
+		l.key = xpath.NeedKey{}
 		return l
 	}
-	l.needs = make([]*xpath.AttrNeed, len(rules))
+	l.needs = make([]*xpath.ValueNeed, len(rules))
 	for i := range needs {
 		for j := range needs[i] {
-			if needs[i][j].Name == l.attr {
+			if needs[i][j].NeedKey == l.key {
 				l.needs[i] = &needs[i][j]
 				break
 			}
@@ -160,36 +162,69 @@ func (mk *modeKinds) indexed(node *xmltree.Node) []*Template {
 			l = own
 		}
 	}
-	if l.attr == "" || node.Kind != xmltree.KindElement {
+	if l.key.Name == "" || node.Kind != xmltree.KindElement {
 		return l.all
 	}
 	if mk.picks == nil {
 		mk.picks = make([]rulePicks, x.picked)
 	}
 	p := &mk.picks[l.no]
-	for _, a := range node.Attrs {
-		if a.Local() == l.attr && a.Space() == "" {
-			if !a.Untyped() {
-				return l.all
+	v, has, known := "", false, true
+	if l.key.Child {
+		v, has, known = childValue(node, l.key.Name)
+	} else {
+		for _, a := range node.Attrs {
+			if a.Local() == l.key.Name && a.Space() == "" {
+				v, has, known = a.Value, true, a.Untyped()
+				break
 			}
-			picked, ok := p.byVal[a.Value]
-			if !ok {
-				picked = l.pick(a.Value, true)
-				// Values that do not come again are not worth keeping.
-				if p.asked++; p.asked <= ruleValuesMax {
-					if p.byVal == nil {
-						p.byVal = map[string][]*Template{}
-					}
-					p.byVal[a.Value] = picked
-				}
-			}
-			return picked
 		}
 	}
-	if !p.made {
-		p.none, p.made = l.pick("", false), true
+	if !known {
+		return l.all
 	}
-	return p.none
+	if !has {
+		if !p.made {
+			p.none, p.made = l.pick("", false), true
+		}
+		return p.none
+	}
+	picked, ok := p.byVal[v]
+	if !ok {
+		picked = l.pick(v, true)
+		// Values that do not come again are not worth keeping.
+		if p.asked++; p.asked <= ruleValuesMax {
+			if p.byVal == nil {
+				p.byVal = map[string][]*Template{}
+			}
+			p.byVal[v] = picked
+		}
+	}
+	return picked
+}
+
+// childValue returns the value of node's one child element of that local name,
+// in whatever namespace. It is not known where there are several, for a rule may
+// mean any of them, where the element is typed, and where it holds more than a
+// text, whose value would have to be put together first.
+func childValue(node *xmltree.Node, local string) (v string, has, known bool) {
+	for _, c := range node.Children {
+		if c.Kind != xmltree.KindElement || c.Local() != local {
+			continue
+		}
+		if has || !c.Untyped() || len(c.Children) > 1 {
+			return "", true, false
+		}
+		has = true
+		if len(c.Children) == 1 {
+			t := c.Children[0]
+			if t.Kind != xmltree.KindText || t.RealItem() != nil {
+				return "", true, false
+			}
+			v = t.Value
+		}
+	}
+	return v, has, true
 }
 
 func (l *ruleList) pick(v string, has bool) []*Template {
