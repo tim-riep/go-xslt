@@ -2108,6 +2108,19 @@ Desktop GUI (**run from `desktop/`**):
   `ruleIndexCalls` nodes, every later one uses the index from its first node.
   What a run remembers of a node goes into its own `rulePicks`. It belongs to
   the Stylesheet, never to a global map. `TestSharedRuleIndex`.
+- **Elements share their list of namespace declarations** (`xmltree.NSList`,
+  nscover.go): the results of a literal result element, the copies of one
+  source scope and every deep copy of such an element point to ONE immutable
+  extension (`nodeExt.shared`), also from concurrent runs of a stylesheet, whose
+  `scopeNS` makes the list for the first element. `NSDecls` and `ScopeDecls`
+  therefore give prefixes and URIs to READ: their nodes may have no parent and
+  no order. Whoever hands one out as a node, writes to it or keeps it takes
+  `OwnNSDecls` (the namespace axis does); `AddNS`, `SetNSDecls` and every setter
+  of the extension (through `ext()`) copy first. A new direct access to `extPtr`
+  that writes must test `shared`; whoever copies an extension clears it.
+  `assignOrder` leaves the places of the shared nodes free, so that nodes made
+  later sort as if they had always been there. `TestNSList`,
+  `TestSharedNamespacesMatchOwn` (`disableNSList`).
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

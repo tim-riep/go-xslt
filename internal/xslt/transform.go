@@ -3545,14 +3545,11 @@ func rejectValueOfItems(el *xmltree.Node, v xpath.Object) error {
 
 func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error {
 	el := xmltree.NewElementRef(&n.name)
-	// n.ns is the compiled TEMPLATE of namespace bindings (this element's own
-	// literal xmlns:* plus any in-scope stylesheet namespaces copied per
-	// XSLT's literal-result-element rule) — fresh Node instances are built
-	// per invocation since the compiled list is shared across every
-	// invocation of this instruction, but each output element needs its own
-	// namespace nodes (correct Parent linkage, no cross-invocation aliasing).
-	// (An element inside another with the same namespaces has them from it.)
-	if len(n.ns) > 0 {
+	// n.ns is this element's own literal xmlns:* plus any in-scope stylesheet
+	// namespaces copied per XSLT's literal-result-element rule. Every result
+	// of this instruction shares the list (xmltree.NSList); an element inside
+	// another with the same namespaces has them from it.
+	if len(n.ns.binds) > 0 {
 		shareScope(el, out, n.ns, n.shareNS)
 	}
 	if err := eng.applyAttrSets(n.useSets, r, el); err != nil {
@@ -4929,8 +4926,8 @@ func (eng *engine) copyScope(el, node, out *xmltree.Node, share bool) {
 	// stop), is found out by a walk that reads nothing else.
 	for from := node; from != nil; from = from.Parent {
 		if len(from.NSDecls()) > 0 {
-			if binds := eng.copiedScope(node, from); len(binds) > 0 {
-				shareScope(el, out, binds, share)
+			if ns := eng.copiedScope(node, from); len(ns.binds) > 0 {
+				shareScope(el, out, ns, share)
 			}
 			return
 		}
@@ -4940,45 +4937,30 @@ func (eng *engine) copyScope(el, node, out *xmltree.Node, share bool) {
 	}
 }
 
-// shareScope is copyScope for the namespaces binds.
-func shareScope(el, out *xmltree.Node, binds []nsBinding, share bool) {
+// shareScope is copyScope for the namespaces ns.
+func shareScope(el, out *xmltree.Node, ns *scopeNS, share bool) {
+	list := ns.list()
 	if share && !disableNSShare && !el.NSBarrier() {
-		if cover := out.NSCover(); cover != nil && declaresExactly(cover, binds) {
+		if cover := out.NSCover(); cover != nil && cover.Declares(list) {
 			el.SetNSDecls(nil)
 			el.MarkNSAbove(out)
 			return
 		}
 		el.MarkNSCover()
 	}
-	nodes := make([]xmltree.Node, len(binds))
-	list := make([]*xmltree.Node, len(binds))
-	for i, b := range binds {
-		n := &nodes[i]
-		n.Kind, n.NameRef, n.Value, n.Parent = xmltree.KindNamespace, &xmltree.Name{Local: b.pfx}, b.uri, el
-		list[i] = n
+	el.DeclareNS(list)
+	if disableNSList {
+		el.OwnNSDecls()
 	}
-	el.SetNSDecls(list)
 }
 
-// disableNSShare gives every copied element its own list; tests compare.
-var disableNSShare bool
-
-func declaresExactly(el *xmltree.Node, binds []nsBinding) bool {
-	decls := el.NSDecls()
-	if len(decls) != len(binds) {
-		return false
-	}
-	for i, b := range binds {
-		if d := decls[i]; d.Local() != b.pfx || d.Value != b.uri {
-			return false
-		}
-	}
-	return true
-}
+// disableNSShare gives every copied element a list, disableNSList nodes of its
+// own; tests compare.
+var disableNSShare, disableNSList bool
 
 // copiedScope returns the namespaces in scope for node, of which from, itself
 // or the next ancestor that has any, holds declarations.
-func (eng *engine) copiedScope(node, from *xmltree.Node) []nsBinding {
+func (eng *engine) copiedScope(node, from *xmltree.Node) *scopeNS {
 	// Every element below from without a declaration of its own has its
 	// bindings: they are gathered once for all of them.
 	c := &eng.patState().copied
@@ -4988,20 +4970,24 @@ func (eng *engine) copiedScope(node, from *xmltree.Node) []nsBinding {
 		for c.top.Parent != nil && !c.top.NSBarrier() {
 			c.top = c.top.Parent
 		}
-		c.from, c.binds = from, make([]nsBinding, 0, len(ambient))
+		binds := make([]nsBinding, 0, len(ambient))
 		for pfx, uri := range ambient {
 			if uri != "" {
-				c.binds = append(c.binds, nsBinding{pfx, uri})
+				binds = append(binds, nsBinding{pfx, uri})
 			}
 		}
-		slices.SortFunc(c.binds, func(a, b nsBinding) int { return strings.Compare(a.pfx, b.pfx) })
+		slices.SortFunc(binds, func(a, b nsBinding) int { return strings.Compare(a.pfx, b.pfx) })
+		c.from, c.all, c.prefixed = from, &scopeNS{binds: binds}, nil
 	}
-	if node.Prefix() == "" && len(c.binds) > 0 && c.binds[0].pfx == "" && c.binds[0].uri != node.Space() {
+	if b := c.all.binds; node.Prefix() == "" && len(b) > 0 && b[0].pfx == "" && b[0].uri != node.Space() {
 		// An element with an unprefixed name has the default namespace that
 		// name says, or none, whatever a constructed tree's ancestors declare.
-		return c.binds[1:]
+		if c.prefixed == nil {
+			c.prefixed = &scopeNS{binds: b[1:]}
+		}
+		return c.prefixed
 	}
-	return c.binds
+	return c.all
 }
 
 // copiedNS holds the in-scope namespaces of the element that declares the
@@ -5010,8 +4996,9 @@ type copiedNS struct {
 	from *xmltree.Node
 	// top is where the scope ends: a root (a new element may be put into
 	// another tree later, which ends the memo) or an inheritance barrier.
-	top   *xmltree.Node
-	binds []nsBinding
+	top *xmltree.Node
+	// prefixed is all without the default namespace, once asked for.
+	all, prefixed *scopeNS
 }
 
 func (eng *engine) execCopy(n *copyInstr, r rt, out *xmltree.Node) error {
@@ -5414,8 +5401,10 @@ func cloneTree(n *xmltree.Node) *xmltree.Node {
 		el.SetNSBarrier(n.NSBarrier()) // see deepCopyInto's note on this field
 		el.CopyNSMarks(n)
 		xmltree.CopyTypeInfo(el, n)
-		for _, ns := range n.NSDecls() {
-			el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: el})
+		if !el.ShareNSOf(n) {
+			for _, ns := range n.NSDecls() {
+				el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: el})
+			}
 		}
 		for _, a := range n.Attrs {
 			xmltree.CopyTypeInfo(el.SetAttrRef(a.NameRef, a.Value), a)
@@ -5924,6 +5913,9 @@ func deepCopyInto(node *xmltree.Node, out *xmltree.Node) {
 // stopping once the count reaches limit.
 func copySizeHint(node *xmltree.Node, limit int) int {
 	n := 1 + len(node.Attrs) + len(node.NSDecls())
+	if node.SharesNS() {
+		n = 1 + len(node.Attrs)
+	}
 	for _, c := range node.Children {
 		if n >= limit {
 			return n
@@ -5976,10 +5968,14 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		el.SetNSBarrier(node.NSBarrier())
 		el.CopyNSMarks(node)
 		xmltree.CopyTypeInfo(el, node)
-		for _, ns := range node.NSDecls() {
-			nn := alloc.New()
-			nn.Kind, nn.NameRef, nn.Value, nn.Parent = xmltree.KindNamespace, ns.NameRef, ns.Value, el
-			el.AddNS(nn)
+		if node.SharesNS() {
+			el.ShareNSOf(node)
+		} else {
+			for _, ns := range node.NSDecls() {
+				nn := alloc.New()
+				nn.Kind, nn.NameRef, nn.Value, nn.Parent = xmltree.KindNamespace, ns.NameRef, ns.Value, el
+				el.AddNS(nn)
+			}
 		}
 		// The copy gets exactly the original's attributes and (an adjacent
 		// atomic text merging aside) one child per original child: size both

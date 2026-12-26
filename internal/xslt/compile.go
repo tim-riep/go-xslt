@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -510,7 +511,7 @@ var instrRegistry = map[string]func(c *compiler, el *xmltree.Node) (instruction,
 type litElement struct {
 	name    xmltree.Name
 	attrs   []litAttr
-	ns      []nsBinding // the namespaces it declares
+	ns      *scopeNS // the namespaces it declares
 	body    []instruction
 	useSets []string
 	el      *xmltree.Node // the stylesheet element itself, for its in-scope namespaces (avt-2101)
@@ -1599,9 +1600,10 @@ type compiler struct {
 	exclDecl  map[*xmltree.Node]map[string]bool
 	nsScratch []nsBinding
 	nsFrom    *xmltree.Node // the declaring element nsScratch is the scope of
-	// lreBinds are the namespaces of the literal result element compiled
-	// last, lreScratch the list they are gathered in.
-	lreBinds, lreScratch []nsBinding
+	// lreBinds are the last two lists of namespaces of a literal result
+	// element, lreScratch the list they are gathered in.
+	lreBinds   [2]*scopeNS
+	lreScratch []nsBinding
 	// feat are the optional capabilities this compile claims.
 	feat    Features
 	baseDir string
@@ -3687,6 +3689,30 @@ func (c *compiler) ambientResultNamespaces(out []nsBinding, el *xmltree.Node, al
 // nsBinding is one in-scope namespace binding (ambientResultNamespaces).
 type nsBinding struct{ pfx, uri string }
 
+// scopeNS is a list of namespaces that elements declare (shareScope). The
+// xmltree.NSList they share is made for the first of them.
+type scopeNS struct {
+	binds []nsBinding
+	made  atomic.Pointer[xmltree.NSList] // (a stylesheet's are used by concurrent runs)
+}
+
+func (s *scopeNS) list() *xmltree.NSList {
+	if l := s.made.Load(); l != nil {
+		return l
+	}
+	return s.make()
+}
+
+func (s *scopeNS) make() *xmltree.NSList {
+	decls := make([]xmltree.Name, len(s.binds))
+	for i, b := range s.binds {
+		decls[i] = xmltree.Name{Local: b.pfx, Space: b.uri}
+	}
+	l := xmltree.NewNSList(decls)
+	s.made.Store(l)
+	return l
+}
+
 func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) {
 	name := el.QName()
 	nsAlias := c.aliasesFor(el)
@@ -3773,8 +3799,11 @@ func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) 
 	binds = c.ambientResultNamespaces(binds, el, nsNodes, nsAlias, usedURIs, neededPrefix, excl)
 	c.lreScratch = binds
 	// Most elements of a stylesheet have the same: one list for them.
-	if !slices.Equal(binds, c.lreBinds) {
-		c.lreBinds = slices.Clone(binds)
+	if l := &c.lreBinds; l[0] == nil || !slices.Equal(binds, l[0].binds) {
+		l[0], l[1] = l[1], l[0]
+		if l[0] == nil || !slices.Equal(binds, l[0].binds) {
+			l[0] = &scopeNS{binds: slices.Clone(binds)}
+		}
 	}
 	leVal, err := compileValidation(el, vkElement)
 	if err != nil {
@@ -3782,7 +3811,7 @@ func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) 
 	}
 	le := &litElement{
 		name:    name,
-		ns:      c.lreBinds,
+		ns:      c.lreBinds[0],
 		useSets: attrSetNames(el),
 		el:      el,
 		val:     leVal,
@@ -3790,10 +3819,10 @@ func (c *compiler) compileLiteralElement(el *xmltree.Node) (instruction, error) 
 	if v, ok := el.Attr(NS, "inherit-namespaces"); ok && !xsltBool(v) {
 		le.noInheritNS = true
 	}
-	le.shareNS = len(le.ns) > 0 && !le.noInheritNS && len(le.useSets) == 0 &&
+	le.shareNS = len(le.ns.binds) > 0 && !le.noInheritNS && len(le.useSets) == 0 &&
 		// (a default namespace that is not that of the unprefixed name does
 		// not get into the output: Node.foreignDefault)
-		(name.Prefix != "" || !slices.ContainsFunc(le.ns, func(b nsBinding) bool { return b.pfx == "" && b.uri != name.Space }))
+		(name.Prefix != "" || !slices.ContainsFunc(le.ns.binds, func(b nsBinding) bool { return b.pfx == "" && b.uri != name.Space }))
 	for _, a := range el.Attrs {
 		// Skip attributes in the XSLT namespace on literal result elements.
 		if a.Space() == NS {
@@ -4119,7 +4148,7 @@ func ownScopes(n *xmltree.Node) {
 // content its sequence constructor produced (an inner xsl:copy-of keeps its
 // own copy-namespaces).
 func pruneOwnNamespaces(n *xmltree.Node) {
-	if n.Kind == xmltree.KindElement && len(n.NSDecls()) > 0 {
+	if n.Kind == xmltree.KindElement && len(n.OwnNSDecls()) > 0 {
 		need := map[string]bool{}
 		if n.Space() != "" {
 			need[n.Space()] = true

@@ -14,7 +14,7 @@ import (
 // them all, over random documents and copying stylesheets: same output, same
 // namespaces in scope, same errors.
 func TestSharedNamespacesMatchOwn(t *testing.T) {
-	defer func() { disableNSShare = false }()
+	defer func() { disableNSShare, disableNSList = false, false }()
 	r := rand.New(rand.NewSource(262))
 	var gen func(b *strings.Builder, depth int, def bool)
 	gen = func(b *strings.Builder, depth int, def bool) {
@@ -78,6 +78,11 @@ func TestSharedNamespacesMatchOwn(t *testing.T) {
 		`<xsl:apply-templates select="$v/node()"/>`,
 		`<o><xsl:copy-of select="copy-of($v//*[2]), snapshot($v//*[4])"/></o>`,
 		`<o><xsl:for-each select="$v//*:b"><xsl:copy><xsl:copy-of select="*"/></xsl:copy></xsl:for-each></o>`,
+		// The namespace nodes as nodes: their identity, order and parents.
+		`<xsl:for-each select="$v//*"><xsl:variable name="n" select="namespace::*"/><ns c="{count($n | namespace::*)}" p="{$n/parent::*/name()}"
+			o="{every $a in $n, $b in (@*, *) satisfies $a &lt;&lt; $b}" i="{count(distinct-values($n/generate-id()))}"
+			e="{deep-equal(., copy-of(.))}" l="{(($v//namespace::*)[last()] except $n)/name()}"><xsl:copy-of select="$n[name()='p']"/></ns></xsl:for-each>`,
+		`<xsl:variable name="k" as="element()"><xsl:copy-of select="($v//*)[last()]"/></xsl:variable><o><xsl:copy-of select="$k/namespace::*[name()='p']"/><xsl:copy-of select="$k"/></o>`,
 	}
 	ok, failed := 0, 0
 	for i := 0; i < 500; i++ {
@@ -101,21 +106,32 @@ func TestSharedNamespacesMatchOwn(t *testing.T) {
 		for j, k := 1, r.Intn(4); j <= k; j++ {
 			s.WriteString(strings.Replace(rules[2+r.Intn(len(rules)-2)], "match=", fmt.Sprintf(`priority="%d" match=`, j), 1))
 		}
-		s.WriteString(`<xsl:template match="/" priority="9"><out><xsl:variable name="v"><xsl:apply-templates/></xsl:variable>` + finals[r.Intn(len(finals))] +
+		final := r.Intn(len(finals))
+		s.WriteString(`<xsl:template match="/" priority="9"><out><xsl:variable name="v"><xsl:apply-templates/></xsl:variable>` + finals[final] +
 			`<xsl:call-template name="show"><xsl:with-param name="v" select="$v"/></xsl:call-template></out></xsl:template></xsl:stylesheet>`)
-		run := func(off bool) string {
-			disableNSShare = off
-			ss, err := Compile(s.String())
-			if err != nil {
-				t.Fatal(err)
-			}
+		ss, err := Compile(s.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := func(off, noList bool) string {
+			disableNSShare, disableNSList = off, noList
 			out, _, err := ss.Transform(src.String(), nil)
 			if err != nil {
 				return "error " + err.Error()
 			}
 			return out
 		}
-		got, want := run(false), run(true)
+		got, want := run(false, false), run(true, false)
+		if final >= len(finals)-2 {
+			got = want // (an inherited namespace node is a new one each time)
+		}
+		for _, off := range []bool{false, true} {
+			// The lists elements share against nodes of their own; the second
+			// run finds the stylesheet's lists as the first one left them.
+			if list, own, again := run(off, false), run(off, true), run(off, false); list != own || again != own {
+				got, want = list, own
+			}
+		}
 		if got != want {
 			at := 0
 			for at < len(got) && at < len(want) && got[at] == want[at] {

@@ -1263,10 +1263,14 @@ func assignOrder(root *Node) {
 		n.order = counter
 		n.tree = tree
 		counter++
-		for _, ns := range n.NSDecls() {
-			ns.order = counter
-			ns.tree = tree
-			counter++
+		if n.SharesNS() {
+			counter += int32(len(n.extPtr.NS)) // their places (OwnNSDecls)
+		} else {
+			for _, ns := range n.NSDecls() {
+				ns.order = counter
+				ns.tree = tree
+				counter++
+			}
 		}
 		for _, a := range n.Attrs {
 			a.order = counter
