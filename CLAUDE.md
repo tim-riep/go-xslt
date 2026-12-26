@@ -49,7 +49,8 @@ dragging in the GUI's Wails/CGo dependencies:
   `TestTokenizerMatchesEncodingXMLOnSuites` diff it against encoding/xml,
   `TestXMLConf` records the W3C XML suite's verdicts) that hands out
   substrings of the source instead of copies. Change it only together with
-  those gates; where encoding/xml is laxer than XML 1.0, it stays as lax.
+  those gates; where encoding/xml is laxer than XML 1.0, it stays as lax, unless
+  `strict` is set, as both readers do (wellformed.go).
   The tokenizer's name tables (`namechars.go`) are encoding/xml's, XML 1.0
   2nd/4th edition, BMP only. `names.go` is the engine's ONE definition of an
   XML name — the XML 1.0 5th edition NameStartChar/NameChar
@@ -2160,6 +2161,22 @@ Desktop GUI (**run from `desktop/`**):
   names back into a message. `TestNamespaceWellFormed`,
   `TestAttributesUniqueMatchesDefinition`, `TestKnownNameSize`,
   `engine/namespacewf_test.go`.
+- **What is not well-formed is refused** (internal/xmltree/wellformed.go; issues
+  79 to 83): the XML declaration's grammar and place, a processing instruction
+  called "xml", white space before attributes, references to and literal
+  characters outside `Char`, what stands beside the ONE root element, the place
+  of the DOCTYPE. The tokenizer reports it under `strict`, which the comparisons
+  with encoding/xml leave off; a new check goes there, into a branch that is
+  rare; `next` and `parseDecoded` react to the smallest change (up to 2 % of a
+  parse by the registers alone: `sourceOf`, `pi`, `declaration`), so measure with
+  perfab -ir. A serialized result tree may have several elements at the top:
+  `xmltree.ParseResult`. `parseXMLDecl` is THE reader of an XML declaration (`xmlDeclOf` for a
+  source); versions 1.x are read as 1.0 (§2.8). An external parsed entity with
+  several elements is no document: wrap it, as `TestXMLConf` does. Not checked:
+  the grammar of the DTD's declarations. Every rule has a case with a
+  well-formed neighbour in `wellformed_test.go` (internal/xmltree, by both
+  readers) and `engine/wellformed_test.go` (every way a document gets in),
+  which run without the W3C suites; `TestXMLConf` counts the rest.
 - **The rules of a mode are filed once per stylesheet** (`Stylesheet.modeRules`,
   modes.go, ruleindex.go): `modeRules` holds what `decide` and the rule index
   find out about a mode, made under its `once` and never changed afterwards,

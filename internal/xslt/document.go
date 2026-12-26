@@ -91,7 +91,7 @@ func (ss *Stylesheet) finishDocument(eng *engine, root *xmltree.Node) (*RunResul
 			}
 		}
 		var err error
-		if doc, err = xmltree.ParseDocument(out, "", "", nil); err != nil {
+		if doc, err = xmltree.ParseResult(out); err != nil {
 			return nil, fmt.Errorf("the result is not a well-formed document: %w", err)
 		}
 	}

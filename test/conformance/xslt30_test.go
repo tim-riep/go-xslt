@@ -1742,7 +1742,7 @@ func xmlTreeEqual(expected, actual string, normWS bool) bool {
 // came from. A result document node may hold what a well-formed XML document
 // may not — no element, several, or text beside them (an xsl:message of one
 // comment: message-0410; validation-0215) — which the parser rightly rejects
-// (XML 1.0 §2.1 [1]). Only for those two refusals is the content parsed
+// (XML 1.0 §2.1 [1]). Only for those refusals is the content parsed
 // inside a wrapper element instead, whose children become the document's,
 // whitespace-only text dropped as at document level.
 func parseResultDoc(parse func(string) (*xmltree.Node, error), decl, s string) (*xmltree.Node, error) {
@@ -1751,7 +1751,7 @@ func parseResultDoc(parse func(string) (*xmltree.Node, error), decl, s string) (
 		return d, nil
 	}
 	if pe, ok := err.(*xmltree.ParseError); !ok ||
-		pe.Msg != "no root element" && pe.Msg != "character data outside the root element" {
+		pe.Msg != "no root element" && pe.Msg != "more than one root element" && !strings.HasSuffix(pe.Msg, "outside the root element") {
 		return nil, err
 	}
 	w, werr := parse(decl + wrapFragment(s))

@@ -97,7 +97,6 @@ func TestStreamShapesMatchParse(t *testing.T) {
 		"<a>" + ws.String() + "</a>",
 		"<!DOCTYPE a [<!ATTLIST a k CDATA 'd' l NMTOKEN 'e' id ID #IMPLIED r IDREF #IMPLIED rs IDREFS #IMPLIED xmlns:p CDATA 'urn:p'>]><a k='own' id=' i ' r=' i ' rs=' i  j '/>",
 		"<!DOCTYPE a [<!ELEMENT a (b)*>]><a> <b> </b> </a>",
-		"<!NOTHING><a/>",
 	}
 	opts := SerializeOptions{Method: "xml", OmitXMLDeclaration: true}
 	for _, src := range docs {

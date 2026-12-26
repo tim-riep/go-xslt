@@ -17,6 +17,30 @@ import (
 // tokens at the same offsets, the same error at the same offset. These tests
 // compare the two.
 
+// downgradeXMLVersion rewrites a leading `<?xml version="1.1"?>` declaration to
+// version 1.0 so Go's encoding/xml (which only accepts 1.0) will parse the
+// document. The replacement is length-preserving so byte offsets — and thus the
+// line/column diagnostics — are unchanged. Only the version token inside the
+// prolog declaration is touched; the XML 1.1/1.0 differences (a few extra
+// control characters, NEL line endings) do not affect our node model.
+func downgradeXMLVersion(src string) string {
+	if !strings.HasPrefix(strings.TrimLeft(src, "\uFEFF \t"), "<?xml") {
+		return src
+	}
+	end := strings.Index(src, "?>")
+	if end < 0 {
+		return src
+	}
+	decl := src[:end]
+	for _, q := range []string{`version="1.1"`, `version='1.1'`} {
+		if i := strings.Index(decl, q); i >= 0 {
+			repl := strings.Replace(q, "1.1", "1.0", 1)
+			return src[:i] + repl + src[i+len(q):]
+		}
+	}
+	return src
+}
+
 // tokRec is one token as parseRaw consumes it, plus where it started.
 type tokRec struct {
 	Off    int

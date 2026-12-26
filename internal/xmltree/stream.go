@@ -140,6 +140,7 @@ type StreamReader struct {
 	// root element primes both, its exit below its entry).
 	primed  [2]StreamEvent
 	nPrimed int
+	rooted  bool // the root element was read
 }
 
 type streamFrame struct {
@@ -185,7 +186,7 @@ func newStreamReaderChunk(r io.Reader, chunk int) (*StreamReader, error) {
 		if declaresXML11(string(head)) {
 			return nil, fmt.Errorf("%w: XML 1.1 needs the lenient whole-source pre-passes", ErrStreamUnsupported)
 		}
-		if enc := declaredEncoding(string(head)); enc != "" {
+		if enc := xmlDeclOf(string(head)).encoding; enc != "" {
 			in = charsetReader(enc, br)
 		}
 	}
@@ -213,20 +214,6 @@ func newStreamReaderChunk(r io.Reader, chunk int) (*StreamReader, error) {
 	s.primed[s.nPrimed] = ev
 	s.nPrimed++
 	return s, nil
-}
-
-// declaredEncoding is the encoding the XML declaration at the start of head
-// names, "" when there is none (or the declaration is cut off).
-func declaredEncoding(head string) string {
-	head = strings.TrimLeft(head, "\uFEFF \t\r\n")
-	if !strings.HasPrefix(head, "<?xml") {
-		return ""
-	}
-	end := strings.Index(head, "?>")
-	if end < 0 {
-		return ""
-	}
-	return procInstParam("encoding", head[:end])
 }
 
 // streamDecode strips a UTF-8 BOM / transcodes a UTF-16 one, the streaming
@@ -427,10 +414,13 @@ func (s *StreamReader) top() *Node { return s.open[len(s.open)-1].node }
 // whole-source rewrite streaming cannot do — such a document is refused.
 func (s *StreamReader) directive(t xml.Directive) error {
 	d := string(t)
-	if !strings.HasPrefix(strings.TrimLeft(d, " \t\r\n"), "DOCTYPE") {
-		return nil
+	if s.rooted {
+		return s.tok.errAtTag("<!", lateDoctype)
 	}
 	src := "<!" + d + ">"
+	if ref := illegalCharRef(src); ref != "" {
+		return s.tok.errAtTag("<!", "illegal character reference "+ref)
+	}
 	if _, ok := externalDTDSystemID(src); ok {
 		return fmt.Errorf("%w: DOCTYPE names an external subset", ErrStreamUnsupported)
 	}
@@ -522,6 +512,12 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 	// The parent's frame is read once, for the element's namespace scope
 	// and as the node the element is appended to.
 	parent := &s.open[len(s.open)-1]
+	if len(s.open) == 1 {
+		if s.rooted {
+			return nil, s.tok.errAtTag("<", secondRoot)
+		}
+		s.rooted = true
+	}
 	frame := parent.frame
 	def, scope := parent.def, parent.scope
 	cloned := false
