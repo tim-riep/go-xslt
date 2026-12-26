@@ -41,6 +41,22 @@ The times are elapsed time. go-xslt collects garbage on other cores while it
 works, which libxslt, a single thread, has no counterpart for. The processor
 time over all cores is in the next section.
 
+## What 0.6.0 changed
+
+0.6.0 is about the rules and tests of a compiled Schematron. Rules told apart
+by the value of a child element are looked up by that value, and name tests and
+prefixes cost less. A synthetic Schematron with a hundred rules in one mode, 200
+small invoices, one process, on the virtual machine of the second table, median
+of 9 runs, both versions in turns:
+
+| | 0.5.3 | 0.6.0 |
+|---|---|---|
+| time | 149 ms | 112 ms |
+| processor time | 186 ms | 151 ms |
+
+The other workloads execute between 12 % fewer and 0.2 % more instructions than
+with 0.5.3; the 0.2 % is compiling the DocBook stylesheets.
+
 ## What 0.5.3 changed
 
 0.5.3 is about many small documents and one compiled stylesheet. The index
