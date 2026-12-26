@@ -92,6 +92,7 @@ var workloads = []workload{
 	{"many", "the 50 KB document transformed 200 times, compiling each time", []string{"-w", "many", "-n", "200", "-s", "{workloads}/many.xsl"}, "orders-small.xml"},
 	{"many-compiled", "the 50 KB document transformed 200 times, compiled once", []string{"-w", "many-compiled", "-n", "200", "-s", "{workloads}/many.xsl"}, "orders-small.xml"},
 	{"validator", "a compiled Schematron run 200 times over a small invoice, compiled once", []string{"-w", "many-compiled", "-n", "200", "-s", "{data}/invoice-rules.xsl"}, "invoice.xml"},
+	{"schematron", "a compiled Schematron run 200 times: a hundred rules in one mode for a few names, long tests that begin with //", []string{"-w", "many-compiled", "-n", "200", "-s", "{data}/trade-rules.xsl"}, "trade.xml"},
 }
 
 const docbook = "test/conformance/xslt30-test/tests/misc/docbook/docbook-xsl-1.79.1/xhtml/docbook.xsl"
@@ -213,6 +214,8 @@ func inputs(root string) (data string, compile string) {
 	gen("orders-20k.json", func() string { return gendata.OrdersJSON(20000) })
 	gen("invoice.xml", func() string { return gendata.Invoice(20) })
 	gen("invoice-rules.xsl", gendata.InvoiceRules)
+	gen("trade.xml", func() string { return gendata.Trade(10) })
+	gen("trade-rules.xsl", gendata.TradeRules)
 	gen("templates-2000.xsl", func() string { return gendata.Templates(2000) })
 	compile = filepath.Join(root, docbook)
 	if _, err := os.Stat(compile); err != nil {
