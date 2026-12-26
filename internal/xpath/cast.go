@@ -820,19 +820,19 @@ var integerRanges = func() map[AtomType]integerRange {
 func int64InRange(n int64, t AtomType) bool {
 	switch t {
 	case XSbyte:
-		return n == int64(int8(n))
+		return math.MinInt8 <= n && n <= math.MaxInt8
 	case XSshort:
-		return n == int64(int16(n))
+		return math.MinInt16 <= n && n <= math.MaxInt16
 	case XSint:
-		return n == int64(int32(n))
+		return math.MinInt32 <= n && n <= math.MaxInt32
 	case XSlong:
 		return true
 	case XSunsignedByte:
-		return n == int64(uint8(n))
+		return 0 <= n && n <= math.MaxUint8
 	case XSunsignedShort:
-		return n == int64(uint16(n))
+		return 0 <= n && n <= math.MaxUint16
 	case XSunsignedInt:
-		return n == int64(uint32(n))
+		return 0 <= n && n <= math.MaxUint32
 	case XSunsignedLong, XSnonNegativeInteger:
 		return n >= 0
 	case XSpositiveInteger:

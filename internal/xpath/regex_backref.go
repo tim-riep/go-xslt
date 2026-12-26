@@ -308,11 +308,13 @@ func (p *brParser) parseEscape() (brNode, error) {
 		digits := p.src[p.pos+1 : j]
 		p.pos = j
 		num, k := 0, 0
-		for n := len(digits); n >= 1; n-- {
-			v, err := strconv.Atoi(string(digits[:n]))
+		// No pattern has a group whose number has ten digits.
+		for n := min(len(digits), 9); n >= 1; n-- {
+			v64, err := strconv.ParseInt(string(digits[:n]), 10, 32)
 			if err != nil {
 				break
 			}
+			v := int(v64)
 			// A further digit joins the reference only if group NN's opening
 			// parenthesis precedes it (F&O 3.1 §5.6.1.4); p.ngroup counts
 			// the groups opened so far.

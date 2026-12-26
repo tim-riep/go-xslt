@@ -77,3 +77,19 @@ func TestSerializeAtomicsAsText(t *testing.T) {
 		{`serialize(/r, map{'normalization-form':'NFX'})`, "SESU0011"},
 	})
 }
+
+// The digits behind a back-reference that name no group are characters,
+// however many there are (F&O 3.1 section 5.6.1.4).
+func TestBackReferenceBeforeManyDigits(t *testing.T) {
+	for _, digits := range []string{"0", "000000000", "00000000000000000000000000000000"} {
+		re, err := CompileRegexStrict("^(a)\\1"+digits+"$", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for text, want := range map[string]bool{"aa" + digits: true, "aa" + digits + "0": false, "a" + digits: false} {
+			if got, err := re.MatchString(text); err != nil || got != want {
+				t.Errorf("%q against the digits %q: %v, %v, want %v", text, digits, got, err, want)
+			}
+		}
+	}
+}
