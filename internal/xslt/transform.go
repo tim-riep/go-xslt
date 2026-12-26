@@ -3702,16 +3702,23 @@ func litAttrsNoNS(el *xmltree.Node) bool {
 }
 
 // evalTest is the boolean of an xsl:if or xsl:when test expression
-// (xpath.ToBool of its value: a node set is true when it has a node).
+// (its effective boolean value, XPath 3.1 §2.4.3: a node set is true when it has
+// a node, and a value that has none is FORG0006).
 func (eng *engine) evalTest(p *xpath.Parsed, el *xmltree.Node, r rt) (bool, error) {
 	ns, v, isNodes, err := eng.evalNodesScratch(p, el, r)
 	if err != nil {
 		return false, err
 	}
 	if isNodes {
+		if len(ns) > 0 && ns[0].RealItem() != nil {
+			return xpath.EffectiveBoolErr(ns) // an item that is no node
+		}
 		return len(ns) > 0, nil
 	}
-	return xpath.ToBool(v), nil
+	if b, isBool := v.(bool); isBool {
+		return b, nil
+	}
+	return xpath.EffectiveBoolErr(v)
 }
 
 func (eng *engine) execChoose(n *chooseInstr, r rt, out *xmltree.Node) error {

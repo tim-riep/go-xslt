@@ -37,7 +37,7 @@ func TestInsMerge(t *testing.T) {
 		{"for-each-item with nodes and values", insOne(`<xsl:merge><xsl:merge-source for-each-item="//x, 2" select="string(.)"><xsl:merge-key select="."/></xsl:merge-source><xsl:merge-action>` + show + `</xsl:merge-action></xsl:merge>`), "<d><x>1</x><x>3</x></d>", "[1:1][2:2][3:3]", ""},
 		{"for-each-source not there", insOne(`<xsl:merge><xsl:merge-source for-each-source="'zz.xml'" select="l/e"><xsl:merge-key select="@k"/></xsl:merge-source><xsl:merge-action>1</xsl:merge-action></xsl:merge>`), "", "", "FODC0002"},
 		{"for-each-source no string", insOne(`<xsl:merge><xsl:merge-source for-each-source="1 to 5" select="l/e"><xsl:merge-key select="@k"/></xsl:merge-source><xsl:merge-action>1</xsl:merge-action></xsl:merge>`), "", "", "XPTY0004"},
-		{"for-each-source a map", insOne(`<xsl:merge><xsl:merge-source for-each-source="map{}" select="l/e"><xsl:merge-key select="@k"/></xsl:merge-source><xsl:merge-action>1</xsl:merge-action></xsl:merge>`), "", "", "XPTY0004"},
+		{"for-each-source a map", insOne(`<xsl:merge><xsl:merge-source for-each-source="map{}" select="l/e"><xsl:merge-key select="@k"/></xsl:merge-source><xsl:merge-action>1</xsl:merge-action></xsl:merge>`), "", "", "FOTY0013"},
 		{"key of two items", merge(`select="., ."`, `select="."`, "1", "2", show), "", "", "XTTE2230"},
 		{"key is a map", merge(`select="map{}"`, `select="."`, "1", "2", show), "", "", "FOTY0013"},
 		{"keys of two types", merge(`select="."`, `select="string(.)"`, "1", "2", show), "", "", "XTTE2230"},

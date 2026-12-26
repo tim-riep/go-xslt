@@ -78,11 +78,11 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 	{
 		if uw, ok := useWhenAttr(root); ok {
 			env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver()}
-			v, err := env.eval(uw)
+			use, err := env.evalBool(uw)
 			if err != nil {
 				return errAt(root, "use-when: %v", err)
 			}
-			if !xpath.ToBool(v) {
+			if !use {
 				if owns {
 					owner.prec = *counter
 					*counter++
@@ -142,11 +142,11 @@ func (c *compiler) recordStaticDecl(ch *xmltree.Node, owner *staticModule) error
 	}
 	if uw, ok := useWhenAttr(ch); ok {
 		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
-		v, err := env.eval(uw)
+		use, err := env.evalBool(uw)
 		if err != nil {
 			return errAt(ch, "use-when: %v", err)
 		}
-		if !xpath.ToBool(v) {
+		if !use {
 			return nil
 		}
 	}

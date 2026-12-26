@@ -457,8 +457,14 @@ func mrgItemKey(it xpath.Item, s string) (mrgKeyVal, error) {
 		if len(atoms) == 0 {
 			return mrgKeyVal{s: s}, nil
 		}
-		if a, ok = atoms[0].(*xpath.Atomic); !ok {
-			return mrgKeyVal{s: s, item: atoms[0]}, nil
+		if len(atoms) > 1 {
+			return mrgKeyVal{}, errAt(nil, "err:XTTE2230: xsl:merge-key selects an item of %d atomic values, but a merge key must be a single one", len(atoms))
+		}
+		if a, err = xpath.AtomicFromItem(atoms[0]); err != nil {
+			return mrgKeyVal{}, err
+		}
+		if _, isNode := it.(*xmltree.Node); !isNode {
+			s = xpath.ToString(a) // an array of one value
 		}
 	}
 	if a.T == xpath.XSuntypedAtomic {
@@ -725,12 +731,15 @@ func (eng *engine) mrgAnchors(src *mrgSource, r rt) ([]rt, error) {
 		}
 		// @for-each-source is declared as xs:string* — an item that is not a
 		// string (merge-043 passes "1 to 5") is XPTY0004, not a URI.
-		its := xpath.Items(v)
+		its, err := xpath.Atomize(v)
+		if err != nil {
+			return nil, err
+		}
 		out := make([]rt, 0, len(its))
 		for i, it := range its {
 			a, err := xpath.AtomicFromItem(it)
 			if err != nil {
-				return nil, errAt(src.el, "err:XPTY0004: xsl:merge-source/@for-each-source must be a sequence of strings")
+				return nil, err
 			}
 			if tag, ok := xpath.ItemAtomTypeTag(a); ok {
 				switch xpath.AtomType(tag) {

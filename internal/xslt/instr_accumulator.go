@@ -678,11 +678,11 @@ func (eng *engine) acc2pureValue(body []instruction, r rt) (xpath.Object, bool, 
 		v, err := eng.eval(b.sel, b.el, r)
 		return v, true, err
 	case *ifInstr:
-		tv, err := eng.eval(b.test, b.el, r)
+		yes, err := eng.evalTest(b.test, b.el, r)
 		if err != nil {
 			return nil, true, err
 		}
-		if !xpath.ToBool(tv) {
+		if !yes {
 			return xpath.EmptySequence, true, nil
 		}
 		v, pure, err := eng.acc2pureValue(b.body, r)
@@ -692,11 +692,11 @@ func (eng *engine) acc2pureValue(body []instruction, r rt) (xpath.Object, bool, 
 		return v, true, err
 	case *chooseInstr:
 		for _, w := range b.whens {
-			tv, err := eng.eval(w.test, w.el, r)
+			yes, err := eng.evalTest(w.test, w.el, r)
 			if err != nil {
 				return nil, true, err
 			}
-			if xpath.ToBool(tv) {
+			if yes {
 				v, pure, err := eng.acc2pureValue(w.body, r)
 				if !pure && err == nil {
 					return nil, false, nil

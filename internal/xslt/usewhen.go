@@ -133,6 +133,15 @@ func (e *staticEnv) ResolveFunc(prefix, local string, args []xpath.Object, _ *xp
 	return nil, false, nil
 }
 
+// evalBool is the effective boolean value of expr, a use-when expression.
+func (e *staticEnv) evalBool(expr string) (bool, error) {
+	v, err := e.eval(expr)
+	if err != nil {
+		return false, err
+	}
+	return xpath.EffectiveBoolErr(v)
+}
+
 func (e *staticEnv) eval(expr string) (xpath.Object, error) {
 	p, err := xpath.Parse(expr)
 	if err != nil {
@@ -215,11 +224,11 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 	// variable of the module is in scope for its use-when.
 	if uw, ok := useWhenAttr(root); ok && principal {
 		env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver()}
-		v, err := env.eval(uw)
+		use, err := env.evalBool(uw)
 		if err != nil {
 			return errAt(root, "use-when: %v", err)
 		}
-		if !xpath.ToBool(v) {
+		if !use {
 			root.Children = nil
 			// The module list compile validates is reached through a
 			// module's children, of which there are none now: check the
@@ -288,11 +297,11 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 		// ordinary element use-when-pruned elsewhere in the tree.
 		if uw, ok := useWhenAttr(ch); ok {
 			env := &staticEnv{el: ch, params: c.staticParams}
-			v, err := env.eval(uw)
+			use, err := env.evalBool(uw)
 			if err != nil {
 				return errAt(ch, "use-when: %v", err)
 			}
-			if !xpath.ToBool(v) {
+			if !use {
 				exclude(ch)
 				continue
 			}
@@ -395,11 +404,11 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 	// above.
 	if uw, ok := useWhenAttr(root); ok && !principal {
 		env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver()}
-		v, err := env.eval(uw)
+		use, err := env.evalBool(uw)
 		if err != nil {
 			return errAt(root, "use-when: %v", err)
 		}
-		if !xpath.ToBool(v) {
+		if !use {
 			root.Children = nil
 			return nil
 		}
@@ -602,7 +611,7 @@ func (c *compiler) pruneChild(ch *xmltree.Node) (bool, error) {
 		}
 		if ok {
 			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
-			v, err := env.eval(uw)
+			use, err := env.evalBool(uw)
 			if err != nil {
 				// An XSLT element this version does not recognize, under
 				// forwards-compatible processing, is ignored along with
@@ -620,7 +629,7 @@ func (c *compiler) pruneChild(ch *xmltree.Node) (bool, error) {
 				}
 				return false, errAt(ch, "use-when: %v", err)
 			}
-			if !xpath.ToBool(v) {
+			if !use {
 				return false, nil // excluded from the stylesheet
 			}
 		}
