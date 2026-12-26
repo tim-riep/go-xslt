@@ -217,6 +217,14 @@ func validateIdentityXPath(expr string, isField bool, node *xmltree.Node) error 
 			return invalidf("", "invalid xpath %q: whitespace inside a QName", expr)
 		}
 	}
+	// Nor does a name: "a b" and "a or b" are no paths.
+	for i := 1; i < len(expr); i++ {
+		if isXPWS(expr[i-1]) && xpathNameByte(expr[i]) {
+			if before := strings.TrimRight(expr[:i], " \t\r\n"); before != "" && xpathNameByte(before[len(before)-1]) {
+				return invalidf("", "invalid xpath %q: whitespace between two names", expr)
+			}
+		}
+	}
 	// No token in this grammar contains internal whitespace, so collapsing all
 	// whitespace lets the structural checks ignore inter-token spacing.
 	expr = strings.Join(xmlFields(expr), "")
@@ -230,6 +238,11 @@ func validateIdentityXPath(expr string, isField bool, node *xmltree.Node) error 
 		}
 	}
 	return nil
+}
+
+// xpathNameByte reports a byte that a name can hold.
+func xpathNameByte(c byte) bool {
+	return c >= 0x80 || c == '_' || c == '-' || c == '.' || '0' <= c && c <= '9' || 'a' <= c|0x20 && c|0x20 <= 'z'
 }
 
 func isXPWS(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
@@ -553,14 +566,17 @@ func (s *Schema) fieldKeyType(n *xmltree.Node) (*SimpleType, error) {
 			return nil, nil // conservative: owner's type unknown or simple
 		}
 		an := nameOf(attr)
-		uses, _ := s.effectiveAttrs(ct)
+		uses, wc := s.effectiveAttrs(ct)
 		for _, u := range uses {
 			if u.decl.name == an {
 				return u.decl.typ, nil // declared attribute — always simple-typed
 			}
 		}
-		if _, ok := s.attributes[an]; ok {
-			return nil, nil // matched via a wildcard, assessed against its global decl
+		if g, ok := s.attributes[an]; ok {
+			if wc == nil || wc.process == "skip" {
+				return nil, nil // not assessed
+			}
+			return g.typ, nil // through the wildcard, assessed against its declaration
 		}
 		if an.Space == xsiNS || an.Space == xmlNS {
 			return nil, nil
