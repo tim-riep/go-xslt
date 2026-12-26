@@ -272,7 +272,9 @@ func isHTML5BooleanAttr(elem, lower string) bool {
 // percent-escape non-ASCII (and other unsafe) bytes in these — but only
 // these — attribute values by default (escape-uri-attributes, XSLT §21.2;
 // attribute-0301: <a href> is escaped, <input value>/<textarea> content is
-// not). Both take lower-cased names.
+// not). Both take lower-cased names. The table is appendix D of Serialization 3.1
+// without its last row, value on input, which is no URI and stays as it is, and
+// with attributes of older browsers.
 const (
 	uriHref uint32 = 1 << iota
 	uriSrc
@@ -289,20 +291,36 @@ const (
 	uriLowsrc
 	uriDynsrc
 	uriPoster
+	uriArchive
+	uriDatasrc
+	uriFor
+	uriIcon
+	uriManifest
+	uriName
 )
 
 func htmlURIAttrsOf(elem string) uint32 {
 	switch elem {
-	case "a", "area", "base", "link", "xmp":
+	case "a":
+		return uriHref | uriName
+	case "area", "base", "link", "xmp":
 		return uriHref
 	case "applet":
 		return uriCodebase
 	case "blockquote", "del", "ins", "q":
 		return uriCite
-	case "body", "table", "tbody", "td", "tfoot", "th", "thead", "tr":
+	case "table":
+		return uriBackground | uriDatasrc
+	case "div", "select", "span", "textarea":
+		return uriDatasrc
+	case "command":
+		return uriIcon
+	case "html":
+		return uriManifest
+	case "body", "tbody", "td", "tfoot", "th", "thead", "tr":
 		return uriBackground
 	case "button":
-		return uriFormaction
+		return uriFormaction | uriDatasrc
 	case "form":
 		return uriAction
 	case "frame", "iframe":
@@ -312,10 +330,12 @@ func htmlURIAttrsOf(elem string) uint32 {
 	case "img":
 		return uriLongdesc | uriSrc | uriUsemap | uriLowsrc | uriDynsrc
 	case "input":
-		return uriSrc | uriUsemap | uriFormaction
+		return uriSrc | uriUsemap | uriFormaction | uriDatasrc
 	case "object":
-		return uriClassid | uriCodebase | uriData | uriUsemap
-	case "script", "audio", "source", "track":
+		return uriClassid | uriCodebase | uriData | uriUsemap | uriArchive | uriDatasrc
+	case "script":
+		return uriSrc | uriFor
+	case "audio", "embed", "source", "track":
 		return uriSrc
 	case "video":
 		return uriSrc | uriPoster
@@ -355,6 +375,18 @@ func htmlURIAttrBit(attr string) uint32 {
 		return uriDynsrc
 	case "poster":
 		return uriPoster
+	case "archive":
+		return uriArchive
+	case "datasrc":
+		return uriDatasrc
+	case "for":
+		return uriFor
+	case "icon":
+		return uriIcon
+	case "manifest":
+		return uriManifest
+	case "name":
+		return uriName
 	}
 	return 0
 }
