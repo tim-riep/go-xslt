@@ -253,6 +253,16 @@ func (ix *attrUseIndex) present(n xname) bool {
 	return false
 }
 
+// sameFixed reports whether two fixed value constraints are the same value of
+// the type st, each read with the namespaces of its element; without a type the
+// texts are compared.
+func sameFixed(st *SimpleType, a, b string, sa, sb *xmltree.Node) bool {
+	if st == nil {
+		return lexEqualCollapsed(a, b)
+	}
+	return st.fixedEqual(a, b, sa, sb)
+}
+
 func lexEqualCollapsed(a, b string) bool {
 	return applyWhiteSpace("collapse", a) == applyWhiteSpace("collapse", b)
 }

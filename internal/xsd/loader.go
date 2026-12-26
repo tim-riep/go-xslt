@@ -930,7 +930,7 @@ func (s *Schema) attrGroupRestrictsOK(nu, orig *attrGroupDef, k xname) error {
 			return invalidf("src-redefine.7.2.2", "redefined attributeGroup %s changes the type of %s to one not derived from the original", k, u.decl.name)
 		}
 		if ou.hasFixed {
-			if u.hasDefault || !u.hasFixed || !lexEqualCollapsed(u.fixed, ou.fixed) {
+			if u.hasDefault || !u.hasFixed || !sameFixed(ou.decl.typ, u.fixed, ou.fixed, u.vcScope, ou.vcScope) {
 				return invalidf("src-redefine.7.2.2", "redefined attributeGroup %s does not preserve the fixed value of %s", k, u.decl.name)
 			}
 		}

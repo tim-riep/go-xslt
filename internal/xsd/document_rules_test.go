@@ -35,13 +35,13 @@ func TestRedefineRules(t *testing.T) {
 	const include = `<include schemaLocation="b.xsd"/>`
 	stS := ruleST("S", ruleSTRestr("xs:string", ""))
 	narrow := func(n string) string { return ruleST("S", ruleSTRestr("t:S", ruleFacet("maxLength", n))) }
-	ag := ruleAttrGroup("g", `<attribute name="p" type="xs:int" use="required"/><attribute name="q" type="xs:int"/><attribute name="f" fixed=" a  b "/>`)
+	ag := ruleAttrGroup("g", `<attribute name="p" type="xs:int" use="required"/><attribute name="q" type="xs:int"/><attribute name="f" type="xs:token" fixed=" a  b "/>`)
 	open := ruleAttrGroup("g", `<attribute name="p"/><anyAttribute namespace="u" processContents="lax"/>`)
 	rootG := ruleRoot(`<attributeGroup ref="t:g"/>`)
 	agCase := func(name, orig, attrs, want string, docs ...string) documentRule {
 		return documentRule{"attributes-" + name, verBoth, []string{"a.xsd", ruleRedefine(ruleAttrGroup("g", attrs)) + rootG, "b.xsd", orig}, want, docs}
 	}
-	p, f := `<attribute name="p" type="xs:int" use="required"/>`, `<attribute name="f" fixed="a b"/>`
+	p, f := `<attribute name="p" type="xs:int" use="required"/>`, `<attribute name="f" type="xs:token" fixed="a b"/>`
 	runDocumentRules(t, []documentRule{
 		{"type", verBoth, []string{"a.xsd", ruleRedefine(narrow("2")) + `<element name="r" type="t:S"/>`, "b.xsd", stS}, "",
 			[]string{`+<t:r>ab</t:r>`, `-<t:r>abc</t:r>`}},
@@ -79,7 +79,7 @@ func TestRedefineRules(t *testing.T) {
 		agCase("required-dropped", ag, f, "src-redefine.7.2.2"),
 		agCase("required-weakened", ag, `<attribute name="p" type="xs:int"/>`+f, "src-redefine.7.2.2"),
 		agCase("type-changed", ag, `<attribute name="p" type="xs:string" use="required"/>`+f, "src-redefine.7.2.2"),
-		agCase("fixed-changed", ag, p+`<attribute name="f" fixed="b"/>`, "src-redefine.7.2.2"),
+		agCase("fixed-changed", ag, p+`<attribute name="f" type="xs:token" fixed="b"/>`, "src-redefine.7.2.2"),
 		agCase("fixed-dropped", ag, p+`<attribute name="f"/>`, "src-redefine.7.2.2"),
 		agCase("fixed-to-default", ag, p+`<attribute name="f" default="a b"/>`, "src-redefine.7.2.2"),
 		agCase("added", ag, p+`<attribute name="new"/>`, "src-redefine.7.2.2"),

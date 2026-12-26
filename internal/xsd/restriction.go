@@ -404,11 +404,8 @@ func (rc *restrictionChecker) elementRestrictsElement(re, bt *ElementDecl) bool 
 		if !re.hasFixed {
 			return false
 		}
-		if !lexEqualCollapsed(re.fixed, bt.fixed) {
-			st := simpleContentType(bt.typ)
-			if st == nil || !st.fixedEqual(re.fixed, bt.fixed, re.vcScope, bt.vcScope) {
-				return false
-			}
+		if !sameFixed(simpleContentType(bt.typ), re.fixed, bt.fixed, re.vcScope, bt.vcScope) {
+			return false
 		}
 	}
 	// 1.1 NameAndTypeOK also demands the {type table}s be equivalent (bug

@@ -445,8 +445,7 @@ func (c *compiler) checkAttrDerivation() error {
 			if !ok {
 				continue
 			}
-			if bu.hasFixed && (!du.hasFixed ||
-				applyWhiteSpace("collapse", du.fixed) != applyWhiteSpace("collapse", bu.fixed)) {
+			if bu.hasFixed && (!du.hasFixed || !sameFixed(bu.decl.typ, du.fixed, bu.fixed, du.vcScope, bu.vcScope)) {
 				return invalidf("", "attribute %s must keep the base fixed value", du.decl.name.Local)
 			}
 			if bu.required && !du.required {
@@ -2407,7 +2406,7 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (*attrUse, error) {
 		switch {
 		case u.hasDefault:
 			return nil, invalidf("au-props-correct.2", "attribute %s is fixed in its declaration and cannot take a default", u.decl.name)
-		case u.hasFixed && applyWhiteSpace("collapse", u.fixed) != applyWhiteSpace("collapse", u.decl.fixed):
+		case u.hasFixed && !sameFixed(u.decl.typ, u.fixed, u.decl.fixed, u.vcScope, u.decl.vcScope):
 			return nil, invalidf("au-props-correct.2", "attribute %s must keep the fixed value of its declaration", u.decl.name)
 		}
 	}
