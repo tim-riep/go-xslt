@@ -423,6 +423,8 @@ type patState struct {
 	// args is the argument stack of every context a pattern is matched in
 	// (patArgs), nil until one is.
 	args *xpath.ArgStack
+	// ns remembers the prefixes of the patterns of template rules.
+	ns nsMemo
 	// copied is copiedScope's memo (nothing to do with patterns: the
 	// engine struct is full).
 	copied copiedNS
@@ -584,8 +586,11 @@ func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) 
 // rebuilt per template, i.e. two allocations x every template x every
 // matched node. Match returns only a bool and keeps no reference to either
 // (a nested matchingTemplates builds its own), so resetting them in place
-// per template is equivalent. The Context is overwritten wholesale rather
-// than patched so nothing a previous Match set can leak into the next.
+// per template is equivalent. They are built for the first template; for the
+// next one only what may differ is set: what depends on the template's element,
+// what an evaluation may leave on a context it was given
+// (ClearEvaluationState, as for evalWithNodes), and the env's focusNode, the
+// one field a call through it writes (captured apart, which ends the reuse).
 // The pair itself comes from a per-engine free list: a matchingTemplates
 // call checks one out and returns it on exit, so a nested call (a pattern
 // predicate that applies templates) gets its own and never sees ours.
@@ -611,6 +616,7 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 	}()
 	env, ctx := &sc.env, &sc.ctx
 	item := realItemOf(node)
+	built := false // env and ctx are those of an earlier template
 	for _, t := range rules {
 		if t.ctxFree {
 			if mask, kindOnly := t.pattern.KindMask(); kindOnly {
@@ -635,10 +641,17 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 			// kept the pair (or the env, through a derived context): the
 			// rest of this call works on a fresh one.
 			sc = new(matchScratch)
-			env, ctx = &sc.env, &sc.ctx
+			env, ctx, built = &sc.env, &sc.ctx, false
 		}
-		*env = evalEnv{eng: eng, el: t.el, current: node}
-		*ctx = xpath.Context{Node: node, CtxItem: item, Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: eng.templateDefaultNS(t), Now: eng.now, SchemaTypes: schemaTypesFor(t.el), ArgStack: eng.patArgs()}
+		if !built {
+			built = true
+			*env = evalEnv{eng: eng, el: t.el, current: node, ns: &eng.patState().ns}
+			*ctx = xpath.Context{Node: node, CtxItem: item, Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: eng.templateDefaultNS(t), Now: eng.now, SchemaTypes: schemaTypesFor(t.el), ArgStack: eng.patArgs()}
+		} else {
+			env.el, env.focusNode = t.el, nil
+			ctx.ClearEvaluationState()
+			ctx.Resolver, ctx.DefaultElemNS, ctx.SchemaTypes = eng.resolverAt(t.el), eng.templateDefaultNS(t), schemaTypesFor(t.el)
+		}
 		eng.patternDepth++
 		ok, err := t.pattern.Match(node, ctx)
 		eng.patternDepth--

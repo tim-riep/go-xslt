@@ -37,16 +37,27 @@ func (p *Pattern) LastNames(yield func(kind xmltree.Kind, local string)) bool {
 	return true
 }
 
-// AttrNeed is a condition on one attribute in no namespace that a node must
-// meet to match a pattern: [@type = 'a'], [contains(@class, ' x ')].
-type AttrNeed struct {
+// NeedKey names what a ValueNeed is about: an attribute in no namespace, or a
+// child element, by its local name alone.
+type NeedKey struct {
+	Child bool
 	Name  string
+}
+
+// ValueNeed is a condition on the value of one attribute or child element that a
+// node must meet to match a pattern: [@type = 'a'], [contains(@class, ' x ')],
+// [p:code = 'a'].
+type ValueNeed struct {
+	NeedKey
 	op    byte // '=', 'c' contains, 's' starts-with
 	value string
 }
 
-// Met reports whether an untyped attribute of value v, or none, meets n.
-func (n *AttrNeed) Met(v string, has bool) bool {
+// Met reports whether the need is met by an untyped attribute of value v, by v
+// as the value of the one child element of that name (whatever its namespace:
+// a need met in this way says nothing, one not met says the pattern does not
+// match), or by neither being there.
+func (n *ValueNeed) Met(v string, has bool) bool {
 	switch n.op {
 	case '=':
 		return has && v == n.value
@@ -56,9 +67,9 @@ func (n *AttrNeed) Met(v string, has bool) bool {
 	return strings.HasPrefix(v, n.value)
 }
 
-// AttrNeeds appends to dst the conditions p's one alternative puts on the
-// attributes of the node itself; none for a pattern of several.
-func (p *Pattern) AttrNeeds(dst []AttrNeed) []AttrNeed {
+// ValueNeeds appends to dst the conditions p's one alternative puts on the
+// attributes and children of the node itself; none for a pattern of several.
+func (p *Pattern) ValueNeeds(dst []ValueNeed) []ValueNeed {
 	if len(p.exprAlts) > 0 || len(p.alts) != 1 || len(p.alts[0].Steps) == 0 {
 		return dst
 	}
@@ -67,55 +78,62 @@ func (p *Pattern) AttrNeeds(dst []AttrNeed) []AttrNeed {
 		return dst
 	}
 	for _, pr := range st.Preds {
-		dst = attrNeeds(dst, pr)
+		dst = valueNeeds(dst, pr)
 	}
 	return dst
 }
 
-func attrNeeds(dst []AttrNeed, e Expr) []AttrNeed {
+func valueNeeds(dst []ValueNeed, e Expr) []ValueNeed {
 	switch v := e.(type) {
 	case *BinaryExpr:
 		if v.Op == "and" {
-			return attrNeeds(attrNeeds(dst, v.L), v.R)
+			return valueNeeds(valueNeeds(dst, v.L), v.R)
 		}
 	case *CompareExpr:
 		if v.Kind != compGeneral || v.Op != "=" {
 			return dst
 		}
-		a, ok := ownAttr(v.L)
+		k, ok := ownValue(v.L)
 		lit := v.R
 		if !ok {
-			a, ok = ownAttr(v.R)
+			k, ok = ownValue(v.R)
 			lit = v.L
 		}
 		if s, isStr := stringLiteral(lit); ok && isStr {
-			return append(dst, AttrNeed{a, '=', s})
+			return append(dst, ValueNeed{k, '=', s})
 		}
 	case *FuncCall:
 		if v.Prefix != "" || len(v.Args) != 2 || v.Local != "contains" && v.Local != "starts-with" {
 			return dst
 		}
-		a, ok := ownAttr(v.Args[0])
+		k, ok := ownValue(v.Args[0])
 		if s, isStr := stringLiteral(v.Args[1]); ok && isStr && s != "" {
-			return append(dst, AttrNeed{a, v.Local[0], s})
+			return append(dst, ValueNeed{k, v.Local[0], s})
 		}
 	}
 	return dst
 }
 
-// ownAttr is the name of an expression @name.
-func ownAttr(e Expr) (string, bool) {
+// ownValue is what an expression @name or p:name reads.
+func ownValue(e Expr) (NeedKey, bool) {
 	p, ok := e.(*PathExpr)
 	if !ok || p.Start != nil || p.Absolute || len(p.Steps) != 1 {
-		return "", false
+		return NeedKey{}, false
 	}
 	st := p.Steps[0]
 	t := &st.Test
-	if st.Axis != "attribute" || len(st.Preds) > 0 || st.Postfix != nil || t.Kind != testName || t.AnyName || t.WildNS ||
-		t.Prefix != "" || t.URI != "" || t.Local == "" || t.TypedElem || t.SchemaType != nil {
-		return "", false
+	if len(st.Preds) > 0 || st.Postfix != nil || t.Kind != testName || t.AnyName || t.Local == "" || t.TypedElem || t.SchemaType != nil {
+		return NeedKey{}, false
 	}
-	return t.Local, true
+	switch st.Axis {
+	case "attribute":
+		if !t.WildNS && t.Prefix == "" && t.URI == "" {
+			return NeedKey{Name: t.Local}, true
+		}
+	case "child":
+		return NeedKey{Child: true, Name: t.Local}, true
+	}
+	return NeedKey{}, false
 }
 
 func stringLiteral(e Expr) (string, bool) {

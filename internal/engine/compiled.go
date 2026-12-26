@@ -58,6 +58,13 @@ type TransformRequest struct {
 	// output methods have no such tree, which is an error. TransformTo ignores
 	// it.
 	ResultDocument bool `json:"-"`
+	// OutputAndDocument asks for the principal result in both forms from one
+	// run: Result.Output is what it is without this field, and Result.Document
+	// what ResultDocument gives. The run fails where a run for one of the two
+	// would (so also with the json and adaptive output methods), and the
+	// result counts once for Limits.MaxOutputBytes, by the larger form. It
+	// wins over ResultDocument; TransformTo ignores it.
+	OutputAndDocument bool `json:"-"`
 	// Security limits which files (under the Stylesheet's BaseDir) and
 	// network resources this run may read; the zero value allows files under
 	// BaseDir only, and no network. The compile itself was limited by the
@@ -106,7 +113,7 @@ func (s *Stylesheet) TransformContext(ctx context.Context, tr TransformRequest) 
 	if d := checkParamExprs(tr.ParamExprs); len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: tr.Security.fetcher(), Files: FileGuard(tr.Security, s.baseDir), Limits: tr.Limits.internal(), Context: ctx, ResultDocument: tr.ResultDocument}
+	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: tr.Security.fetcher(), Files: FileGuard(tr.Security, s.baseDir), Limits: tr.Limits.internal(), Context: ctx, ResultDocument: tr.ResultDocument, OutputAndDocument: tr.OutputAndDocument}
 	tr.documents(&entry)
 	rr, err := s.ss.TransformEntry(tr.Source, entry, s.baseDir)
 	if err != nil {

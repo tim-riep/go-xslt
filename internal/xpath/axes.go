@@ -195,7 +195,10 @@ func collectDescendantsPlain(n *xmltree.Node, pn *plainNameTest, out *NodeSet) {
 			if nm == nil {
 				nm = &unnamed
 			}
-			if (!pn.noNS || len(nm.Space) == 0) && (!pn.cmpURI || nm.Space == pn.uri) && (!pn.cmpLocal || nm.Local == pn.local) {
+			// (The local name first: the elements of a document are mostly
+			// in one namespace, whose URI is long.)
+			if nm == pn.hit || (!pn.cmpLocal || nm.Local == pn.local) && (!pn.noNS || len(nm.Space) == 0) && (!pn.cmpURI || nm.Space == pn.uri) {
+				pn.hit = nm
 				*out = append(*out, c)
 			}
 		}
@@ -638,7 +641,7 @@ func matchNameTestC(t *NodeTest, axis string, c *xmltree.Node, ctx *Context, pc 
 	// Q{uri}local / Q{uri}*: the URI is explicit — no prefix resolution and no
 	// default element namespace, even for Q{}local (eqname-014/026/027).
 	if t.Braced {
-		return c.Space() == t.URI && (t.AnyName || c.Local() == t.Local), nil
+		return (t.AnyName || c.Local() == t.Local) && c.Space() == t.URI, nil
 	}
 	var uri string
 	var err error
@@ -662,7 +665,7 @@ func matchNameTestC(t *NodeTest, axis string, c *xmltree.Node, ctx *Context, pc 
 	if t.AnyName {
 		return c.Space() == uri, nil
 	}
-	return c.Space() == uri && c.Local() == t.Local, nil
+	return c.Local() == t.Local && c.Space() == uri, nil
 }
 
 func resolvePrefix(ctx *Context, prefix string) (string, error) {

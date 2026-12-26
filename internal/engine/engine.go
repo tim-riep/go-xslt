@@ -143,10 +143,11 @@ func (l Limits) checkOutputSize(written int64, res Result) error {
 	if l.MaxOutputBytes <= 0 {
 		return nil
 	}
-	n := written + int64(len(res.Output))
-	if res.Document != nil {
-		n += int64(res.Document.d.Size())
+	n := int64(len(res.Output))
+	if res.Document != nil { // the same result, perhaps in both forms
+		n = max(n, int64(res.Document.d.Size()))
 	}
+	n += written
 	for _, s := range res.SecondaryOutputs {
 		n += int64(len(s.Content))
 	}
@@ -309,7 +310,7 @@ type Result struct {
 	// SecondaryOutputs holds documents produced by xsl:result-document.
 	SecondaryOutputs []SecondaryOutput `json:"secondaryOutputs"`
 	// Document is the principal result of a run with
-	// TransformRequest.ResultDocument.
+	// TransformRequest.ResultDocument or OutputAndDocument.
 	Document *Document `json:"-"`
 }
 

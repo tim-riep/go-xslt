@@ -1290,11 +1290,19 @@ Desktop GUI (**run from `desktop/`**):
   0x21..0x7F (else strings.Map), `runePrefix` cuts at a character's end only
   for valid UTF-8 (else `[]rune`), and `titleCaseAlready` is
   `titleCaseWords`' walk testing instead of writing — a change to one is
-  made in the other (`TestTitleCaseWordsMatchesBuilt`). `nsMemo` (two
-  slots on the evalScratch) is set on `evalEnv.ns` ONLY on eval's plain
-  path (`sc.el == el`); every other builder of an evalEnv leaves it nil; it
-  relies on a stylesheet element's in-scope namespaces never changing in a
-  run (`TestResolveNSMemoMatchesLookup`). `setStaticContext` keeps the
+  made in the other (`TestTitleCaseWordsMatchesBuilt`). `nsMemo` (six
+  prefixes, taken in turns) is set on `evalEnv.ns` ONLY on eval's plain
+  path (`sc.el == el`, the evalScratch's) and in `matchingTemplatesCtx` (the
+  run's, `patState.ns`); every other builder of an evalEnv leaves it nil. It
+  is kept per namespace scope (`nsScope`, the nearest element that declares
+  anything), not per element, and relies on a stylesheet element's in-scope
+  namespaces never changing in a run (`TestResolveNSMemoMatchesLookup`).
+  `matchingTemplatesCtx` builds its env and context for the first rule and
+  sets only what depends on the rule's element for the next one, besides
+  `ClearEvaluationState` and `env.focusNode`: a new field of either that
+  depends on the rule, or that an evaluation writes, is set there too
+  (`TestRulesMatchApart`). A name test compares the local name before the
+  namespace URI, which is long and the same for most elements. `setStaticContext` keeps the
   static part for another element of the same root (`sc.root`) under
   `uniformStatic` (no xpath-default-namespace or default-collation, no 1.0
   compatibility in force, one package, no imported schema), storing only
@@ -1620,9 +1628,11 @@ Desktop GUI (**run from `desktop/`**):
 - **Round 26's shortcuts and their contracts.** `ruleIndex` (ruleindex.go, one
   per mode, made after `ruleIndexCalls` nodes) picks the rules worth trying
   for a node by kind and local name (`Pattern.LastNames`: every name the last
-  step can match, or none claimed) and then by the value of one attribute
-  (`Pattern.AttrNeeds`: conditions a match IMPLIES, never ones it might not
-  need); `matchingTemplatesWalk` still matches each one, so a rule too many is
+  step can match, or none claimed) and then by the value of one attribute or
+  child element (`Pattern.ValueNeeds`: conditions a match IMPLIES, never ones
+  it might not need; a child is looked up by its local name, and where there
+  are several of that name, or one that holds more than a text, `childValue`
+  says "not known" and every rule is tried); `matchingTemplatesWalk` still matches each one, so a rule too many is
   harmless and one missing is a bug — a new pattern shape declines in those
   two functions (`TestRuleIndexMatchesWalk`).
   *Shared namespaces* (xmltree/nscover.go): the copy that got a node for
@@ -2184,6 +2194,12 @@ Desktop GUI (**run from `desktop/`**):
   `ruleIndexCalls` nodes, every later one uses the index from its first node.
   What a run remembers of a node goes into its own `rulePicks`. It belongs to
   the Stylesheet, never to a global map. `TestSharedRuleIndex`.
+- **Measured on the `schematron` workload and dropped**: an index of the
+  elements by local name for `//name` (0.96 of the instructions, no time gained
+  on a small document, 7 % on one of 2,000 lines for 18 % more memory: a path
+  from the root is remembered per expression already, so each is walked once);
+  compiling expressions to closures (the dispatch over the expression tree is
+  2.4 % of the run); checking the step names once per path (1.4 %).
 - **Elements share their list of namespace declarations** (`xmltree.NSList`,
   nscover.go): the results of a literal result element, the copies of one
   source scope and every deep copy of such an element point to ONE immutable
@@ -2210,6 +2226,13 @@ Desktop GUI (**run from `desktop/`**):
   documents: same verdicts, no node written (`fingerprint`), every result
   document compared with the parsed one. Run it after a change to anything that
   writes to a tree. `engine/document_test.go` (with -race).
+  `engine.Node` (internal/engine/node.go) is the public way to read a Document:
+  it wraps the internal node and must never hand it out, write to it or cache
+  anything on it. `Entry.OutputAndDocument` (`finishBoth`) is `finishRun` plus
+  `finishDocument` on one result tree: neither may write to that tree, the text
+  is the one of a plain run (`checkBothForms`, DOCUMENTS=1), and it fails where
+  one of the two would. `Limits.MaxOutputBytes` counts the larger form once.
+  `engine/node_test.go`.
 - **`TestRandomExpressionsMatchPlainEvaluation`** (internal/xpath/gen_test.go)
   writes random expressions and compares them, evaluated from one node after
   the other in one run, with the evaluation under `disableLazy`. After a change

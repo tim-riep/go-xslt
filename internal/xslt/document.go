@@ -101,3 +101,20 @@ func (ss *Stylesheet) finishDocument(eng *engine, root *xmltree.Node) (*RunResul
 	}
 	return &RunResult{Document: doc, Encoding: xmltree.OutputEncodingName(cfg.Encoding), Method: method, Messages: eng.messages, Secondary: eng.secondary}, nil
 }
+
+// finishBoth is finishRun for a run whose result is wanted as text and as a
+// document (Entry.OutputAndDocument): what finishRun gives, with the document
+// finishDocument gives. It fails where one of them does.
+func (ss *Stylesheet) finishBoth(eng *engine, root *xmltree.Node) (*RunResult, error) {
+	// (First, for it only reads the tree.)
+	d, derr := ss.finishDocument(eng, root)
+	rr, err := ss.finishRun(eng, root)
+	if err == nil {
+		err = derr
+	}
+	if err != nil {
+		return nil, err
+	}
+	rr.Document = d.Document
+	return rr, nil
+}
