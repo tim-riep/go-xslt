@@ -48,37 +48,6 @@ const SampleSource = `<?xml version="1.0" encoding="UTF-8"?>
 </catalog>
 `
 
-// Skeleton returns starter content for a brand-new file of the given kind,
-// keyed off its extension (see fileKind) rather than FileKind directly so a
-// caller creating e.g. "notes.txt" gets an empty file rather than a guess.
-func Skeleton(name string) string {
-	switch fileKind(name) {
-	case KindStylesheet:
-		return `<?xml version="1.0" encoding="UTF-8"?>
-<xsl:stylesheet version="3.0"
-    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
-
-  <xsl:template match="/">
-    <xsl:copy-of select="."/>
-  </xsl:template>
-
-</xsl:stylesheet>
-`
-	case KindSchema:
-		return `<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
-
-</xs:schema>
-`
-	case KindXML:
-		return `<?xml version="1.0" encoding="UTF-8"?>
-<root/>
-`
-	default:
-		return ""
-	}
-}
-
 // CreateProject creates a fresh, seeded project named name inside
 // LibraryRoot() and opens it. The on-disk folder name is sanitized from name
 // but never collides with an existing one (a numeric suffix is appended).

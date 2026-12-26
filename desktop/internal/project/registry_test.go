@@ -125,22 +125,6 @@ func TestCreateProjectNames(t *testing.T) {
 	}
 }
 
-// What a new file starts with is well-formed, and a stylesheet that runs.
-func TestSkeletons(t *testing.T) {
-	for ext, want := range map[string]bool{".xsl": true, ".xslt": true, ".xsd": true, ".xml": true, ".txt": false, ".bin": false} {
-		s := Skeleton("new" + ext)
-		if (s != "") != want {
-			t.Errorf("%s: %q", ext, s)
-		}
-	}
-	if r := engine.Transform(engine.Request{Stylesheet: Skeleton("n.xsl"), Source: Skeleton("n.xml")}); len(r.Diagnostics) > 0 || !strings.Contains(r.Output, "<root/>") {
-		t.Errorf("the new stylesheet: %+v", r)
-	}
-	if r := engine.Validate(engine.ValidateRequest{Schemas: []string{Skeleton("n.xsd")}, Instance: Skeleton("n.xml")}); len(r.Diagnostics) > 0 && r.Diagnostics[0].Phase == "schema" {
-		t.Errorf("the new schema: %+v", r)
-	}
-}
-
 func TestManifestErrors(t *testing.T) {
 	if _, err := Open(""); err == nil {
 		t.Error("Open without a directory")
