@@ -115,11 +115,20 @@ func (c *compiler) notePkgGlobal(ss *Stylesheet, vd *VarDef, el *xmltree.Node) {
 }
 
 // globalFromUsedPackage finds, for a reference written in package pk to the
-// global key, the declaration in a package pk USES when that is not the global
-// winner (two used packages — or two versions of one — declaring the same name).
+// global key, the declaration of pk itself or of a package pk USES when that is
+// not the global winner (two packages, or two versions of one, declaring the
+// same name).
 func (ss *Stylesheet) globalFromUsedPackage(pk, key string, winner *VarDef) *VarDef {
 	if own := ss.pkgGlobals[pk][key]; own != nil {
-		return nil // declared here: the ordinary lookup is right
+		// Declared here. The winner is right if it overrides this declaration;
+		// otherwise it is another package's, for which a private component of
+		// the same name is no conflict (§3.5.3.1).
+		for d := winner; d != nil && d != own; d = ss.originalVars[d.el] {
+			if ss.originalVars[d.el] == nil {
+				return own
+			}
+		}
+		return nil
 	}
 	for _, u := range ss.usesPkg[pk] {
 		if vd := ss.pkgGlobals[u][key]; vd != nil && vd != winner {

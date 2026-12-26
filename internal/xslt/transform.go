@@ -913,16 +913,18 @@ entryKind:
 		// namespace scope — which is not the stylesheet's, so the raw lexical
 		// name must not be used to match (call-template-0105: the invocation's
 		// my: and the stylesheet's my: are different namespaces).
-		tmpl, ok := ss.named[e.Template]
-		if strings.HasPrefix(e.Template, "{") {
-			tmpl, ok = ss.namedClark[e.Template]
+		key := e.Template
+		if uri, local, braced := bracedEQName(key); braced {
+			key = clark(uri, local)
 		}
+		tmpl, ok := ss.named[key]
 		if !ok {
-			// A no-namespace name looks identical lexically and in Clark form,
-			// but the stylesheet may have written it as an EQName
-			// (name=" Q{}temp ") and registered it only under its expanded
-			// form (call-template-0109).
-			tmpl, ok = ss.namedClark[e.Template]
+			// The name as the stylesheet writes it, prefix included.
+			for _, t := range ss.named {
+				if t.name == e.Template && (tmpl == nil || t.order > tmpl.order) {
+					tmpl, ok = t, true
+				}
+			}
 		}
 		// A template that lives in a USED package is an entry point of this
 		// package only if an xsl:accept said so: otherwise the component is not
@@ -1128,7 +1130,7 @@ entryKind:
 				// (package-001b: an xsl:initial-template with no stated —
 				// hence default-private — visibility must raise XTDE0040
 				// rather than silently run).
-				if tmpl, ok := ss.namedClark[clark(NS, "initial-template")]; ok {
+				if tmpl, ok := ss.named[clark(NS, "initial-template")]; ok {
 					if ss.isPackage && tmpl.visibility != "public" && tmpl.visibility != "final" {
 						return nil, nil, fmt.Errorf("err:XTDE0040: no template named %q", "xsl:initial-template")
 					}
@@ -2029,6 +2031,16 @@ func (eng *engine) varsResolvable(refs []string) bool {
 	return true
 }
 
+// lookupLocal is the value of a local variable in a chain of scope frames.
+func lookupLocal(scopes []*scopeFrame, key string) (xpath.Object, bool) {
+	for i := len(scopes) - 1; i >= 0; i-- {
+		if v, ok := scopes[i].lookup(key); ok {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
 // lookupVarIn resolves a variable against an explicit scope-frame chain
 // (innermost last) instead of the engine's own live eng.scopes, falling
 // through to globals exactly like lookupVar. An inline function (function(){…})
@@ -2040,10 +2052,8 @@ func (eng *engine) varsResolvable(refs []string) bool {
 // closure created by evalInlineFunc captures that evalEnv by pointer, so the
 // frozen snapshot (not the live, by-then-popped stack) is what it sees.
 func (eng *engine) lookupVarIn(scopes []*scopeFrame, key string) (xpath.Object, bool) {
-	for i := len(scopes) - 1; i >= 0; i-- {
-		if v, ok := scopes[i].lookup(key); ok {
-			return v, true
-		}
+	if v, ok := lookupLocal(scopes, key); ok {
+		return v, true
 	}
 	if v, ok := eng.globals[key]; ok {
 		return v, true
@@ -2338,6 +2348,29 @@ func (e *evalEnv) ContextCaptured() {
 	}
 }
 
+// packageGlobal is the value of a global variable that another declaration of
+// its name hides: the one an override replaces ($xsl:original), or a package's
+// own in a graph of packages. It has a key of its own, since the declaration
+// that hides it may be under evaluation, which is no circular reference. Like
+// lookupVarIn it leaves an error on the engine.
+func (eng *engine) packageGlobal(role string, vd *VarDef) (xpath.Object, bool) {
+	if v, ok := eng.origGlobals[vd]; ok {
+		return v, true
+	}
+	v, err := eng.evalGlobal(fmt.Sprintf("\x00%s:%p", role, vd), vd)
+	if err != nil {
+		if eng.pendingErr == nil {
+			eng.pendingErr = err
+		}
+		return nil, false
+	}
+	if eng.origGlobals == nil {
+		eng.origGlobals = map[*VarDef]xpath.Object{}
+	}
+	eng.origGlobals[vd] = v
+	return v, true
+}
+
 func (e *evalEnv) ResolveVar(prefix, local string) (xpath.Object, bool) {
 	uri := ""
 	if strings.HasPrefix(prefix, "Q{") && strings.HasSuffix(prefix, "}") {
@@ -2349,51 +2382,24 @@ func (e *evalEnv) ResolveVar(prefix, local string) (xpath.Object, bool) {
 	}
 	if uri == NS && local == "original" {
 		if vd := e.eng.sheet.originalVar(e.el); vd != nil {
-			if v, ok := e.eng.origGlobals[vd]; ok {
-				return v, true
-			}
-			// A key of its own: the overriding declaration of the same name is
-			// still being evaluated, which is not a circular reference.
-			v, err := e.eng.evalGlobal(fmt.Sprintf("\x00original:%p", vd), vd)
-			if err != nil {
-				return nil, false
-			}
-			if e.eng.origGlobals == nil {
-				e.eng.origGlobals = map[*VarDef]xpath.Object{}
-			}
-			e.eng.origGlobals[vd] = v
-			return v, true
+			return e.eng.packageGlobal("original", vd)
 		}
 	}
-	if ov := e.eng.sheet.overrideVars; len(ov) > 0 {
+	if ss := e.eng.sheet; ss.multiPkg {
 		key := clark(uri, local)
-		if vd := ov[e.eng.sheet.pkgKey(e.el)][key]; vd != nil && e.eng.globalDefs[key] != vd {
-			if v, ok := e.eng.origGlobals[vd]; ok {
-				return v, true
-			}
-			v, err := e.eng.evalGlobal(fmt.Sprintf("\x00override:%p", vd), vd)
-			if err == nil {
-				if e.eng.origGlobals == nil {
-					e.eng.origGlobals = map[*VarDef]xpath.Object{}
-				}
-				e.eng.origGlobals[vd] = v
-				return v, true
-			}
+		scopes := e.scopes
+		if scopes == nil {
+			scopes = e.eng.scopes
 		}
-	}
-	if e.eng.sheet.multiPkg {
-		key := clark(uri, local)
-		if vd := e.eng.sheet.globalFromUsedPackage(e.eng.sheet.pkgKey(e.el), key, e.eng.globalDefs[key]); vd != nil {
-			if v, ok := e.eng.origGlobals[vd]; ok {
-				return v, true
-			}
-			if v, err := e.eng.evalGlobal(fmt.Sprintf("\x00used:%p", vd), vd); err == nil {
-				if e.eng.origGlobals == nil {
-					e.eng.origGlobals = map[*VarDef]xpath.Object{}
-				}
-				e.eng.origGlobals[vd] = v
-				return v, true
-			}
+		if v, ok := lookupLocal(scopes, key); ok {
+			return v, true // a local variable hides any global one
+		}
+		pk, winner := ss.pkgKey(e.el), e.eng.globalDefs[key]
+		if vd := ss.overrideVars[pk][key]; vd != nil && winner != vd {
+			return e.eng.packageGlobal("override", vd)
+		}
+		if vd := ss.globalFromUsedPackage(pk, key, winner); vd != nil {
+			return e.eng.packageGlobal("used", vd)
 		}
 	}
 	if len(e.eng.sheet.hiddenAt) > 0 && e.eng.sheet.hiddenRef(e.el, "variable#"+clark(uri, local)) {
@@ -4656,28 +4662,11 @@ func (eng *engine) execCallTemplate(n *callTemplate, r rt, out *xmltree.Node) er
 // callTarget resolves the template an xsl:call-template names, checks the
 // call's parameters against it, and evaluates its tunnel parameters.
 func (eng *engine) callTarget(n *callTemplate, r rt) (*Template, map[string]xpath.Object, error) {
-	tmpl, ok := eng.sheet.named[n.name]
-	if !ok {
-		// ss.named is keyed by the RAW lexical name (whatever prefix the
-		// declaring xsl:template used), so a call site using a DIFFERENT
-		// prefix bound to the same namespace URI needs a fallback,
-		// expanded-name-based lookup (call-template-1701, mirrors key-013's
-		// xsl:key name resolution).
-		target := clarkName(resolveQName(n.el, n.name))
-		for name, t := range eng.sheet.named {
-			if name == n.name {
-				continue // already tried above
-			}
-			if t.el != nil && clarkName(resolveQName(t.el, name)) == target {
-				tmpl, ok = t, true
-				break
-			}
-		}
-	}
-	if !ok {
+	tmpl := eng.sheet.templateFor(n.el, n.key)
+	if tmpl == nil {
 		return nil, nil, errAt(n.el, "err:XTSE0650: no template named %q", n.name)
 	}
-	if len(eng.sheet.hiddenAt) > 0 && eng.sheet.hiddenRef(n.el, "template#"+clarkName(resolveQName(n.el, n.name))) {
+	if len(eng.sheet.hiddenAt) > 0 && eng.sheet.hiddenRef(n.el, "template#"+n.key) {
 		return nil, nil, errAt(n.el, "err:XTSE0650: no template named %q is visible here (it is hidden by the used package)", n.name)
 	}
 	// XTSE0680: every non-tunnel xsl:with-param must name a parameter the

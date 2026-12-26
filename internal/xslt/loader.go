@@ -280,11 +280,11 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 func (c *compiler) loadPackageRoot(abs string) (*xmltree.Node, error) {
 	data, err := c.files.ReadFile(abs)
 	if err != nil {
-		return nil, err
+		return nil, errAt(nil, "err:XTSE3000: package module %q cannot be read: %v", abs, err)
 	}
 	doc, err := xmltree.ParseLenient11WithBaseFS(string(data), filepath.Dir(abs), c.files)
 	if err != nil {
-		return nil, err
+		return nil, errAt(nil, "err:XTSE3000: package module %q cannot be read: %v", abs, err)
 	}
 	registerFeatures(doc, c.feat)
 	doc.SetBase(fileURI(abs))

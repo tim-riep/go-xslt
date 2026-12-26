@@ -292,16 +292,17 @@ type Stylesheet struct {
 	// accumulators are the compiled xsl:accumulator declarations.
 	accumulators []*acc2Def
 	templates    []*Template
-	named        map[string]*Template
-	namedClark   map[string]*Template // expanded-QName key, for XTSE0660 duplicate detection only
-	output       Output
-	globals      []*VarDef
-	space        spaceRules             // the principal package's xsl:strip-space and xsl:preserve-space
-	spacePkg     map[string]*spaceRules // those of the packages it uses, by package key (space.go)
-	keys         []*KeyDef
-	functions    map[string]*FuncDef   // by funcKey(name, arity) — see funcKey
-	modes        map[string]*ModeDef   // mode name ("" = unnamed) -> EFFECTIVE declaration (populated by resolveModeDecls)
-	modeDecls    map[string][]*ModeDef // every raw xsl:mode declaration, by name, before precedence resolution
+	// named holds the named templates by expanded name ("{uri}local"); see
+	// templateFor.
+	named     map[string]*Template
+	output    Output
+	globals   []*VarDef
+	space     spaceRules             // the principal package's xsl:strip-space and xsl:preserve-space
+	spacePkg  map[string]*spaceRules // those of the packages it uses, by package key (space.go)
+	keys      []*KeyDef
+	functions map[string]*FuncDef   // by funcKey(name, arity) — see funcKey
+	modes     map[string]*ModeDef   // mode name ("" = unnamed) -> EFFECTIVE declaration (populated by resolveModeDecls)
+	modeDecls map[string][]*ModeDef // every raw xsl:mode declaration, by name, before precedence resolution
 	// attrSetsPkg holds, by package key, the declarations of a set that more
 	// than one package declares (splitAttrSets).
 	attrSetsPkg map[string]map[string][]attrSetDecl
@@ -394,8 +395,9 @@ type Stylesheet struct {
 	// pkgFuncs: per package root, a function of that package that lost the
 	// flattened ss.functions slot to a visible homonym from another used
 	// package (expose.go, loseHomonym). Code written in that package still
-	// calls its own (funcFor).
+	// calls its own (funcFor); pkgNamed is the same for named templates.
 	pkgFuncs map[*xmltree.Node]map[string]*FuncDef
+	pkgNamed map[*xmltree.Node]map[string]*Template
 	// originalFuncs maps an overriding xsl:function declaration to the function
 	// it overrides, for xsl:original() calls written inside it.
 	originalFuncs map[*xmltree.Node]*FuncDef
@@ -581,6 +583,7 @@ type localVar struct {
 }
 type callTemplate struct {
 	name   string
+	key    string // the expanded name, see Stylesheet.named
 	params []*VarDef
 	el     *xmltree.Node
 }
@@ -1308,7 +1311,6 @@ func fileURI(absPath string) string {
 func newStylesheet() *Stylesheet {
 	return &Stylesheet{
 		named:        map[string]*Template{},
-		namedClark:   map[string]*Template{},
 		output:       Output{Method: "", Encoding: "UTF-8"},
 		functions:    map[string]*FuncDef{},
 		modes:        map[string]*ModeDef{},
@@ -1348,7 +1350,7 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 			savedOriginal := c.overrideOriginalName
 			c.overrideOriginalName = ""
 			if name, hasName := child.AttrLocal("name"); hasName && c.overrideNodes[child] {
-				if prev, ok := ss.named[xmltree.TrimSpace(name)]; ok {
+				if prev, ok := ss.named[clarkName(resolveQName(child, name))]; ok {
 					c.overrideCounter++
 					synth := fmt.Sprintf("\x00xsl:original#%d", c.overrideCounter)
 					ss.named[synth] = prev
@@ -1395,15 +1397,19 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 				}
 			}
 			if t.name != "" {
-				if prev, ok := ss.named[t.name]; ok && prev.importPrec == t.importPrec {
+				key := clarkName(resolveQName(child, t.name))
+				prev := ss.named[key]
+				if prev != nil && prev.importPrec == t.importPrec {
 					return errAt(child, "err:XTSE0660: duplicate named template %q at the same import precedence", t.name)
 				}
-				clarkKey := clarkName(resolveQName(child, t.name))
-				if prev, ok := ss.namedClark[clarkKey]; ok && prev.importPrec == t.importPrec {
-					return errAt(child, "err:XTSE0660: duplicate named template %q at the same import precedence", t.name)
+				if prev != nil && c.losesSlot(child, "template#"+key) {
+					stashFor(&ss.pkgNamed, pkgRootOf(c.pkgOf, child))[key] = t
+					break
 				}
-				ss.namedClark[clarkKey] = t
-				ss.named[t.name] = t // higher precedence compiled later overrides
+				if prev != nil && c.losesSlot(prev.el, "template#"+key) {
+					stashFor(&ss.pkgNamed, pkgRootOf(c.pkgOf, prev.el))[key] = prev
+				}
+				ss.named[key] = t // higher precedence compiled later overrides
 			}
 		case "output":
 			// xsl:output of a used library package does not shape THIS
@@ -3021,9 +3027,9 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		// compile time to the synthesized name compileTopLevel registered the
 		// shadowed original template under.
 		if c.overrideOriginalName != "" && clarkName(resolveQName(el, name)) == clark(NS, "original") {
-			return &callTemplate{name: c.overrideOriginalName, params: params, el: el}, nil
+			return &callTemplate{name: name, key: c.overrideOriginalName, params: params, el: el}, nil
 		}
-		return &callTemplate{name: name, params: params, el: el}, nil
+		return &callTemplate{name: name, key: clarkName(resolveQName(el, name)), params: params, el: el}, nil
 	case "attribute":
 		name, err := c.requireAVT(el, "name")
 		if err != nil {
