@@ -648,8 +648,7 @@ func (p *parser) parseArrow() (Expr, error) {
 				return nil, err
 			}
 			pre, loc := splitVarName(vn.text)
-			p.useVar(pre, loc)
-			step.Spec = &VarRef{Prefix: pre, Local: loc}
+			step.Spec = p.useVar(pre, loc)
 		case tLParen:
 			p.next()
 			e, err := p.parseExpr()
@@ -1575,8 +1574,7 @@ func (p *parser) parsePrimary() (Expr, error) {
 			return nil, err
 		}
 		prefix, local := splitVarName(name.text)
-		p.useVar(prefix, local)
-		return &VarRef{Prefix: prefix, Local: local}, nil
+		return p.useVar(prefix, local), nil
 	case tName:
 		name := p.next().text
 		// NamedFunctionRef: EQName "#" IntegerLiteral

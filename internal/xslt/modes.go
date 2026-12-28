@@ -793,8 +793,7 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 	case "shallow-copy":
 		return eng.shallowCopyAndRecurse(node, mode, out, params, callerR)
 	case "deep-copy":
-		deepCopyInto(node, out)
-		return nil
+		return eng.emitNode(node, out, false, false)
 	default: // text-only-copy (the classic XSLT built-ins)
 		switch node.Kind {
 		case xmltree.KindDocument, xmltree.KindElement:

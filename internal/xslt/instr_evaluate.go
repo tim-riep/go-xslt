@@ -103,14 +103,14 @@ func (n *evEvaluate) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// string value, which is this instruction's long-standing behavior and what
 	// the common "use xsl:evaluate to fetch an attribute's value" idiom relies on.
 	if out.NoAtomicMerge() || out.KeepDocItems() || out.Kind == xmltree.KindElement {
-		return emitSequenceValueRef(v, out)
+		return eng.emitSequenceValueRef(v, out)
 	}
 	for _, it := range xpath.Flatten(xpath.Items(v)) {
 		if nd, ok := it.(*xmltree.Node); ok && (nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) {
 			out.Append(xmltree.NewText(nd.Value))
 			continue
 		}
-		if err := emitSequenceValueRef(xpath.FromItems([]xpath.Item{it}), out); err != nil {
+		if err := eng.emitSequenceValueRef(xpath.FromItems([]xpath.Item{it}), out); err != nil {
 			return err
 		}
 	}

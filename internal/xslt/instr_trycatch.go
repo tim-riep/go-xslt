@@ -189,7 +189,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			tryErr = err
 		} else {
-			tryErr = emitSequenceValueRef(obj, frag)
+			tryErr = eng.emitSequenceValueRef(obj, frag)
 		}
 	} else {
 		eng.pushScope()
@@ -205,7 +205,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		// subject to the rollback-output check (iterate-035 builds <pos> and
 		// then breaks, and expects the <pos> to survive).
 		eng.errEl = savedErrEl
-		if err := flushItems(frag, out); err != nil {
+		if err := eng.flushItems(frag, out); err != nil {
 			return err
 		}
 		return tryErr
@@ -248,7 +248,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		return emitSequenceValueRef(v, out)
+		return eng.emitSequenceValueRef(v, out)
 	}
 	return eng.execSequence(cat.body, r, out)
 }

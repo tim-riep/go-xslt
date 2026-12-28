@@ -62,7 +62,7 @@ func (n *performSort) exec(eng *engine, r rt, out *xmltree.Node) error {
 	}
 	// The result is the sorted sequence itself (§13.2): its nodes are handed on
 	// as xsl:sequence does, its atomic values keep their type.
-	return emitSequenceValueRef(xpath.NodeSet(nodes), out)
+	return eng.emitSequenceValueRef(xpath.NodeSet(nodes), out)
 }
 
 // psInput resolves the input node sequence: either by evaluating @select (with

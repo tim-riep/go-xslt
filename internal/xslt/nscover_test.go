@@ -3,6 +3,8 @@ package xslt
 import (
 	"fmt"
 	"math/rand"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,7 +123,20 @@ func TestSharedNamespacesMatchOwn(t *testing.T) {
 			}
 			return out
 		}
-		got, want := run(false, false), run(true, false)
+		// (An element serialized out of its tree declares what it inherits after
+		// what it has itself: the order may differ.)
+		sorted := func(s string) string {
+			return regexp.MustCompile(`( xmlns(:\w+)?="[^"]*")+`).ReplaceAllStringFunc(s, func(m string) string {
+				l := strings.SplitAfter(m, `"`)
+				var decls []string
+				for i := 0; i+1 < len(l); i += 2 {
+					decls = append(decls, l[i]+l[i+1])
+				}
+				slices.Sort(decls)
+				return strings.Join(decls, "")
+			})
+		}
+		got, want := sorted(run(false, false)), sorted(run(true, false))
 		if final >= len(finals)-2 {
 			got = want // (an inherited namespace node is a new one each time)
 		}

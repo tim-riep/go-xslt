@@ -171,7 +171,7 @@ func msgContent(eng *engine, el *xmltree.Node, sel *xpath.Parsed, body []instruc
 		if err != nil {
 			return "", err
 		}
-		if err := emitSequenceValue(v, frag); err != nil {
+		if err := eng.emitSequenceValue(v, frag); err != nil {
 			return "", err
 		}
 	}
@@ -207,7 +207,7 @@ func msgContentNodes(eng *engine, el *xmltree.Node, sel *xpath.Parsed, body []in
 	frag.SetKeepDocItems(true)
 	if sel != nil {
 		if v, err := eng.eval(sel, el, r); err == nil {
-			_ = emitSequenceValue(v, frag)
+			_ = eng.emitSequenceValue(v, frag)
 		}
 	}
 	if len(body) > 0 {

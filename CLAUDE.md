@@ -2175,6 +2175,52 @@ Desktop GUI (**run from `desktop/`**):
   limit of the engine pass. *Packages*: `hiddenFrom` says what a used package
   keeps to itself; a lookup in `usesPkg` must ask it. Global parameters given by
   the host are read through `suppliedValue`/`paramSelect`.
+- **Round 53's rules** (namespace nodes of constructed trees; XSLT 3.0 §5.7.1,
+  §5.7.3, §11.9; found by random stylesheets compared with another processor).
+  `bindName(el, name)` (internal/xslt/transform.go) is THE namespace fixup: every
+  name put on a constructed element goes through it, attributes after
+  `attrFixupName`; what it declares is marked (`NewFixupNS`, `IsFixup`) and gives
+  way to a real namespace node (`addNSItem`, the one place that adds one and
+  reports XTDE0430 and XTDE0440). A name without a namespace has no prefix. The
+  mark `NSBarrier` of an element keeps out the declarations of its PARENT only,
+  those of the ancestors above it are in scope unless the parent has the prefix;
+  `InScopeNamespaces` and `LookupPrefix` (node.go), `namespaceNodes` (xpath/axes.go)
+  and the serializer's start tag at depth 0 walk alike and must stay so
+  (`declsFor`). A copy of such an element declares all it has in scope
+  (`copyBarrier`). `inherit-namespaces="no"` sets the mark, and so does
+  `copy-namespaces="no"` for what a copied parent has for its own names alone
+  (`pruneScopes`). An element in no namespace ends the default namespace for all
+  below it, without a declaration. The outermost element of every copy into
+  content has the whole scope of its original (`emitNode`), `xsl:sequence`
+  included. The serializer renames a prefix only if the same start tag needs it
+  for another namespace (`prefixNeeded`). In patterns, a step that does not go down
+  exactly one level (`spansLevels`) makes the alternative an expression pattern.
+  Differences to the other processor that the text settles: `xsl:number` without a
+  node that matches `from` counts from the root; a namespace is not inherited past
+  an element that has the prefix itself, even with the same URI. Tests:
+  nsfixup_test.go, `TestSharedNamespacesMatchOwn`.
+- **Round 54's rules** (random stylesheets of instructions compared with another
+  processor; XSLT 3.0 §8.4, §9.8, §13.1). *Local variables* are bound by name in
+  the frame of their template or function, and most sequence constructors push no
+  frame of their own. So names are settled by the compiler (`nameMemo.keyOf`,
+  staticnames.go): an xsl:variable whose declaration has another variable of the
+  name is bound as `xpath.Hidden(name, n)`, and `checkNames` gives the references
+  that mean it (`NameUse.Ref`) that name; one that means a global variable, where
+  its declaration has a local one of the name, gets `xpath.GlobalPrefix`
+  (`checkOpenNames`). An xsl:variable is therefore bound with `VarDef.key`
+  (`bindLocal`), never by its name, and an expression parsed again from its text
+  must decline a `Parsed.Renamed` one. `bindLocal` binds a name a second time (the
+  branches of xsl:analyze-string) in a copy of the frame if a function item may
+  hold it. *Sort and merge keys*: one with no value comes before every value,
+  the zero-length string and NaN included, unless a data-type converts it
+  (`noKeys`, a column of its own in front of the key's; `mrgOrder.typed`); @lang chooses the collation of the
+  language unless @collation is there (`langCollator`), and "" or an unknown
+  language is as if there were none. *Markers*: `condContent` evaluates
+  xsl:on-empty and xsl:on-non-empty only where they are triggered; an element with
+  any child is not deemed empty (`itemPopulated`). Differences to the other
+  processor that the text settles: on-empty is triggered by zero-length strings,
+  XTDE0410 cannot be caught by an xsl:try inside the element, an unused variable
+  may be an error. Tests: varscope_test.go, sortempty_test.go, sortlang_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of
@@ -2311,8 +2357,8 @@ Desktop GUI (**run from `desktop/`**):
   `XSLT30_BYVER=1` for a per-version breakdown; `XSLT30_FULL=1` additionally
   claims streaming + schema-awareness + backwards-compatibility together —
   see below):
-  - **Default (basic processor): 99.9% (8,641/8,647)**. **Combined
-    (`XSLT30_FULL=1`): 99.9% (12,300/12,317)**. (`date-018`
+  - **Default (basic processor): 99.9% (8,643/8,647)**. **Combined
+    (`XSLT30_FULL=1`): 99.9% (12,302/12,317)**. (`date-018`
     expects 2026-12-23 to lie in the future: it fails since that day.)
   - `<test><package role="principal"></test>` catalog entries (347 cases)
     used to be hard-skipped unconditionally; the engine already accepted a
@@ -2391,12 +2437,11 @@ Desktop GUI (**run from `desktop/`**):
     skips:
     `spec:XSLT20`-only cases, features not claimed in a given mode,
     `feat-not:*` cases that want a processor WITHOUT a feature we implement.
-  - **Residual** (default 6 fails, combined 17; every one was checked against
+  - **Residual** (default 4 fails, combined 15; every one was checked against
     the REC in round 50, reasons in docs/accepted-failures/xslt30.md): network
     (`unparsed-text-2002/2003`, both pass with `XSLT30_NETWORK=1`), XInclude
     (`base-uri-052`), a date gone by (`date-018`), and cases that contradict
-    the REC: `copy-1220/1221` (a copied element does inherit the default
-    namespace of its new parent, §5.7.1), `accumulator-073`, `su-ascent-903`,
+    the REC: `accumulator-073`, `su-ascent-903`,
     `si-fork-953`, `streamable-100..102`, `sf-reverse-001`, `strip-space-009`,
     `validation-0201`; `docbook-001/002` call `exsl:node-set`. Streamability now
     also reports (definite, so XTSE3430): an instruction processed in 1.0

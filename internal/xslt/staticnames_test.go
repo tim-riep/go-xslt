@@ -97,11 +97,11 @@ func TestSeesLocalMatchesWalk(t *testing.T) {
 				m.addLocal(d, resolveQName(d, name))
 			}
 		}
-		want := declaredAround(el, uri, local)
+		want := declAround(el, uri, local) != nil
 		if want {
 			found++
 		}
-		if got := m.seesLocal(el, uri, local); got != want && !(local == "value" && want) {
+		if got := m.seesLocal(el, uri, local) != nil; got != want && !(local == "value" && want) {
 			t.Fatalf("$%s at line %d col %d <%s>: %v, want %v", local, el.Line, el.Col, el.Local(), got, want)
 		}
 	}

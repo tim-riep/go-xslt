@@ -99,7 +99,7 @@ func (eng *engine) execValueBody(body []instruction, r rt, frag *xmltree.Node) (
 				frag.SetBase(base)
 				after = frag
 			} else if err = eng.checkSerializableItems(v, frag); err == nil {
-				err = emitSequenceValueRef(v, frag)
+				err = eng.emitSequenceValueRef(v, frag)
 			}
 		}
 		eng.depth--

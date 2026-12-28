@@ -872,9 +872,11 @@ func (s *serializer) declare(pfx, uri string, saves *[]nsSave) string {
 }
 
 // resolvePrefix picks the serialization prefix for a name in a namespace,
-// declaring the binding if needed. Conflicting preferred prefixes get a
-// numeric suffix (ns -> ns_0).
-func (s *serializer) resolvePrefix(name Name, attr bool, saves *[]nsSave, decls *strings.Builder) string {
+// declaring the binding if needed: the name's own one, though it may be bound to
+// something else further out. Only where the same start tag needs it for another
+// namespace does the name get a numeric suffix (ns -> ns_0). name is that of the
+// element el or of one of its attributes.
+func (s *serializer) resolvePrefix(el *Node, name Name, attr bool, saves *[]nsSave, decls *strings.Builder) string {
 	uri := name.Space
 	if uri == "" {
 		return ""
@@ -897,33 +899,55 @@ func (s *serializer) resolvePrefix(name Name, attr bool, saves *[]nsSave, decls 
 			return name.Prefix
 		}
 	}
-	if pfx, ok := s.declared[uri]; ok && !(attr && pfx == "") && s.prefixes[pfx] == uri && !(pfx == "" && name.Prefix != "") {
+	if pfx, ok := s.declared[uri]; ok && !(attr && pfx == "") && s.prefixes[pfx] == uri && name.Prefix == "" {
 		return pfx
 	}
 	pfx := name.Prefix
 	if pfx == "" && attr {
 		pfx = "ns" // attributes in a namespace always need a prefix
 	}
-	// The default (empty) prefix has no numbered fallback: unlike a named
-	// prefix, it can never collide with another binding's MEANING — it is
-	// simply reasserted to a new URI at this scope (that is what "shadowing"
-	// the default namespace is). Only a genuinely named prefix bound to a
-	// conflicting URI (or an attribute forced off the empty prefix above)
-	// needs the ns_0/ns_1 numbering.
+	// The default (empty) prefix has no numbered fallback: no attribute uses
+	// it, so the element's name can always have it.
 	if pfx != "" {
-		if cur, taken := s.prefixes[pfx]; taken && cur != uri {
+		if cur, taken := s.prefixes[pfx]; pfx == "xmlns" || taken && cur != uri && prefixNeeded(el, pfx, cur, *saves) {
 			base := pfx
 			for i := 0; ; i++ {
 				cand := fmt.Sprintf("%s_%d", base, i)
-				if cur, taken := s.prefixes[cand]; !taken || cur == uri {
+				if cur, taken := s.prefixes[cand]; !taken {
 					pfx = cand
 					break
+				} else if cur == uri {
+					return cand
 				}
 			}
 		}
 	}
 	decls.WriteString(s.declare(pfx, uri, saves))
 	return pfx
+}
+
+// prefixNeeded reports whether the start tag of el needs prefix pfx for uri, to
+// which it is bound: it has declared it, or has another name in that namespace.
+func prefixNeeded(el *Node, pfx, uri string, saves []nsSave) bool {
+	if pfx == "xml" || el.Space() == uri {
+		return true
+	}
+	for i := range saves {
+		if saves[i].pfx == pfx {
+			return true
+		}
+	}
+	for _, a := range el.Attrs {
+		if a.Space() == uri {
+			return true
+		}
+	}
+	for _, ns := range el.ScopeDecls() {
+		if ns.Local() == pfx {
+			return true
+		}
+	}
+	return false
 }
 
 // elemOpen is what startTag fills in so the element can be closed later.
@@ -1039,7 +1063,11 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 
 	// Explicitly-declared namespace nodes (e.g. from xsl:namespace or copied
 	// namespaces) own their prefixes; declare them first.
-	for _, ns := range n.NSDecls() {
+	own := n.NSDecls()
+	if depth == 0 {
+		own = n.ScopeDecls()
+	}
+	for _, ns := range own {
 		if normalizePfx && ns.Local() != "" && htmlFamilyNS[ns.Value] {
 			continue // prefixed binding for XHTML/SVG/MathML: removed
 		}
@@ -1081,14 +1109,15 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		for _, ns := range n.NSDecls() {
 			seen[ns.Local()] = true
 		}
-		for cur := n; cur.Parent != nil && cur.Parent.Kind == KindElement && !cur.NSBarrier(); cur = cur.Parent {
-			for _, ns := range cur.Parent.NSDecls() {
+		for cur := n; cur.Parent != nil && cur.Parent.Kind == KindElement; cur = cur.Parent {
+			seen[""] = seen[""] || cur.undoesDefault()
+			for _, ns := range cur.Parent.declsFor(cur.NSBarrier()) {
 				pfx := ns.Local()
 				if seen[pfx] {
 					continue
 				}
 				seen[pfx] = true
-				if ns.Value == "" || pfx == "xml" || pfx == "" && n.foreignDefault(ns.Value) || (normalizePfx && pfx != "" && htmlFamilyNS[ns.Value]) {
+				if ns.Value == "" || cur.NSBarrier() || pfx == "xml" || pfx == "" && n.foreignDefault(ns.Value) || (normalizePfx && pfx != "" && htmlFamilyNS[ns.Value]) {
 					continue
 				}
 				if cur, ok := s.prefixes[pfx]; ok && cur == ns.Value {
@@ -1100,9 +1129,9 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	}
 
 	// inherit-namespaces="no" (NSBarrier): this element does not inherit its
-	// ancestors' namespace declarations, so a DEFAULT namespace that is in
-	// scope in the serialized output but not in this element's own scope has
-	// to be undeclared right here. Leaving it to resurface on the first
+	// parent's namespace declarations, so a DEFAULT namespace that is in
+	// scope in the serialized output but not for this element has
+	// to be undeclared right here (or that of an ancestor declared again). Leaving it to resurface on the first
 	// no-namespace descendant (which is where the "a no-namespace element
 	// undeclares the default" rule below would otherwise catch it) puts the
 	// xmlns="" in the wrong place and, worse, leaves the default prefix in
@@ -1117,16 +1146,8 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// xmlns="" first would then produce two xmlns attributes on one element
 	// (element-0306).
 	if n.NSBarrier() && n.Space() != "" && n.Prefix() != "" {
-		ownDefault := ""
-		for _, ns := range n.NSDecls() {
-			if ns.Local() == "" {
-				ownDefault = ns.Value
-			}
-		}
-		if ownDefault == "" {
-			if s.defOK && s.defURI != "" {
-				decls.WriteString(s.declare("", "", &saves))
-			}
+		if def, _ := n.LookupPrefix(""); s.defOK && s.defURI != def {
+			decls.WriteString(s.declare("", def, &saves))
 		}
 	}
 
@@ -1149,7 +1170,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 			decls.WriteString(s.declare("", n.Space(), &saves))
 		}
 	} else {
-		pfx := s.resolvePrefix(n.QName(), false, &saves, &decls)
+		pfx := s.resolvePrefix(n, n.QName(), false, &saves, &decls)
 		if pfx == "" {
 			qname = n.Local()
 		} else {
@@ -1183,7 +1204,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		for _, a := range n.Attrs {
 			aq := a.Local()
 			if a.Space() != "" {
-				pfx := s.resolvePrefix(a.QName(), true, &saves, &decls)
+				pfx := s.resolvePrefix(n, a.QName(), true, &saves, &decls)
 				aq = pfx + ":" + a.Local()
 			}
 			attrs = append(attrs, ' ')
@@ -1211,7 +1232,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 			}
 			aq := a.Local()
 			if a.Space() != "" {
-				pfx := s.resolvePrefix(a.QName(), true, &saves, &decls)
+				pfx := s.resolvePrefix(n, a.QName(), true, &saves, &decls)
 				aq = pfx + ":" + a.Local()
 			}
 			// The HTML tables, by the attribute's name lower-cased once for

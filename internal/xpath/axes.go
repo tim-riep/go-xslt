@@ -97,8 +97,11 @@ func namespaceNodes(n *xmltree.Node, cache map[*xmltree.Node][]*xmltree.Node) No
 	}
 	seen := map[string]bool{}
 	var out NodeSet
-	for cur := n; cur != nil && cur.Kind == xmltree.KindElement; cur = cur.Parent {
+	for cur, hidden := n, false; cur != nil && cur.Kind == xmltree.KindElement; cur, hidden = cur.Parent, cur.NSBarrier() {
 		decls := cur.NSDecls()
+		if hidden {
+			decls = cur.ScopeDecls()
+		}
 		if cur == n {
 			decls = n.OwnNSDecls()
 		}
@@ -107,7 +110,7 @@ func namespaceNodes(n *xmltree.Node, cache map[*xmltree.Node][]*xmltree.Node) No
 				continue
 			}
 			seen[ns.Local()] = true
-			if ns.Value == "" {
+			if ns.Value == "" || hidden {
 				continue // undeclaration: no namespace node
 			}
 			if cur == n {
@@ -116,10 +119,8 @@ func namespaceNodes(n *xmltree.Node, cache map[*xmltree.Node][]*xmltree.Node) No
 				out = append(out, n.NewInheritedNamespace(ns.Local(), ns.Value))
 			}
 		}
-		// inherit-namespaces="no" (xmltree.Node.NSBarrier): this element's
-		// in-scope namespaces are its own declarations only.
-		if cur.NSBarrier() {
-			break
+		if cur.Space() == "" {
+			seen[""] = true // no default namespace, as InScopeNamespaces has it
 		}
 	}
 	if !seen["xml"] {

@@ -90,8 +90,13 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 				return errAt(el, "err:XPST0051: there is no type %s", u)
 			}
 		case xpath.UseVar:
-			if uri != NS && uri != tcErrNS && !c.memo.seesLocal(el, uri, u.Local) {
+			if uri == NS || uri == tcErrNS {
+				continue
+			}
+			if v := c.memo.seesLocal(el, uri, u.Local); v == nil {
 				c.openNames = append(c.openNames, openName{el, uri, u})
+			} else if v.hidden != "" {
+				u.Ref.Local = v.hidden
 			}
 		case xpath.UseFunc:
 			standard, known, arityOK := xpath.StandardFunction(uri, u.Local, u.Arity)
@@ -137,12 +142,28 @@ func (c *compiler) checkOpenNames(ss *Stylesheet) error {
 		globals[xmltree.Name{Space: g.name.Space, Local: g.name.Local}] = true
 	}
 	var funcs map[funcRef]bool
+	var locals map[declVar]bool
 	for _, o := range c.openNames {
 		if o.name.Kind == xpath.UseVar {
+			// A reference to a global variable must not find a local one of the
+			// same name that is declared elsewhere in the same declaration.
+			if locals == nil {
+				locals = make(map[declVar]bool, len(c.memo.all))
+				for _, v := range c.memo.all {
+					locals[v] = true
+				}
+			}
+			if locals[declVar{topDecl(o.el), o.uri, o.name.Local}] {
+				if v := declAround(o.el, o.uri, o.name.Local); v == nil {
+					o.name.Ref.Prefix = xpath.GlobalPrefix(o.uri)
+				} else if h := c.memo.hidden[v]; h != "" {
+					o.name.Ref.Local = h
+				}
+			}
 			if globals[xmltree.Name{Space: o.uri, Local: o.name.Local}] || inForwardsCompatScope(o.el) {
 				continue
 			}
-			if !declaredAround(o.el, o.uri, o.name.Local) {
+			if declAround(o.el, o.uri, o.name.Local) == nil {
 				return errAt(o.el, "err:XPST0008: the variable $%s is not declared", o.name)
 			}
 			continue
@@ -178,7 +199,9 @@ type nameMemo struct {
 	// compiled. A reference that sees none of them is taken for one to a global
 	// variable, and looked for around it only when there is none.
 	locals []memoVar
-	types  [4]memoType // the @as found correct last
+	all    []declVar                // the local xsl:variables of the stylesheet
+	hidden map[*xmltree.Node]string // the memoVar.hidden of their declarations
+	types  [4]memoType              // the @as found correct last
 	typeAt uint8
 }
 
@@ -186,6 +209,54 @@ type nameMemo struct {
 type memoVar struct {
 	uri, local string
 	decl       *xmltree.Node
+	hidden     string // the name it is bound as, if not local (keyOf)
+}
+
+// declVar is a local variable and the top-level declaration it is in.
+type declVar struct {
+	top        *xmltree.Node
+	uri, local string
+}
+
+// topDecl is the top-level declaration el is in, or el.
+func topDecl(el *xmltree.Node) *xmltree.Node {
+	for p := el.Parent; p != nil && p.Parent != nil && p.Parent.Kind == xmltree.KindElement; p = p.Parent {
+		el = p
+	}
+	return el
+}
+
+// startDecl begins a new top-level declaration.
+func (m *nameMemo) startDecl() { m.locals = m.locals[:0] }
+
+// keyOf is what the variable name that the xsl:variable el declares is bound as.
+// The variables of a template are bound by name in one frame, whatever the
+// sequence constructor they are declared in. So where the declaration has
+// another variable of that name, which may be meant again after the end of the
+// sequence constructor of this one (or by a function item made before), this one
+// is bound, and referred to, under a name of its own.
+func (m *nameMemo) keyOf(el *xmltree.Node, name xmltree.Name) string {
+	top := topDecl(el)
+	m.all = append(m.all, declVar{top, name.Space, name.Local})
+	other := name.Space == "" && name.Local == "value" && top.Local() == "accumulator"
+	number := 0
+	var self *memoVar
+	for i := range m.locals {
+		if v := &m.locals[i]; v.decl == el {
+			self, number = v, i
+		} else if v.local == name.Local && v.uri == name.Space {
+			other = true
+		}
+	}
+	if !other || self == nil {
+		return clark(name.Space, name.Local)
+	}
+	self.hidden = xpath.Hidden(name.Local, number)
+	if m.hidden == nil {
+		m.hidden = map[*xmltree.Node]string{}
+	}
+	m.hidden[el] = self.hidden
+	return clark(name.Space, self.hidden)
 }
 
 // memoType is an @as and the element whose namespace declarations it was read
@@ -215,13 +286,13 @@ func (m *nameMemo) addFunc(local string, arity int) {
 // addLocal notes the variable or parameter el declares, if it is a local one.
 func (m *nameMemo) addLocal(el *xmltree.Node, name xmltree.Name) {
 	if p := el.Parent; p != nil && p.Parent != nil && p.Parent.Kind == xmltree.KindElement && el.Local() != "with-param" {
-		m.locals = append(m.locals, memoVar{name.Space, name.Local, el})
+		m.locals = append(m.locals, memoVar{name.Space, name.Local, el, ""})
 	}
 }
 
-// seesLocal reports whether one of m.locals is seen from el: it comes before
-// el, and its parent is an ancestor of el (XSLT 3.0 §9.8).
-func (m *nameMemo) seesLocal(el *xmltree.Node, uri, local string) bool {
+// seesLocal returns the one of m.locals that is seen from el, or nil: it comes
+// before el, and its parent is an ancestor of el (XSLT 3.0 §9.8).
+func (m *nameMemo) seesLocal(el *xmltree.Node, uri, local string) *memoVar {
 	for i := len(m.locals) - 1; i >= 0; i-- {
 		v := &m.locals[i]
 		if v.local != local || v.uri != uri || !v.decl.Before(el) || v.decl.Tree() != el.Tree() {
@@ -229,11 +300,11 @@ func (m *nameMemo) seesLocal(el *xmltree.Node, uri, local string) bool {
 		}
 		for e := el; e != nil && e != v.decl; e = e.Parent {
 			if e.Parent == v.decl.Parent {
-				return true
+				return v
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 // nsScope returns the innermost element around el, or el, that declares a
@@ -268,22 +339,23 @@ func (c *compiler) checkAs(el *xmltree.Node, as string) error {
 	return err
 }
 
-// declaredAround reports whether a variable is declared where an expression on
-// el sees it: by an xsl:variable or xsl:param before el or before one of its
-// ancestors (XSLT 3.0 §9.8), or $value of an accumulator rule.
-func declaredAround(el *xmltree.Node, uri, local string) bool {
+// declAround returns the declaration of a variable that an expression on el
+// sees: an xsl:variable or xsl:param before el or before one of its ancestors
+// (XSLT 3.0 §9.8), or the xsl:accumulator-rule for its $value.
+func declAround(el *xmltree.Node, uri, local string) *xmltree.Node {
 	for e := el; e.Parent != nil; e = e.Parent {
 		if e.Space() == NS {
 			if e.Local() == "accumulator-rule" && uri == "" && local == "value" {
-				return true
+				return e
 			}
 		}
 		if p := e.Parent; p.Space() == NS {
 			switch p.Local() {
 			case "stylesheet", "transform", "package", "override":
-				return false // e is a declaration of its own
+				return nil // e is a declaration of its own
 			}
 		}
+		var last *xmltree.Node
 		for _, s := range e.Parent.Children {
 			if s == e {
 				break
@@ -293,14 +365,17 @@ func declaredAround(el *xmltree.Node, uri, local string) bool {
 			}
 			name, _ := s.AttrLocal("name")
 			if name == local && uri == "" {
-				return true
+				last = s
 			}
 			if len(name) > len(local) && strings.Contains(name, local) {
 				if n := resolveQName(s, xmltree.TrimSpace(name)); n.Local == local && n.Space == uri {
-					return true
+					last = s
 				}
 			}
 		}
+		if last != nil {
+			return last
+		}
 	}
-	return false
+	return nil
 }

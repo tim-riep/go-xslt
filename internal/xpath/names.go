@@ -1,6 +1,9 @@
 package xpath
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // NameUse is a name an expression uses that only its host can resolve: a
 // reference to a variable the expression does not bind itself, a function
@@ -9,6 +12,7 @@ type NameUse struct {
 	Kind          NameKind
 	Prefix, Local string // as written; the prefix of a name with a URI is "Q{uri}"
 	Arity         int
+	Ref           *VarRef // the reference itself (UseVar)
 }
 
 // String is the name as written.
@@ -43,16 +47,48 @@ func (u *NameUses) Reset() { u.List, u.bound = u.List[:0], u.bound[:0] }
 // useVar notes a variable reference. A variable bound under the same local name
 // and any prefix counts as this one: whether the prefixes name one namespace is
 // not known here.
-func (p *parser) useVar(prefix, local string) {
+func (p *parser) useVar(prefix, local string) *VarRef {
+	v := &VarRef{Prefix: prefix, Local: local}
 	if p.names == nil {
-		return
+		return v
 	}
 	for _, b := range p.names.bound {
 		if b.local == local && (b.prefix == prefix || b.prefix != "" && prefix != "") {
-			return
+			return v
 		}
 	}
-	p.names.List = append(p.names.List, NameUse{Kind: UseVar, Prefix: prefix, Local: local})
+	p.names.List = append(p.names.List, NameUse{Kind: UseVar, Prefix: prefix, Local: local, Ref: v})
+	return v
+}
+
+// The host may give a reference that the parser found to be free (NameUse.Ref)
+// another name than the one written, where a variable of the same name could be
+// taken for the one it means: Hidden names a local variable, Global a global one.
+
+// Hidden returns the name of the n-th local variable called local.
+func Hidden(local string, n int) string { return local + "\x01" + strconv.Itoa(n) }
+
+// GlobalPrefix is the prefix of a variable in the namespace uri for which local
+// variables are not looked at.
+func GlobalPrefix(uri string) string { return globalPrefix + uri + "}" }
+
+const globalPrefix = "Q{\x02"
+
+// IsGlobal reports whether the uri read from a prefix is one of GlobalPrefix, and
+// returns the namespace.
+func IsGlobal(uri string) (string, bool) { return strings.CutPrefix(uri, "\x02") }
+
+// Renamed reports whether a variable reference in p has another name than the one
+// written: what is parsed again from a part of its text means something else.
+func (p *Parsed) Renamed() bool {
+	found := false
+	strmWalk(p.root, func(e Expr) bool {
+		if v, ok := e.(*VarRef); ok {
+			found = found || strings.IndexByte(v.Local, 1) >= 0 || strings.HasPrefix(v.Prefix, globalPrefix)
+		}
+		return !found
+	})
+	return found
 }
 
 func (p *parser) useFunc(prefix, local string, arity int) {

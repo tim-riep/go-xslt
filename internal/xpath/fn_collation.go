@@ -541,14 +541,20 @@ func ResolveCollationKeyer(uri string) (func(string) []byte, error) {
 // otherwise all be rejected as unsorted). caseOrder is XSLT's own
 // "upper-first"/"lower-first" spelling, or "" for the collation's own default.
 //
-// An unusable language tag returns nil — the codepoint comparison every caller
-// used before @lang was honoured at all — rather than an error: @lang is a
-// preference, not a demand for a specific collation the way @collation is.
+// A language that is not known is looked for without its last subtags; failing
+// that the answer is nil, as if there were no @lang (§13.1.3).
 func CollatorForLang(lang, caseOrder string) func(a, b string) int {
-	if xmltree.TrimSpace(lang) == "" {
-		return nil
+	lang = xmltree.TrimSpace(lang)
+	for {
+		if lang == "" {
+			return nil
+		}
+		if _, err := language.Parse(lang); err == nil {
+			break
+		}
+		lang = lang[:max(strings.LastIndexByte(lang, '-'), 0)]
 	}
-	uri := collUCA + "?fallback=yes;lang=" + xmltree.TrimSpace(lang)
+	uri := collUCA + "?fallback=yes;lang=" + lang
 	// The case order is a property of the collation (its caseFirst): it
 	// decides between strings that differ in nothing but case.
 	switch caseOrder {

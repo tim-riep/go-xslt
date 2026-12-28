@@ -167,11 +167,15 @@ func strbNewForkState(eng *engine, inner []instruction) (*strbForkState, error) 
 // reproducing the adjacent-text merge that writing straight to out would have
 // done (appendLiteralText's rule): without it, two branches whose results abut
 // as text would serialize the same but compare as two nodes instead of one.
-func strbAppendFrag(out, frag *xmltree.Node) {
+func strbAppendFrag(out, frag *xmltree.Node) error {
 	for _, a := range frag.Attrs {
 		appendAttrItem(out, a.NameRef, a.Value)
 	}
-	out.AddNS(frag.NSDecls()...)
+	for _, ns := range frag.NSDecls() {
+		if err := addNSItem(out, ns, nil); err != nil {
+			return errAt(nil, "%v", err)
+		}
+	}
 	for _, ch := range frag.Children {
 		if ch.Kind == xmltree.KindText && !ch.Atomic() && !out.NoAtomicMerge() {
 			if n := len(out.Children); n > 0 {
@@ -183,4 +187,5 @@ func strbAppendFrag(out, frag *xmltree.Node) {
 		}
 		out.Append(ch)
 	}
+	return nil
 }

@@ -2,6 +2,7 @@ package xslt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -1075,7 +1076,7 @@ entryKind:
 		if err := eng.checkSerializableItems(res, resultRoot); err != nil {
 			return nil, nil, err
 		}
-		if err := emitSequenceValueRef(res, resultRoot); err != nil {
+		if err := eng.emitSequenceValueRef(res, resultRoot); err != nil {
 			return nil, nil, err
 		}
 	default: // initial mode (named or unnamed)
@@ -2049,6 +2050,25 @@ func (eng *engine) bindVar(name xmltree.Name, v xpath.Object) {
 	eng.topFrame().bind(clark(name.Space, name.Local), v)
 }
 
+// bindLocal binds what the xsl:variable of a sequence constructor declares. Where
+// that is evaluated again in the frame of the last time (the branches of
+// xsl:analyze-string, an xsl:merge-action), a function item made then goes on
+// seeing the frame as it was.
+func (eng *engine) bindLocal(key string, v xpath.Object) {
+	f := eng.topFrame()
+	if eng.captureGen != 0 {
+		if _, again := f.lookup(key); again {
+			c := &scopeFrame{}
+			for _, sv := range f.vars {
+				c.bind(sv.key, sv.val)
+			}
+			eng.scopes[len(eng.scopes)-1] = c
+			f = c
+		}
+	}
+	f.bind(key, v)
+}
+
 // topFrame is the innermost frame of local variables, made if there is none.
 func (eng *engine) topFrame() *scopeFrame {
 	if len(eng.scopes) == 0 {
@@ -2077,8 +2097,9 @@ func (eng *engine) lookupVar(key string) (xpath.Object, bool) {
 func (eng *engine) varsResolvable(refs []string) bool {
 	localOf := func(key string) string {
 		if i := strings.LastIndexByte(key, '}'); i >= 0 {
-			return key[i+1:]
+			key = key[i+1:]
 		}
+		key, _, _ = strings.Cut(key, "\x01") // xpath.Hidden
 		return key
 	}
 	for _, ref := range refs {
@@ -2458,12 +2479,28 @@ func (eng *engine) packageGlobal(role string, vd *VarDef) (xpath.Object, bool) {
 	return v, true
 }
 
+// noScopes is the scopes of an env that sees no local variables.
+var noScopes = []*scopeFrame{}
+
+// resolveGlobal is ResolveVar past the local variables.
+//
+//go:noinline
+func (e *evalEnv) resolveGlobal(uri, local string) (xpath.Object, bool) {
+	env := evalEnv{eng: e.eng, el: e.el, scopes: noScopes}
+	return env.ResolveVar("Q{"+uri+"}", local)
+}
+
 func (e *evalEnv) ResolveVar(prefix, local string) (xpath.Object, bool) {
 	uri := ""
 	if strings.HasPrefix(prefix, "Q{") && strings.HasSuffix(prefix, "}") {
 		// A braced-EQName reference $Q{uri}local arrives with the pseudo-prefix
 		// "Q{uri}" (splitVarName); its namespace is explicit (variable-0119).
 		uri = prefix[2 : len(prefix)-1]
+		global := false
+		if uri, global = xpath.IsGlobal(uri); global {
+			// Past the local variables, one of which has the same name.
+			return e.resolveGlobal(uri, local)
+		}
 	} else if prefix != "" {
 		uri, _ = e.el.LookupPrefix(prefix)
 	}
@@ -3529,7 +3566,7 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		eng.bindVar(n.def.name, v)
+		eng.bindLocal(n.def.key, v)
 		return nil
 	case *callTemplate:
 		return eng.execCallTemplate(n, r, out)
@@ -3589,7 +3626,7 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		if err := eng.checkSerializableItems(v, out); err != nil {
 			return err
 		}
-		return emitSequenceValueRef(v, out)
+		return eng.emitSequenceValueRef(v, out)
 	case *analyzeString:
 		return eng.execAnalyzeString(n, r, out)
 	}
@@ -3802,7 +3839,7 @@ func holdsChild(out *xmltree.Node) bool {
 // attributes and namespaces at their places among the other items (XSLT 3.0
 // §5.7.1: none after a child), atomic values joined with their neighbours,
 // nodes contributed by reference copied into a tree.
-func flushItems(frag, out *xmltree.Node) error {
+func (eng *engine) flushItems(frag, out *xmltree.Node) error {
 	at := 0 // attributes written so far
 	ns := frag.NSDecls()
 	attrs := func(upTo int) error {
@@ -3810,7 +3847,9 @@ func flushItems(frag, out *xmltree.Node) error {
 			if afterChild(out) {
 				return errAt(nil, "err:XTDE0410: an attribute or namespace node cannot be added to an element after its children")
 			}
-			addNSItem(out, ns[0])
+			if err := addNSItem(out, ns[0], nil); err != nil {
+				return err
+			}
 		}
 		for ; at < len(frag.Attrs) && frag.Attrs[at].SeqIndex() <= upTo; at++ {
 			a := frag.Attrs[at]
@@ -3827,10 +3866,9 @@ func flushItems(frag, out *xmltree.Node) error {
 		}
 		switch nd, isRef := ch.RealItem().(*xmltree.Node); {
 		case isRef && !out.KeepDocItems():
-			if (nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) && afterChild(out) {
-				return errAt(nil, "err:XTDE0410: an attribute or namespace node cannot be added to an element after its children")
+			if err := eng.emitNode(nd, out, false, false); err != nil {
+				return err
 			}
-			deepCopyInto(nd, out)
 		case isRef:
 			out.Append(ch)
 		case ch.Kind == xmltree.KindText && ch.Atomic():
@@ -3838,7 +3876,7 @@ func flushItems(frag, out *xmltree.Node) error {
 		case ch.Kind == xmltree.KindText && ch.RealItem() != nil:
 			if arr, ok := ch.RealItem().(*xpath.Array); ok {
 				// In content an array is replaced by its members (§5.7.1).
-				if err := emitSequenceValueRef(xpath.Sequence{arr}, out); err != nil {
+				if err := eng.emitSequenceValueRef(xpath.Sequence{arr}, out); err != nil {
 					return err
 				}
 				continue
@@ -4567,7 +4605,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 			if out == nil {
 				return cv, nil
 			}
-			return nil, emitSequenceValueRef(cv, out)
+			return nil, eng.emitSequenceValueRef(cv, out)
 		}
 	}
 	// @as on xsl:template: the sequence constructor's result is converted to
@@ -4592,7 +4630,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 	// f:graft-to-parent hands back a child of a copied document node through
 	// a template declared as="node()", and root() of the node the caller
 	// receives must still be that document.
-	return nil, emitSequenceValueOpts(cv, out, true, true)
+	return nil, eng.emitSequenceValueOpts(cv, out, true, true)
 }
 
 // bodyValue evaluates the sequence constructor body of an @as-typed
@@ -4881,6 +4919,9 @@ func (eng *engine) execAttribute(n *attrInstr, r rt, out *xmltree.Node) error {
 			return errAt(n.el, "err:XTDE0865: xsl:attribute namespace must not be the reserved xmlns namespace")
 		}
 		qn.Space = uri
+		if uri == "" {
+			qn.Prefix = "" // no namespace, no prefix (XDM 3.1 §2.1)
+		}
 	}
 	// appendAttrItem (not a bare out.SetAttr) so several xsl:attribute
 	// instructions producing the SAME name into a discrete-sequence
@@ -4894,54 +4935,53 @@ func (eng *engine) execAttribute(n *attrInstr, r rt, out *xmltree.Node) error {
 	if err := eng.applyValidation(n.val, attr); err != nil {
 		return err
 	}
-	if out.Kind == xmltree.KindElement {
-		// A namespace declaration only has meaning attached to a genuine
-		// owning ELEMENT. A standalone xsl:attribute at the top of a
-		// sequence constructor (an @as-typed variable/param/function/
-		// template body, or bare xsl:sequence content) writes into a
-		// transient document-node collector instead — auto-declaring a
-		// namespace there would inject a phantom, unrequested namespace-node
-		// ITEM into the constructed SEQUENCE alongside the real attribute
-		// (as-1402: @as="attribute(my:elem, xs:untypedAtomic)+" over one
-		// prefixed xsl:attribute must yield exactly that one item).
-		ensureNamespaceInScope(out, qn.Space, qn.Prefix)
-	}
 	return nil
 }
 
-// ensureNamespaceInScope guarantees el (or an ancestor) carries an in-scope
-// namespace binding for uri, adding one to el itself if none already exists —
-// constructing an attribute or element in a non-null namespace implicitly
-// requires such a binding to exist (attribute-0806: xsl:attribute name=
-// "xmlns:xsl" namespace="http://whatever.example.com/" must still make that
-// URI visible on the namespace:: axis, even though "xmlns" itself can never
-// be used as the actual serialized prefix). preferPrefix is tried first
-// (falling back to "ns", then "ns0"/"ns1"/… on a collision); "xmlns" itself is
-// never a legal prefix so it is treated the same as an empty preference.
-func ensureNamespaceInScope(el *xmltree.Node, uri, preferPrefix string) {
-	if uri == "" {
+// bindName gives the constructed element el the declaration that name needs, its
+// own name or that of one of its attributes, unless el has it or inherits it
+// (namespace fixup, XSLT 3.0 §5.7.3). No other name of el has the prefix for
+// another namespace: attrFixupName.
+func bindName(el *xmltree.Node, name *xmltree.Name) {
+	if name.Space == "" || name.Prefix == "xml" {
 		return
 	}
+scopes:
 	for cur := el; cur != nil; cur = cur.Parent {
-		for _, ns := range cur.NSDecls() {
-			if ns.Value == uri {
-				return
+		if name.Prefix == "" && cur.Space() == "" {
+			break // no default namespace from above it
+		}
+		for _, ns := range cur.ScopeDecls() {
+			if ns.Local() == name.Prefix {
+				if ns.Value == name.Space {
+					return
+				}
+				break scopes
 			}
 		}
+		if cur.NSBarrier() {
+			break
+		}
 	}
-	taken := map[string]bool{}
-	for _, ns := range el.ScopeDecls() {
-		taken[ns.Local()] = true
+	el.AddNS(xmltree.NewFixupNS(el, name.Prefix, name.Space))
+}
+
+// bindNames is bindName for every name of el, and of the elements below it that
+// inherit namespaces from it.
+func bindNames(el *xmltree.Node) {
+	if el.NameRef != nil {
+		bindName(el, el.NameRef)
 	}
-	base := preferPrefix
-	if base == "" || base == "xmlns" {
-		base = "ns"
+	for _, a := range el.Attrs {
+		if a.Space() != "" {
+			bindName(el, a.NameRef)
+		}
 	}
-	prefix := base
-	for i := 0; taken[prefix]; i++ {
-		prefix = fmt.Sprintf("%s%d", base, i)
+	for _, c := range el.Children {
+		if c.Kind == xmltree.KindElement && !c.NSBarrier() {
+			bindNames(c)
+		}
 	}
-	el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri, Parent: el})
 }
 
 func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
@@ -4974,6 +5014,9 @@ func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
 			return errAt(n.el, "err:XTDE0835: xsl:element namespace must not be the reserved xmlns namespace")
 		}
 		qn.Space = uri
+		if uri == "" {
+			qn.Prefix = "" // no namespace, no prefix (XDM 3.1 §2.1)
+		}
 	case qn.Prefix == "" && !strings.HasPrefix(xmltree.TrimSpace(name), "Q{"):
 		// An unprefixed xsl:element name with no @namespace takes the default
 		// namespace in scope at the xsl:element's position in the stylesheet
@@ -4983,11 +5026,15 @@ func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
 			qn.Space = def
 		}
 	}
+	if qn.Prefix == "xmlns" {
+		qn.Prefix = "ns" // xmlns is never declared (Namespaces in XML §3)
+	}
 	el := xmltree.NewElement(qn)
 	if err := eng.applyAttrSets(n.useSets, n.el, r, el); err != nil {
 		return err
 	}
 	out.Append(el)
+	bindName(el, el.NameRef)
 	// Same fresh scope frame as execLitElement — see its comment.
 	eng.pushScope()
 	err = eng.execSequence(n.body, r, el)
@@ -5025,15 +5072,41 @@ func (eng *engine) copyScope(el, node, out *xmltree.Node, share bool) {
 			return
 		}
 		if from.NSBarrier() {
+			// Below xsl:copy or a literal element with inherit-namespaces="no":
+			// rare enough to be worked out each time.
+			if ns := newScopeNS(node); len(ns.binds) > 0 {
+				shareScope(el, out, ns, share)
+			}
 			return
 		}
 	}
 }
 
+// copyBarrier gives el, a copy of an element that does not inherit namespaces
+// from its parent, all it has in scope, and keeps the mark: what the copy's
+// ancestors declare is not what those of the original do.
+func copyBarrier(el, node *xmltree.Node) {
+	el.DeclareNS(newScopeNS(node).list())
+	el.SetNSBarrier(true)
+}
+
+// newScopeNS returns the namespaces in scope for el.
+func newScopeNS(el *xmltree.Node) *scopeNS {
+	ambient := el.InScopeNamespaces()
+	binds := make([]nsBinding, 0, len(ambient))
+	for pfx, uri := range ambient {
+		if uri != "" {
+			binds = append(binds, nsBinding{pfx, uri})
+		}
+	}
+	slices.SortFunc(binds, func(a, b nsBinding) int { return strings.Compare(a.pfx, b.pfx) })
+	return &scopeNS{binds: binds}
+}
+
 // shareScope is copyScope for the namespaces ns.
 func shareScope(el, out *xmltree.Node, ns *scopeNS, share bool) {
 	list := ns.list()
-	if share && !disableNSShare && !el.NSBarrier() {
+	if share && !disableNSShare {
 		if cover := out.NSCover(); cover != nil && cover.Declares(list) {
 			el.SetNSDecls(nil)
 			el.MarkNSAbove(out)
@@ -5057,28 +5130,27 @@ func (eng *engine) copiedScope(node, from *xmltree.Node) *scopeNS {
 	// Every element below from without a declaration of its own has its
 	// bindings: they are gathered once for all of them.
 	c := &eng.patState().copied
-	if c.from != from || c.top.Parent != nil && !c.top.NSBarrier() {
-		ambient := from.InScopeNamespaces()
+	if c.from != from || c.top.Parent != nil {
 		c.top = from
-		for c.top.Parent != nil && !c.top.NSBarrier() {
+		for c.top.Parent != nil {
 			c.top = c.top.Parent
 		}
-		binds := make([]nsBinding, 0, len(ambient))
-		for pfx, uri := range ambient {
-			if uri != "" {
-				binds = append(binds, nsBinding{pfx, uri})
-			}
-		}
-		slices.SortFunc(binds, func(a, b nsBinding) int { return strings.Compare(a.pfx, b.pfx) })
-		c.from, c.all, c.prefixed = from, &scopeNS{binds: binds}, nil
+		c.from, c.all, c.prefixed = from, newScopeNS(from), nil
 	}
-	if b := c.all.binds; node.Prefix() == "" && len(b) > 0 && b[0].pfx == "" && b[0].uri != node.Space() {
+	if b := c.all.binds; len(b) > 0 && b[0].pfx == "" {
 		// An element with an unprefixed name has the default namespace that
-		// name says, or none, whatever a constructed tree's ancestors declare.
-		if c.prefixed == nil {
-			c.prefixed = &scopeNS{binds: b[1:]}
+		// name says, or none, whatever a constructed tree's ancestors declare,
+		// and so have those below it.
+		undone := node.Prefix() == "" && b[0].uri != node.Space()
+		for n := node; n != from && !undone; n = n.Parent {
+			undone = n.Space() == ""
 		}
-		return c.prefixed
+		if undone {
+			if c.prefixed == nil {
+				c.prefixed = &scopeNS{binds: b[1:]}
+			}
+			return c.prefixed
+		}
 	}
 	return c.all
 }
@@ -5166,7 +5238,9 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		// an identity-style body copies), carved from a shared slab.
 		el.Attrs = eng.nodeList(len(node.Attrs))
 		el.Children = eng.nodeList(len(node.Children))
-		eng.copyScope(el, node, out, !n.noCopyNS && !n.noInheritNS && len(n.useSets) == 0)
+		if !n.noCopyNS {
+			eng.copyScope(el, node, out, !n.noInheritNS && len(n.useSets) == 0)
+		}
 		if len(n.useSets) > 0 {
 			// (With no use-attribute-sets, applyAttrSets would hide and
 			// restore the local scopes around a walk of no names.)
@@ -5184,20 +5258,16 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 			el.SetBase(retainedBase(el, node))
 		}
 		out.Append(el)
+		if el.Space() != "" {
+			// With copy-namespaces="no" (§11.9.1), and where the source tree has
+			// no declaration for the name.
+			bindName(el, el.NameRef)
+		}
 		if err := eng.execSequence(n.body, r, el); err != nil {
 			return err
 		}
 		if ch := el.Children; len(ch) > 1 || len(ch) == 1 && !ch[0].Finished() {
 			xmltree.FinishContent(el)
-		}
-		if n.noCopyNS {
-			// XSLT 3.0 §11.9.1: with copy-namespaces="no" the copy keeps only
-			// the bindings namespace fixup demands. It is pruned AFTER the body
-			// has run because the body is what supplies the attributes whose
-			// names those bindings may be needed for (si-copy-020/026). Only
-			// the copied element itself: the body's own content keeps the
-			// namespaces its constructors gave it.
-			pruneOwnNamespaces(el)
 		}
 		if n.noInheritNS {
 			markNSBarrier(el, 0)
@@ -5240,7 +5310,9 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		if afterChild(out) {
 			return errAt(n.el, "err:XTDE0410: cannot copy a namespace node after non-attribute content")
 		}
-		addNSItem(out, &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: node.NameRef, Value: node.Value, Parent: out})
+		if err := copyNSItem(out, node); err != nil {
+			return errAt(n.el, "%v", err)
+		}
 	case xmltree.KindComment:
 		out.Append(&xmltree.Node{Kind: xmltree.KindComment, Value: node.Value})
 	case xmltree.KindPI:
@@ -5339,52 +5411,26 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 	// exactly one child was appended per source node, which is the case for
 	// the element/text/comment/PI kinds (a document node flattens, and is not
 	// paired).
-	// The same positional pairing also carries the copied elements' in-scope
-	// namespaces (below), so it is built unconditionally.
 	var srcNodes []*xmltree.Node
 	before := len(out.Children)
 	beforeAttrs := len(out.Attrs)
-	for _, it := range xpath.Flatten(xpath.Items(v)) {
-		if nd, ok := it.(*xmltree.Node); ok {
-			srcNodes = append(srcNodes, nd)
+	if n.copyAccumulators || n.val != nil {
+		for _, it := range xpath.Flatten(xpath.Items(v)) {
+			if nd, ok := it.(*xmltree.Node); ok {
+				srcNodes = append(srcNodes, nd)
+			}
 		}
 	}
 	if err := eng.checkSerializableItems(v, out); err != nil {
 		return err
 	}
 	// Arrays flatten into their members; nodes deep-copy, atomics become text.
-	if err := emitSequenceValue(v, out); err != nil {
+	if err := eng.emitSequenceValue(v, out); err != nil {
 		return err
 	}
-	paired := len(srcNodes) > 0 && len(out.Children)-before == len(srcNodes)
-	if n.copyAccumulators && paired {
+	if n.copyAccumulators && len(out.Children)-before == len(srcNodes) {
 		for i, src := range srcNodes {
 			eng.recordAccOrigin(out.Children[before+i], src)
-		}
-	}
-	if !n.noCopyNS && paired {
-		// copy-namespaces="yes" (the default) copies ALL of the original
-		// element's in-scope namespaces, not just the declarations written on
-		// the element itself — a prefix bound several levels up in the source
-		// is part of what the copy is (copy-3702/copy-1220). deepCopyInto only
-		// carries an element's own NS list, which is what the descendants of
-		// the copy need; the OUTERMOST copy needs the full set, exactly as
-		// xsl:copy already gives it (copyScope).
-		for i, src := range srcNodes {
-			dst := out.Children[before+i]
-			if dst.Kind != xmltree.KindElement || src.Kind != xmltree.KindElement {
-				continue
-			}
-			// NOTE: the suite's copy-1220/1221 additionally expect a copied
-			// element NOT to inherit the constructing parent's namespaces
-			// (an NSBarrier on dst and on noCopyNS's pruned copies).
-			// Re-measured 2026-09-13 after fixing exclude-result-prefixes
-			// "#all" (see excludedResultURIs): still a net loss, and worse
-			// than previously recorded — copy-0614/0618/0620/0622/0624/0626
-			// and namespace-4302 all regress (7 broken) to fix only
-			// copy-1220 (1 gained; copy-1221 stays broken even so) — so the
-			// copy keeps inheriting; those two stay as the known residual.
-			eng.copyScope(dst, src, out, true)
 		}
 	}
 	if n.noCopyNS {
@@ -5494,10 +5540,11 @@ func cloneTree(n *xmltree.Node) *xmltree.Node {
 		return d
 	case xmltree.KindElement:
 		el := xmltree.NewElementRef(n.NameRef)
-		el.SetNSBarrier(n.NSBarrier()) // see deepCopyInto's note on this field
 		el.CopyNSMarks(n)
 		xmltree.CopyTypeInfo(el, n)
-		if !el.ShareNSOf(n) {
+		if n.NSBarrier() {
+			copyBarrier(el, n)
+		} else if !el.ShareNSOf(n) {
 			for _, ns := range n.NSDecls() {
 				el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: el})
 			}
@@ -5696,14 +5743,14 @@ func (eng *engine) checkSerializableItems(v xpath.Object, out *xmltree.Node) err
 
 // emitSequenceValue writes an evaluated sequence into content: arrays are
 // flattened, nodes are deep-copied, atomic values become space-separated text.
-func emitSequenceValue(v xpath.Object, out *xmltree.Node) error {
-	return emitSequenceValueOpts(v, out, false, false)
+func (eng *engine) emitSequenceValue(v xpath.Object, out *xmltree.Node) error {
+	return eng.emitSequenceValueOpts(v, out, false, false)
 }
 
 // emitSequenceValueRef is emitSequenceValue for xsl:sequence, whose nodes are
 // contributed by reference (see emitSequenceValueOpts).
-func emitSequenceValueRef(v xpath.Object, out *xmltree.Node) error {
-	return emitSequenceValueOpts(v, out, false, true)
+func (eng *engine) emitSequenceValueRef(v xpath.Object, out *xmltree.Node) error {
+	return eng.emitSequenceValueOpts(v, out, false, true)
 }
 
 // emitSequenceValueOpts is emitSequenceValue with control over whether a
@@ -5716,10 +5763,10 @@ func emitSequenceValueRef(v xpath.Object, out *xmltree.Node) error {
 // if the body had written into the output directly (doe-0180..0182). It is
 // false for xsl:copy-of and friends, where the node is a COPY of one captured
 // in a temporary tree and d-o-e does not survive (doe-0183..0186).
-func emitSequenceValueOpts(v xpath.Object, out *xmltree.Node, keepRaw, byRef bool) error {
+func (eng *engine) emitSequenceValueOpts(v xpath.Object, out *xmltree.Node, keepRaw, byRef bool) error {
 	if ns, ok := v.(xpath.NodeSet); ok && !hasCarrier(ns) {
 		for _, nd := range ns {
-			if err := emitNode(nd, out, keepRaw, byRef); err != nil {
+			if err := eng.emitNode(nd, out, keepRaw, byRef); err != nil {
 				return err
 			}
 		}
@@ -5740,7 +5787,7 @@ func emitSequenceValueOpts(v xpath.Object, out *xmltree.Node, keepRaw, byRef boo
 	}
 	for _, it := range items {
 		if nd, ok := it.(*xmltree.Node); ok {
-			if err := emitNode(nd, out, keepRaw, byRef); err != nil {
+			if err := eng.emitNode(nd, out, keepRaw, byRef); err != nil {
 				return err
 			}
 			continue
@@ -5762,7 +5809,7 @@ func emitSequenceValueOpts(v xpath.Object, out *xmltree.Node, keepRaw, byRef boo
 }
 
 // emitNode is emitSequenceValueOpts for one node.
-func emitNode(nd, out *xmltree.Node, keepRaw, byRef bool) error {
+func (eng *engine) emitNode(nd, out *xmltree.Node, keepRaw, byRef bool) error {
 	if keepRaw && nd.Kind == xmltree.KindText && nd.Raw() && !nd.Atomic() {
 		t := xmltree.NewText(nd.Value)
 		t.SetRaw(true)
@@ -5804,7 +5851,22 @@ func emitNode(nd, out *xmltree.Node, keepRaw, byRef bool) error {
 		out.Append(xmltree.NewCarrier(nd))
 		return nil
 	}
+	if nd.Kind == xmltree.KindNamespace {
+		if err := copyNSItem(out, nd); err != nil {
+			return errAt(nil, "%v", err)
+		}
+		return nil
+	}
 	deepCopyInto(nd, out)
+	if nd.Kind == xmltree.KindElement && out.Children != nil {
+		// The copy gets every namespace in scope for the original, not only
+		// what the element itself declares (XSLT 3.0 §5.7.1, §11.9.2: copy-3702).
+		// (The suite's copy-1220 and copy-1221 want it to inherit nothing from
+		// its new parent, against §5.7.1.)
+		cp := out.Children[len(out.Children)-1]
+		eng.copyScope(cp, nd, out, true)
+		cp.SetNSBarrier(false) // that was for its old parent
+	}
 	return nil
 }
 
@@ -5928,16 +5990,13 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 	case xmltree.KindElement:
 		el := alloc.New()
 		el.Kind, el.NameRef = xmltree.KindElement, node.NameRef
-		// A namespace-inheritance barrier (inherit-namespaces="no") is part of
-		// what the element's in-scope namespaces ARE, so a copy has to keep it
-		// — otherwise the copy silently re-inherits the ambient bindings at its
-		// new position and the whole point of the attribute is lost as soon as
-		// the constructed element passes through an @as-typed body, an
-		// xsl:copy-of, or the result-tree copy (namespace-0913/0914).
-		el.SetNSBarrier(node.NSBarrier())
+		// inherit-namespaces="no" is part of what the element's in-scope
+		// namespaces are, so a copy keeps it (copyBarrier; namespace-0913/0914).
 		el.CopyNSMarks(node)
 		xmltree.CopyTypeInfo(el, node)
-		if node.SharesNS() {
+		if node.NSBarrier() {
+			copyBarrier(el, node)
+		} else if node.SharesNS() {
 			el.ShareNSOf(node)
 		} else {
 			for _, ns := range node.NSDecls() {
@@ -6008,16 +6067,6 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		}
 	case xmltree.KindAttribute:
 		xmltree.CopyTypeInfo(appendAttrItem(out, node.NameRef, node.Value), node)
-	case xmltree.KindNamespace:
-		// A namespace-node ITEM (e.g. xsl:copy-of over a namespace:: axis
-		// step) contributes a namespace binding to the constructed element —
-		// the serializer's own conflict resolution then renumbers whichever
-		// OTHER binding (e.g. the element's own name prefix) collides with
-		// this explicit one, exactly as a real xsl:namespace would
-		// (namespace-2001).
-		nn := alloc.New()
-		nn.Kind, nn.NameRef, nn.Value, nn.Parent = xmltree.KindNamespace, node.NameRef, node.Value, out
-		addNSItem(out, nn)
 	case xmltree.KindComment:
 		c := alloc.New()
 		c.Kind, c.Value = xmltree.KindComment, node.Value
@@ -6055,17 +6104,78 @@ func appendAttrItem(out *xmltree.Node, name *xmltree.Name, value string) *xmltre
 		out.Attrs = append(out.Attrs, a)
 		return a
 	}
-	return out.SetAttrRef(attrFixupName(out, name), value)
+	if out.Kind == xmltree.KindElement && name.Space != "" {
+		name = attrFixupName(out, name)
+		bindName(out, name)
+	}
+	return out.SetAttrRef(name, value)
 }
 
 // addNSItem adds the new namespace node ns to out: to the scope of an element,
 // or as an item of a sequence being built, which remembers its place in it (as
-// appendAttrItem has it).
-func addNSItem(out, ns *xmltree.Node) {
+// appendAttrItem has it). Two namespace nodes of one name and different values
+// are an error (XSLT 3.0 §5.7.1), but one that was only made for the names of the
+// element (bindName) gives way, and those names get another prefix. So does the
+// declaration of a namespace that lit, the literal result element of the
+// stylesheet that makes out (or nil), excludes: it is there for the names only.
+func addNSItem(out, ns, lit *xmltree.Node) error {
 	if out.Kind != xmltree.KindElement {
 		ns.SetSeqIndex(len(out.Children))
+		out.AddNS(ns)
+		return nil
+	}
+	pfx := ns.Local()
+	if pfx == "" && out.Space() == "" {
+		return errors.New("err:XTDE0440: cannot declare a default namespace on an element that is itself in no namespace")
+	}
+	for i, had := range out.ScopeDecls() {
+		if had.Local() != pfx {
+			continue
+		}
+		if had.Value == ns.Value {
+			if !had.IsFixup() {
+				return nil
+			}
+		} else if !had.IsFixup() && (lit == nil || !excludedResultURIs(lit)[had.Value]) {
+			return fmt.Errorf("err:XTDE0430: conflicting namespace nodes for prefix %q", pfx)
+		}
+		if out.NSAbove() {
+			out.OwnScope(out)
+		}
+		out.OwnNSDecls()[i] = ns
+		if had.Value != ns.Value {
+			renamePrefix(out, pfx, had.Value)
+		}
+		return nil
 	}
 	out.AddNS(ns)
+	return nil
+}
+
+// copyNSItem is addNSItem for a copy of the namespace node ns.
+func copyNSItem(out, ns *xmltree.Node) error {
+	return addNSItem(out, &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: out}, nil)
+}
+
+// renamePrefix gives the names of el that have prefix pfx for the namespace uri
+// another prefix, which el has not used.
+func renamePrefix(el *xmltree.Node, pfx, uri string) {
+	fresh := xmltree.Name{Space: uri, Prefix: pfx}
+	if pfx == "" {
+		fresh.Prefix = "ns"
+	}
+	fresh.Prefix = freePrefix(el, &fresh)
+	rename := func(n *xmltree.Node) {
+		if n.Prefix() == pfx && n.Space() == uri {
+			fresh.Local = n.Local()
+			n.SetQName(fresh)
+			bindName(el, n.NameRef)
+		}
+	}
+	rename(el)
+	for _, a := range el.Attrs {
+		rename(a)
+	}
 }
 
 // nodeList returns an empty node list with room for k nodes (nil for none):
@@ -6092,21 +6202,22 @@ func appendAttrItemFrom(alloc *xmltree.NodeAlloc, out *xmltree.Node, name *xmltr
 	if out.NoAtomicMerge() || (out.Kind == xmltree.KindDocument && out.KeepDocItems()) {
 		return appendAttrItem(out, name, value)
 	}
-	return out.SetAttrFrom(alloc, attrFixupName(out, name), value)
+	if out.Kind == xmltree.KindElement && name.Space != "" {
+		name = attrFixupName(out, name)
+		bindName(out, name)
+	}
+	return out.SetAttrFrom(alloc, name, value)
 }
 
 // attrFixupName applies XSLT namespace fixup (§5.7.3) to an attribute being
-// added to a constructed element: when its prefix is already bound on that
+// added to a constructed element, whose name is in a namespace: when its prefix is already bound on that
 // element to a DIFFERENT namespace URI, the attribute gets a fresh prefix so
 // both bindings can coexist. Without it two attributes copied from different
 // namespaces but written with the same prefix end up indistinguishable — same
 // lexical name, and only one declarable binding (bug-1501/1601). The expanded
 // name is untouched, so SetAttr's by-expanded-name replacement is unaffected.
 func attrFixupName(out *xmltree.Node, name *xmltree.Name) *xmltree.Name {
-	if out.Kind != xmltree.KindElement || name.Space == "" {
-		return name
-	}
-	if name.Prefix == "" {
+	if name.Prefix == "" || name.Prefix == "xmlns" {
 		// An attribute in a namespace needs a prefix: "if the attribute is
 		// in a non-null namespace and no prefix is specified, then the
 		// namespace fixup process will invent a prefix" (XSLT 3.0 §11.3).
@@ -6121,9 +6232,15 @@ func attrFixupName(out *xmltree.Node, name *xmltree.Name) *xmltree.Name {
 	if !attrPrefixConflicts(out, name) {
 		return name
 	}
+	return &xmltree.Name{Local: name.Local, Space: name.Space, Prefix: freePrefix(out, name)}
+}
+
+// freePrefix returns a prefix for name, made from its own, that el does not have
+// for another namespace.
+func freePrefix(out *xmltree.Node, name *xmltree.Name) string {
 	var taken map[string]string
+	cand := xmltree.Name{Local: name.Local, Space: name.Space}
 	for i := 1; ; i++ {
-		cand := &xmltree.Name{Local: name.Local, Space: name.Space}
 		cand.Prefix = name.Prefix + "_" + strconv.Itoa(i)
 		if i == 8 {
 			taken = prefixesOf(out)
@@ -6133,8 +6250,8 @@ func attrFixupName(out *xmltree.Node, name *xmltree.Name) *xmltree.Name {
 				continue
 			}
 		}
-		if !attrPrefixConflicts(out, cand) {
-			return cand
+		if !attrPrefixConflicts(out, &cand) {
+			return cand.Prefix
 		}
 	}
 }
@@ -7010,15 +7127,40 @@ func (eng *engine) resolveSortAttrs(sk sortKey, el *xmltree.Node, ctx rt) (dataT
 		if lang != "" && !isValidLangLiteral(lang) {
 			return "", "", "", nil, errAt(sk.el, "err:XTDE0030: invalid value %q for xsl:sort/@lang", lang)
 		}
-		// NOTE: @lang is NOT turned into a locale-tailored collation here, the
-		// way xsl:merge-key's is. Measured: it wins nothing in the suite and
-		// costs sort-018, whose "en"+case-order="upper-first" ordering the
-		// engine's own case-order tiebreak produces and a UCA collator does
-		// not (golang.org/x/text/collate has no caseFirst control). xsl:merge
-		// needs the tailoring — its inputs are pre-sorted in Swedish order and
-		// are otherwise rejected as unsorted — and xsl:sort does not.
+		if sk.collation == nil {
+			if lc := eng.langCollator(lang, caseOrder); lc != nil {
+				coll, caseOrder = lc, ""
+			}
+		}
 	}
 	return dataType, order, caseOrder, coll, nil
+}
+
+// langCollator is xpath.CollatorForLang, whose collators are kept for the run:
+// a sort in a template is made for many short lists.
+func (eng *engine) langCollator(lang, caseOrder string) func(a, b string) int {
+	type langColl struct {
+		lang, caseOrder string
+		coll            func(a, b string) int
+	}
+	if lang == "" {
+		return nil
+	}
+	const key = "langCollator"
+	known, _ := eng.scratch[key].([]langColl)
+	for _, k := range known {
+		if k.lang == lang && k.caseOrder == caseOrder {
+			return k.coll
+		}
+	}
+	coll := xpath.CollatorForLang(lang, caseOrder)
+	if len(known) < 16 {
+		if eng.scratch == nil {
+			eng.scratch = map[string]any{}
+		}
+		eng.scratch[key] = append(known, langColl{lang, caseOrder, coll})
+	}
+	return coll
 }
 
 // sortKeyValue evaluates one xsl:sort key for one item, returning both the
@@ -7205,16 +7347,100 @@ func (eng *engine) sortNodes(nodes []*xmltree.Node, sorts []sortKey, el *xmltree
 	return out, nil
 }
 
+// sortItem is an item to sort: its keys as strings, as values and as numbers.
+type sortItem struct {
+	keys []string
+	vals []xpath.Object
+	nums []float64 // keys[ki] as a number, for the data-type="number" columns
+}
+
+// sortComparator compares two of items, given by their places.
+func sortComparator(items []sortItem, cols []sortColumn) func(ai, bi int) int {
+	return func(ai, bi int) int {
+		a, b := &items[ai], &items[bi]
+		for ki := range cols {
+			col := &cols[ki]
+			var cmp int
+			switch col.kind {
+			case sortColValue:
+				cmp = compareAtomicKey(a.vals[ki], b.vals[ki])
+			case sortColNumber:
+				cmp = compareNumberKey(a.nums[ki], b.nums[ki])
+			case sortColExact:
+				cmp = compareExactKey(a.nums[ki], b.nums[ki], a.vals[ki], b.vals[ki])
+			case sortColText:
+				cmp = strings.Compare(a.keys[ki], b.keys[ki])
+			case sortColCase:
+				cmp = compareCaseOrderKey(a.keys[ki], b.keys[ki], col.lowerFirst)
+			default:
+				cmp = col.coll(a.keys[ki], b.keys[ki])
+			}
+			if cmp == 0 {
+				continue
+			}
+			if col.desc {
+				return -cmp
+			}
+			return cmp
+		}
+		return 0
+	}
+}
+
+// noKeys says which sort keys have no value: at by item and column, in by column.
+// The empty sequence comes before every value, the zero-length string and NaN
+// included (XSLT 3.0 §13.1.2). With a data-type it is converted, to those two.
+type noKeys struct{ at, in []bool }
+
+// add notes the key of item i, one of n, in column si, one of nk.
+func (k *noKeys) add(i, si, n, nk int) {
+	if k.at == nil {
+		k.at, k.in = make([]bool, n*nk), make([]bool, nk)
+	}
+	k.at[i*nk+si], k.in[si] = true, true
+}
+
+// columns puts a column in front of each that lacks a key somewhere, in which an
+// item without one has the lower value.
+func (k *noKeys) columns(cols []sortColumn, items []sortItem) []sortColumn {
+	nk := len(k.in)
+	var out []sortColumn
+	for si, col := range cols {
+		if k.in[si] {
+			out = append(out, sortColumn{kind: sortColText, desc: col.desc})
+		}
+		out = append(out, col)
+	}
+	for i := range items {
+		it := &items[i]
+		wide := sortItem{make([]string, 0, len(out)), make([]xpath.Object, 0, len(out)), nil}
+		for si := range cols {
+			if k.in[si] {
+				has := "1"
+				if k.at[i*nk+si] {
+					has = ""
+				}
+				wide.keys, wide.vals = append(wide.keys, has), append(wide.vals, nil)
+				if it.nums != nil {
+					wide.nums = append(wide.nums, 0)
+				}
+			}
+			wide.keys, wide.vals = append(wide.keys, it.keys[si]), append(wide.vals, it.vals[si])
+			if it.nums != nil {
+				wide.nums = append(wide.nums, it.nums[si])
+			}
+		}
+		*it = wide
+	}
+	return out
+}
+
 // sortOrder is the order the sort keys put nodes in, as indexes into it. With
 // groups, nodes are the first items of these groups, and each key is evaluated
 // with the group's own current-group() and current-grouping-key(). The next call
 // writes over it.
 func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []sortKey, el *xmltree.Node, ctx rt) ([]int, error) {
-	type keyed struct {
-		keys []string
-		vals []xpath.Object
-		nums []float64 // keys[ki] as a number, for the data-type="number" columns
-	}
+	none := &noKeys{} // the keys with no value, of columns without a data-type
 	dataTypes := make([]string, len(sorts))
 	orders := make([]string, len(sorts))
 	caseOrders := make([]string, len(sorts))
@@ -7266,7 +7492,7 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 		allOrderable[si] = sk.dataType == nil
 	}
 	n, nk := len(nodes), len(sorts)
-	items := make([]keyed, n)
+	items := make([]sortItem, n)
 	// One flat array per column serves every item's keys and vals (and nums
 	// below), sliced per item: the per-item slices were four or five small
 	// allocations for each of the nodes sorted.
@@ -7278,7 +7504,7 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 		if groups != nil {
 			eng.enterGroup(groups[i])
 		}
-		k := keyed{keys: keysFlat[i*nk : (i+1)*nk : (i+1)*nk], vals: valsFlat[i*nk : (i+1)*nk : (i+1)*nk]}
+		k := sortItem{keys: keysFlat[i*nk : (i+1)*nk : (i+1)*nk], vals: valsFlat[i*nk : (i+1)*nk : (i+1)*nk]}
 		for si, sk := range sorts {
 			if sk.sel != nil {
 				// The usual key, a path to one unannotated node (or to none):
@@ -7295,7 +7521,9 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 				}
 				if isNodes {
 					if len(ns) == 0 {
-						k.keys[si] = ""
+						if sk.dataType == nil {
+							none.add(i, si, n, nk)
+						}
 						continue
 					}
 					if (len(ns) == 1 || eng.bc10At(sk.el)) && xpath.NodeAtomizesUntyped(ns[0]) {
@@ -7358,6 +7586,8 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 				atoms = oneAtom[:1]
 			} else if nAtoms > 1 {
 				return nil, errAt(sk.el, "err:XTTE1020: the xsl:sort key value is a sequence of %d items", nAtoms)
+			} else if nAtoms == 0 && sk.dataType == nil {
+				none.add(i, si, n, nk)
 			}
 			if allNumeric[si] {
 				if num, empty := sortKeyIsNumeric(atoms); !empty {
@@ -7469,35 +7699,10 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 	for ki := range sorts {
 		cols[ki] = newSortColumn(dataTypes[ki], orders[ki], caseOrders[ki], colls[ki])
 	}
-	cmpItems := func(ai, bi int) int {
-		a, b := &items[ai], &items[bi]
-		for ki := range cols {
-			col := &cols[ki]
-			var cmp int
-			switch col.kind {
-			case sortColValue:
-				cmp = compareAtomicKey(a.vals[ki], b.vals[ki])
-			case sortColNumber:
-				cmp = compareNumberKey(a.nums[ki], b.nums[ki])
-			case sortColExact:
-				cmp = compareExactKey(a.nums[ki], b.nums[ki], a.vals[ki], b.vals[ki])
-			case sortColText:
-				cmp = strings.Compare(a.keys[ki], b.keys[ki])
-			case sortColCase:
-				cmp = compareCaseOrderKey(a.keys[ki], b.keys[ki], col.lowerFirst)
-			default:
-				cmp = col.coll(a.keys[ki], b.keys[ki])
-			}
-			if cmp == 0 {
-				continue
-			}
-			if col.desc {
-				return -cmp
-			}
-			return cmp
-		}
-		return 0
+	if none.at != nil {
+		cols = none.columns(cols, items)
 	}
+	cmpItems := sortComparator(items, cols)
 	// A stable sort's result is the one ordering by (keys, original position).
 	// When every key compares by a total preorder — numbers (NaN lowest), or
 	// strings by code point, with or without @case-order — that ordering is
@@ -7591,7 +7796,7 @@ func compareCaseOrderKey(a, b string, lowerFirst bool) int {
 // compareNumberKey's for the value and number data types), negated for a
 // descending column.
 type sortColumn struct {
-	kind       uint8 // sortColValue, sortColNumber, sortColText, sortColCase or sortColColl
+	kind       uint8 // sortColValue, sortColNumber, sortColText, sortColCase, or sortColColl
 	desc       bool
 	lowerFirst bool                  // sortColCase: @case-order="lower-first"
 	coll       func(a, b string) int // sortColColl: the collation

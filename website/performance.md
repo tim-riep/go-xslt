@@ -2214,8 +2214,20 @@ libxslt's time to where it is now:
 - a fifty-second round replaced the six scanners that looked for declarations in
   a DTD by one reader that checks all of its grammar, and the way entities are
   put in. It is about results; documents without a DTD cost what they did.
+- a fifty-third round compared random stylesheets with another processor: names of
+  constructed elements and attributes have their namespace nodes, prefixes are
+  kept where they can be, what `inherit-namespaces="no"` and
+  `copy-namespaces="no"` keep out is what the specification says, and patterns
+  with a self or descendant step and several predicates match what they should. It
+  is about results alone.
+- a fifty-fourth round did the same with the instructions: a local variable no
+  longer hides one of the same name behind the end of the instruction it is
+  declared in, `lang` of `xsl:sort` sorts as the language does, sort and merge keys
+  without a value come first, and `xsl:on-empty` is evaluated only where it is
+  used. It is about results; the names are settled when the stylesheet is
+  compiled.
 
-The sixth to fifty-second rounds were each measured on Linux (a 4-core x86-64
+The sixth to fifty-fourth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

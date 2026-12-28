@@ -580,6 +580,16 @@ func (n *Node) AddNS(ns ...*Node) {
 	e.NS = append(e.NS, ns...)
 }
 
+// NewFixupNS returns the declaration that namespace fixup (XSLT 3.0 §5.7.3) gives
+// the element parent for one of its names. It gives way to one that the stylesheet
+// makes for the same prefix (IsFixup).
+func NewFixupNS(parent *Node, prefix, uri string) *Node {
+	return &Node{Kind: KindNamespace, NameRef: &Name{Local: prefix}, Value: uri, Parent: parent, flags: nodeFlagFixup}
+}
+
+// IsFixup reports whether the namespace node n was made by NewFixupNS.
+func (n *Node) IsFixup() bool { return n.flags&nodeFlagFixup != 0 }
+
 // SetNSDecls replaces this element's declared namespace nodes.
 func (n *Node) SetNSDecls(v []*Node) {
 	if v == nil && n.extPtr == nil {

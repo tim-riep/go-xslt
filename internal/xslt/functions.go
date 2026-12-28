@@ -1182,7 +1182,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 	frag.SetEphemeral(true)
 	eng.tempOutputDepth++
 	if made != nil {
-		err = emitSequenceValueRef(made, frag)
+		err = eng.emitSequenceValueRef(made, frag)
 	} else {
 		err = eng.execSequence(fd.body, r, frag)
 	}

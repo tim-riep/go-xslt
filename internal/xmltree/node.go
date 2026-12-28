@@ -180,6 +180,8 @@ const (
 	nodeFlagNSAbove
 	// nodeFlagAtomic: see Node.Atomic.
 	nodeFlagAtomic
+	// nodeFlagFixup: see NewFixupNS.
+	nodeFlagFixup
 )
 
 // XSINS is the XML Schema instance namespace.
@@ -714,25 +716,75 @@ func (n *Node) LookupPrefix(prefix string) (string, bool) {
 				return ns.Value, true
 			}
 		}
+		if prefix == "" && cur.undoesDefault() {
+			break
+		}
 		if cur.NSBarrier() {
-			break // inherit-namespaces="no": stop before the parent
+			return cur.lookupPastBarrier(prefix)
 		}
 	}
 	return "", false
 }
 
-// InScopeNamespaces returns all prefix->uri bindings in scope at this node.
+// lookupPastBarrier goes on with LookupPrefix above n, which has NSBarrier: what
+// the parent declares is not in scope.
+func (n *Node) lookupPastBarrier(prefix string) (string, bool) {
+	p := n.Parent
+	if p == nil {
+		return "", false
+	}
+	for _, ns := range p.ScopeDecls() {
+		if ns.Local() == prefix {
+			return "", false
+		}
+	}
+	switch {
+	case prefix == "" && p.undoesDefault():
+		return "", false
+	case p.NSBarrier():
+		return p.lookupPastBarrier(prefix)
+	case p.Parent == nil:
+		return "", false
+	}
+	return p.Parent.LookupPrefix(prefix)
+}
+
+// declsFor returns the declarations of n; hidden asks for those that the child of
+// n the walk comes from does not get, which are all n has in scope if n gets
+// them from a copy above it (NSAbove).
+func (n *Node) declsFor(hidden bool) []*Node {
+	if hidden {
+		return n.ScopeDecls()
+	}
+	return n.NSDecls()
+}
+
+// undoesDefault reports whether n is an element without a namespace: for it and
+// below it no default namespace of an ancestor is in scope, though a constructed
+// element holds no declaration that says so (XSLT 3.0 §5.7.1).
+func (n *Node) undoesDefault() bool {
+	return n.Kind == KindElement && n.Space() == ""
+}
+
+// InScopeNamespaces returns all prefix->uri bindings in scope at this node; one
+// that hides an ancestor's has the URI "". An element with NSBarrier does not get
+// those of its parent, but those of the ancestors above it that the parent has no
+// other declaration for (XSLT 3.0 §5.7.1: each constructed element copies its own
+// to all its descendants).
 func (n *Node) InScopeNamespaces() map[string]string {
 	out := map[string]string{}
-	for cur := n; cur != nil; cur = cur.Parent {
-		for _, ns := range cur.NSDecls() {
-			if _, seen := out[ns.Local()]; !seen {
-				out[ns.Local()] = ns.Value
+	noDefault := false
+	for cur, hidden := n, false; cur != nil; cur, hidden = cur.Parent, cur.NSBarrier() {
+		for _, ns := range cur.declsFor(hidden) {
+			if _, seen := out[ns.Local()]; !seen && !(noDefault && ns.Local() == "") {
+				if hidden {
+					out[ns.Local()] = ""
+				} else {
+					out[ns.Local()] = ns.Value
+				}
 			}
 		}
-		if cur.NSBarrier() {
-			break // inherit-namespaces="no"
-		}
+		noDefault = noDefault || cur.undoesDefault()
 	}
 	return out
 }

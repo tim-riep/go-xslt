@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
+	"iter"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -214,6 +215,7 @@ type VarDef struct {
 	el            *xmltree.Node
 	isParam       bool
 	tunnel        bool   // xsl:param/with-param tunnel="yes"
+	key           string // what a local xsl:variable is bound as (nameMemo.keyOf)
 	as            string // @as sequence type: content form yields the raw sequence, not a doc fragment
 	requiredParam bool   // xsl:param required="yes" (XTDE0700 when not supplied)
 	importPrec    int    // for global duplicate detection (XTSE0630)
@@ -1338,7 +1340,7 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 			}
 			continue
 		}
-		c.memo.locals = c.memo.locals[:0]
+		c.memo.startDecl()
 		switch child.Local() {
 		case "template":
 			// If this template is an xsl:override declaration that shadows an
@@ -2975,6 +2977,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		if err != nil {
 			return nil, err
 		}
+		vd.key = c.memo.keyOf(el, vd.name)
 		lv := &localVar{def: vd}
 		if sel, ok := el.AttrLocal("select"); ok && isBareVarRef(sel) && len(elementChildren(el)) == 0 &&
 			!localVarReferenced(el, vd.name.Local) {
@@ -3876,7 +3879,7 @@ func (c *compiler) compileSortsAndParams(el *xmltree.Node) ([]sortKey, []*VarDef
 				// A literal (non-AVT) value must be a valid xml:lang-shaped
 				// language code (XTSE0020, sort-028); a computed AVT value is
 				// checked at sort time instead (XTDE0030, sort-029).
-				if lit, isLit := a.isConstant(); isLit && !isValidLangLiteral(lit) {
+				if lit, isLit := a.isConstant(); isLit && lit != "" && !isValidLangLiteral(lit) {
 					return nil, nil, errAt(ch, "err:XTSE0020: invalid value %q for xsl:sort/@lang", v)
 				}
 				sk.lang = a
@@ -4071,8 +4074,64 @@ func pruneCopiedNamespaces(n *xmltree.Node) {
 func pruneScopes(n *xmltree.Node) {
 	pruneOwnNamespaces(n)
 	for _, c := range n.Children {
+		if c.Kind != xmltree.KindElement {
+			continue
+		}
+		// What n has for its names alone is not in scope for its children:
+		// each element of the copy gets what its own names need (§11.9.2,
+		// §5.7.3), and what the copy is put into gives to all of them.
+		if hides(n, c) {
+			for _, name := range elementNames(n) {
+				if name.Space != "" && name.Prefix != "xml" && !declares(n, name) {
+					n.AddNS(xmltree.NewFixupNS(n, name.Prefix, name.Space))
+				}
+			}
+			c.SetNSBarrier(true)
+		}
 		pruneScopes(c)
 	}
+}
+
+// elementNames yields the name of the element n and those of its attributes.
+func elementNames(n *xmltree.Node) iter.Seq2[int, *xmltree.Name] {
+	return func(yield func(int, *xmltree.Name) bool) {
+		if !yield(0, n.NameRef) {
+			return
+		}
+		for i, a := range n.Attrs {
+			if !yield(i+1, a.NameRef) {
+				return
+			}
+		}
+	}
+}
+
+// declares reports whether n itself has the declaration for name.
+func declares(n *xmltree.Node, name *xmltree.Name) bool {
+	for _, ns := range n.NSDecls() {
+		if ns.Local() == name.Prefix {
+			return ns.Value == name.Space
+		}
+	}
+	return false
+}
+
+// hides reports whether the names of n use a prefix that those of its child c do
+// not use and that c would have from n.
+func hides(n, c *xmltree.Node) bool {
+next:
+	for _, name := range elementNames(n) {
+		if name.Space == "" || name.Prefix == "xml" || name.Prefix == "" && c.Space() == "" {
+			continue
+		}
+		for _, own := range elementNames(c) {
+			if own.Prefix == name.Prefix && own.Space != "" {
+				continue next
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // ownScopes makes the elements of a copy that get their namespaces from one
@@ -4086,96 +4145,34 @@ func ownScopes(n *xmltree.Node) {
 	}
 }
 
-// pruneOwnNamespaces is pruneCopiedNamespaces for n alone. xsl:copy
-// copy-namespaces="no" uses it: the attribute governs only the namespace
-// nodes of the copied element itself (XSLT 3.0 §11.9.1), not those of the
-// content its sequence constructor produced (an inner xsl:copy-of keeps its
-// own copy-namespaces).
+// pruneOwnNamespaces is pruneCopiedNamespaces for n alone: it keeps the
+// declarations with the prefix and the namespace of one of n's names, and adds
+// those that n no longer inherits.
 func pruneOwnNamespaces(n *xmltree.Node) {
-	if n.Kind == xmltree.KindElement && len(n.OwnNSDecls()) > 0 {
-		need := map[string]bool{}
-		if n.Space() != "" {
-			need[n.Space()] = true
-		}
-		for _, a := range n.Attrs {
-			if a.Space() != "" {
-				need[a.Space()] = true
+	if n.Kind != xmltree.KindElement {
+		return
+	}
+	if len(n.NSDecls()) > 0 {
+		var kept []*xmltree.Node
+		for _, ns := range n.OwnNSDecls() {
+			needed := n.Space() == ns.Value && n.Prefix() == ns.Local()
+			for _, a := range n.Attrs {
+				needed = needed || a.Space() == ns.Value && a.Prefix() == ns.Local()
 			}
-		}
-		// For each name, the binding kept is the one for the PREFIX the name
-		// actually carries, falling back to any binding of its URI: a source
-		// <Part> in the default namespace whose root also binds ns1 to that
-		// URI must come out as <Part xmlns="...">, not ns1:Part (copy-4901).
-		keep := map[*xmltree.Node]bool{}
-		pick := func(name xmltree.Name) {
-			if name.Space == "" {
-				return
-			}
-			var fallback *xmltree.Node
-			for _, ns := range n.NSDecls() {
-				if ns.Value != name.Space {
-					continue
-				}
-				if ns.Local() == name.Prefix {
-					keep[ns] = true
-					delete(need, name.Space)
-					return
-				}
-				if fallback == nil {
-					fallback = ns
-				}
-			}
-			if fallback != nil && need[name.Space] {
-				keep[fallback] = true
-				delete(need, name.Space)
-			}
-		}
-		pick(n.QName())
-		for _, a := range n.Attrs {
-			pick(a.QName())
-		}
-		kept := n.NSDecls()[:0]
-		for _, ns := range n.NSDecls() {
-			if keep[ns] {
+			if needed {
 				kept = append(kept, ns)
 			}
 		}
 		n.SetNSDecls(kept)
-		// Namespace fixup (XSLT 3.0 §5.7.3): whatever the copy's own
-		// declarations happened to cover, the copy must still END UP with a
-		// binding for every prefix its name and its attribute names use. A
-		// source element that inherits its prefix from an ancestor declares
-		// nothing itself, so pruning alone left it with none and the
-		// serializer fell back to whatever namespace happened to be in scope
-		// at the copy's new position (copy-5201: qri:QuoteRef, whose xmlns:qri
-		// is declared on the source's root, lost its prefix entirely).
-		addFixup(n, n.QName(), need)
-		for _, a := range n.Attrs {
-			addFixup(n, a.QName(), need)
+	}
+	if n.Space() != "" {
+		bindName(n, n.NameRef)
+	}
+	for _, a := range n.Attrs {
+		if a.Space() != "" {
+			bindName(n, a.NameRef)
 		}
 	}
-}
-
-// addFixup gives n the namespace declaration one of its names requires, unless
-// n already declares that prefix. need tracks which URIs still lack a kept
-// declaration, so a namespace shared by the element name and several attributes
-// is added once.
-func addFixup(n *xmltree.Node, name xmltree.Name, need map[string]bool) {
-	if name.Space == "" || !need[name.Space] {
-		return
-	}
-	for _, ns := range n.NSDecls() {
-		if ns.Local() == name.Prefix {
-			return // that prefix is already bound on this element
-		}
-	}
-	delete(need, name.Space)
-	n.AddNS(&xmltree.Node{
-		Kind:    xmltree.KindNamespace,
-		NameRef: &xmltree.Name{Local: name.Prefix},
-		Value:   name.Space,
-		Parent:  n,
-	})
 }
 
 // markNSBarrier applies inherit-namespaces="no" to everything an instruction's
@@ -4185,6 +4182,7 @@ func markNSBarrier(el *xmltree.Node, mark int) {
 	for _, c := range el.Children[mark:] {
 		if c.Kind == xmltree.KindElement {
 			c.SetNSBarrier(true)
+			bindNames(c) // what it no longer inherits
 		}
 	}
 }

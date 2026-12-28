@@ -278,6 +278,9 @@ func mrgCompileKey(c *compiler, el *xmltree.Node) (*mrgKey, error) {
 		k.order = v
 	}
 	if v, ok := el.AttrLocal("lang"); ok {
+		if v != "" && !strings.Contains(v, "{") && !isValidLangLiteral(v) {
+			return nil, errAt(el, "err:XTSE0020: invalid value %q for xsl:merge-key/@lang", v)
+		}
 		k.lang, k.hasLang = v, true
 	}
 	if v, ok := el.AttrLocal("collation"); ok {
@@ -372,6 +375,7 @@ var noItems xpath.Object = xpath.Sequence{}
 type mrgOrder struct {
 	dataType   string
 	descending bool
+	typed      bool // there is no data-type, which would convert every key
 	coll       func(a, b string) int
 	caseOrder  string
 }
@@ -570,6 +574,8 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		o := &orders[ki]
 		o.descending = specs[ki].order == "descending"
+		_, converted := k.el.AttrLocal("data-type")
+		o.typed = !converted
 		o.dataType = mrgEffectiveDataType(items, ki, k)
 		if strings.Contains(k.dataType, "{") {
 			o.dataType = specs[ki].dataType
@@ -598,7 +604,7 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 	}
 
-	if err := mrgCheckComparable(items); err != nil {
+	if err := mrgCheckComparable(items, orders); err != nil {
 		return err
 	}
 
@@ -870,7 +876,7 @@ func mrgCollatorFor(k *mrgKey, spec mrgKeySpec) (coll func(a, b string) int, cas
 // Values fall into classes comparable within themselves only
 // (xpath.ComparableClass), so it is enough to know which classes each source
 // has at each key: comparing every two items was quadratic.
-func mrgCheckComparable(items []*mrgItem) error {
+func mrgCheckComparable(items []*mrgItem, orders []mrgOrder) error {
 	type at struct {
 		source *mrgSource
 		key    int
@@ -879,18 +885,18 @@ func mrgCheckComparable(items []*mrgItem) error {
 		class byte
 		ok    bool
 	}
-	if mrgOneClass(items) {
+	if mrgOneClass(items, orders) {
 		return nil
 	}
 	classes := map[at][]found{} // at most a handful each
 	for _, it := range items {
 		for ki := range it.keys {
 			a, ok := it.keys[ki].value().(*xpath.Atomic)
-			if !ok {
+			if !ok || !orders[ki].typed {
 				continue
 			}
 			var f found
-			f.class, f.ok = xpath.ComparableClass(a)
+			f.class, f.ok = mrgClass(a)
 			p := at{it.source, ki}
 			if !slices.Contains(classes[p], f) {
 				classes[p] = append(classes[p], f)
@@ -914,12 +920,24 @@ func mrgCheckComparable(items []*mrgItem) error {
 	return nil
 }
 
+// mrgClass is xpath.ComparableClass, but for NaN, which "le" compares without an
+// error to every number.
+func mrgClass(a *xpath.Atomic) (class byte, ok bool) {
+	if a.IsNumeric() {
+		return 'n', true
+	}
+	return xpath.ComparableClass(a)
+}
+
 // mrgOneClass reports that every two values of each key position can be compared.
-func mrgOneClass(items []*mrgItem) bool {
+func mrgOneClass(items []*mrgItem, orders []mrgOrder) bool {
 	if len(items) == 0 {
 		return true
 	}
 	for ki := range items[0].keys {
+		if !orders[ki].typed {
+			continue // converted by its data-type, as for xsl:sort (§13.1.2)
+		}
 		var class byte
 		for _, it := range items {
 			k := &it.keys[ki]
@@ -932,7 +950,7 @@ func mrgOneClass(items []*mrgItem) bool {
 				if !isAtomic {
 					return false
 				}
-				c, ok = xpath.ComparableClass(a)
+				c, ok = mrgClass(a)
 			}
 			if !ok || class != 0 && c != class {
 				return false
@@ -1009,6 +1027,17 @@ func mrgCompare(a, b *mrgItem, orders []mrgOrder) int {
 	for ki := range orders {
 		o, x, y := &orders[ki], &a.keys[ki], &b.keys[ki]
 		var cmp int
+		none := !x.text && x.item == nil
+		switch other := !y.text && y.item == nil; {
+		case !o.typed: // converted to a string or a number
+		case none && other:
+			continue
+		case none != other: // the empty sequence comes first (§13.1.2)
+			if none != o.descending {
+				return -1
+			}
+			return 1
+		}
 		switch o.dataType {
 		case sortValueDataType:
 			cmp = compareAtomicKey(x.value(), y.value())

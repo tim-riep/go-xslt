@@ -140,7 +140,7 @@ func strbBuildPlan(eng *engine, sd *sdSourceDocument) *strbPlan {
 	}
 	consEl := strbConsumerEl(cons)
 	path, predSrc, pok := strbParseRecordSel(sel.Text(), consEl)
-	if !pok {
+	if !pok || predSrc != "" && sel.Renamed() {
 		return nil
 	}
 	sc := &strbScan{eng: eng, seen: map[any]bool{}, accNames: map[string]bool{}}
@@ -1588,7 +1588,9 @@ func (st *strbDispatch) complete(eng *engine, out *xmltree.Node) error {
 			if err := st.fork.finishBranch(eng, i); err != nil {
 				return err
 			}
-			strbAppendFrag(out, st.fork.bufs[i])
+			if err := strbAppendFrag(out, st.fork.bufs[i]); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

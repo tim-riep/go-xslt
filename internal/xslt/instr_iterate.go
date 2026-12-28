@@ -393,7 +393,7 @@ func (n *itrBreakInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err := eng.checkSerializableItems(v, out); err != nil {
 			return err
 		}
-		if err := emitSequenceValueRef(v, out); err != nil {
+		if err := eng.emitSequenceValueRef(v, out); err != nil {
 			return err
 		}
 	} else if len(n.body) > 0 {

@@ -361,7 +361,7 @@ func parsePatternAlt(pat *Pattern, alt string, sn SchemaNameLookup, names *NameU
 	if err := checkPatternSteps(pe, alt); err != nil {
 		return err
 	}
-	if hasInnerPostfixStep(pe) || hasExplicitDescendantStep(pe) {
+	if hasInnerPostfixStep(pe) || spansLevels(pe) {
 		// A parenthesized sub-pattern after "/" (e.g. "x/(a|b)" or
 		// "x[@id='1']/(descendant::a except child::a)") is not something
 		// the step-by-step path matcher can walk backwards; evaluate the
@@ -527,24 +527,30 @@ func checkPatternSteps(pe *PathExpr, src string) error {
 	return nil
 }
 
-// hasExplicitDescendantStep reports whether a MULTI-step path pattern spells a
-// descendant / descendant-or-self axis out explicitly (as opposed to the "//"
+// spansLevels reports whether a path pattern has a step that does not go
+// down exactly one level: a self axis after the first step, or a
+// descendant / descendant-or-self axis spelled out (as opposed to the "//"
 // connector the step-by-step matcher already understands). Such a pattern —
 // "doc/descendant::foo", "chapter/descendant::foo[1]" — cannot be walked
 // backwards one parent at a time, because the step spans an unbounded number
 // of levels and its predicates are positional over the whole axis; evaluating
 // the alternative as an expression pattern from each anchor gets it right
-// (match-075/235/237/238).
-func hasExplicitDescendantStep(pe *PathExpr) bool {
-	if len(pe.Steps) < 2 {
-		return false
-	}
-	for _, st := range pe.Steps {
+// (match-075/235/237/238). A single step needs that only for its predicates:
+// "descendant::foo[2]" is the second one below any of the node's ancestors.
+func spansLevels(pe *PathExpr) bool {
+	for i, st := range pe.Steps {
 		if isConnectorStep(st) || st.Postfix != nil {
 			continue
 		}
-		if st.Axis == "descendant" || st.Axis == "descendant-or-self" {
-			return true
+		switch st.Axis {
+		case "self":
+			if i > 0 || pe.Absolute || pe.Start != nil {
+				return true
+			}
+		case "descendant", "descendant-or-self":
+			if len(pe.Steps) > 1 || len(st.Preds) > 0 || pe.Absolute || pe.Start != nil {
+				return true
+			}
 		}
 	}
 	return false
@@ -967,6 +973,9 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 			// node, which "." alone can match, §5.5.3.)
 			return false, nil
 		}
+		if axis == "descendant" && effectiveRoot(n) == n {
+			return false, nil // the top of a tree is below nothing
+		}
 	}
 	ok, err := matchTest(&step.Test, axis, n, ctx)
 	if err != nil || !ok {
@@ -992,7 +1001,7 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	// Candidate list: the axis siblings passing the node test (n's proximity
 	// position is its index here).
 	var cands []*xmltree.Node
-	if n.Parent == nil {
+	if n.Parent == nil || step.Axis == "self" {
 		cands = []*xmltree.Node{n}
 	} else {
 		for _, s := range axisNodes(step.Axis, n.Parent) {
