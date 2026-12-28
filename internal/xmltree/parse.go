@@ -1,9 +1,7 @@
 package xmltree
 
 import (
-	"errors"
 	"fmt"
-	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"io"
 	"strconv"
@@ -42,9 +40,6 @@ func (e *ParseError) Error() string { return e.Msg }
 const MaxDepth = 10000
 
 var errTooDeep = fmt.Errorf("elements nested more than %d levels deep (implementation limit)", MaxDepth)
-
-// errLazyAttrNorm makes parseRaw redo a parse the eager way (see parseDecoded).
-var errLazyAttrNorm = errors.New("attribute whitespace: parse again eagerly")
 
 // Parse parses an XML document into a tree. The returned node is a Document
 // node whose single element child is the root element. Names follow the XML
@@ -144,10 +139,11 @@ func parseRepairing(src, baseDir string, files *fsaccess.Guard, strip StripSpace
 	if c0Refs {
 		prepped, restore = substC0Refs(src)
 	}
-	var tokens map[string]rune // ASCII name-safe token -> original 5e name char
+	var tokens map[string]rune   // ASCII name-safe token -> original 5e name char
+	var repair *strings.Replacer // the same for what the DTD reads from files
 	var first error
 	for attempt := 0; ; attempt++ {
-		doc, err := parseRaw(prepped, baseDir, files, strip)
+		doc, err := parseWith(prepped, baseDir, files, strip, repair)
 		if err == nil {
 			if len(restore) > 0 || len(tokens) > 0 {
 				restoreSentinels(doc, restore, tokens)
@@ -198,6 +194,13 @@ func parseRepairing(src, baseDir string, files *fsaccess.Guard, strip StripSpace
 		}
 		if !added {
 			return doc, first
+		}
+		if indexDoctype(src) >= 0 {
+			var pairs []string
+			for tok, r := range tokens {
+				pairs = append(pairs, string(r), tok)
+			}
+			repair = strings.NewReplacer(pairs...)
 		}
 	}
 }
@@ -366,17 +369,40 @@ func restoreSentinels(n *Node, runes map[rune]rune, tokens map[string]rune) {
 }
 
 func parseRaw(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook) (*Node, error) {
+	return parseWith(src, baseDir, files, strip, nil)
+}
+
+func parseWith(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook, repair *strings.Replacer) (*Node, error) {
 	// A byte-order mark is an encoding signature, not document content: Go's
 	// decoder would otherwise hand back a U+FEFF character-data token ahead of
 	// the root element, which then rides through the transform into the result
 	// (conflict-resolution-1701: a BOM-prefixed source document).
 	src = decodeBOM(src)
-	doc, err := parseDecoded(src, baseDir, files, strip, false)
-	if err != nil && indexDoctype(src) < 0 {
-		// The lazy run (see parseDecoded) failed: parse again exactly the old
-		// way, attribute whitespace normalized up front, so an error — its
-		// message, line and column — cannot depend on how far that run got.
-		doc, err = parseDecoded(src, baseDir, files, strip, true)
+	at := doctypeAt(src)
+	if at < 0 {
+		return parseDecoded(src, strip, nil)
+	}
+	// The DTD is read before the tokenizer runs, and the entities whose text is
+	// more than character data are spliced into the source (entities.go).
+	src = decodeDeclared(src)
+	d, err := readDTD(src, at, baseDir, files, repair)
+	if err != nil {
+		return nil, err
+	}
+	out, err := d.expand(src, files, declaresXML11(src))
+	if err != nil {
+		return nil, err
+	}
+	doc, err := parseDecoded(out, strip, d)
+	if pe, ok := err.(*ParseError); ok && len(d.spliced) > 0 {
+		moved := *pe
+		newPlaces(d, src, out).move(&moved.Line, &moved.Col)
+		// (encoding/xml's messages name the line, too)
+		moved.Msg = strings.Replace(moved.Msg, fmt.Sprintf(" on line %d: ", pe.Line), fmt.Sprintf(" on line %d: ", moved.Line), 1)
+		return nil, &moved
+	}
+	if err == nil && len(d.spliced) > 0 {
+		newPlaces(d, src, out).settle(doc)
 	}
 	return doc, err
 }
@@ -387,81 +413,21 @@ const (
 	ptrSlabSize  = 1023
 )
 
-// parseDecoded is parseRaw after the byte-order mark. With eager, or with a
-// DOCTYPE, the attribute whitespace pre-pass (normalizeAttrWhitespace) runs
-// over the whole source first, as it always did. Otherwise the tokenizer
-// does the pre-pass's work on the values it reads (tokenizer.normAttr: a
-// literal tab, LF or CR in a quoted attribute value becomes a space, byte
-// for byte as the pre-pass had it), and the source is never scanned or
-// copied for it. The one construct the pre-pass and the tokenizer delimit
-// differently is a directive: at the first one, the source from that token
-// on is normalized — the pre-pass starts afresh at every '<' it reaches
-// outside a construct, so normalizing the suffix there gives exactly the
-// suffix of normalizing the whole — and the token is read again from the
-// normalized source (TestLazyAttrNormMatchesEager compares the two paths
-// node for node, positions included, over the seeds and the W3C suites).
-// Any error makes parseRaw redo the parse eagerly — and so does a document
-// the tokenizer re-reads in a declared encoding other than UTF-8 (the
-// pre-pass ran over the undecoded bytes), through errLazyAttrNorm.
-func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook, eager bool) (*Node, error) {
+// parseDecoded is parseRaw after the byte-order mark. The tokenizer normalizes
+// the white space of attribute values (tokenizer.normAttr). types is the DTD of
+// src, if it has one.
+func parseDecoded(src string, strip StripSpaceHook, types *dtd) (*Node, error) {
 	// Undeclaring a prefix (xmlns:p="") is legal only in XML 1.1 (Namespaces
 	// 1.1); in a 1.0 document it breaks the Namespaces 1.0 constraint "No
 	// Prefix Undeclaring" (addB139: such a schema document is no schema).
 	xml10 := !declaresXML11(src)
-	// External parsed general entities are spliced in textually before
-	// tokenizing (see expandExternalEntities) — encoding/xml can only supply
-	// an entity's replacement as character data, never as markup.
-	//
-	// Every DTD pre-pass below (external/internal entities, ATTLIST defaults
-	// and ID types, element-content declarations, unparsed entities) starts
-	// from strings.Index(src, "<!DOCTYPE") and finds nothing without one — and
-	// each such miss scans the whole document, ~5% of a large transform. So
-	// look once: with no "<!DOCTYPE" anywhere, every pre-pass would return its
-	// empty result, and skipping them is exactly equivalent. (Neither
-	// expandExternalEntities, which changes nothing without a DOCTYPE, nor
-	// normalizeAttrWhitespace, which only turns tab/LF/CR bytes into spaces,
-	// can make a "<!DOCTYPE" appear or disappear.)
-	hasDTD := indexDoctype(src) >= 0
-	inputLen := len(src)
-	var entSpans []entitySpan
+	hasDTD := types != nil
+	tz := newTokenizer(sourceOf(src), nil)
 	if hasDTD {
-		var err error
-		src, entSpans, err = expandExternalEntities(src, baseDir, files)
-		if err != nil {
-			return nil, err
-		}
+		tz.entity, tz.entityAttr = types.content, types.attrs
 	}
-	lazyAttrNorm := !eager && !hasDTD
-	if !lazyAttrNorm {
-		src = normalizeAttrWhitespace(src)
-	}
-	var ents map[string]string
-	var recursiveEnts map[string]bool
-	if hasDTD {
-		if ref := illegalCharRef(src); ref != "" {
-			line, col := lineColAt(src, strings.Index(src, ref))
-			return nil, &ParseError{Line: line, Col: col, Msg: "illegal character reference " + ref}
-		}
-		var err error
-		ents, recursiveEnts, err = documentEntitiesRec(src, baseDir, files)
-		if err != nil {
-			return nil, err
-		}
-		// Each reference in the body inserts its entity's whole value: bound the
-		// sum too, or one small entity referenced a million times amplifies.
-		if limit := expansionLimit(inputLen); len(ents) > 0 && entityRefVolume(src[doctypeEnd(src):], ents, limit) > limit {
-			return nil, errEntityExpansion(limit)
-		}
-	}
-	tz := newTokenizer(sourceOf(src), ents)
-	tz.strict = true
-	// On the lazy path the tokenizer normalizes the white space of the
-	// attribute values itself (tokenizer.normAttr), as the pre-pass would
-	// have before it; only a directive still makes the pre-pass run.
-	tz.normAttr = lazyAttrNorm
-	var idKinds map[string]map[string]uint8
-	var attrDefaults map[string]map[string]attlistDefault
-	var elemOnly map[string]bool
+	tz.strict, tz.noDecode = true, hasDTD
+	tz.normAttr = true
 	doc := &Node{Kind: KindDocument}
 	// Nodes are numbered in document order as they are made — an element,
 	// then its namespace nodes, its attributes, then its content, exactly
@@ -480,14 +446,8 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	}
 	stamp(doc)
 	if hasDTD {
-		idKinds = idAttrKinds(src)
-		var err error
-		if attrDefaults, err = attlistDefaults(src, ents); err != nil {
-			return nil, err
-		}
-		elemOnly = elementOnlyDecls(src, baseDir, files)
-		if u := unparsedEntityDecls(src, baseDir, files); len(u) > 0 {
-			doc.SetUnparsed(u)
+		if len(types.unparsed) > 0 {
+			doc.SetUnparsed(types.unparsed)
 		}
 	}
 	// One frame per open element (and one for the document node under them)
@@ -637,7 +597,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			// an element the DTD declares with ELEMENT CONTENT (no #PCDATA
 			// alternative) as ignorable whitespace, stripped by default even
 			// with no xsl:strip-space in the stylesheet (id-003/id-036).
-			if hasDTD && elemOnly[top.Local()] && strings.Trim(s, " \t\r\n") == "" {
+			if hasDTD && types.elemOnly[open[len(open)-1].raw] && strings.Trim(s, " \t\r\n") == "" {
 				return
 			}
 			// xsl:strip-space, net of this element's xml:space scope: the
@@ -675,36 +635,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			break
 		}
 		if err != nil {
-			line, col := lineColAt(src, tz.pos)
+			line, col := lineColAt(tz.s, tz.pos) // (tz.s is src, or decoded)
 			msg := err.Error()
-			// A reference to an entity dropped as recursive fails in the
-			// tokenizer like an undeclared one; name the real reason.
-			if i := strings.Index(msg, "invalid character entity &"); i >= 0 && len(recursiveEnts) > 0 {
-				name := strings.TrimSuffix(msg[i+len("invalid character entity &"):], ";")
-				if recursiveEnts[name] {
-					msg = "recursive reference to entity &" + name + "; (WFC: No Recursion)"
-				}
-			}
 			return nil, &ParseError{Line: line, Col: col, Msg: msg}
-		}
-		if lazyAttrNorm && kind == tokDirective {
-			// See parseDecoded: from here on, the source is the normalized
-			// one (the tokenizer's own normalization, still on, then finds
-			// nothing left to replace). A start tag never restarts: its
-			// values come normalized from the tokenizer.
-			// Unless the tokenizer no longer reads src itself — an encoding
-			// declaration other than UTF-8 makes it re-read the rest decoded,
-			// so its offsets are not src's: then the eager parse decides.
-			if tz.s != sourceOf(src) {
-				return nil, errLazyAttrNorm
-			}
-			lazyAttrNorm = false
-			src = src[:startOff] + normalizeAttrWhitespace(src[startOff:])
-			tz.s = sourceOf(src)
-			tz.pos, tz.err, tz.needClose = startOff, nil, false
-			tz.doctype = [2]int{}
-			tz.nl, tz.ls = nl, ls
-			continue
 		}
 		// A token's line and column are computed only where they are
 		// kept: an end tag needs them for an error message alone, and a
@@ -743,19 +676,19 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			def, scope := par.def, par.scope
 			cloned := false
 			var decls []*Node
-			// The DTD tables are nil without a DOCTYPE, and a lookup in a
-			// nil map is a call all the same: skip them (here, per
-			// attribute below, and for the defaults further down).
+			// What the DTD says of the element's attributes: the values of
+			// some are collapsed, and defaults join the tag's own.
+			var declared *attlist
 			if hasDTD {
-				if d := attrDefaults[tz.name.Local]; len(d) > 0 {
-					attrs = withNSDefaults(attrs, d) // DTD-defaulted xmlns[:p] declarations
+				if declared = types.attlists[tz.rawName]; declared != nil {
+					declared.apply(tz)
+					attrs = tz.attrs
 				}
 			}
 			// The pass over the attributes for declarations runs only for a
-			// tag that has one (the tokenizer's attrNS) or that a DTD may
-			// have supplied one to: nearly every tag has neither, and the
+			// tag that has one (attrNS): nearly every tag has none, and the
 			// pass copied every attribute into its variable.
-			for i := 0; (tz.attrNS || hasDTD) && i < len(attrs); i++ {
+			for i := 0; tz.attrNS && i < len(attrs); i++ {
 				if tz.twice != nil {
 					return nil, &ParseError{Line: line, Col: col, Msg: twiceMsg(tz.twice.raw)}
 				}
@@ -810,9 +743,7 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			if n := len(attrs) - len(decls); n > 0 {
 				el.Attrs = ptrSlice(n)[:0]
 			}
-			// xml:space, if present, is noted here (the first match, as
-			// el.Attr would find it: a DTD-defaulted attribute, added after
-			// these, is never in a namespace) instead of by a second pass
+			// xml:space, if present, is noted here instead of by a second pass
 			// over the attributes of every element below.
 			// A tag that declared no namespace (the first pass found none)
 			// has no declaration to pass over here.
@@ -827,8 +758,6 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				}
 				an := newNode() // zeroed: see flushPending
 				an.Kind, an.Value = KindAttribute, a.Value
-				// (a DTD's defaults, behind the tag's own attributes, are
-				// declarations all and were passed over)
 				k := tz.tagAttrs[i]
 				if k.attrScope == scope {
 					an.NameRef = k.attr
@@ -842,11 +771,9 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				if k.inXML && !hasSpace && k.name.Local == "space" {
 					spaceAttr, hasSpace = an.Value, true
 				}
-				if hasDTD {
-					if m := idKinds[tz.name.Local]; m != nil {
-						if k := m[a.Name.Local]; k != 0 {
-							an.SetIDKind(k)
-						}
+				if declared != nil {
+					if kind := declared.idKind(k.raw); kind != 0 {
+						an.SetIDKind(kind)
 					}
 				}
 				if hasDTD || k.inXML {
@@ -855,39 +782,6 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 				an.Parent = el
 				stamp(an)
 				el.Attrs = append(el.Attrs, an)
-			}
-			var defaults map[string]attlistDefault
-			if hasDTD {
-				defaults = attrDefaults[tz.name.Local]
-			}
-			if len(defaults) > 0 {
-				// DTD ATTLIST default/#FIXED values (attribute-0501): supply
-				// them for any declared attribute absent from the instance —
-				// per the XML infoset, such an attribute IS present with its
-				// declared default, exactly as if the author had typed it.
-				for _, name := range defaultNames(defaults) {
-					d := defaults[name]
-					if isNSDecl(name) {
-						continue // bound above, not an attribute
-					}
-					present := false
-					for _, a := range el.Attrs {
-						if a.Space() == "" && a.Local() == name {
-							present = true
-							break
-						}
-					}
-					if present {
-						continue
-					}
-					el.Attrs = append(el.Attrs, &Node{
-						Kind:    KindAttribute,
-						NameRef: &Name{Local: name},
-						Value:   d.value,
-						Parent:  el,
-						Line:    int32(line), Col: int32(col),
-					})
-				}
 			}
 			addChild(top, el)
 			// <x/>: the tokenizer yields the element's end tag as its next
@@ -1001,12 +895,6 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 			addChild(open[len(open)-1].node, pi)
 		}
 	}
-	if lazyAttrNorm && tz.s != sourceOf(src) {
-		// The tokenizer re-read the input in a declared encoding: the
-		// argument of parseDecoded is about src's bytes, so let the eager
-		// parse, which normalizes them before decoding, give the result.
-		return nil, errLazyAttrNorm
-	}
 	flushPending()
 
 	if len(open) != 1 {
@@ -1019,13 +907,6 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	}
 	if hasDTD {
 		assignOrder(doc) // see stamp
-	}
-	if len(entSpans) > 0 {
-		// Only an external-parsed-entity document needs the reverse (line,col)
-		// -> offset lookup applyEntityBases does, so only build its line-start
-		// table (one int per line — real memory on a large document) in that
-		// rare case, rather than unconditionally for every parse.
-		applyEntityBases(doc, entSpans, lineStartOffsets(src))
 	}
 	return doc, nil
 }
@@ -1057,114 +938,6 @@ func cloneNS(m map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
-}
-
-// normalizeAttrWhitespace applies the XML attribute-value normalization step
-// encoding/xml skips: a LITERAL tab, LF or CR inside a quoted attribute value
-// becomes a space. It has to happen on the raw text, because once the decoder
-// has resolved &#10; into the very same LF the two are indistinguishable —
-// and the character reference must stay a newline (boolean-082: a stylesheet
-// attribute broken across two lines reads "font-weight: bold"). Comments,
-// CDATA sections, processing instructions and the DOCTYPE are left alone;
-// every replacement is byte-for-byte so line/column offsets are unaffected
-// (a CRLF pair inside a value becomes two spaces rather than one).
-//
-// The initial ContainsAny check alone doesn't avoid much: it only screens out
-// a document with NO tab/LF/CR anywhere, but every pretty-printed document
-// has plenty of newlines between tags, tripping it true, while the actual
-// target — a literal control character INSIDE a quoted attribute value — is
-// rare. So the []byte copy itself is deferred to the first replacement
-// actually found, not done unconditionally up front: scanning stays on src
-// throughout (byte-indexing a string costs nothing), and only the specific
-// in-quote control-character positions ever touch the lazily-allocated b.
-func normalizeAttrWhitespace(src string) string {
-	if !strings.ContainsAny(src, "\t\n\r") {
-		return src
-	}
-	var b []byte
-	n := len(src)
-	i := 0
-	for i < n {
-		if src[i] != '<' {
-			i++
-			continue
-		}
-		rest := src[i:]
-		switch {
-		case strings.HasPrefix(rest, "<!--"):
-			if j := strings.Index(rest[4:], "-->"); j >= 0 {
-				i += 4 + j + 3
-			} else {
-				i = n
-			}
-			continue
-		case strings.HasPrefix(rest, "<![CDATA["):
-			if j := strings.Index(rest[9:], "]]>"); j >= 0 {
-				i += 9 + j + 3
-			} else {
-				i = n
-			}
-			continue
-		case strings.HasPrefix(rest, "<?"):
-			if j := strings.Index(rest[2:], "?>"); j >= 0 {
-				i += 2 + j + 2
-			} else {
-				i = n
-			}
-			continue
-		case strings.HasPrefix(rest, "<!"):
-			// DOCTYPE (with a possible internal subset in [...]) or any other
-			// declaration: skip to its closing '>' outside brackets/quotes.
-			depth := 0
-			var q byte
-			j := i + 2
-			for j < n {
-				c := src[j]
-				if q != 0 {
-					if c == q {
-						q = 0
-					}
-				} else if c == '"' || c == '\'' {
-					q = c
-				} else if c == '[' {
-					depth++
-				} else if c == ']' {
-					depth--
-				} else if c == '>' && depth <= 0 {
-					break
-				}
-				j++
-			}
-			i = j + 1
-			continue
-		}
-		// A start or end tag: whitespace inside quoted attribute values.
-		var q byte
-		j := i + 1
-		for j < n {
-			c := src[j]
-			if q != 0 {
-				if c == q {
-					q = 0
-				} else if c == '\n' || c == '\t' || c == '\r' {
-					if b == nil {
-						b = []byte(src)
-					}
-					b[j] = ' '
-				}
-			} else if c == '"' || c == '\'' {
-				q = c
-			} else if c == '>' {
-				break
-			}
-			j++
-		}
-		i = j + 1
-	}
-	if b == nil {
-		return src
-	}
-	return string(b)
 }
 
 // AssignOrder (re)numbers every node in root's subtree in document order, the
@@ -1249,57 +1022,6 @@ func lineColAt(src string, off int) (int, int) {
 	}
 	line := 1 + strings.Count(src[:off], "\n")
 	return line, off - strings.LastIndexByte(src[:off], '\n')
-}
-
-// applyEntityBases gives every element and processing instruction that came
-// out of an external parsed entity that entity's own location as its intrinsic
-// base URI (XML Base / the infoset's [base URI] property). Only the outermost
-// such node needs it — NodeBaseURI stops climbing at the first ancestor that
-// carries one.
-func applyEntityBases(doc *Node, spans []entitySpan, lines []int) {
-	if len(spans) == 0 {
-		return
-	}
-	var walk func(n *Node)
-	walk = func(n *Node) {
-		if n.Kind == KindElement || n.Kind == KindPI {
-			off := offsetOf(lines, int(n.Line), int(n.Col))
-			for _, sp := range spans {
-				if off >= sp.start && off < sp.end {
-					if n.EntityBase() == "" {
-						n.SetEntityBase(fileuri.FromPath(sp.path))
-					}
-					break
-				}
-			}
-		}
-		for _, c := range n.Children {
-			walk(c)
-		}
-	}
-	walk(doc)
-}
-
-// lineStartOffsets builds the one-int-per-line table offsetOf needs for its
-// reverse (line,col) -> offset lookup. Only called for a document that
-// actually contains a spliced external parsed entity (applyEntityBases'
-// caller) — the common case never pays for this array at all.
-func lineStartOffsets(s string) []int {
-	offs := []int{0}
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			offs = append(offs, i+1)
-		}
-	}
-	return offs
-}
-
-// offsetOf converts a 1-based line/column back to a byte offset.
-func offsetOf(lines []int, line, col int) int {
-	if line-1 < 0 || line-1 >= len(lines) {
-		return -1
-	}
-	return lines[line-1] + col - 1
 }
 
 // maxInternedWS bounds the whitespace runs worth sharing: indentation is short,

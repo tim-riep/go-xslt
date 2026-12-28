@@ -552,10 +552,9 @@ Desktop GUI (**run from `desktop/`**):
   locals (`readName` itself serves `nameStr` and the DTD scanner): the
   two scans must stay the same, byte class for byte class. `tz.attrNS`
   says whether a start tag's attribute is named `xmlns` or `xmlns:p`
-  (decided by `next` per attribute like `attrWS`); both readers run their
-  pass over the attributes for declarations only with it or with a DTD
-  that may have supplied one (`hasDTD`), so a declaration must reach that
-  pass through one of the two. After an attribute's name, `next` takes an adjacent `=` and
+  (decided by `next` per attribute, and by `attlist.apply` for what a DTD
+  supplies); both readers run their pass over the attributes for
+  declarations only with it. After an attribute's name, `next` takes an adjacent `=` and
   quote in one look; anything else goes through `space`/`getcFast`/
   `mustgetc` as before, so every error and position stays encoding/xml's.
   `ownTokens` checks the line count against a from-scratch count, and
@@ -587,24 +586,13 @@ Desktop GUI (**run from `desktop/`**):
   `wsKind` (the whiteSpace mode as a constant); every reader of these
   tests `cacheOK` first. In the tokenizer, a tab or line feed in an
   attribute value is a class-2 byte (dq/sqClass), so `scanText` reports
-  `check` for a value holding one, and `attrWS` — set per start tag from
-  the values that were checked or not raw — says whether any attribute
-  value holds a tab, LF or CR: the parser's lazy whitespace pre-pass and
-  the stream reader's attribute normalization both rely on it (the stream
-  reader normalizes regardless under a DTD, whose defaulted attributes the
-  tokenizer never saw). On the parser's lazy path (no DOCTYPE, not
-  eager) the tokenizer does the pre-pass's work itself (`normAttr`): a
-  literal tab, LF or CR in a quoted attribute value becomes one space in
-  the value — byte for byte what the pre-pass left, so a CR LF pair is two
-  spaces and the LF is NOT counted as a line break — and the values it
-  builds live in `arena` (strings.Builder chunks grown once, never
-  beyond, so the strings cut from them stay valid). The parser then
-  restarts on the normalized rest of the source only at a directive;
-  `TestLazyAttrNormMatchesEager`/`…OnSuites` compare the lazy and eager
-  parses node for node, positions included, and a change to either
-  normalization is made in the other. The flag is off for every
-  comparison with encoding/xml (which normalizes nothing) and the stream
-  reader never sets it. The class tables (`dqClassNorm`/`sqClassNorm`,
+  `check` for a value holding one, and under `normAttr`, which both readers set, a literal tab, LF or CR in a
+  quoted attribute value becomes one space (XML 1.0 §3.3.3; a character
+  reference stays what it names; the LF is counted as a line break). The
+  values built so live in `arena` (strings.Builder chunks grown once, never
+  beyond, so the strings cut from them stay valid). `TestAttrNormMatchesReference`/`…OnSuites` compare it with the
+  source normalized beforehand. The flag is off for every comparison with
+  encoding/xml (which normalizes nothing). The class tables (`dqClassNorm`/`sqClassNorm`,
   tab and LF class 1) are chosen per attribute in `next`: chosen once
   per tag they were two pointers live across the attribute loop, and the
   spills cost more (round 19B). An empty element `<x/>` is complete at
@@ -697,10 +685,9 @@ Desktop GUI (**run from `desktop/`**):
   `TestNoStackOverflow` pins the crash inputs. A new recursive walk over
   input-controlled structure needs the same treatment.
   Entity expansion is bounded the same way: `expansionLimit` (8 × the
-  input, at least 16 MiB) caps entity values (`expandEntityValues`), markup
-  splicing (`spliceEntities`), references in the body (`entityRefVolume`)
-  and, in `StreamReader`, the text the decoder produces (`countText`);
-  parameter entities (`expandParamEntities`) too. Every check runs BEFORE
+  input, at least 16 MiB) caps what the entities of a document give, parameter entities included, through
+  ONE budget (`expansion.add`, dtd.go), and, in `StreamReader`, the text the
+  decoder produces (`countText`). Every check runs BEFORE
   the string is built (a check after building let 699 bytes allocate 5 GB —
   GHSA-6xxr-4cc9-4m89); `StreamReader` leaves values over 24 bytes to the
   full parser, since encoding/xml builds a whole text run before it can
@@ -1853,8 +1840,7 @@ Desktop GUI (**run from `desktop/`**):
   the last one before (a hit needs a byte behind it that is no name byte, so a
   non-ASCII one goes the general way), `learn` files what `nsname` read; it
   changes no token, offset or error. `t.tagAttrs` are the known names of
-  `t.attrs`, one for one; what `withNSDefaults` appends has none and is a
-  declaration always. A resolved name is remembered with the number of its
+  `t.attrs`, one for one, those of a DTD's defaults included. A resolved name is remembered with the number of its
   namespace scope: whoever clones a frame gives it a new number.
   `knownName.inXML` spares `normalizeIDAttr` and the xml:space test for every
   attribute that is not xml:…. Slabs of nodes or pointers leave room for the
@@ -2147,6 +2133,27 @@ Desktop GUI (**run from `desktop/`**):
   top of a result is SENR0001 whatever the output method (XSLT 3.0 §2.3.6.1);
   attribute groups that share one attribute use through `defaultAttributes` do not
   collide. Tests: `TestSchemaErrorPlaces`, `localtests/xsd/composition`.
+- **Round 52's rules** (DTDs and entities; internal/xmltree; XML 1.0 §2.8, §3.2 to
+  §3.4, §4). `dtdReader` (dtd.go) is the ONE reader of declarations, for both
+  readers: it checks the whole grammar, reads the external subset and external
+  parameter entities (all their declarations count, not only entities), and what
+  is wrong is an error with its place. `doctypeAt` says where a DOCTYPE stands,
+  never a search of the text. What an attribute-list says is applied in one place,
+  `attlist.apply`, by the element's name AS WRITTEN: defaults, `xmlns` and prefixed
+  ones included, join `tz.attrs`/`tz.tagAttrs` before the declarations are read.
+  An entity is worked out when it is first referred to (`dtd.resolve`, no
+  recursion, each once): plain text keeps its reference and the tokenizer puts it
+  in (`tz.entity`, `tz.entityAttr` for attributes, where its white space is
+  spaces); one with markup is put into the source (`dtd.expand`), checked to be
+  content by itself. Everything built is charged to `d.budget` before. A place
+  behind text that was put in is taken back to the source by `places`: a node out
+  of an entity has the place of the reference. `parseWith`'s `repair` puts the
+  tokens of 5th-edition names into what is read from files too. The streaming
+  reader leaves external entities, markup and long texts to the full parser.
+  `TestXMLConf` counts cases for other editions, XML 1.1 and processors without
+  namespaces apart (`xmlconfOther`); what is left are encodings declared other
+  than used (a source is often text decoded already) and rmt-e3e-13, where an
+  undeclared entity would be a validity error only. Tests: dtd_test.go.
 - **Rules of the coverage round** (tests for what the W3C suites do not reach;
   spec_*_test.go in internal/xpath, ins_*_test.go in internal/xslt).
   *Arguments* are checked in ONE place, in 1.0 compatibility mode too
@@ -2163,10 +2170,6 @@ Desktop GUI (**run from `desktop/`**):
   `sigForm.self10` (fn:concat) skips both, for an implementation that answers
   every argument exactly as compat10 would. `TestCompat10StaticCallsOnly`,
   `TestCompat10EmptyArguments`.
-  *DTDs* (internal/xmltree): declarations are found by the scanner, never by
-  searching the text, so a comment, PI or literal hides what it contains;
-  a default of an attribute has its references expanded and white space
-  normalized before it is used.
   *Patterns*: an error while matching means "no match" for every pattern of the
   stylesheet (§5.5.4), through `patternAnswer`, which lets a circular key and a
   limit of the engine pass. *Packages*: `hiddenFrom` says what a used package
@@ -2200,8 +2203,7 @@ Desktop GUI (**run from `desktop/`**):
   perfab -ir. A serialized result tree may have several elements at the top:
   `xmltree.ParseResult`. `parseXMLDecl` is THE reader of an XML declaration (`xmlDeclOf` for a
   source); versions 1.x are read as 1.0 (§2.8). An external parsed entity with
-  several elements is no document: wrap it, as `TestXMLConf` does. Not checked:
-  the grammar of the DTD's declarations. Every rule has a case with a
+  several elements is no document: wrap it, as `TestXMLConf` does. The DTD is dtd.go's (Round 52). Every rule has a case with a
   well-formed neighbour in `wellformed_test.go` (internal/xmltree, by both
   readers) and `engine/wellformed_test.go` (every way a document gets in),
   which run without the W3C suites; `TestXMLConf` counts the rest.

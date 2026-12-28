@@ -125,6 +125,27 @@ func DecodeRetrievedText(b []byte) string {
 	return string(out)
 }
 
+// decodeDeclared is src in UTF-8, read as the encoding its XML declaration
+// names, as the tokenizer reads it: the DTD is read before that, and must not
+// be read in another encoding.
+func decodeDeclared(src string) string {
+	enc := xmlDeclOf(src).encoding
+	if enc == "" || strings.EqualFold(enc, "utf-8") {
+		return src
+	}
+	end := strings.Index(src, "?>") + 2
+	in := strings.NewReader(src[end:])
+	out := charsetReader(enc, in)
+	if out == io.Reader(in) {
+		return src
+	}
+	rest, err := io.ReadAll(out)
+	if err != nil {
+		return src
+	}
+	return src[:end] + string(rest)
+}
+
 // xmlDeclEncoding returns the encoding named by a leading XML declaration, or
 // "" when there is none.
 func xmlDeclEncoding(s string) string {

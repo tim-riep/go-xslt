@@ -29,6 +29,20 @@ import (
 
 type xmlconfCase struct {
 	ID, Type, Path string
+	other          bool // see xmlconfOther
+}
+
+// xmlconfOther says that a case is about something this parser does not claim:
+// another edition of XML 1.0 than the fifth, XML 1.1 (a document that declares
+// it is read by the rules of 1.0, see CLAUDE.md), or a processor that knows
+// nothing of namespaces. Such a case is recorded, not counted.
+func xmlconfOther(n *xmltree.Node) bool {
+	edition, some := n.Attr("", "EDITION")
+	version, _ := n.Attr("", "VERSION")
+	recommendation, _ := n.Attr("", "RECOMMENDATION")
+	namespace, _ := n.Attr("", "NAMESPACE")
+	return some && !strings.Contains(edition, "5") || version == "1.1" ||
+		recommendation == "XML1.1" || recommendation == "NS1.1" || namespace == "no"
 }
 
 var (
@@ -87,7 +101,7 @@ func xmlconfCases(t *testing.T, root string) []xmlconfCase {
 						id, _ := c.Attr("", "ID")
 						typ, _ := c.Attr("", "TYPE")
 						uri, _ := c.Attr("", "URI")
-						out = append(out, xmlconfCase{ID: id, Type: typ, Path: filepath.Join(d, filepath.FromSlash(uri))})
+						out = append(out, xmlconfCase{ID: id, Type: typ, Path: filepath.Join(d, filepath.FromSlash(uri)), other: xmlconfOther(c)})
 					}
 				}
 			}
@@ -145,14 +159,18 @@ func TestXMLConf(t *testing.T) {
 				}
 				return "accept", ""
 			}()
-			lines = append(lines, fmt.Sprintf("%s %s %s %s\t%q", key, e.name, c.Type, verdict, msg))
+			typ := c.Type
+			if c.other {
+				typ += "-other"
+			}
+			lines = append(lines, fmt.Sprintf("%s %s %s %s\t%q", key, e.name, typ, verdict, msg))
 			tl := totals[e.name]
 			if tl == nil {
 				tl = &tally{}
 				totals[e.name] = tl
 			}
 			switch {
-			case c.Type == "error":
+			case c.Type == "error" || c.other:
 				tl.unscored++
 			case (c.Type == "not-wf") == (verdict == "reject") && verdict != "panic":
 				tl.pass++
@@ -167,7 +185,7 @@ func TestXMLConf(t *testing.T) {
 	sort.Strings(lines)
 	for _, e := range entries {
 		tl := totals[e.name]
-		t.Logf("xmlconf %s: %d cases, %d pass, %d fail, %d unscored (error)",
+		t.Logf("xmlconf %s: %d cases, %d pass, %d fail, %d not counted",
 			e.name, tl.pass+tl.fail+tl.unscored, tl.pass, tl.fail, tl.unscored)
 	}
 	if out := os.Getenv("XMLCONF_OUT"); out != "" {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -189,25 +190,27 @@ func tokenizerSource(src string, fuzzing bool) (prepared string, ents map[string
 		// declared values unexpanded (scanning them is linear) and leave out
 		// the expanding pre-passes.
 		src = decodeBOM(src)
-		var raw map[string]string
-		if sub, ok := internalSubset(src); ok {
-			raw = map[string]string{}
-			scanEntityDecls(sub, raw)
+		raw := map[string]string{}
+		for _, m := range literalEntity.FindAllStringSubmatch(src, -1) {
+			raw[m[1]] = m[2]
 		}
 		return downgradeXMLVersion(normalizeAttrWhitespace(src)), raw, true
 	}
 	src = decodeBOM(src)
-	src, _, err := expandExternalEntities(src, "", nil)
-	if err != nil {
-		return "", nil, false
+	if at := doctypeAt(src); at >= 0 {
+		d, err := readDTD(src, at, "", nil, nil)
+		if err != nil {
+			return "", nil, false
+		}
+		if src, err = d.expand(src, nil, false); err != nil {
+			return "", nil, false
+		}
+		return downgradeXMLVersion(src[:d.end] + normalizeAttrWhitespace(src[d.end:])), d.content, true
 	}
-	src = normalizeAttrWhitespace(src)
-	ents, err = documentEntities(src, "", nil)
-	if err != nil {
-		return "", nil, false
-	}
-	return downgradeXMLVersion(src), ents, true
+	return downgradeXMLVersion(normalizeAttrWhitespace(src)), nil, true
 }
+
+var literalEntity = regexp.MustCompile(`<!ENTITY\s+([\w.-]+)\s+"([^"]*)"`)
 
 // compareTokenizers reports the first difference between the two
 // tokenizations of src, raw and as parseRaw prepares it (fuzzing: see
@@ -318,9 +321,11 @@ var tokenizerSeeds = []string{
 	"<!DOCTYPE a [<!ELEMENT a (#PCDATA)> <!-- a -- b --> <? pi ?>]><a/>",
 	"<!DOCTYPE a [ '<' \"]>\" ]><a/>",
 	"<!DOCTYPE a [<!-",
-	"<!DOCTYPE[<!ENTITY0 '<']", // expandExternalEntities panics on it (see tokenizerSource)
+	"<!DOCTYPE[<!ENTITY0 '<']",
 	"<!DOCTYPE",
 	"<!>",
+	"<::: ", // three colons are not one
+	"<a:b:c:d e:f:g:h=''/>",
 	"<!x>",
 	"<!-- c -->",
 	"<!---->",

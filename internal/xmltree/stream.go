@@ -26,9 +26,8 @@ import (
 // read once and dropped records drop theirs.
 //
 // It deliberately does NOT reuse parseRaw: every one of that function's
-// pre-passes (entity expansion, attribute-whitespace normalization, line
-// offsets, the DTD tables) reads the WHOLE source string first, which is
-// exactly the property a streamed document cannot have. The parts that matter
+// pre-passes (reading the DTD's files, putting entities in) reads the WHOLE
+// source string first, which is exactly the property a streamed document cannot have. The parts that matter
 // for a streamed document are reimplemented incrementally here; the parts that
 // cannot be (external parsed entities, XML 1.1 leniency, UTF-16-without-BOM)
 // make the reader refuse the document with ErrStreamUnsupported so the caller
@@ -103,12 +102,8 @@ type StreamReader struct {
 	// DTD-derived tables, populated from the internal subset when the DOCTYPE
 	// directive is tokenized (always before the root element, so entity
 	// references can never outrun them).
-	idKinds      map[string]map[string]uint8
-	attrDefaults map[string]map[string]attlistDefault
-	// hasDTD: a DOCTYPE declared an ID attribute or an attribute default
-	// (idKinds or attrDefaults is non-nil), decided when the directive is
-	// read; startElement tested the two maps per element.
-	hasDTD   bool
+	attlists map[string]*attlist
+	hasDTD   bool // attlists is not empty
 	elemOnly map[string]bool
 
 	// nameIntern holds the names of the stream, copied out of the tokenizer's
@@ -417,86 +412,46 @@ func (s *StreamReader) directive(t xml.Directive) error {
 	if s.rooted {
 		return s.tok.errAtTag("<!", lateDoctype)
 	}
-	src := "<!" + d + ">"
-	if ref := illegalCharRef(src); ref != "" {
-		return s.tok.errAtTag("<!", "illegal character reference "+ref)
-	}
-	if _, ok := externalDTDSystemID(src); ok {
-		return fmt.Errorf("%w: DOCTYPE names an external subset", ErrStreamUnsupported)
-	}
-	if sub, ok := internalSubset(src); ok && streamHasExternalEntity(sub) {
-		return fmt.Errorf("%w: internal subset declares an external entity", ErrStreamUnsupported)
-	}
-	// baseDir "" throughout: every one of these helpers uses it only to reach
-	// an external file, which the two checks above have already excluded.
-	ents, err := documentEntities(src, "", nil)
+	dtd, err := readDTD("<!"+d+">", 0, "", nil, nil)
 	if err != nil {
-		return err
+		return s.tok.errAtTag("<!", err.(*ParseError).Msg)
+	}
+	if dtd.external {
+		return fmt.Errorf("%w: the DTD refers to an external entity", ErrStreamUnsupported)
 	}
 	// The tokenizer builds a whole run of text, every reference in it
 	// substituted, before this reader sees it, so countText alone cannot keep
 	// a long entity value referenced many times from being built. Such a
 	// document goes to the full parser, which bounds the expansion before
 	// building anything; short values (character names like &nbsp;) amplify
-	// no more than the full parser's own limit allows.
-	for _, v := range ents {
-		if len(v) > streamEntityMax {
-			return fmt.Errorf("%w: an entity value longer than %d bytes", ErrStreamUnsupported, streamEntityMax)
-		}
-	}
-	// Markup in a value has to be spliced in, like an external entity.
-	if len(ents) > 0 {
-		sub, _ := internalSubset(src)
-		decls, err := expandParamEntities(sub, "", nil, expansionLimit(len(src)))
-		if err != nil {
-			return err
-		}
-		raw := map[string]string{}
-		scanEntityDecls(decls, raw)
-		for name, v := range raw {
-			if strings.Contains(v, "<") {
-				return fmt.Errorf("%w: the entity %s holds markup", ErrStreamUnsupported, name)
+	// no more than the full parser's own limit allows. Markup in a value has to
+	// be spliced in, which is the full parser's work too.
+	if len(dtd.entities) > 0 {
+		content, attrs := map[string]string{}, map[string]string{}
+		for name := range dtd.entities {
+			e, err := dtd.resolve(name, nil, false)
+			switch {
+			case err != nil:
+				return err
+			case e.markup || e.bad != "" || e.badText != "" || e.badAttr != "":
+				return fmt.Errorf("%w: the entity %s is no plain text", ErrStreamUnsupported, name)
+			case len(e.value) > streamEntityMax:
+				return fmt.Errorf("%w: an entity value longer than %d bytes", ErrStreamUnsupported, streamEntityMax)
 			}
+			content[name], attrs[name] = e.value, e.attr
 		}
+		s.tok.tz.entity, s.tok.tz.entityAttr = content, attrs
 	}
-	if len(ents) > 0 {
-		s.tok.tz.entity = ents
+	if len(dtd.attlists) > 0 {
+		s.attlists, s.hasDTD = dtd.attlists, true
 	}
-	s.idKinds = idAttrKinds(src)
-	if s.attrDefaults, err = attlistDefaults(src, ents); err != nil {
-		return err
+	if len(dtd.elemOnly) > 0 {
+		s.elemOnly = dtd.elemOnly
 	}
-	s.hasDTD = s.idKinds != nil || s.attrDefaults != nil
-	s.elemOnly = elementOnlyDecls(src, "", nil)
-	if u := unparsedEntityDecls(src, "", nil); len(u) > 0 {
-		s.doc.SetUnparsed(u)
+	if len(dtd.unparsed) > 0 {
+		s.doc.SetUnparsed(dtd.unparsed)
 	}
 	return nil
-}
-
-// streamHasExternalEntity reports whether an internal subset declares a general
-// entity by external identifier (<!ENTITY x SYSTEM "..."> / PUBLIC). Such an
-// entity's replacement text may be markup, which encoding/xml can never supply
-// — a full parse splices it in textually instead.
-func streamHasExternalEntity(sub string) bool {
-	sub = declText(sub)
-	for i := 0; ; {
-		j := strings.Index(sub[i:], "<!ENTITY")
-		if j < 0 {
-			return false
-		}
-		p := i + j + len("<!ENTITY")
-		i = p
-		end := declEnd(sub[p:])
-		if end < 0 {
-			return true // malformed: refuse rather than guess
-		}
-		decl := sub[p : p+end]
-		if strings.Contains(decl, "SYSTEM") || strings.Contains(decl, "PUBLIC") {
-			return true
-		}
-		i = p + end
-	}
 }
 
 // empty says the element is <x/>: it is appended to its parent but not
@@ -522,20 +477,19 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 	def, scope := parent.def, parent.scope
 	cloned := false
 	var decls []*Node
-	// The DTD tables exist only after a DOCTYPE declared something; a
-	// lookup in a nil map is a call all the same, so the common document
-	// skips them (the buffered parser does the same).
+	// What the DTD says of the element's attributes, as in parseDecoded.
 	hasDTD := s.hasDTD
+	var declared *attlist
 	if hasDTD {
-		if d := s.attrDefaults[t.Name.Local]; len(d) > 0 {
-			t.Attr = withNSDefaults(t.Attr, d) // DTD-defaulted xmlns[:p] declarations
+		if declared = s.attlists[tz.rawName]; declared != nil {
+			declared.apply(tz)
+			t.Attr = tz.attrs
 		}
 	}
 	// The attributes are read in place, as in parseDecoded (a range over
 	// the values copied every 48-byte xml.Attr into its variable), and only
-	// for a tag with a declaration (the tokenizer's attrNS) or one a DTD
-	// may have supplied one to, as there.
-	for i := 0; (s.tok.tz.attrNS || hasDTD) && i < len(t.Attr); i++ {
+	// for a tag with a declaration (attrNS), as there.
+	for i := 0; s.tok.tz.attrNS && i < len(t.Attr); i++ {
 		if s.tok.tz.twice != nil {
 			return nil, s.tok.errAtTag("<", twiceMsg(s.tok.tz.twice.raw))
 		}
@@ -609,10 +563,6 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 		s.stamp(d)
 	}
 	el.Attrs = attrs
-	// The tokenizer says whether any value of this tag holds a tab, LF or
-	// CR (attrWS); without one — and without DTD-supplied attributes, which
-	// it never saw — no value changes under normalization.
-	norm := s.tok.tz.attrWS || hasDTD
 	for i := range t.Attr {
 		a := &t.Attr[i]
 		if decls != nil && (a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns")) {
@@ -631,14 +581,9 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 			}
 		}
 		an.Value = a.Value
-		if norm {
-			an.Value = streamNormalizeAttrValue(a.Value)
-		}
-		if hasDTD {
-			if m := s.idKinds[t.Name.Local]; m != nil {
-				if k := m[a.Name.Local]; k != 0 {
-					an.SetIDKind(k)
-				}
+		if declared != nil {
+			if kind := declared.idKind(k.raw); kind != 0 {
+				an.SetIDKind(kind)
 			}
 		}
 		if hasDTD || k.inXML {
@@ -647,31 +592,6 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 		an.Parent = el
 		s.stamp(an)
 		el.Attrs = append(el.Attrs, an)
-	}
-	var defaults map[string]attlistDefault
-	if hasDTD {
-		defaults = s.attrDefaults[t.Name.Local]
-	}
-	if len(defaults) > 0 {
-		for _, name := range defaultNames(defaults) {
-			d := defaults[name]
-			if isNSDecl(name) {
-				continue
-			}
-			present := false
-			for _, a := range el.Attrs {
-				if a.Space() == "" && a.Local() == name {
-					present = true
-					break
-				}
-			}
-			if present {
-				continue
-			}
-			an := &Node{Kind: KindAttribute, NameRef: &Name{Local: name}, Value: d.value, Parent: el}
-			s.stamp(an)
-			el.Attrs = append(el.Attrs, an)
-		}
 	}
 	s.appendChild(parent.node, el)
 	if empty {
@@ -824,7 +744,7 @@ func (s *StreamReader) charData(t string) *Node {
 	if top == s.doc && strings.Trim(t, " \t\r\n") == "" {
 		return nil
 	}
-	if top.Kind == KindElement && s.elemOnly != nil && s.elemOnly[top.Local()] && strings.Trim(t, " \t\r\n") == "" {
+	if top.Kind == KindElement && s.elemOnly != nil && s.elemOnly[fr.raw] && strings.Trim(t, " \t\r\n") == "" {
 		return nil
 	}
 	if k := len(top.Children); k > 0 && top.Children[k-1].Kind == KindText && !top.Children[k-1].Atomic() {
@@ -909,40 +829,6 @@ func internCopy(m map[string]string, s string) string {
 	s = strings.Clone(s)
 	m[s] = s
 	return s
-}
-
-// streamNormalizeAttrValue applies the XML attribute-value normalization step
-// encoding/xml skips: a literal tab, LF or CR in a quoted attribute value is a
-// space.
-//
-// A full parse does this on the RAW source (normalizeAttrWhitespace), before
-// the decoder resolves references, which is what lets it keep a &#10; as a
-// real newline while folding a literal one. Here the decoder has already
-// resolved the reference and the two are indistinguishable, so a
-// character-reference newline in a streamed attribute folds to a space as
-// well. Accepted: the alternative — not normalizing at all — is wrong for the
-// overwhelmingly more common literal case.
-func streamNormalizeAttrValue(v string) string {
-	// The scan is a byte loop: strings.ContainsAny builds a character set
-	// per call for a long value and tests every byte of a short one against
-	// the three characters one by one, and attribute values are short.
-	i := 0
-	for i < len(v) {
-		if c := v[i]; c == '\t' || c == '\n' || c == '\r' {
-			break
-		}
-		i++
-	}
-	if i == len(v) {
-		return v
-	}
-	b := []byte(v)
-	for i, c := range b {
-		if c == '\t' || c == '\n' || c == '\r' {
-			b[i] = ' '
-		}
-	}
-	return string(b)
 }
 
 // Drop detaches a completed node from its parent so the subtree becomes

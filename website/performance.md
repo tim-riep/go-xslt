@@ -2211,8 +2211,11 @@ libxslt's time to where it is now:
 - a fifty-first round gave every error in a schema the name of the rule it
   breaks and its place, with the document where a schema has several. It is
   about error messages alone.
+- a fifty-second round replaced the six scanners that looked for declarations in
+  a DTD by one reader that checks all of its grammar, and the way entities are
+  put in. It is about results; documents without a DTD cost what they did.
 
-The sixth to fifty-first rounds were each measured on Linux (a 4-core x86-64
+The sixth to fifty-second rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.
