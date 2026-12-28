@@ -365,29 +365,12 @@ func (c *compiler) noteUsedVisibility(use, usedRoot *xmltree.Node, exports []pkg
 	}
 	// So is what the used package itself accepts from the packages IT uses
 	// without re-exposing it: a component accepted as private (or hidden) is
-	// not in its manifest (§3.5.3.2), so the using package cannot see it. A
-	// component the used package redeclares in an xsl:override is its own
-	// declaration, left to its own visibility.
-	overridden := map[string]bool{}
-	for _, up := range elementChildren(usedRoot) {
-		if up.Space() != NS || up.Local() != "use-package" {
-			continue
-		}
-		for _, ov := range elementChildren(up) {
-			if ov.Space() != NS || ov.Local() != "override" {
-				continue
-			}
-			for _, d := range elementChildren(ov) {
-				if comp, ok := componentOf(d); ok {
-					overridden[comp.symbolic()] = true
-				}
-			}
-		}
-	}
+	// not in its manifest (§3.5.3.2), so the using package cannot see it. Nor
+	// can it see one that is private where an xsl:override declares it.
 	for _, inner := range c.useVis[usedRoot] {
 		for _, set := range []map[string]bool{inner.visible, inner.hidden} {
 			for sym := range set {
-				if !exported[sym] && !overridden[sym] {
+				if !exported[sym] {
 					uv.hidden[sym] = true
 				}
 			}

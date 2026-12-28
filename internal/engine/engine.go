@@ -110,6 +110,26 @@ type Request struct {
 	// Limits bounds what the run may execute; the zero value takes the
 	// defaults.
 	Limits Limits `json:"limits"`
+	// Packages are the library packages that xsl:use-package, and fn:transform
+	// with its package-name option, can find (XSLT 3.0 §3.5). The stylesheet
+	// itself may be a package too.
+	Packages []Package `json:"-"`
+}
+
+// Package is a library package a stylesheet can use. Naming its file here allows
+// it to be read; what the package itself reads (its xsl:import and xsl:include)
+// is checked by Security like every other file, so a package outside BaseDir that
+// has several files needs its directory in Security.AllowedDirs.
+type Package struct {
+	// Path is the file of the xsl:package element. A relative one starts at the
+	// working directory of the process.
+	Path string
+	// Name and Version identify the package; empty, they are taken from the
+	// name and package-version attributes of its xsl:package. With several
+	// versions of a package, xsl:use-package takes the highest that fits its
+	// package-version attribute.
+	Name    string
+	Version string
 }
 
 // Limits bounds one transformation, including the transformations it starts
@@ -223,9 +243,15 @@ type Features struct {
 }
 
 // compileOptions are the internal compile settings for a request.
-func compileOptions(sec Security, feat Features, baseDir string) xslt.CompileOptions {
+func compileOptions(req Request) xslt.CompileOptions {
+	feat := req.Features
+	var pkgs []xslt.PackageSource
+	for _, p := range req.Packages {
+		pkgs = append(pkgs, xslt.PackageSource{Name: p.Name, Version: p.Version, Path: p.Path})
+	}
 	return xslt.CompileOptions{
-		Files: FileGuard(sec, baseDir),
+		Files:    FileGuard(req.Security, req.BaseDir),
+		Packages: pkgs,
 		Features: &xslt.Features{
 			SchemaAware:         feat.SchemaAware,
 			BackwardsCompatible: feat.BackwardsCompatible,

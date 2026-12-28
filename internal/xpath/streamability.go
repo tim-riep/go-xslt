@@ -2564,3 +2564,73 @@ func strmIsDocElementTest(t *SeqType) bool {
 	}
 	return t.Item.Node.Kind == testDocument && t.Item.Node.Inner != nil
 }
+
+// Unplaced reports whether p can be tested on a node that is there with its
+// ancestors and all that is in it, but without any of its siblings and theirs:
+// how a reader of a stream sees a record. So can every motionless pattern
+// (XSLT 3.0 §19.8.10), and one whose last step looks into the node.
+func (p *Pattern) Unplaced() bool {
+	if len(p.exprAlts) > 0 {
+		return false
+	}
+	_, sweep := p.Streamability(StreamContext{ContextPosture: PostureStriding})
+	for _, alt := range p.alts {
+		if alt.Start != nil {
+			return false
+		}
+		for i, s := range alt.Steps {
+			if s.Postfix != nil || sweep != SweepMotionless && len(s.Preds) > 0 && i < len(alt.Steps)-1 {
+				return false
+			}
+			for _, e := range s.Preds {
+				if walkExprs(e, callsUnknown) {
+					return false
+				}
+				if sweep != SweepMotionless && (!yesNo(e) || exprPosUse(e)&(posReads|posLast) != 0 || walkExprs(e, readsAround)) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// callsUnknown reports whether e is a call that may look at any part of a tree.
+func callsUnknown(e Expr) bool {
+	switch v := e.(type) {
+	case *NamedFuncRef, *DynCall, *ArrowExpr:
+		return true
+	case *FuncCall:
+		switch v.Prefix {
+		case "", "fn":
+		case "xs", "math", "map", "array":
+			return false
+		default:
+			return true // a function of the stylesheet
+		}
+		switch v.Local {
+		case "key", "id", "idref", "element-with-id", "root", "path", "function-lookup", "apply", "evaluate", "transform",
+			"accumulator-before", "accumulator-after", "current-group", "snapshot":
+			return true
+		}
+	}
+	return false
+}
+
+// readsAround reports whether e is a path that leaves the node it starts from.
+func readsAround(e Expr) bool {
+	v, ok := e.(*PathExpr)
+	if !ok {
+		return false
+	}
+	for _, s := range v.Steps {
+		switch s.Axis {
+		case "self", "attribute", "namespace", "child", "descendant", "descendant-or-self":
+		default:
+			if s.Postfix == nil {
+				return true
+			}
+		}
+	}
+	return v.Absolute
+}

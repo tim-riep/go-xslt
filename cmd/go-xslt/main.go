@@ -160,6 +160,8 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	listFlags(fs, &params, "p", "param", "set a stylesheet parameter: `name=value` (repeatable)")
 	var paramExprs listFlag
 	fs.Var(&paramExprs, "param-expr", "set a stylesheet parameter to an XPath expression's value: `name=expr` (repeatable), e.g. n=5")
+	var packages listFlag
+	fs.Var(&packages, "package", "a `file` with an xsl:package that xsl:use-package can find (repeatable)")
 	schemaAware := fs.Bool("schema-aware", false, "enable schema awareness (xsl:import-schema, validation)")
 	backwards := fs.Bool("backwards-compatible", false, "process version=\"1.0\" stylesheet parts in XSLT 1.0 compatibility mode")
 	strict := fs.Bool("strict-streaming", false, "reject streamable=\"yes\" constructs that are not guaranteed streamable")
@@ -240,7 +242,12 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// No source: start where XSLT 3.0 starts without one.
 		req.InitialTemplate = "xsl:initial-template"
 	}
-	req.Security = acc.security(sourceDir)
+	dirs := []string{sourceDir}
+	for _, p := range packages {
+		req.Packages = append(req.Packages, engine.Package{Path: p})
+		dirs = append(dirs, filepath.Dir(p))
+	}
+	req.Security = acc.security(dirs...)
 	req.EncodeOutput = true
 
 	w := stdout

@@ -61,6 +61,13 @@ type Request struct {
 	Features        Features          // optional XSLT 3.0 features; zero = all off
 	Limits          Limits            // instruction steps and nesting depth; zero = defaults
 	EncodeOutput    bool              // TransformTo writes the encoding xsl:output names, not UTF-8
+	Packages        []Package         // library packages for xsl:use-package
+}
+
+type Package struct {
+	Path    string // the file of the xsl:package
+	Name    string // empty = its name attribute
+	Version string // empty = its package-version attribute
 }
 ```
 

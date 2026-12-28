@@ -147,8 +147,7 @@ func strbNewForkState(eng *engine, inner []instruction) (*strbForkState, error) 
 		done:  make([]bool, len(inner)),
 	}
 	for i, in := range inner {
-		s.bufs[i] = &xmltree.Node{Kind: xmltree.KindDocument}
-		s.bufs[i].SetEphemeral(true)
+		s.bufs[i] = newValueFrag()
 		switch c := in.(type) {
 		case *itrIterate:
 			st, err := strbNewIterState(eng, c)
@@ -161,31 +160,4 @@ func strbNewForkState(eng *engine, inner []instruction) (*strbForkState, error) 
 		}
 	}
 	return s, nil
-}
-
-// strbAppendFrag moves a branch buffer's content into the real output,
-// reproducing the adjacent-text merge that writing straight to out would have
-// done (appendLiteralText's rule): without it, two branches whose results abut
-// as text would serialize the same but compare as two nodes instead of one.
-func strbAppendFrag(out, frag *xmltree.Node) error {
-	for _, a := range frag.Attrs {
-		appendAttrItem(out, a.NameRef, a.Value)
-	}
-	for _, ns := range frag.NSDecls() {
-		if err := addNSItem(out, ns, nil); err != nil {
-			return errAt(nil, "%v", err)
-		}
-	}
-	for _, ch := range frag.Children {
-		if ch.Kind == xmltree.KindText && !ch.Atomic() && !out.NoAtomicMerge() {
-			if n := len(out.Children); n > 0 {
-				if last := out.Children[n-1]; last.Kind == xmltree.KindText && !last.Atomic() && last.Raw() == ch.Raw() {
-					last.AppendText(ch.Value)
-					continue
-				}
-			}
-		}
-		out.Append(ch)
-	}
-	return nil
 }

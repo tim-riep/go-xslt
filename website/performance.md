@@ -2226,8 +2226,17 @@ libxslt's time to where it is now:
   without a value come first, and `xsl:on-empty` is evaluated only where it is
   used. It is about results; the names are settled when the stylesheet is
   compiled.
+- a fifty-fifth round compared streamed runs with runs over the whole document,
+  on 400,000 random stylesheets: a pattern of `group-starting-with` that counts
+  (`rec[1]`), an accumulator that reads another one or whose rules look at the
+  content of a node, and white space that `xsl:strip-space` removes gave other
+  results when streamed. A streamable mode that has a name, and calls of
+  stylesheet functions that are streamable, now run in bounded memory too.
+- a fifty-sixth round added library packages to the public interface
+  (`Request.Packages`, `--package`) and gave the components declared in an
+  `xsl:override` the visibility they state.
 
-The sixth to fifty-fourth rounds were each measured on Linux (a 4-core x86-64
+The sixth to fifty-sixth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

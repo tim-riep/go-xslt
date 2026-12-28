@@ -103,6 +103,24 @@ res := engine.TransformTo(w, engine.Request{Stylesheet: s, Source: src})
 If a run fails half-way, some bytes may already have been written to `w`; the
 caller has to discard them.
 
+## Library packages
+
+`xsl:use-package` names a package by its name and version, not by a location
+(XSLT 3.0 §3.5.2). `Packages` says which ones there are:
+
+```go
+res := engine.Transform(engine.Request{
+	Stylesheet: s, // has <xsl:use-package name="urn:my:lib" package-version="1.*"/>
+	Source:     src,
+	Packages:   []engine.Package{{Path: "packages/lib-1.2.xsl"}, {Path: "packages/lib-2.0.xsl"}},
+})
+```
+
+Name and version are read from the file unless `Name` and `Version` give them.
+Of several versions that fit, the highest is taken. A package file may lie
+outside `BaseDir`; what it imports or includes is subject to
+[`Security`](/guide/security) like every other file.
+
 ## Running the same stylesheet many times
 
 `Transform` compiles the stylesheet on every call. If the stylesheet stays the

@@ -2221,6 +2221,31 @@ Desktop GUI (**run from `desktop/`**):
   processor that the text settles: on-empty is triggered by zero-length strings,
   XTDE0410 cannot be caught by an xsl:try inside the element, an unused variable
   may be an error. Tests: varscope_test.go, sortempty_test.go, sortlang_test.go.
+- **Round 55's rules** (streamed runs compared with whole ones). A streamed body
+  must give what the same body gives with the whole tree;
+  `TestStreamedRandomSheetsMatch` (stream_gen_test.go) writes random stylesheets
+  and documents and compares the two. After a change to anything streaming run it
+  with `STREAM_GEN=100000 STREAM_SEED=n` (a minute), also with `STREAM_SKIP=1`
+  (what the executor alone admits); a new form goes into the generator. A record
+  has its ancestors, but no siblings, and an accumulator rule sees a node before
+  its content is read: what may ask for more is not streamed. So the patterns of
+  groups and of reachable template rules must be `Pattern.Unplaced`, stylesheet
+  functions are looked into (`functionsGrounded`), accumulators must pass
+  `strmCheckAccumulator` and come after those their rules read (`accsNeeded`).
+  Text that xsl:strip-space removes fires no rule (`leafRules`). An error in an
+  accumulator is its value from there on (`accFailure`), streamed or not, and is
+  signalled where that value is asked for (XSLT 3.0 §18.2.5). A streamed body is
+  classified with the modes and functions of its stylesheet, so a named streamable
+  mode is streamed too. The branches of an xsl:fork are handed over with
+  `flushItems`.
+- **Round 56's rules** (library packages of the host). `Request.Packages`
+  (`engine.Package`: file, name, version; `--package` of the command line
+  program, which allows the file's directory) is what `xsl:use-package` and
+  `fn:transform(package-name)` can find. A named file is read without the file
+  guard, like every path the host gives; what it imports itself is guarded.
+  A component declared in an `xsl:override` is the using package's own, with the
+  visibility it states, else private (§3.5.3.3). Tests: `TestRequestPackages`,
+  `TestCLIPackage`.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

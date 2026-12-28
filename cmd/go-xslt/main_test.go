@@ -163,3 +163,27 @@ func TestCLISourceURI(t *testing.T) {
 		t.Errorf("stdin: got %q, want no document-uri and the stylesheet directory as base-uri", got)
 	}
 }
+
+// --package names a file that xsl:use-package finds; what lies beside it may be
+// read too, as beside every file on the command line.
+func TestCLIPackage(t *testing.T) {
+	dir, lib := t.TempDir(), t.TempDir()
+	write := func(d, name, text string) string {
+		p := filepath.Join(d, name)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write(lib, "part.xsl", `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:variable name="v" visibility="public" select="'from the package'"/></xsl:stylesheet>`)
+	pkg := write(lib, "lib.xsl", `<xsl:package name="urn:lib" version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="part.xsl"/></xsl:package>`)
+	style := write(dir, "s.xsl", `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:use-package name="urn:lib"/><xsl:template name="xsl:initial-template"><xsl:value-of select="$v"/></xsl:template></xsl:stylesheet>`)
+	var so, se bytes.Buffer
+	if code := run([]string{"transform", "-s", style, "--package", pkg}, strings.NewReader(""), &so, &se); code != 0 || so.String() != "from the package" {
+		t.Errorf("exit %d, %q, %s", code, so.String(), se.String())
+	}
+	se.Reset()
+	if code := run([]string{"transform", "-s", style}, strings.NewReader(""), &so, &se); code != 1 || !strings.Contains(se.String(), "XTSE3000") {
+		t.Errorf("without the package: exit %d, %s", code, se.String())
+	}
+}

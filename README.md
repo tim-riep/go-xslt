@@ -220,8 +220,9 @@ go-xslt is **before 1.0**: the API of `engine` and `xsd` may still change.
 Known limits:
 
 - no XQuery, and not XPath's optional static typing feature
-- packages (`xsl:use-package`) are compiled into one unit; visibility rules are
-  checked when names are resolved, not by separate execution
+- packages (`xsl:use-package`; supplied through `Request.Packages` or
+  `--package`) are compiled into one unit; visibility rules are checked when
+  names are resolved, not by separate execution
 - Unicode data is version 15 (Go's); the suites' Unicode 9 expectations are
   excluded case by case
 

@@ -126,7 +126,12 @@ func strbPlanFor(eng *engine, sd *sdSourceDocument) *strbPlan {
 var strbSkipClassify bool
 
 func strbBuildPlan(eng *engine, sd *sdSourceDocument) *strbPlan {
-	ok, err := classifyStreamable(sd.body, sd.el)
+	// The modes and functions of the stylesheet decide too: a streamable mode that
+	// has a name, a function whose argument is what the parameter's type takes.
+	modes := strmStreamableModes(eng.sheet)
+	modes[""] = true // the usual one, also undeclared: its rules are looked at below
+	a := &strmAnalyzer{ss: eng.sheet, el: sd.el, streamableModes: modes, knowModes: true}
+	ok, err := strmClassifyIn(a, sd.body, sd.el, xpath.StreamContext{ContextPosture: xpath.PostureStriding, ContextIsDocument: true}, "construct")
 	if (err != nil || !ok) && !strbSkipClassify {
 		return nil
 	}
@@ -147,7 +152,7 @@ func strbBuildPlan(eng *engine, sd *sdSourceDocument) *strbPlan {
 	if !sc.consumerGrounded(cons) {
 		return nil
 	}
-	accs, aok := strbAccNeeded(eng, sc.accNames)
+	accs, aok := sc.accsNeeded()
 	if !aok {
 		return nil
 	}
@@ -358,7 +363,7 @@ func (sc *strbScan) consumerGrounded(in instruction) bool {
 		// template rule's match pattern, which this executor documents as a
 		// gap because the rule is reached indirectly.
 		patSrc, ok := strbGrpStreamable(c)
-		if !ok || !sc.expr(patSrc) {
+		if !ok || !sc.expr(patSrc) || !c.pat.Unplaced() {
 			return false
 		}
 		// @select is the RECORD PATH, checked by strbParsePath rather than
@@ -425,6 +430,9 @@ func (sc *strbScan) modeGrounded(mode string) bool {
 			continue
 		}
 		sc.seen[t] = true
+		if !t.pattern.Unplaced() {
+			return false
+		}
 		if !sc.grounded(t.body) {
 			return false
 		}
@@ -713,9 +721,25 @@ func (sc *strbScan) expr(src string) bool {
 	if !strbExprSafeOpts(src, sc.exprOpts()) {
 		return false
 	}
-	if sc.noPosition {
-		clean, ok := strbStripLiterals(src)
-		if !ok || strbCalls(clean, "position") {
+	clean, ok := strbStripLiterals(src)
+	return ok && !(sc.noPosition && strbCalls(clean, "position")) && sc.functionsGrounded(clean)
+}
+
+// functionsGrounded looks into the stylesheet functions an expression may name: a
+// node handed to one can be left there as in any expression. They are told by
+// their local names, so one too many may be looked into, which is harmless.
+func (sc *strbScan) functionsGrounded(clean string) bool {
+	if !strings.ContainsAny(clean, ":}") {
+		return true // a stylesheet function has a namespace
+	}
+	for _, fd := range sc.eng.sheet.functions {
+		if sc.seen[fd] || !strbCalls(clean, fd.name.Local) {
+			continue
+		}
+		sc.seen[fd] = true
+		in := *sc
+		in.groupOK, in.noPosition = false, false
+		if !in.grounded(fd.body) {
 			return false
 		}
 	}
@@ -730,8 +754,8 @@ func (sc *strbScan) expr(src string) bool {
 // or forward past its end. child/self/attribute/descendant(-or-self)/namespace
 // stay inside it and are fine.
 var strbForbiddenAxes = []string{
-	"parent::", "ancestor::", "ancestor-or-self::",
-	"preceding::", "preceding-sibling::", "following::", "following-sibling::",
+	"parent", "ancestor", "ancestor-or-self",
+	"preceding", "preceding-sibling", "following", "following-sibling",
 }
 
 // strbForbiddenCalls are functions whose reach is the whole document (or the
@@ -742,6 +766,8 @@ var strbForbiddenCalls = []string{
 	"last",
 	// whole-tree indexes and lookups
 	"key", "id", "idref", "element-with-id", "root",
+	// the siblings before the node and its ancestors, which are gone
+	"path",
 	// NOTE: a few names below are conditionally re-admitted by strbExprOpts —
 	// accumulator-before/after when the executor evaluates the accumulator as
 	// the stream advances, current-group() inside a streamed grouping body.
@@ -749,6 +775,8 @@ var strbForbiddenCalls = []string{
 	// remain rejection.
 	// other documents, and this one re-read
 	"doc", "doc-available", "document", "collection", "uri-collection",
+	// any function there is
+	"function-lookup",
 	// snapshot copies the ancestor spine, which is exactly what is truncated
 	"snapshot",
 	// accumulators over a streamed tree need the streaming accumulator
@@ -790,10 +818,18 @@ func strbExprSafeOpts(src string, o strbExprOpts) bool {
 	if strings.Contains(clean, "//") || strings.Contains(clean, "..") {
 		return false
 	}
-	for _, ax := range strbForbiddenAxes {
-		if strings.Contains(clean, ax) {
-			return false
+	for rest := clean; ; {
+		i := strings.Index(rest, "::")
+		if i < 0 {
+			break
 		}
+		name := xmltree.TrimSpace(rest[:i]) // white space may stand before the "::"
+		for _, ax := range strbForbiddenAxes {
+			if strings.HasSuffix(name, ax) {
+				return false
+			}
+		}
+		rest = rest[i+2:]
 	}
 	for _, fn := range strbForbiddenCalls {
 		if !strbCalls(clean, fn) {
@@ -941,7 +977,7 @@ func strbCalls(clean, name string) bool {
 		for k < len(clean) && (clean[k] == ' ' || clean[k] == '\t' || clean[k] == '\n' || clean[k] == '\r') {
 			k++
 		}
-		if k < len(clean) && clean[k] == '(' {
+		if k < len(clean) && (clean[k] == '(' || clean[k] == '#') {
 			return true
 		}
 	}
@@ -1405,15 +1441,36 @@ func (run *strbRun) flushPending() error {
 		return nil
 	}
 	run.pendLeaf = nil
-	if err := run.acc.enter(n); err != nil {
-		return err
-	}
-	if err := run.acc.exit(n); err != nil {
+	if err := run.leafRules(n); err != nil {
 		return err
 	}
 	run.acc.forget(n)
 	run.rd.Drop(n)
 	return nil
+}
+
+// leafRules applies the accumulator rules to a completed text, comment or
+// processing instruction. A text that xsl:strip-space removes is not in the tree
+// the rules are for (XSLT 3.0 §4.4, §18.2).
+func (run *strbRun) leafRules(n *xmltree.Node) error {
+	if len(run.space.strip) > 0 && n.Kind == xmltree.KindText && xmltree.TrimSpace(n.Value) == "" &&
+		n.Parent != nil && n.Parent.Kind == xmltree.KindElement && run.space.stripped(n.Parent.QName()) && !spacePreserved(n.Parent) {
+		return nil
+	}
+	if err := run.acc.enter(n); err != nil {
+		return err
+	}
+	return run.acc.exit(n)
+}
+
+// spacePreserved reports whether xml:space="preserve" is in force at n.
+func spacePreserved(n *xmltree.Node) bool {
+	for ; n != nil; n = n.Parent {
+		if v, ok := n.Attr("http://www.w3.org/XML/1998/namespace", "space"); ok {
+			return v == "preserve"
+		}
+	}
+	return false
 }
 
 // release lets go of a processed record. A grouping consumer still holds it —
@@ -1442,10 +1499,7 @@ func (run *strbRun) captureTo(rec *xmltree.Node) error {
 		if run.acc != nil && run.pendLeaf != nil {
 			n := run.pendLeaf
 			run.pendLeaf = nil
-			if err := run.acc.enter(n); err != nil {
-				return err
-			}
-			if err := run.acc.exit(n); err != nil {
+			if err := run.leafRules(n); err != nil {
 				return err
 			}
 		}
@@ -1487,17 +1541,7 @@ func strbStripRecord(rules *spaceRules, rec *xmltree.Node) {
 	if len(rules.strip) == 0 {
 		return
 	}
-	preserve := false
-	var chain []*xmltree.Node
-	for p := rec.Parent; p != nil; p = p.Parent {
-		chain = append(chain, p)
-	}
-	for i := len(chain) - 1; i >= 0; i-- {
-		if v, ok := chain[i].Attr("http://www.w3.org/XML/1998/namespace", "space"); ok {
-			preserve = v == "preserve"
-		}
-	}
-	rules.walk(rec, preserve)
+	rules.walk(rec, spacePreserved(rec.Parent))
 }
 
 // strbDispatch is the per-record state of the consumer being driven: one
@@ -1588,7 +1632,7 @@ func (st *strbDispatch) complete(eng *engine, out *xmltree.Node) error {
 			if err := st.fork.finishBranch(eng, i); err != nil {
 				return err
 			}
-			if err := strbAppendFrag(out, st.fork.bufs[i]); err != nil {
+			if err := eng.flushItems(st.fork.bufs[i], out); err != nil {
 				return err
 			}
 		}

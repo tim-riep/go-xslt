@@ -22,7 +22,7 @@ func run(ctx context.Context, req Request) Result {
 	if d := checkParamExprs(req.ParamExprs); len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	opts := compileOptions(req.Security, req.Features, req.BaseDir)
+	opts := compileOptions(req)
 	files := opts.Files
 	if d, ok := useEmbeddedStylesheet(&req, opts); !ok {
 		return Result{Diagnostics: []Diagnostic{d}}

@@ -2,6 +2,8 @@ package xslt
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -59,14 +61,7 @@ func strbAccStart(eng *engine, defs []*acc2Def, root *xmltree.Node) (*strbAccSet
 	}
 	s := &strbAccSet{defs: defs, cur: make([]xpath.Object, len(defs)), eng: eng, keys: map[*xmltree.Node][]string{}}
 	for i, def := range defs {
-		v, err := eng.eval(def.initial, def.el, rt{node: root, pos: 1, size: 1})
-		if err != nil {
-			return nil, err
-		}
-		if v, err = def.coerce(v); err != nil {
-			return nil, err
-		}
-		s.cur[i] = v
+		s.cur[i] = eng.acc2initial(def, root)
 		eng.accCache[fmt.Sprintf("acc2-done|%s|%p", def.clarkN, root)] = true
 	}
 	// The document node itself is entered before any token is read, so its
@@ -81,7 +76,7 @@ func strbAccStart(eng *engine, defs []*acc2Def, root *xmltree.Node) (*strbAccSet
 // enter applies the start-phase rules for a node and records its before-value.
 func (s *strbAccSet) enter(n *xmltree.Node) error {
 	for i, def := range s.defs {
-		v, err := s.eng.acc2applyFirst(def, n, s.cur[i], false)
+		v, err := s.eng.acc2step(def, n, s.cur[i], false)
 		if err != nil {
 			return err
 		}
@@ -94,7 +89,7 @@ func (s *strbAccSet) enter(n *xmltree.Node) error {
 // exit applies the end-phase rules for a node and records its after-value.
 func (s *strbAccSet) exit(n *xmltree.Node) error {
 	for i, def := range s.defs {
-		v, err := s.eng.acc2applyFirst(def, n, s.cur[i], true)
+		v, err := s.eng.acc2step(def, n, s.cur[i], true)
 		if err != nil {
 			return err
 		}
@@ -128,31 +123,49 @@ func (s *strbAccSet) forget(n *xmltree.Node) {
 	}
 }
 
-// strbAccNeeded collects the accumulators a streamed body may read, given the
-// clark names its expressions mention. An accumulator that is not declared
-// streamable is rejected here rather than at the point of use: XSLT 3.0 §18.2
-// makes reading one over a streamed document XTDE3362, and this executor would
-// otherwise have to evaluate it to find that out.
-func strbAccNeeded(eng *engine, names map[string]bool) ([]*acc2Def, bool) {
-	if len(names) == 0 {
+// accsNeeded collects the accumulators a streamed body may read, given the names
+// its expressions mention, and those their rules read in turn, each after the ones
+// it reads: on every node the rules of the ones it reads have fired already
+// (XSLT 3.0 §18.2.2 lets them refer to each other as long as there is no cycle).
+// An accumulator that is not declared streamable is rejected here rather than at
+// the point of use: §18.2 makes reading one over a streamed document XTDE3362, and
+// this executor would otherwise have to evaluate it to find that out. So is one
+// that is declared streamable but is not (§18.2.8), for its rules read what the
+// driver has not built yet or has dropped: the buffered path gives its value.
+func (sc *strbScan) accsNeeded() ([]*acc2Def, bool) {
+	if len(sc.accNames) == 0 {
 		return nil, true
 	}
-	out := make([]*acc2Def, 0, len(names))
-	for n := range names {
-		def := eng.acc2find(n)
-		if def == nil || !def.streamable {
-			return nil, false
+	var out []*acc2Def
+	state := map[string]int{} // 1: being looked at, 2: in out
+	var need func(names map[string]bool) bool
+	need = func(names map[string]bool) bool {
+		for _, n := range slices.Sorted(maps.Keys(names)) { // sorted: the same error in every run
+			switch state[n] {
+			case 1:
+				return false
+			case 2:
+				continue
+			}
+			state[n] = 1
+			def := sc.eng.acc2find(n)
+			if def == nil || !def.streamable || strmCheckAccumulator(sc.eng.sheet, def, nil) != nil {
+				return false
+			}
+			in := &strbScan{eng: sc.eng, seen: map[any]bool{}, accNames: map[string]bool{}}
+			for _, r := range def.rules {
+				if !r.match.Unplaced() || !in.sel(r.sel) || !in.grounded(r.body) {
+					return false
+				}
+			}
+			if !need(in.accNames) {
+				return false
+			}
+			state[n] = 2
+			out = append(out, def)
 		}
-		out = append(out, def)
+		return true
 	}
-	// Stable order so two runs of the same stylesheet apply the rules of
-	// several accumulators in the same sequence. They are independent of one
-	// another, so the order does not affect the values — but a deterministic
-	// one keeps any error they raise deterministic too.
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j].clarkN < out[j-1].clarkN; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
-	return out, true
+	ok := need(sc.accNames)
+	return out, ok
 }

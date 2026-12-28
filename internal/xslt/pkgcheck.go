@@ -159,6 +159,27 @@ func (c *compiler) packageExports(abs string, root *xmltree.Node, stack map[stri
 				return nil, err
 			}
 			_ = subAbs
+			// A component declared in an xsl:override is this package's own, with
+			// the visibility it states, else private (§3.5.3.3).
+			overridden := map[string]bool{}
+			for _, ov := range elementChildren(ch) {
+				if ov.Space() != NS || ov.Local() != "override" {
+					continue
+				}
+				for _, d := range elementChildren(ov) {
+					comp, ok := componentOf(d)
+					if !ok {
+						continue
+					}
+					overridden[comp.symbolic()] = true
+					if isExposed(comp.visibility) {
+						out = append(out, comp)
+					} else {
+						comp.visibility = "private"
+						private = append(private, comp)
+					}
+				}
+			}
 			// Only an explicit xsl:accept re-exposes a used component further;
 			// without one the component is usable here but not part of THIS
 			// package's manifest.
@@ -171,7 +192,7 @@ func (c *compiler) packageExports(abs string, root *xmltree.Node, stack map[stri
 					continue
 				}
 				for _, comp := range sub {
-					if acceptMatches(ac, comp) {
+					if !overridden[comp.symbolic()] && acceptMatches(ac, comp) {
 						comp.visibility = vis
 						out = append(out, comp)
 					}

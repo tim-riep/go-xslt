@@ -321,6 +321,9 @@ func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xp
 		}
 	}
 	val := eng.acc2valueFor(def, node, after)
+	if f, failed := val.(accFailure); failed {
+		return nil, true, f.err
+	}
 	return val, true, nil
 }
 
@@ -551,13 +554,7 @@ func (eng *engine) acc2ensure(def *acc2Def, root *xmltree.Node) error {
 		return errAt(def.el, "err:XTDE3362: accumulator %q cannot be evaluated over a document being streamed", name)
 	}
 
-	init, err := eng.eval(def.initial, def.el, rt{node: root, pos: 1, size: 1})
-	if err != nil {
-		return err
-	}
-	if init, err = def.coerce(init); err != nil {
-		return err
-	}
+	init := eng.acc2initial(def, root)
 	// A nil root (no principal source document AND no queried node) has
 	// nothing to walk; acc2valueFor's cache-miss already answers every lookup
 	// with () safely.
@@ -565,16 +562,52 @@ func (eng *engine) acc2ensure(def *acc2Def, root *xmltree.Node) error {
 		if _, err := eng.acc2walk(def, root, init); err != nil {
 			return err
 		}
+	} else if f, failed := init.(accFailure); failed {
+		return f.err
 	}
 	eng.accCache[doneKey] = true
 	return nil
+}
+
+// accFailure stands for the value of an accumulator where an error keeps it from
+// having one: the error of the rule or of the initial value, which every call for
+// a value that depends on it signals, and nothing else does (XSLT 3.0 §18.2.5).
+type accFailure struct{ err error }
+
+// acc2initial is the initial value of def over the tree of root.
+func (eng *engine) acc2initial(def *acc2Def, root *xmltree.Node) xpath.Object {
+	v, err := eng.eval(def.initial, def.el, rt{node: root, pos: 1, size: 1})
+	if err == nil {
+		v, err = def.coerce(v)
+	}
+	if err != nil {
+		return accFailure{err}
+	}
+	return v
+}
+
+// acc2step is the value of def after the rules of one phase at node, value being
+// the one before. A limit of the engine is an error at once, and so is an
+// accumulator that depends on itself (XTDE3400), whoever asks for its value.
+func (eng *engine) acc2step(def *acc2Def, node *xmltree.Node, value xpath.Object, end bool) (xpath.Object, error) {
+	if _, failed := value.(accFailure); failed {
+		return value, nil
+	}
+	v, err := eng.acc2applyFirst(def, node, value, end)
+	if err != nil {
+		if msg := err.Error(); strings.Contains(msg, "XPDY0130") || strings.Contains(msg, "XTDE3400") {
+			return nil, err
+		}
+		return accFailure{err}, nil
+	}
+	return v, nil
 }
 
 // acc2walk recursively processes node with the incoming accumulator value and
 // returns the value after the node's subtree (including its end-phase rule).
 func (eng *engine) acc2walk(def *acc2Def, node *xmltree.Node, value xpath.Object) (xpath.Object, error) {
 	// start-phase rule (pre-order).
-	v, err := eng.acc2applyFirst(def, node, value, false)
+	v, err := eng.acc2step(def, node, value, false)
 	if err != nil {
 		return nil, err
 	}
@@ -601,7 +634,7 @@ func (eng *engine) acc2walk(def *acc2Def, node *xmltree.Node, value xpath.Object
 	}
 
 	// end-phase rule (post-order).
-	v, err = eng.acc2applyFirst(def, node, value, true)
+	v, err = eng.acc2step(def, node, value, true)
 	if err != nil {
 		return nil, err
 	}

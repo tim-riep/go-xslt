@@ -392,6 +392,12 @@ func resolvePackageIn(registry []PackageSource, name, verSpec string) (PackageSo
 		}
 	}
 	if len(cands) == 0 {
+		// Perhaps it is one of those that say nothing of themselves.
+		for _, p := range registry {
+			if _, _, ok := pkgIdentity(p.Path); !ok && (p.Name == "" || p.Name == name) {
+				return PackageSource{}, fmt.Errorf("err:XTSE3000: no package named %q with version matching %q is available; no xsl:package can be read from %s", name, verSpec, p.Path)
+			}
+		}
 		return PackageSource{}, fmt.Errorf("err:XTSE3000: no package named %q with version matching %q is available", name, verSpec)
 	}
 	sort.SliceStable(cands, func(i, j int) bool {

@@ -40,7 +40,8 @@ A host name with a leading dot also admits all its subdomains.
 
 The rule covers every read:
 
-- stylesheet modules: `xsl:import`, `xsl:include`
+- stylesheet modules: `xsl:import`, `xsl:include` (the files `Request.Packages`
+  names are the caller's own choice and always readable)
 - `xsl:import-schema` and the schema documents of `xs:include`, `xs:import`,
   `xs:redefine`, `xs:override` and `xsi:schemaLocation`
 - `document()`, `fn:doc`, `fn:unparsed-text` and its variants, collections and

@@ -730,11 +730,13 @@ type CompileOptions struct {
 	// Features are the optional capabilities the stylesheet is compiled
 	// with; nil means DefaultFeatures().
 	Features *Features
+	// Packages are the library packages xsl:use-package can find.
+	Packages []PackageSource
 }
 
 // CompileWith is CompileFrom with per-compile options.
 func CompileWith(src, baseDir string, o CompileOptions) (*Stylesheet, error) {
-	return compileModule(src, baseDir, "", nil, nil, nil, o)
+	return compileModule(src, baseDir, "", nil, o.Packages, nil, o)
 }
 
 // features resolves o.Features against the process-wide defaults.

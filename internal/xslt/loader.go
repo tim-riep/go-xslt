@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -267,7 +268,7 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 // xsl:package root with static parameters bound and use-when subtrees pruned
 // (the same preparation loadFile does for an imported module).
 func (c *compiler) loadPackageRoot(abs string) (*xmltree.Node, error) {
-	data, err := c.files.ReadFile(abs)
+	data, err := os.ReadFile(abs) // a file the host named
 	if err != nil {
 		return nil, errAt(nil, "err:XTSE3000: package module %q cannot be read: %v", abs, err)
 	}
