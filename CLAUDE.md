@@ -2129,6 +2129,24 @@ Desktop GUI (**run from `desktop/`**):
   suite wants (si-fork-006); `xsl:call-template` of a template with
   `<xsl:context-item use="absent"/>` has no context operand (§19.8.4.9). Tests:
   space_test.go, `TestAccumulatorApplicability`.
+- **Round 51's rules** (errors in a schema; internal/xsd). Every error names
+  its rule: the constraint of Structures or Datatypes with its clause number IN
+  THE VERSION (`Version.rule(v10, v11)`; the helpers in rulenames.go), or, for
+  what the schema for schema documents refuses, one of the customary s4s-… names.
+  `invalidf("", …)` is refused by `TestSchemaErrorsNameTheirRule`. Every error has
+  a place: `invalidAt` for the element that is wrong, `defer locate(&err, node)`
+  in the function that builds a component (the innermost one wins), and
+  `compiler.madeBy` for what is only found once all components are complete: a
+  new check there takes its position from it. `Error.Document`
+  (`Diagnostic.Document`) says which document the place is in when it is not the
+  first one: `placeError` follows the tree to its root (`docNames`), and across an
+  `xs:override` (`moved`) back to the document an element was written in. A
+  schema with several errors always reports the same one: go through `globals`,
+  `allCTs` or `sortedNames`, never through a map. `runSchemaRule` checks code and
+  place of every error in the rule tables. An attribute or namespace node at the
+  top of a result is SENR0001 whatever the output method (XSLT 3.0 §2.3.6.1);
+  attribute groups that share one attribute use through `defaultAttributes` do not
+  collide. Tests: `TestSchemaErrorPlaces`, `localtests/xsd/composition`.
 - **Rules of the coverage round** (tests for what the W3C suites do not reach;
   spec_*_test.go in internal/xpath, ins_*_test.go in internal/xslt).
   *Arguments* are checked in ONE place, in 1.0 compatibility mode too
@@ -2525,8 +2543,8 @@ Desktop GUI (**run from `desktop/`**):
     that opt-in feature.
 - 🟡 **XSD 1.0 / 1.1 validation** (`internal/xsd`, `test/conformance/xsd_test.go`
   `TestXSD` vs the W3C `xsdtests` suite). **1.0: 99.99% (39,396/39,401). 1.1:
-  99.99% (41,550/41,553)** — `unsupported` is zero in both versions, so
-  of-ran and of-applicable coincide; the 8 remaining fails across both
+  99.99% (41,549/41,553)** — `unsupported` is zero in both versions, so
+  of-ran and of-applicable coincide; the 9 remaining fails across both
   versions are documented suite self-contradictions (disputed/`queried`
   status, TSTF-implementation-determined cases), not engine gaps.
   An EMPTY schema set compiles (built-ins only; `internal/xsd` `Compile(nil,

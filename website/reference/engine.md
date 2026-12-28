@@ -308,6 +308,7 @@ type Diagnostic struct {
 	Path     string // XSD element path
 	Particle string // XSD content-model particle
 	Kind     string // "missing", "too-many", "unexpected" or "order"
+	Document string // schema document of Line and Col, if not the first one
 }
 ```
 

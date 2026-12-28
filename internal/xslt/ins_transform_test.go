@@ -47,19 +47,27 @@ func TestInsTypedTemplateNodes(t *testing.T) {
 	insEnv{}.check(t, cases)
 }
 
-// An attribute or a namespace node is no content of a result document (XSLT 3.0
-// §5.7.1), and no item of a result that is serialized without one, but the
-// adaptive method writes it (Serialization 3.1 §2, §10).
+// An attribute or a namespace node is no part of a final result tree, which
+// sequence normalization makes (XSLT 3.0 §2.3.6.1), nor of a result serialized
+// without one: SENR0001, not the XTDE0420 of a document node that the
+// stylesheet constructs. The adaptive method writes it (Serialization 3.1 §2,
+// §10).
 func TestInsAttributeAtTop(t *testing.T) {
 	insEnv{}.check(t, []insCase{
-		{name: "an attribute", sheet: `<xsl:template match="/"><xsl:attribute name="a"/></xsl:template>`, code: "XTDE0420"},
-		{name: "a namespace node", sheet: `<xsl:template match="/"><xsl:namespace name="p">urn:p</xsl:namespace></xsl:template>`, code: "XTDE0420"},
-		{name: "one of the source", src: `<r x="1"/>`, sheet: `<xsl:template match="/"><xsl:sequence select="r/@x"/></xsl:template>`, code: "XTDE0420"},
-		{name: "in a secondary result", sheet: `<xsl:template match="/"><xsl:result-document href="x"><xsl:attribute name="a"/></xsl:result-document></xsl:template>`, code: "XTDE0420"},
-		{name: "in the principal result by name", sheet: `<xsl:template match="/"><xsl:result-document><xsl:attribute name="a"/></xsl:result-document></xsl:template>`, code: "XTDE0420"},
+		{name: "an attribute", sheet: `<xsl:template match="/"><xsl:attribute name="a"/></xsl:template>`, code: "SENR0001"},
+		{name: "a namespace node", sheet: `<xsl:template match="/"><xsl:namespace name="p">urn:p</xsl:namespace></xsl:template>`, code: "SENR0001"},
+		{name: "one of the source", src: `<r x="1"/>`, sheet: `<xsl:template match="/"><xsl:sequence select="r/@x"/></xsl:template>`, code: "SENR0001"},
+		{name: "in a secondary result", sheet: `<xsl:template match="/"><xsl:result-document href="x"><xsl:attribute name="a"/></xsl:result-document></xsl:template>`, code: "SENR0001"},
+		{name: "in the principal result by name", sheet: `<xsl:template match="/"><xsl:result-document><xsl:attribute name="a"/></xsl:result-document></xsl:template>`, code: "SENR0001"},
 		{name: "without a tree", sheet: `<xsl:template match="/"><xsl:result-document build-tree="no"><xsl:attribute name="a"/></xsl:result-document></xsl:template>`, code: "SENR0001"},
 		{name: "adaptive", sheet: `<xsl:template match="/"><xsl:result-document method="adaptive"><xsl:attribute name="a" select="1"/></xsl:result-document></xsl:template>`, want: `a="1"`},
-		{name: "adaptive with a tree", sheet: `<xsl:template match="/"><xsl:result-document method="adaptive" build-tree="yes"><xsl:attribute name="a" select="1"/></xsl:result-document></xsl:template>`, code: "XTDE0420"},
+		{name: "adaptive with a tree", sheet: `<xsl:template match="/"><xsl:result-document method="adaptive" build-tree="yes"><xsl:attribute name="a" select="1"/></xsl:result-document></xsl:template>`, code: "SENR0001"},
+		{name: "as html", sheet: `<xsl:template match="/"><xsl:result-document method="html"><xsl:attribute name="a"/></xsl:result-document></xsl:template>`, code: "SENR0001"},
+		{name: "as text", sheet: `<xsl:template match="/"><xsl:result-document method="text"><xsl:attribute name="a"/></xsl:result-document></xsl:template>`, code: "SENR0001"},
+		{name: "after an element", sheet: `<xsl:template match="/"><xsl:sequence select="r, r/@x"/></xsl:template>`, src: `<r x="1"/>`, code: "SENR0001"},
+		{name: "in a document", sheet: `<xsl:template match="/"><xsl:document><xsl:attribute name="a"/></xsl:document></xsl:template>`, code: "XTDE0420"},
+		{name: "in a copied document", sheet: `<xsl:template match="/"><xsl:copy><xsl:attribute name="a"/></xsl:copy></xsl:template>`, code: "XTDE0420"},
+		{name: "in a document of a secondary result", sheet: `<xsl:template match="/"><xsl:result-document href="x"><xsl:document><xsl:attribute name="a"/></xsl:document></xsl:result-document></xsl:template>`, code: "XTDE0420"},
 	})
 }
 
@@ -134,7 +142,7 @@ func TestInsTransformOptions(t *testing.T) {
 		{name: "a function", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','f'), 'function-params':[(1, 2.5), 'y']`, `$r?output`), want: "2 5 y"},
 		{name: "a function without parameters", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','none')`, `$r?output`), want: "none"},
 		{name: "a function's map", sheet: call(insInner(`<xsl:output method="json"/><xsl:function name="p:f" visibility="public"><xsl:sequence select="map{'a':(1 to 3)[. = 2]}"/></xsl:function>`), `, 'delivery-format':'serialized', 'initial-function':QName('urn:p','f')`, `$r?output`), want: `{"a":2}`},
-		{name: "a function's attribute as a document", sheet: call(insInner(`<xsl:function name="p:f" visibility="public"><xsl:attribute name="a"/></xsl:function>`), `, 'initial-function':QName('urn:p','f')`, `$r?output`), code: "XTDE0420"},
+		{name: "a function's attribute as a document", sheet: call(insInner(`<xsl:function name="p:f" visibility="public"><xsl:attribute name="a"/></xsl:function>`), `, 'initial-function':QName('urn:p','f')`, `$r?output`), code: "SENR0001"},
 		{name: "a function of another arity", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','f'), 'function-params':[1]`, `$r?output`), code: "XTDE0041"},
 		{name: "a static parameter", sheet: call(static, raw+`, 'static-params':map{QName('','s'):(xs:date('2020-01-02'), 'it''s', 1.50, 2e0, true(), QName('urn:q','q:n'), map{'k':[1,(2,3)]}?k?2), QName('urn:p','s'):'P'}`, `string-join($r?output, '|')`), want: "2020-01-02|it's|1.5|2|true|q:n|2|3|P"},
 		{name: "static parameters keep their types", sheet: call(static, raw+`, 'static-params':map{QName('','s'):[xs:date('2020-01-02'), 2e0, map{1:xs:untypedAtomic('u')}, ()]}`, `$r?output[1] ! (?1 instance of xs:date, ?2 instance of xs:double, ?3(1) instance of xs:untypedAtomic, empty(?4))`), want: "true true true true"},

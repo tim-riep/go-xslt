@@ -63,12 +63,12 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 	}
 	// vcDecimal parses a vc version number, recording a 1.1 schema error on a
 	// value that is not a lexical xs:decimal.
-	vcDecimal := func(v, attr string) (float64, bool) {
+	vcDecimal := func(n *xmltree.Node, v, attr string) (float64, bool) {
 		v = xmltree.TrimSpace(v)
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || strings.ContainsAny(v, "eExX+") {
 			if ver == Version11 {
-				setErr(invalidf("", "invalid vc:%s value %q", attr, v))
+				setErr(invalidAt(n, "src-cip", "invalid vc:%s value %q", attr, v))
 			}
 			return 0, false
 		}
@@ -82,12 +82,12 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 		}
 		for _, tok := range xmltree.Fields(v) {
 			if !validQNameLexical(tok) {
-				setErr(invalidf("", "invalid QName %q in vc:%s", tok, attr))
+				setErr(invalidAt(n, "src-cip", "invalid QName %q in vc:%s", tok, attr))
 				return
 			}
 			if i := strings.IndexByte(tok, ':'); i >= 0 {
 				if _, ok := n.LookupPrefix(tok[:i]); !ok {
-					setErr(invalidf("", "undeclared prefix %q in vc:%s", tok[:i], attr))
+					setErr(invalidAt(n, "src-cip", "undeclared prefix %q in vc:%s", tok[:i], attr))
 					return
 				}
 			}
@@ -99,12 +99,12 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 			return true
 		}
 		if v, ok := n.Attr(vcNS, "minVersion"); ok {
-			if f, ok := vcDecimal(v, "minVersion"); ok && our < f {
+			if f, ok := vcDecimal(n, v, "minVersion"); ok && our < f {
 				return false
 			}
 		}
 		if v, ok := n.Attr(vcNS, "maxVersion"); ok {
-			if f, ok := vcDecimal(v, "maxVersion"); ok && our >= f {
+			if f, ok := vcDecimal(n, v, "maxVersion"); ok && our >= f {
 				return false
 			}
 		}
@@ -214,6 +214,13 @@ func (c *compiler) readSchema(path string) (string, error) {
 }
 
 func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*schemaDoc, visited map[string]bool, adoptNs string) error {
+	if selfPath != "" {
+		root := el
+		for root.Parent != nil {
+			root = root.Parent
+		}
+		c.docNames[root] = c.documentName(selfPath)
+	}
 	if adoptNs != "" {
 		adoptNamespace(el, adoptNs)
 	}
@@ -237,7 +244,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 	if hasTns && sd.tns == "" {
 		// A no-namespace schema omits @targetNamespace; the empty string is not a
 		// namespace name.
-		return invalidf("", "targetNamespace must not be the empty string")
+		return invalidAt(el, attInvalid, "targetNamespace must not be the empty string")
 	}
 	sd.imports = map[string]bool{}
 	for _, ch := range el.Children {
@@ -265,21 +272,21 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			if ch.Local() == "import" {
 				ns, hasNs := ch.AttrLocal("namespace")
 				if !hasNs && sd.tns == "" {
-					return invalidf("", "import without a namespace requires a targetNamespace")
+					return invalidAt(ch, "src-import.1.2", "import without a namespace requires a targetNamespace")
 				}
 				// src-import.1.1/1.2: the namespace must differ from the importing
 				// schema's own, and the empty string is not a namespace name.
 				if hasNs && ns == "" {
-					return invalidf("src-import.1.2", "xs:import namespace must not be the empty string")
+					return invalidAt(ch, "src-import.1.2", "xs:import namespace must not be the empty string")
 				}
 				if hasNs && ns == sd.tns {
-					return invalidf("src-import.1.1", "a schema may not import its own target namespace %q", ns)
+					return invalidAt(ch, "src-import.1.1", "a schema may not import its own target namespace %q", ns)
 				}
 			}
 			loc, ok := ch.AttrLocal("schemaLocation")
 			if !ok && ch.Local() != "import" {
 				// schemaLocation is optional only on xs:import (schB3).
-				return invalidf("", "xs:%s requires a schemaLocation", ch.Local())
+				return invalidAt(ch, attMustAppear, "xs:%s requires a schemaLocation", ch.Local())
 			}
 			if !ok || baseDir == "" {
 				continue // import with no location: components simply unavailable
@@ -289,14 +296,14 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				// src-override: distinct {kind, name} among one override's
 				// children (over021).
 				if err := checkOverrideUniqueness(ch); err != nil {
-					return err
+					return locateSchemaError(err, ch)
 				}
 				// An override WITH component children goes through the §4.2.5
 				// transformation; a childless one keeps the include-like path
 				// below (over023a). 1.0 never sees xs:override semantics.
 				if len(overrideComponents(ch)) > 0 {
 					if err := c.collectOverride(ch, sd, path, loc, out, visited); err != nil {
-						return err
+						return locateSchemaError(err, ch)
 					}
 					continue
 				}
@@ -304,7 +311,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			if ch.Local() == "redefine" {
 				if path == selfPath {
 					// src-redefine.1: a schema document cannot redefine itself.
-					return invalidf("src-redefine.1", "xs:redefine targets its own schema document")
+					return invalidAt(ch, "src-redefine.1", "xs:redefine targets its own schema document")
 				}
 				if c.redefineEdges == nil {
 					c.redefineEdges = map[string][]string{}
@@ -330,7 +337,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 					stack = stack[:len(stack)-1]
 					for _, nxt := range c.redefineEdges[cur] {
 						if nxt == selfPath {
-							return invalidf("src-redefine.2", "circular xs:redefine between schema documents")
+							return invalidAt(ch, "src-redefine.2", "circular xs:redefine between schema documents")
 						}
 						if !seen[nxt] {
 							seen[nxt] = true
@@ -359,10 +366,10 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				// an already-collected document is circular or conflicting
 				// (s4_2_4si01, schN7).
 				if ch.Local() == "redefine" {
-					return invalidf("src-redefine.2", "xs:redefine targets an already-collected schema document")
+					return invalidAt(ch, "src-redefine.2", "xs:redefine targets an already-collected schema document")
 				}
 				if err := directiveTnsOK(ch, sd.tns, cached, loc); err != nil {
-					return err
+					return locateSchemaError(err, ch)
 				}
 				continue
 			}
@@ -376,16 +383,16 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			}
 			doc, err := xmltree.ParseLenient11(data)
 			if err != nil {
-				return invalidf("", "included schema %s not well-formed: %v", loc, err)
+				return badDocument(c.documentName(path), resolvedDocRule(ch.Local()), "included schema %s not well-formed: %v", loc, err)
 			}
 			sub := xmltree.RootElement(doc)
 			if sub == nil || sub.Space() != xsNS || sub.Local() != "schema" {
-				return invalidf("", "included %s is not a schema", loc)
+				return invalidAt(ch, resolvedDocRule(ch.Local()), "included %s is not a schema", loc)
 			}
 			subTns, _ := sub.AttrLocal("targetNamespace")
 			c.tnsByPath[path] = subTns
 			if err := directiveTnsOK(ch, sd.tns, subTns, loc); err != nil {
-				return err
+				return locateSchemaError(err, ch)
 			}
 			visited[path+"\x00"+adopted(subTns)] = true
 			ckey := contentKey(adopted(subTns), data)
@@ -401,7 +408,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				if ch.Local() == "redefine" {
 					for comp := range redefChildNames(ch) {
 						if c.redefTargets[selfPath][comp] {
-							return invalidf("src-redefine.2",
+							return invalidAt(ch, "src-redefine.2",
 								"mutual xs:redefine of the same component %s", comp)
 						}
 					}
@@ -444,11 +451,11 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	}
 	doc, err := xmltree.ParseLenient11(data)
 	if err != nil {
-		return invalidf("", "overridden schema %s not well-formed: %v", loc, err)
+		return badDocument(c.documentName(path), "src-override.1", "overridden schema %s not well-formed: %v", loc, err)
 	}
 	sub := xmltree.RootElement(doc)
 	if sub == nil || sub.Space() != xsNS || sub.Local() != "schema" {
-		return invalidf("", "overridden %s is not a schema", loc)
+		return invalidAt(ch, "src-override.1", "overridden %s is not a schema", loc)
 	}
 	subTns, _ := sub.AttrLocal("targetNamespace")
 	if c.tnsByPath == nil {
@@ -477,7 +484,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	if sd.tns != "" {
 		adoptNamespace(sub, sd.tns) // before the override: its children are not of sub
 	}
-	transformed := applyOverride(sub, ch)
+	transformed := applyOverride(sub, ch, c.moved)
 	mark := len(*out)
 	if err := c.collect(transformed, filepath.Dir(path), path, out, visited, sd.tns); err != nil {
 		return err
@@ -575,14 +582,14 @@ func directiveTnsOK(ch *xmltree.Node, ownTns, subTns, loc string) error {
 		// The referenced schema must share this document's target namespace
 		// or have none (a "chameleon" inclusion).
 		if subTns != "" && subTns != ownTns {
-			return invalidf("", "included schema namespace %q does not match %q", subTns, ownTns)
+			return invalidf(namespaceRule(ch), "included schema namespace %q does not match %q", subTns, ownTns)
 		}
 	case "import":
 		// The import's @namespace must equal the imported document's target
 		// namespace (both absent means importing no-namespace components).
 		impNs, _ := ch.AttrLocal("namespace")
 		if subTns != impNs {
-			return invalidf("", "imported schema namespace %q does not match import namespace %q", subTns, impNs)
+			return invalidf(namespaceRule(ch), "imported schema namespace %q does not match import namespace %q", subTns, impNs)
 		}
 	}
 	return nil

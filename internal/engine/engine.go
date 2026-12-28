@@ -289,6 +289,11 @@ type Diagnostic struct {
 	// Kind tells content-model errors apart: "missing", "too-many",
 	// "unexpected" or "order"; empty otherwise.
 	Kind string `json:"kind,omitempty"`
+	// Document is the schema document Line and Col are a place in, for an
+	// error of a schema set that is not in its first document: the path it was
+	// read from, relative to BaseDir, or "Schemas[n]" for the n-th supplied as
+	// text (from 0). Empty otherwise.
+	Document string `json:"document,omitempty"`
 }
 
 // Result is the outcome of a transformation. Output holds the serialized

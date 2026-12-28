@@ -44,6 +44,14 @@ export interface Diagnostic {
      * "unexpected" or "order"; empty otherwise.
      */
     "kind"?: string;
+
+    /**
+     * Document is the schema document Line and Col are a place in, for an
+     * error of a schema set that is not in its first document: the path it was
+     * read from, relative to BaseDir, or "Schemas[n]" for the n-th supplied as
+     * text (from 0). Empty otherwise.
+     */
+    "document"?: string;
 }
 
 /**

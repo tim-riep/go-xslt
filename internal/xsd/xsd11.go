@@ -29,14 +29,15 @@ func (c *compiler) parseAsserts(node *xmltree.Node) ([]*assertion, error) {
 	return out, nil
 }
 
-func (c *compiler) parseAssert(ch *xmltree.Node) (*assertion, error) {
+func (c *compiler) parseAssert(ch *xmltree.Node) (_ *assertion, err error) {
+	defer locate(&err, ch)
 	test, _ := ch.AttrLocal("test")
 	p, err := parseSchemaXPath(test, ch, "value")
 	if err != nil {
 		// A STATIC XPath error in @test is a schema error (s3_12si04-06's
 		// deliberately malformed expressions); no valid suite schema carries
 		// XPath our parser cannot handle.
-		return nil, invalidf("", "invalid XPath in @test: %v", err)
+		return nil, invalidf("as-props-correct.2", "invalid XPath in @test: %v", err)
 	}
 	a := &assertion{test: p, ns: ch.InScopeNamespaces()}
 	a.defaultNS = c.resolveXPathDefaultNS(ch)
@@ -113,14 +114,14 @@ func (c *compiler) parseAlternatives(node *xmltree.Node) ([]*typeAlternative, er
 		// Only the LAST alternative (the default) may omit @test
 		// (§3.3.3 element sanity, cta9001err).
 		if _, hasTest := ch.AttrLocal("test"); !hasTest && ch != last {
-			return nil, invalidf("", "only the last xs:alternative may omit @test")
+			return nil, invalidf("src-element.5", "only the last xs:alternative may omit @test")
 		}
 		alt := &typeAlternative{ns: ch.InScopeNamespaces()}
 		alt.defaultNS = c.resolveXPathDefaultNS(ch)
 		if test, ok := ch.AttrLocal("test"); ok {
 			p, err := parseSchemaXPath(test, ch, "")
 			if err != nil {
-				return nil, invalidf("", "invalid XPath in xs:alternative/@test: %v", err)
+				return nil, invalidf("tac-props-correct.2", "invalid XPath in xs:alternative/@test: %v", err)
 			}
 			alt.test = p
 			alt.rawTest = test

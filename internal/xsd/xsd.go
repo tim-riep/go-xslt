@@ -14,7 +14,11 @@
 // (distinct from a genuine invalid verdict).
 package xsd
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
+)
 
 // Version selects the schema language version to validate against.
 type Version int
@@ -50,7 +54,13 @@ type Error struct {
 	// element declaration concerned ("" otherwise).
 	Kind, Particle string
 
-	msgs []assertMsg // candidate messages of a failed assertion
+	// Document is the schema document Line and Col are a place in, where it is
+	// not the first one supplied: the path it was read from, relative to the
+	// base directory, or Schemas[n] for one supplied as text.
+	Document string
+
+	at   *xmltree.Node // the element Line and Col are of, while a schema is compiled
+	msgs []assertMsg   // candidate messages of a failed assertion
 }
 
 func (e Error) Error() string { return e.Message }

@@ -12,7 +12,9 @@ import (
 
 // parseIdentityConstraints reads the xs:key/xs:keyref/xs:unique children of an
 // element declaration node.
-func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityConstraint, error) {
+func (c *compiler) parseIdentityConstraints(node *xmltree.Node) (_ []*identityConstraint, err error) {
+	at := node
+	defer func() { locate(&err, at) }()
 	var out []*identityConstraint
 	for _, ch := range node.Children {
 		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
@@ -25,25 +27,27 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 		default:
 			continue
 		}
+		at = ch
 		if refv, hasRef := ch.AttrLocal("ref"); hasRef {
 			// XSD 1.1 §3.11.2: an identity constraint may REFERENCE another
 			// definition of the same kind instead of declaring one. Only an
 			// annotation child is admitted, @name must be absent, and forward
 			// references are legal (resolved in checkKeyrefs).
 			if _, hasName := ch.AttrLocal("name"); hasName {
-				return nil, invalidf("src-identity-constraint", "@name and @ref are mutually exclusive on xs:%s", kind)
+				return nil, invalidf("src-identity-constraint.1", "@name and @ref are mutually exclusive on xs:%s", kind)
 			}
 			if _, hasRefer := ch.AttrLocal("refer"); hasRefer {
-				return nil, invalidf("src-identity-constraint", "@refer is not allowed together with @ref (s2_2_4si07)")
+				return nil, invalidf("src-identity-constraint.4", "@refer is not allowed together with @ref (s2_2_4si07)")
 			}
 			for _, sub := range ch.Children {
 				if sub.Kind == xmltree.KindElement && !isXS(sub, "annotation") {
-					return nil, invalidf("src-identity-constraint", "an xs:%s with @ref admits only an annotation child", kind)
+					return nil, invalidf("src-identity-constraint.4", "an xs:%s with @ref admits only an annotation child", kind)
 				}
 			}
 			ic := &identityConstraint{kind: kind, refName: resolveQName(ch, refv), refPending: true}
 			out = append(out, ic)
 			c.icRefs = append(c.icRefs, ic)
+			c.madeBy[ic] = ch
 			continue
 		}
 		ic := &identityConstraint{kind: kind, ns: ch.InScopeNamespaces()}
@@ -87,6 +91,7 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 		}
 		out = append(out, ic)
 		c.allICs = append(c.allICs, ic)
+		c.madeBy[ic] = ch
 	}
 	return out, nil
 }
@@ -98,7 +103,7 @@ func (c *compiler) checkKeyrefs() error {
 	byName := map[xname]*identityConstraint{}
 	for _, ic := range c.allICs {
 		if prev, dup := byName[ic.name]; dup && prev != ic {
-			return invalidf("c-props-correct.1", "duplicate identity constraint %s", ic.name)
+			return invalidAt(c.madeBy[ic], "sch-props-correct.2", "duplicate identity constraint %s", ic.name)
 		}
 		byName[ic.name] = ic
 	}
@@ -111,10 +116,10 @@ func (c *compiler) checkKeyrefs() error {
 		}
 		ref, ok := byName[ic.refName]
 		if !ok {
-			return invalidf("src-resolve", "identity constraint %s does not resolve", ic.refName)
+			return invalidAt(c.madeBy[ic], "src-resolve", "identity constraint %s does not resolve", ic.refName)
 		}
 		if ref.kind != ic.kind {
-			return invalidf("c-props-correct", "xs:%s @ref must name a %s (got %s)", ic.kind, ic.kind, ref.kind)
+			return invalidAt(c.madeBy[ic], "src-identity-constraint.5", "xs:%s @ref must name a %s (got %s)", ic.kind, ic.kind, ref.kind)
 		}
 		*ic = *ref
 	}
@@ -124,10 +129,10 @@ func (c *compiler) checkKeyrefs() error {
 		}
 		ref, ok := byName[ic.refer]
 		if !ok || ref.kind == "keyref" {
-			return invalidf("c-props-correct.2", "keyref %s refers to %s, which is not a key or unique", ic.name, ic.refer)
+			return invalidAt(c.madeBy[ic], "c-props-correct.1", "keyref %s refers to %s, which is not a key or unique", ic.name, ic.refer)
 		}
 		if len(ref.fields) != len(ic.fields) {
-			return invalidf("c-props-correct.2", "keyref %s has %d fields but %s has %d", ic.name, len(ic.fields), ic.refer, len(ref.fields))
+			return invalidAt(c.madeBy[ic], "c-props-correct.2", "keyref %s has %d fields but %s has %d", ic.name, len(ic.fields), ic.refer, len(ref.fields))
 		}
 		ref.referred = true
 	}
@@ -201,14 +206,14 @@ func validateIdentityXPath(expr string, isField bool, node *xmltree.Node) error 
 			continue // '::' axis separator
 		}
 		if (i > 0 && isXPWS(expr[i-1])) || (i+1 < len(expr) && isXPWS(expr[i+1])) {
-			return invalidf("", "invalid xpath %q: whitespace inside a QName", expr)
+			return invalidf(identityPathRule(isField), "invalid xpath %q: whitespace inside a QName", expr)
 		}
 	}
 	// Nor does a name: "a b" and "a or b" are no paths.
 	for i := 1; i < len(expr); i++ {
 		if isXPWS(expr[i-1]) && xpathNameByte(expr[i]) {
 			if before := strings.TrimRight(expr[:i], " \t\r\n"); before != "" && xpathNameByte(before[len(before)-1]) {
-				return invalidf("", "invalid xpath %q: whitespace between two names", expr)
+				return invalidf(identityPathRule(isField), "invalid xpath %q: whitespace between two names", expr)
 			}
 		}
 	}
@@ -221,7 +226,7 @@ func validateIdentityXPath(expr string, isField bool, node *xmltree.Node) error 
 			if isField {
 				kind = "field"
 			}
-			return invalidf("", "invalid %s xpath %q", kind, expr)
+			return invalidf(identityPathRule(isField), "invalid %s xpath %q", kind, expr)
 		}
 	}
 	return nil

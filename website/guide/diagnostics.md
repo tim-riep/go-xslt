@@ -17,6 +17,7 @@ type Diagnostic struct {
 	Path     string // e.g. /Doc[1]/Item[2]
 	Particle string // {namespace}local of a content-model error
 	Kind     string // "missing", "too-many", "unexpected" or "order"
+	Document string // schema document of Line and Col, if not the first one
 }
 ```
 
@@ -31,7 +32,8 @@ diagnostic is an error.
 | `parse` | In the document that could not be parsed. |
 | `compile` | In the stylesheet. |
 | `run` | At the innermost stylesheet instruction the error passed through. |
-| validation | In the instance document. Schema compile errors may have no position. |
+| validation | In the instance document. An error in the schema itself has its position in the message. |
+| `compile` of a schema (`CompileSchema`) | In the schema document; `Document` names it if it is an included, imported or later one. |
 
 ## Error codes
 
@@ -41,6 +43,9 @@ diagnostic is an error.
 |---|---|---|
 | `XTSE` | XSLT, static error | `XTSE0010` unknown XSLT element |
 | `XTDE`, `XTTE` | XSLT, dynamic and type errors | `XTTE0570` value does not match `as` |
+| `cvc-…` | XML Schema, instance rules | `cvc-minInclusive-valid` |
+| `src-…`, `cos-…`, `…-props-correct`, `…-valid-restriction` | XML Schema, schema rules | `src-element.3` two types |
+| `s4s-…` | Customary names for what the schema for schema documents refuses | `s4s-att-not-allowed` |
 | `XPST`, `XPTY`, `XPDY` | XPath | `XPST0008` undeclared variable |
 | `FO…` | Functions & Operators | `FORG0001` invalid cast |
 

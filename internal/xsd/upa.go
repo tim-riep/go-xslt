@@ -16,7 +16,7 @@ package xsd
 func (c *compiler) checkAllUPA() error {
 	for _, ct := range c.allCTs { // named AND anonymous complex types
 		if err := checkUPA(c.sch, c.sch.effectiveParticle(ct)); err != nil {
-			return err
+			return locateSchemaError(err, c.madeBy[ct])
 		}
 	}
 	return nil
@@ -254,7 +254,7 @@ func (c *upaCheck) noCollision(lists [][]*particle) error {
 			case *ElementDecl:
 				for _, id := range c.matches(t) {
 					if c.seen[id] == c.set && c.owner[id] != pos {
-						return invalidf("", "content model is not deterministic (UPA): element %s", c.name[id])
+						return invalidf("cos-nonambig", "content model is not deterministic (UPA): element %s", c.name[id])
 					}
 					c.seen[id], c.owner[id] = c.set, pos
 				}
@@ -267,7 +267,7 @@ func (c *upaCheck) noCollision(lists [][]*particle) error {
 						continue
 					}
 					if wildcardsOverlap(other.term.(*wildcard), t) {
-						return invalidf("", "content model is not deterministic (UPA): overlapping wildcards")
+						return invalidf("cos-nonambig", "content model is not deterministic (UPA): overlapping wildcards")
 					}
 				}
 				wilds = append(wilds, pos)
@@ -291,7 +291,7 @@ func (c *upaCheck) noCollision(lists [][]*particle) error {
 			for _, w := range wilds {
 				for _, id := range c.matches(ed) {
 					if wildcardMatches(w.term.(*wildcard), c.name[id]) {
-						return invalidf("", "content model is not deterministic (UPA): element %s vs wildcard", c.name[id])
+						return invalidf("cos-nonambig", "content model is not deterministic (UPA): element %s vs wildcard", c.name[id])
 					}
 				}
 			}

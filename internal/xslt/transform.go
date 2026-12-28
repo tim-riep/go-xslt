@@ -250,17 +250,15 @@ func prepareRawRoot(root *xmltree.Node, cfg Output) {
 }
 
 // checkResultContent refuses an attribute or namespace node at the top of a
-// result: a document cannot contain one (XTDE0420, XSLT 3.0 §5.7.1), and what
-// is not made a document first cannot be serialized (SENR0001, Serialization
-// 3.1 §2), except as an item by the json and adaptive methods.
+// result. The final result tree is made by sequence normalization (XSLT 3.0
+// §2.3.6.1), not by the rules for the content of a document node (§5.7.1, whose
+// error is XTDE0420): it raises SENR0001 for one (Serialization 3.1 §2). Without
+// a tree the json and adaptive methods write it as an item.
 func checkResultContent(cfg Output, root *xmltree.Node) error {
 	if len(root.Attrs) == 0 && len(root.NSDecls()) == 0 || outputIsRaw(cfg) {
 		return nil
 	}
-	if xfBuildsNoTree(cfg) {
-		return fmt.Errorf("err:SENR0001: an attribute or namespace node cannot be serialized at the top level")
-	}
-	return fmt.Errorf("err:XTDE0420: the content of a document node cannot contain an attribute or namespace node")
+	return fmt.Errorf("err:SENR0001: an attribute or namespace node cannot be part of a result tree or be serialized at the top level")
 }
 
 // checkSerializationErrors validates the handful of xsl:output serialization

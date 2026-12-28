@@ -269,7 +269,7 @@ func (s *StreamReader) Advance() (StreamEvent, error) {
 		kind, err := s.tok.next()
 		if err == io.EOF {
 			if len(s.open) > 1 {
-				return StreamEvent{}, errors.New("unexpected end of document: unclosed elements")
+				return StreamEvent{}, s.unclosed()
 			}
 			return StreamEvent{Kind: StreamEOF}, nil
 		}
@@ -784,14 +784,19 @@ func streamElementSlab(nAttrs int, text bool) (nodes []Node, attrs, kids []*Node
 	return make([]Node, 1+nAttrs), make([]*Node, 0, nAttrs), nil, nil
 }
 
+// unclosed is the error of a document that ends within an element.
+func (s *StreamReader) unclosed() error {
+	return errors.New(unclosed(s.open[len(s.open)-1].raw))
+}
+
 // endElement closes the open element for an end tag of the name written
 // as raw (tokenizer.rawName).
 func (s *StreamReader) endElement(raw string) (*Node, error) {
 	if len(s.open) == 1 {
-		return nil, errors.New("unexpected end element </" + raw + ">")
+		return nil, s.tok.errAtTag("</", "unexpected end element </"+raw+">")
 	}
 	if open := s.open[len(s.open)-1].raw; open != raw {
-		return nil, errors.New("element <" + open + "> closed by </" + raw + ">")
+		return nil, s.tok.errAtTag("</", "element <"+open+"> closed by </"+raw+">")
 	}
 	el := s.top()
 	s.pop()
@@ -987,7 +992,7 @@ func (s *StreamReader) SkipSubtree() error {
 		kind, err := s.tok.next()
 		if err != nil {
 			if err == io.EOF {
-				return errors.New("unexpected end of document: unclosed elements")
+				return s.unclosed()
 			}
 			return err
 		}
@@ -1008,7 +1013,7 @@ func (s *StreamReader) SkipSubtree() error {
 				continue
 			}
 			if open := s.open[len(s.open)-1].raw; open != tz.rawName {
-				return errors.New("element <" + open + "> closed by </" + tz.rawName + ">")
+				return s.tok.errAtTag("</", "element <"+open+"> closed by </"+tz.rawName+">")
 			}
 			s.pop()
 			s.Drop(el)

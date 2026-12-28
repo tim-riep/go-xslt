@@ -2205,8 +2205,14 @@ libxslt's time to where it is now:
 - a forty-ninth round compared arithmetic on dates, times and durations,
   strings, URIs, numbers and `fn:serialize` with another processor. It is about
   results alone.
+- a fiftieth round read the conformance cases that were accepted as failures
+  again, against the texts of the W3C, and corrected what turned out to be ours.
+  It is about results alone.
+- a fifty-first round gave every error in a schema the name of the rule it
+  breaks and its place, with the document where a schema has several. It is
+  about error messages alone.
 
-The sixth to forty-ninth rounds were each measured on Linux (a 4-core x86-64
+The sixth to fifty-first rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

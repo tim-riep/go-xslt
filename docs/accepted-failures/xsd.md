@@ -1,7 +1,7 @@
 # XSD (`xsdtests`): failing cases
 
-XSD 1.0: 39,396 of 39,401 pass, 5 fail. XSD 1.1: 41,550 of 41,553 pass,
-3 fail. Nothing is reported as unsupported. The full investigation history
+XSD 1.0: 39,396 of 39,401 pass, 5 fail. XSD 1.1: 41,549 of 41,553 pass,
+4 fail. Nothing is reported as unsupported. The full investigation history
 is in `tools/xsd_results.txt` (sections M28 and M30).
 
 ## XSD 1.0
@@ -39,6 +39,16 @@ Marked disputed in the suite (W3C bug 6202).
 Expected invalid, but no XSD 1.1 rule it violates can be found: XSD 1.1
 allows the competition between an element and a wildcard that would make it
 invalid in 1.0.
+
+### `s3_4_2_4si03s`
+**Status:** Accepted (the case contradicts the specification).
+Two attribute groups refer to each other, one of them is the
+`defaultAttributes` group, and a type refers to the other. The case expects an
+invalid schema and names the circle as the reason. That was the rule of XSD
+1.0; XSD 1.1 says "Circular reference is not disallowed" (Structures 1.1
+§3.6.2.1), and both groups then have the same attribute use. {attribute uses}
+is a union of sets (§3.4.2.4), so the type has it once and
+`ct-props-correct.4`, which is about distinct uses, is met.
 
 ### `ste110.i`
 **Status:** Accepted (deliberate price).

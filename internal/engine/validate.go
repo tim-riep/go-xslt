@@ -104,7 +104,12 @@ func failedValidate(err error) ValidateResult {
 	if errors.As(err, &xe) {
 		d.Code = xe.Code
 		if xe.Line > 0 {
-			d.Message = fmt.Sprintf("schema line %d, column %d: %s", xe.Line, xe.Col, xe.Message)
+			d.Document = xe.Document
+			schema := "schema"
+			if xe.Document != "" {
+				schema += " " + xe.Document
+			}
+			d.Message = fmt.Sprintf("%s line %d, column %d: %s", schema, xe.Line, xe.Col, xe.Message)
 		}
 	}
 	return ValidateResult{Valid: false, Diagnostics: []Diagnostic{d}}
@@ -164,7 +169,7 @@ func SchemaDiagnostic(err error) Diagnostic {
 	d := Diagnostic{Severity: SeverityError, Phase: "compile", Message: err.Error()}
 	var xe *xsd.Error
 	if errors.As(err, &xe) {
-		d.Line, d.Col, d.Code = xe.Line, xe.Col, xe.Code
+		d.Line, d.Col, d.Code, d.Document = xe.Line, xe.Col, xe.Code, xe.Document
 	}
 	if errors.Is(err, xsd.ErrUnsupported) {
 		d.Code = "UNSUPPORTED"

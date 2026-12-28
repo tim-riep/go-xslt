@@ -150,9 +150,9 @@ func TestAttributeDerivationRules(t *testing.T) {
 		{"restriction-narrower-type", verBoth, base(k(`type="xs:int"`)) + restr(k(`type="xs:short"`)), "", []string{`+<t:r k="1"/>`, `-<t:r k="70000"/>`}},
 		{"restriction-loses-fixed", verBoth, base(k(`fixed="1"`)) + restr(k("")), "!", nil},
 		{"restriction-keeps-fixed", verBoth, base(k(`fixed="1"`)) + restr(k(`fixed="1"`)), "", nil},
-		{"restriction-new-attribute", verBoth, base(k("")) + restr(`<attribute name="l"/>`), "derivation-ok-restriction.2.2", nil},
+		{"restriction-new-attribute", verBoth, base(k("")) + restr(`<attribute name="l"/>`), "derivation-ok-restriction.2.2|derivation-ok-restriction.3", nil},
 		{"restriction-new-by-wildcard", verBoth, base(`<anyAttribute namespace="##local"/>`) + restr(`<attribute name="l"/>`), "", []string{`+<t:r l="1"/>`, `-<t:r m="1"/>`}},
-		{"restriction-new-not-by-wildcard", verBoth, base(`<anyAttribute namespace="##other"/>`) + restr(`<attribute name="l"/>`), "derivation-ok-restriction.2.2", nil},
+		{"restriction-new-not-by-wildcard", verBoth, base(`<anyAttribute namespace="##other"/>`) + restr(`<attribute name="l"/>`), "derivation-ok-restriction.2.2|derivation-ok-restriction.3", nil},
 
 		// {inheritable} stays as it is (1.1, derivation-ok-restriction 3.2.3).
 		{"restriction-inheritable", ver11, base(k(`inheritable="true"`)) + restr(k(`inheritable="false"`)), "derivation-ok-restriction", nil},
@@ -170,7 +170,7 @@ func TestAttributeDerivationRules(t *testing.T) {
 
 		// XSD 1.0 cannot express every union of wildcards (§3.10.6, clause 5.3
 		// of Attribute Wildcard Union with erratum E1-10); 1.1 can.
-		{"union-inexpressible", ver10, base(`<anyAttribute namespace="##other"/>`) + ext(`<anyAttribute namespace="##local"/>`), "src-ct", nil},
+		{"union-inexpressible", ver10, base(`<anyAttribute namespace="##other"/>`) + ext(`<anyAttribute namespace="##local"/>`), "cos-aw-union", nil},
 		{"union-expressible", ver11, base(`<anyAttribute namespace="##other"/>`) + ext(`<anyAttribute namespace="##local"/>`), "", nil},
 		{"union-with-target", verBoth, base(`<anyAttribute namespace="##other"/>`) + ext(`<anyAttribute namespace="##targetNamespace ##local"/>`), "", nil},
 	})
@@ -203,11 +203,11 @@ func TestContentBaseRules(t *testing.T) {
 	group := `<group name="g">` + ruleChoice(ruleA+ruleBOpt) + `</group><group name="h">` + ruleChoice(ruleA+ruleB) + `</group>`
 	root := `<element name="r" type="t:D"/>`
 	runSchemaRules(t, []schemaRule{
-		{"complex-of-simple-type", verBoth, ruleCT("D", ruleExt("xs:int", "")), "src-ct.1", nil},
+		{"complex-of-simple-type", verBoth, ruleCT("D", ruleExt("xs:int", "")), "src-ct.1|cos-ct-extends.2.1", nil},
 		{"complex-restricts-simple-content", verBoth, simple + ruleCT("D", ruleRestr("t:S", "")), "derivation-ok-restriction", nil},
 		{"complex-extends-simple-content", verBoth, simple + ruleCT("D", ruleExt("t:S", ruleSeq(ruleA))), "cos-ct-extends", nil},
-		{"simple-restricts-simple-type", verBoth, ruleCT("D", ruleSimpleRestr("xs:int", "")), "src-ct.2", nil},
-		{"simple-of-element-only", verBoth, ruleCT("E", ruleSeq(ruleA)) + ruleCT("D", ruleSimpleExt("t:E", "")), "src-ct.2", nil},
+		{"simple-restricts-simple-type", verBoth, ruleCT("D", ruleSimpleRestr("xs:int", "")), "src-ct.2|ct-props-correct.2", nil},
+		{"simple-of-element-only", verBoth, ruleCT("E", ruleSeq(ruleA)) + ruleCT("D", ruleSimpleExt("t:E", "")), "src-ct.2|cos-ct-extends.1.4.1", nil},
 		{"simple-of-unknown", verBoth, ruleCT("D", ruleSimpleExt("t:Nope", "")), "!", nil},
 		{"complex-of-unknown", verBoth, ruleCT("D", ruleExt("t:Nope", "")), "!", nil},
 
@@ -217,11 +217,11 @@ func TestContentBaseRules(t *testing.T) {
 		{"simple-of-mixed-group", verBoth, group + mixed(`<group ref="t:g"/>`) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "", nil},
 		{"simple-of-mixed-optional", verBoth, mixed(`<sequence minOccurs="0">`+ruleA+`</sequence>`) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "", nil},
 		{"simple-of-mixed-empty", verBoth, mixed(ruleSeq("")) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "", nil},
-		{"simple-of-mixed-required", verBoth, mixed(ruleSeq(ruleA)) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "src-ct.2", nil},
-		{"simple-of-mixed-required-choice", verBoth, group + mixed(`<group ref="t:h"/>`) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "src-ct.2", nil},
+		{"simple-of-mixed-required", verBoth, mixed(ruleSeq(ruleA)) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "src-ct.2|derivation-ok-restriction.2.2.2", nil},
+		{"simple-of-mixed-required-choice", verBoth, group + mixed(`<group ref="t:h"/>`) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "src-ct.2|derivation-ok-restriction.2.2.2", nil},
 
 		// xs:anySimpleType has no value space to restrict.
-		{"simple-of-anySimpleType", verBoth, ruleCT("S", ruleSimpleExt("xs:anySimpleType", "")) + ruleCT("D", ruleSimpleRestr("t:S", `<maxLength value="3"/>`)), "src-ct.2", nil},
+		{"simple-of-anySimpleType", verBoth, ruleCT("S", ruleSimpleExt("xs:anySimpleType", "")) + ruleCT("D", ruleSimpleRestr("t:S", `<maxLength value="3"/>`)), "src-ct.2|cos-st-restricts.1.1", nil},
 		{"simple-of-anySimpleType-inline", verBoth, ruleCT("S", ruleSimpleExt("xs:anySimpleType", "")) + ruleCT("D", ruleSimpleRestr("t:S", inline)) + root, "", []string{`+<t:r>1</t:r>`, `-<t:r>x</t:r>`}},
 		{"simple-inline-incorrect", verBoth, simple + ruleCT("D", ruleSimpleRestr("t:S", `<simpleType>`+ruleSTRestr("xs:int", `<length value="1"/>`)+`</simpleType>`)), "!", nil},
 		{"simple-facet-incorrect", verBoth, simple + ruleCT("D", ruleSimpleRestr("t:S", `<totalDigits value="1"/>`)), "!", nil},
@@ -243,7 +243,7 @@ func TestContentBaseRules(t *testing.T) {
 		{"extension-attribute-of-mixed", verBoth, mixed(ruleSeq(ruleA)) + ruleCT("D", ruleExt("t:M", `<attribute name="k"/>`)) + root, "", []string{`+<t:r k="1">x<a/>y</t:r>`}},
 		{"restriction-mixed-of-element-only", verBoth, ruleCT("E", ruleSeq(ruleA)) + mixedD(ruleRestr("t:E", ruleSeq(ruleA))), "derivation-ok-restriction", nil},
 		{"restriction-element-only-of-mixed", verBoth, mixed(ruleSeq(ruleA)) + ruleCT("D", ruleRestr("t:M", ruleSeq(ruleA))) + root, "", []string{`+<t:r><a/></t:r>`, `-<t:r>x<a/></t:r>`}},
-		{"mixed-conflict", ver11, `<complexType name="D" mixed="true"><complexContent mixed="false"><extension base="xs:anyType"/></complexContent></complexType>`, "src-ct.1", nil},
+		{"mixed-conflict", ver11, `<complexType name="D" mixed="true"><complexContent mixed="false"><extension base="xs:anyType"/></complexContent></complexType>`, "src-ct.5", nil},
 	})
 }
 

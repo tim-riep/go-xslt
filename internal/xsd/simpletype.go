@@ -929,7 +929,7 @@ func validateXSDRegex(pat string, ver Version) error {
 		g = xpath.GrammarXSD11
 	}
 	if err := xpath.ValidateRegexGrammar(pat, g); err != nil {
-		return invalidf("", "%v", err)
+		return invalidf("src-pattern-value", "%v", err)
 	}
 	return nil
 }

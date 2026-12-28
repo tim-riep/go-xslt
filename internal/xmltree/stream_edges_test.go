@@ -134,7 +134,7 @@ func TestStreamShapesMatchParse(t *testing.T) {
 func TestStreamSkipSubtreeErrors(t *testing.T) {
 	const dtd = "<!DOCTYPE a [<!ENTITY e 'x'>]>"
 	for src, want := range map[string]string{
-		"<a><b>":                "unclosed elements",
+		"<a><b>":                "element <a> is not closed",
 		"<a><b></a>":            "element <a> closed by </b>",
 		"<a><b><c>&no;</c></b>": "invalid character entity",
 		dtd + "<a k='&e;'><b k='&e;'>&e;</b></c>": "element <a> closed by </c>",
@@ -148,7 +148,7 @@ func TestStreamSkipSubtreeErrors(t *testing.T) {
 		}
 		// Skipping reads tags without matching those inside, only the
 		// element's own end tag.
-		if err = s.SkipSubtree(); err == nil || (!strings.Contains(err.Error(), want) && !strings.Contains(err.Error(), "unclosed")) {
+		if err = s.SkipSubtree(); err == nil || (!strings.Contains(err.Error(), want) && !strings.Contains(err.Error(), "is not closed")) {
 			t.Errorf("%s: %v, want %s", src, err, want)
 		}
 	}

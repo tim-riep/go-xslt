@@ -315,3 +315,9 @@ func isXMLChar(r rune) bool {
 	return r >= 0x20 && r <= 0xD7FF || r == '\t' || r == '\n' || r == '\r' ||
 		r >= 0xE000 && r <= 0xFFFD || r >= 0x10000 && r <= 0x10FFFF
 }
+
+// unclosed is the message about a document that ends within the element written
+// as raw, whose start tag is where the error is.
+func unclosed(raw string) string {
+	return "unexpected end of document: element <" + raw + "> is not closed"
+}

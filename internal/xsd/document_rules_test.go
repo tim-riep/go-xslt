@@ -45,8 +45,8 @@ func TestRedefineRules(t *testing.T) {
 	runDocumentRules(t, []documentRule{
 		{"type", verBoth, []string{"a.xsd", ruleRedefine(narrow("2")) + `<element name="r" type="t:S"/>`, "b.xsd", stS}, "",
 			[]string{`+<t:r>ab</t:r>`, `-<t:r>abc</t:r>`}},
-		{"type-twice", verBoth, []string{"a.xsd", ruleRedefine(narrow("2") + narrow("3")), "b.xsd", stS}, "src-redefine", nil},
-		{"type-not-there", verBoth, []string{"a.xsd", ruleRedefine(narrow("2")), "b.xsd", ""}, "src-redefine", nil},
+		{"type-twice", verBoth, []string{"a.xsd", ruleRedefine(narrow("2") + narrow("3")), "b.xsd", stS}, "sch-props-correct.2", nil},
+		{"type-not-there", verBoth, []string{"a.xsd", ruleRedefine(narrow("2")), "b.xsd", ""}, "src-expredef", nil},
 		{"type-of-another-base", verBoth, []string{"a.xsd", ruleRedefine(ruleST("S", ruleSTRestr("xs:string", ""))), "b.xsd", stS}, "src-redefine.5", nil},
 		{"type-as-list", verBoth, []string{"a.xsd", ruleRedefine(ruleST("S", `<list itemType="t:S"/>`)), "b.xsd", stS}, "src-redefine.5", nil},
 		{"type-wrong-facet", verBoth, []string{"a.xsd", ruleRedefine(narrow("x")), "b.xsd", stS}, "!", nil},

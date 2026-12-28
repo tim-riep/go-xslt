@@ -25,52 +25,52 @@ func validateFacetValues(st *SimpleType, ver Version) error {
 		switch f.explicitTZ {
 		case "optional", "required", "prohibited":
 		default:
-			return invalidf("", "invalid explicitTimezone value %q", f.explicitTZ)
+			return invalidf(attInvalid, "invalid explicitTimezone value %q", f.explicitTZ)
 		}
 		if st.variety != vAtomic || !dateTimePrim(st.resolvePrim()) {
-			return invalidf("", "explicitTimezone is not applicable here")
+			return invalidf(cosApplicable, "explicitTimezone is not applicable here")
 		}
 	}
 	switch st.variety {
 	case vList:
 		if hasBound || hasDigits {
-			return invalidf("", "bound/digit facets are not applicable to a list type")
+			return invalidf(cosApplicable, "bound/digit facets are not applicable to a list type")
 		}
 	case vUnion:
 		if hasLen || hasBound || hasDigits || f.whiteSpace != "" {
-			return invalidf("", "length/bound/digit/whiteSpace facets are not applicable to a union type")
+			return invalidf(cosApplicable, "length/bound/digit/whiteSpace facets are not applicable to a union type")
 		}
 	default: // atomic
 		prim := st.resolvePrim()
 		if hasLen && !lengthFacetAllowed(prim) {
-			return invalidf("", "length facets are not applicable to %s", prim)
+			return invalidf(cosApplicable, "length facets are not applicable to %s", prim)
 		}
 		if f.hasEnum && prim == xpath.XSboolean {
 			// Datatypes 1.0 §3.2.2.3, 1.1 §3.3.2.3: pattern (and assertions).
-			return invalidf("", "the enumeration facet is not applicable to %s", prim)
+			return invalidf(cosApplicable, "the enumeration facet is not applicable to %s", prim)
 		}
 		if hasBound && !boundsApplicable(prim) {
-			return invalidf("", "bound facets are not applicable to %s", prim)
+			return invalidf(cosApplicable, "bound facets are not applicable to %s", prim)
 		}
 		if hasDigits && !digitsApplicable(prim) {
-			return invalidf("", "digit facets are not applicable to %s", prim)
+			return invalidf(cosApplicable, "digit facets are not applicable to %s", prim)
 		}
 		// xs:integer (and every type derived from it) fixes fractionDigits at
 		// {value 0, fixed true}: a restriction cannot loosen a fixed facet, so any
 		// fractionDigits > 0 in the integer family is invalid.
 		if f.hasFractionDigits && f.fractionDigits > 0 && isIntegerLike(prim) {
-			return invalidf("", "fractionDigits must be 0 for integer-derived type %s", prim)
+			return invalidf(facetsRestrict, "fractionDigits must be 0 for integer-derived type %s", prim)
 		}
 		for _, b := range []struct {
-			has bool
-			val string
+			has       bool
+			val, name string
 		}{
-			{f.hasMinIncl, f.minIncl}, {f.hasMaxIncl, f.maxIncl},
-			{f.hasMinExcl, f.minExcl}, {f.hasMaxExcl, f.maxExcl},
+			{f.hasMinIncl, f.minIncl, "minInclusive"}, {f.hasMaxIncl, f.maxIncl, "maxInclusive"},
+			{f.hasMinExcl, f.minExcl, "minExclusive"}, {f.hasMaxExcl, f.maxExcl, "maxExclusive"},
 		} {
 			if b.has {
 				if err := checkPrimitiveLexical(prim, applyWhiteSpace("collapse", b.val)); err != nil {
-					return invalidf("", "invalid facet value %q for %s", b.val, prim)
+					return invalidf(b.name+"-valid-restriction", "invalid facet value %q for %s", b.val, prim)
 				}
 			}
 		}
@@ -78,13 +78,13 @@ func validateFacetValues(st *SimpleType, ver Version) error {
 			ws := st.effectiveWhiteSpace()
 			for _, e := range f.enumeration {
 				if err := checkPrimitiveLexical(prim, applyWhiteSpace(ws, e)); err != nil {
-					return invalidf("", "invalid enumeration value %q for %s", e, prim)
+					return invalidf("enumeration-valid-restriction", "invalid enumeration value %q for %s", e, prim)
 				}
 				// XSD 1.0 constrained xs:anyURI to RFC 2396 URI references; 1.1
 				// dropped the constraint (anyURI_a003/b004/b006 invalid@1.0).
 				if ver == Version10 && prim == xpath.XSanyURI &&
 					!validAnyURI10(applyWhiteSpace("collapse", e)) {
-					return invalidf("", "enumeration value %q is not a valid RFC 2396 URI reference", e)
+					return invalidf("enumeration-valid-restriction", "enumeration value %q is not a valid RFC 2396 URI reference", e)
 				}
 			}
 		}
@@ -95,19 +95,19 @@ func validateFacetValues(st *SimpleType, ver Version) error {
 
 	// Mutual consistency (independent of variety).
 	if f.hasMinIncl && f.hasMinExcl {
-		return invalidf("", "minInclusive and minExclusive are mutually exclusive")
+		return invalidf("minInclusive-minExclusive", "minInclusive and minExclusive are mutually exclusive")
 	}
 	if f.hasMaxIncl && f.hasMaxExcl {
-		return invalidf("", "maxInclusive and maxExclusive are mutually exclusive")
+		return invalidf("maxInclusive-maxExclusive", "maxInclusive and maxExclusive are mutually exclusive")
 	}
 	// length with minLength/maxLength: decided in checkFacetConsistency,
 	// where the base chain is visible (legal iff the min/max facet is
 	// inherited from an ancestor's {facets} — WG bug 6446).
 	if f.hasMinLength && f.hasMaxLength && f.minLength > f.maxLength {
-		return invalidf("", "minLength exceeds maxLength")
+		return invalidf("minLength-less-than-equal-to-maxLength", "minLength exceeds maxLength")
 	}
 	if f.hasTotalDigits && f.hasFractionDigits && f.fractionDigits > f.totalDigits {
-		return invalidf("", "fractionDigits exceeds totalDigits")
+		return invalidf("fractionDigits-totalDigits", "fractionDigits exceeds totalDigits")
 	}
 	return nil
 }
@@ -137,7 +137,7 @@ func checkBoundOrder(f *facetSet, prim xpath.AtomType) error {
 	}
 	// (minExclusive may equal maxExclusive, Datatypes §4.3.8.4.)
 	if c > 0 || (c == 0 && loExcl != hiExcl) {
-		return invalidf("", "lower bound %q exceeds upper bound %q", loVal, hiVal)
+		return invalidf(boundOrderRule(loExcl, hiExcl), "lower bound %q exceeds upper bound %q", loVal, hiVal)
 	}
 	return nil
 }

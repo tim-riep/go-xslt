@@ -1010,7 +1010,8 @@ func parseDecoded(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHo
 	flushPending()
 
 	if len(open) != 1 {
-		return nil, &ParseError{Msg: "unexpected end of document: unclosed elements"}
+		el := &open[len(open)-1]
+		return nil, &ParseError{Line: int(el.node.Line), Col: int(el.node.Col), Msg: unclosed(el.raw)}
 	}
 	closeChildren(doc, 0)
 	if err := checkTop(doc, tz.doctype); err != nil {

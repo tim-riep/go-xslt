@@ -242,7 +242,7 @@ func TestSchemaChecksMatchScans(t *testing.T) {
 			s.elements[d.name] = d
 			decls = append(decls, d)
 		}
-		(&compiler{sch: s}).buildSubstitutionGroups()
+		(&compiler{sch: s, globals: decls}).buildSubstitutionGroups()
 		// Local declarations of the same names.
 		for j := 0; j < 3; j++ {
 			decls = append(decls, &ElementDecl{name: xname{Local: fmt.Sprintf("e%d", j)}})

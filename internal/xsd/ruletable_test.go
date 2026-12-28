@@ -18,7 +18,8 @@ type schemaRule struct {
 	ver  int
 	body string
 	// want is what the schema is: "" for a correct one, "!" for one with an
-	// error, or the constraint the error is to name (its beginning).
+	// error, or the constraint the error is to name (its beginning): two of them,
+	// "a|b", are 1.0's and 1.1's.
 	want string
 	// docs are instances: "+" (valid), "-" (invalid) or "-code " and the
 	// element, whose t:, xs: and xsi: prefixes the runner binds.
@@ -58,7 +59,11 @@ func runSchemaRules(t *testing.T, cases []schemaRule) {
 
 func runSchemaRule(t *testing.T, tc schemaRule, schema, dir string) {
 	t.Helper()
+	both := tc.want
 	for _, v := range versionsOf(tc.ver) {
+		if v10, v11, two := strings.Cut(both, "|"); two {
+			tc.want = v.rule(v10, v11)
+		}
 		t.Run(tc.name+"/"+v.String(), func(t *testing.T) {
 			s, err := Compile([]string{schema}, dir, v)
 			switch {
@@ -70,6 +75,7 @@ func runSchemaRule(t *testing.T, tc schemaRule, schema, dir string) {
 				if strings.HasPrefix(err.Error(), "schema not well-formed") {
 					t.Fatalf("the test's own schema: %v", err)
 				}
+				checkErrorIsPlaced(t, err)
 				if tc.want != "!" && !strings.HasPrefix(errCode(err), tc.want) {
 					t.Errorf("want error %q, got %v (%s)", tc.want, err, errCode(err))
 				}
@@ -92,6 +98,22 @@ func runSchemaRule(t *testing.T, tc schemaRule, schema, dir string) {
 				}
 			}
 		})
+	}
+}
+
+// checkErrorIsPlaced checks that an error in a schema names the rule that is
+// broken and the place in the schema document.
+func checkErrorIsPlaced(t *testing.T, err error) {
+	t.Helper()
+	var e *Error
+	if !errors.As(err, &e) {
+		t.Fatalf("%T: %v", err, err)
+	}
+	if e.Code == "" || e.Line == 0 || e.Col == 0 {
+		t.Errorf("no rule or no place: code %q, line %d, column %d: %s", e.Code, e.Line, e.Col, e.Message)
+	}
+	if e.at != nil {
+		t.Errorf("the error keeps the schema document's tree: %s", e.Message)
 	}
 }
 
