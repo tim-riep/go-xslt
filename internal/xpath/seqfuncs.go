@@ -331,7 +331,8 @@ func itemRange(c *Context, src Object, lo, hi int) Object {
 		if !s.noCarriers(part) {
 			return FromItems(Items(part))
 		}
-		if 2*len(part) >= len(v) {
+		c.noteNodeCut(v)
+		if 2*len(part) >= len(v) || s.holdsNodes(v) {
 			// The kept part is handed out as a cut of the argument's own
 			// array, its capacity cut so that an append copies: a node set
 			// is never written in place once handed out (key()'s lookup
@@ -347,6 +348,7 @@ func itemRange(c *Context, src Object, lo, hi int) Object {
 		copy(out, part)
 		return out
 	case Sequence:
+		c.noteCut(v)
 		return FromItems(v[lo:hi:hi])
 	}
 	return FromItems(Items(src)[lo:hi])
@@ -740,28 +742,31 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 		}
 		return sumNumeric(atoms, kind), nil
 	default: // avg
-		s := sumNumeric(atoms, kind)
-		n := int64(len(atoms))
-		switch {
-		case isIntegerType(s.T):
-			if m, ok := s.intFast(); ok {
-				if d, ok := intDivFast(m, n); ok {
-					return d, nil
-				}
+		return averageOf(sumNumeric(atoms, kind), int64(len(atoms))), nil
+	}
+}
+
+// averageOf is the sum s of n numbers divided by n.
+func averageOf(s *Atomic, n int64) *Atomic {
+	switch {
+	case isIntegerType(s.T):
+		if m, ok := s.intFast(); ok {
+			if d, ok := intDivFast(m, n); ok {
+				return d
 			}
-			return NewDecimal(new(big.Rat).SetFrac(s.bigInt(), big.NewInt(n))), nil
-		case s.T == XSdecimal:
-			if m, sc, ok := s.decFast(); ok {
-				if d, ok := decDiv(m, sc, n, 0); ok {
-					return d, nil
-				}
-			}
-			return NewDecimal(new(big.Rat).Quo(s.rat(), new(big.Rat).SetInt64(n))), nil
-		case s.T == XSfloat:
-			return NewFloat(s.f / float64(n)), nil
-		default:
-			return NewDouble(s.f / float64(n)), nil
 		}
+		return NewDecimal(new(big.Rat).SetFrac(s.bigInt(), big.NewInt(n)))
+	case s.T == XSdecimal:
+		if m, sc, ok := s.decFast(); ok {
+			if d, ok := decDiv(m, sc, n, 0); ok {
+				return d
+			}
+		}
+		return NewDecimal(new(big.Rat).Quo(s.rat(), new(big.Rat).SetInt64(n)))
+	case s.T == XSfloat:
+		return NewFloat(s.f / float64(n))
+	default:
+		return NewDouble(s.f / float64(n))
 	}
 }
 

@@ -52,7 +52,9 @@ func fnContainsToken(c *Context, a []Object) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		cmp = coll
+		if coll != nil { // nil is the codepoint collation
+			cmp = coll
+		}
 	}
 	for _, it := range Items(arg(a, 0)) {
 		for _, tok := range strings.FieldsFunc(itemString(it), isXMLSpaceRune) {

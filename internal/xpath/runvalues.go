@@ -95,6 +95,14 @@ func (s *ArgStack) runValuesPart(sp *splitPath, ctx *Context, one *xmltree.Node,
 
 // valuesRunOf returns the values seq is a part of, and where it begins.
 func (s *ArgStack) valuesRunOf(seq Sequence) (*runValues, int) {
+	if s.cut.kept() {
+		if at, ok := itemsPart(s.cut.vals.items, seq); ok {
+			return &s.cut.vals, at
+		}
+	}
+	if s.runs == nil {
+		return nil, 0
+	}
 	for i := range s.runs.ents {
 		if s.runs.ents[i].usable {
 			for _, v := range s.runs.ents[i].vals {
@@ -105,6 +113,32 @@ func (s *ArgStack) valuesRunOf(seq Sequence) (*runValues, int) {
 		}
 	}
 	return nil, 0
+}
+
+// cutMemo is the sequence parts were cut from last: a running total
+// sum(subsequence($amounts, 1, $i)), avg($xs[position() <= $i]). From the
+// cutMin-th part on what is computed from the parts is kept as a run's is.
+type cutMemo struct {
+	n    int
+	vals runValues
+}
+
+const cutMin = 8
+
+func (m *cutMemo) kept() bool { return m.n >= cutMin }
+
+// noteCut notes that a part of all is handed out; kept reports that all is
+// held anyway, so that a small part of it need not be copied.
+func (ctx *Context) noteCut(all []Item) (kept bool) {
+	if len(all) < callMemoMin || ctx == nil || ctx.ArgStack == nil || disableLazy {
+		return false
+	}
+	m := &ctx.ArgStack.cut
+	if held := m.vals.items; len(held) != len(all) || &held[0] != &all[0] {
+		*m = cutMemo{vals: runValues{items: all}}
+	}
+	m.n++
+	return m.kept()
 }
 
 // itemsPart reports whether part is a part of the array of whole, and from
@@ -135,6 +169,12 @@ func (s *ArgStack) runResult(name string, arg Object, sep string, ctx *Context) 
 				}
 				return nil
 			})
+		case "sum", "avg":
+			total, ok := s.runningSum(a)
+			if ok && name == "avg" {
+				total /= float64(len(a))
+			}
+			return NewDouble(total), ok
 		case "string-join":
 			return r.joined(at, len(a), sep)
 		case "distinct-values":
@@ -148,9 +188,13 @@ func (s *ArgStack) runResult(name string, arg Object, sep string, ctx *Context) 
 			return nil, false
 		}
 		switch name {
-		case "sum", "min", "max":
+		case "sum", "min", "max", "avg":
+			op := name
+			if name == "avg" {
+				op = "sum"
+			}
 			var class AtomType
-			return foldPart(&vals.folds, name, len(vals.items), at, len(a), func(i int) Item {
+			v, ok := foldPart(&vals.folds, op, len(vals.items), at, len(a), func(i int) Item {
 				// (Of one type: numbers of several are added as the widest.)
 				t := XSdouble
 				if x, isAtom := vals.items[i].(*Atomic); isAtom {
@@ -161,11 +205,19 @@ func (s *ArgStack) runResult(name string, arg Object, sep string, ctx *Context) 
 				if class == 0 {
 					class = t
 				}
-				if t != class || t == XSfloat || name == "sum" && t != XSinteger && t != XSdecimal && (at > 0 || t != XSdouble) {
+				if t != class || t == XSfloat || op == "sum" && t != XSinteger && t != XSdecimal && (at > 0 || t != XSdouble) {
 					return nil
 				}
 				return vals.items[i]
 			})
+			if ok && name == "avg" {
+				total, isAtom := itemAt(v, 0).(*Atomic)
+				if !isAtom {
+					total = NewDouble(ToNumber(v))
+				}
+				return averageOf(total, int64(len(a))), true
+			}
+			return v, ok
 		}
 	}
 	return nil, false

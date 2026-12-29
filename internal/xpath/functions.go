@@ -543,6 +543,11 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 	lim := pathExists
 	if local == "count" {
 		lim = 0
+		if p, ok := e.(*PathExpr); ok && p.memo.use.Load() == memoRuns && ctx != nil && ctx.ArgStack != nil {
+			if n, ok := ctx.ArgStack.countPreceding(p, ctx); ok {
+				return NewInteger(int64(n)), nil
+			}
+		}
 	}
 	// A single predicate-free step is built in the stack's scratch array:
 	// the set is only counted or tested here.

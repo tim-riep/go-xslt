@@ -702,7 +702,7 @@ func formatTimezone(at *Atomic, tm time.Time, comp rune, mod string, wmax int) s
 		}
 		mod = "00:00"
 	}
-	if traditional && off == 0 && comp == 'Z' {
+	if traditional && off == 0 { // (a name, so without GMT for [z] too)
 		return "Z"
 	}
 	hDigits, mDigits, sep, zero := parseTZPattern(mod)

@@ -305,6 +305,9 @@ type ArgStack struct {
 	pathSibs pathSiblings
 	// treesReused: see TreesReused.
 	treesReused bool
+	nodeCut     nodeCut       // axisruns.go
+	cut         cutMemo       // runvalues.go
+	holders     [2]holderMemo // pathmemo.go: with children, with element children
 }
 
 // TreesReused tells s that its host builds one tree after another from the
@@ -1864,6 +1867,9 @@ func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
 				return picked, err
 			}
 		}
+		if _, isVar := n.Primary.(*VarRef); isVar {
+			ctx.noteNodeCut(ns)
+		}
 		for _, pred := range n.Preds {
 			ns, err = applyPredicate(ns, pred, ctx, true)
 			if err != nil {
@@ -1901,7 +1907,7 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context) ([]Item, error
 				return nil, nil
 			}
 			part := items[lo-1 : hi : hi]
-			if 2*len(part) < size {
+			if kept := ctx.noteCut(items); 2*len(part) < size && !kept {
 				part = append(make([]Item, 0, len(part)), part...)
 			}
 			return part, nil
@@ -2259,6 +2265,11 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 					return set.rest, set.restV, false, err
 				}
 			}
+			if s := ctx.ArgStack; s != nil && s.nodeCut.n >= cutMin && len(current) > 1 && within(s.nodeCut.set, current) {
+				if ns, ok := s.belowCut(n, ctx, current); ok {
+					return ns, nil, false, nil
+				}
+			}
 		} else if ns, v, done, err := rememberedPath(n, use, ctx, one, current, lim); done {
 			return ns, v, false, err
 		}
@@ -2289,6 +2300,29 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 			// two-step form can express.
 			step = step.Fuse
 			i++
+		}
+		if step.Axis == "descendant-or-self" && bufs != nil && i+1 < len(n.Steps) && holdersStep(step, n.Steps[i+1], ctx) {
+			// "//a[1]": of all nodes, those that have children matter.
+			cn := one
+			if cn == nil && len(current) == 1 {
+				cn = current[0]
+			}
+			if cn != nil {
+				one = nil
+				elems := n.Steps[i+1].Test.Kind == testName
+				m := &bufs.holders[0]
+				if elems {
+					m = &bufs.holders[1]
+				}
+				if current = m.of(cn, elems, bufs); current == nil {
+					nxt = appendHolders(nxt[:0], cn, elems)
+					current, cur, nxt = nxt, nxt[:0], cur
+					inScratch = true
+				} else {
+					inScratch = false
+				}
+				continue
+			}
 		}
 		last := i == len(n.Steps)-1
 		if last && lim != 0 && step.Postfix == nil {
@@ -3036,7 +3070,7 @@ func applyPredicateOrdered(ns NodeSet, pred Expr, ctx *Context, _ bool) (NodeSet
 			// Handed out as a cut of ns, capacity cut too, when that keeps
 			// most of it (as fn:subsequence does); else a copy.
 			part := ns[lo-1 : hi : hi]
-			if 2*len(part) < size {
+			if 2*len(part) < size && !ctx.ArgStack.holdsNodes(ns) {
 				part = append(make(NodeSet, 0, len(part)), part...)
 			}
 			return part, nil

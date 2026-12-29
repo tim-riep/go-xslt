@@ -1,6 +1,7 @@
 package xslt
 
 import (
+	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"path/filepath"
 	"strings"
@@ -35,7 +36,10 @@ import (
 // is what makes importing the SAME module twice with different static values a
 // conflict — use-when-0137, W3C bug 24478). xsl:include contributes no slot of
 // its own: the included module's declarations belong to the includer.
-type staticModule struct{ prec int }
+type staticModule struct {
+	prec int
+	done bool // numbered: a module still open imports the one being read
+}
 
 // staticDeclRec is one static variable/parameter declaration, in the order the
 // cross-module walk met it.
@@ -57,6 +61,7 @@ func (c *compiler) collectStaticsTreeOrder(root *xmltree.Node, baseDir string) e
 		c.staticParams = map[string]xpath.Object{}
 	}
 	counter := 0
+	c.staticBy = map[string]*staticModule{}
 	principal := &staticModule{}
 	if err := c.walkStatics(root, baseDir, principal, true, &counter, map[string]bool{}, true); err != nil {
 		return err
@@ -84,7 +89,7 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 			}
 			if !use {
 				if owns {
-					owner.prec = *counter
+					owner.prec, owner.done = *counter, true
 					*counter++
 				}
 				return nil
@@ -100,6 +105,16 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 		}
 		switch ch.Local() {
 		case "include", "import":
+			if uw, ok := useWhenAttr(ch); ok {
+				env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+				use, err := env.evalBool(uw)
+				if err != nil {
+					return errAt(ch, "use-when: %v", err)
+				}
+				if !use {
+					continue // as if it were not there (§3.13.1)
+				}
+			}
 			sub, subBase, abs, ok := c.loadStaticModule(ch, baseDir, seen)
 			if !ok {
 				// Unloadable/embedded/cyclic: gatherModules produces the real
@@ -124,7 +139,7 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 		}
 	}
 	if owns {
-		owner.prec = *counter
+		owner.prec, owner.done = *counter, true
 		*counter++
 	}
 	return nil
@@ -174,7 +189,13 @@ func (c *compiler) recordStaticDecl(ch *xmltree.Node, owner *staticModule) error
 		rec.value = ""
 	}
 	c.staticRecs = append(c.staticRecs, rec)
-	c.staticParams[key] = rec.value
+	// The declaration of the highest import precedence so far is the one in
+	// scope (XSLT 3.0 §9.6): one before an xsl:import stays it after the
+	// declarations of the imported module, whose precedence is lower.
+	if by := c.staticBy[key]; by == nil || by == owner || by.done {
+		c.staticBy[key] = owner
+		c.staticParams[key] = rec.value
+	}
 	return nil
 }
 
@@ -239,7 +260,66 @@ func sameStaticValue(a, b staticDeclRec) bool {
 	if a.unset {
 		return true
 	}
-	return xpath.ToString(a.value) == xpath.ToString(b.value)
+	return identicalValues(a.value, b.value)
+}
+
+// identicalValues reports whether two values are the same items (F&O's
+// "identical": of the same type too, so that 1 and '1' are not), function items
+// apart, which never are.
+func identicalValues(a, b xpath.Object) bool {
+	x, y := xpath.Items(a), xpath.Items(b)
+	if len(x) != len(y) {
+		return false
+	}
+	for i := range x {
+		if !identicalItems(x[i], y[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func identicalItems(a, b xpath.Item) bool {
+	switch v := a.(type) {
+	case *xmltree.Node:
+		return a == b
+	case *xpath.Function:
+		return false
+	case *xpath.Array:
+		w, ok := b.(*xpath.Array)
+		if !ok || len(v.Members()) != len(w.Members()) {
+			return false
+		}
+		for i, m := range v.Members() {
+			if !identicalValues(m, w.Members()[i]) {
+				return false
+			}
+		}
+		return true
+	case *xpath.Map:
+		w, ok := b.(*xpath.Map)
+		if !ok || v.Size() != w.Size() {
+			return false
+		}
+		same := true
+		v.Range(func(k xpath.Item, m xpath.Object) bool {
+			o := w.Get(k)
+			same = o != nil && identicalValues(m, o)
+			return same
+		})
+		return same
+	}
+	x, errX := xpath.Atomize(a)
+	y, errY := xpath.Atomize(b)
+	if errX != nil || errY != nil || len(x) != 1 || len(y) != 1 {
+		return false
+	}
+	p, okP := x[0].(*xpath.Atomic)
+	q, okQ := y[0].(*xpath.Atomic)
+	if !okP || !okQ {
+		return fmt.Sprintf("%T%v", x[0], x[0]) == fmt.Sprintf("%T%v", y[0], y[0])
+	}
+	return p.T == q.T && p.Lexical() == q.Lexical()
 }
 
 // loadStaticModule parses the module an xsl:include/xsl:import names, without

@@ -96,6 +96,9 @@ func (g *exprGen) set(d int) string {
 		return "$" + g.vars[g.r.Intn(len(g.vars))]
 	case 5:
 		return g.pick("subsequence", "remove") + "(" + g.set(d-1) + ", 2)"
+	case 6, 7: // parts of one set, one after the other
+		n := "count($" + g.vars[g.r.Intn(len(g.vars))] + g.pick("/preceding-sibling::i)", "/preceding::*)", "/ancestor::*)", "/@k)")
+		return g.pick("$all[position() <= "+n+"]", "$all[position() > "+n+"]", "subsequence($all, 1, "+n+")", "//i["+n+"]", "//u["+n+"]") + g.pick("", "/@k", "/u", "/@n", "/..")
 	}
 	return g.path(d)
 }

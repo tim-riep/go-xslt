@@ -2261,8 +2261,13 @@ libxslt's time to where it is now:
   `xsl:next-match` asks for the others, and a prefixed name is put together once.
   A validator of business rules leaves 35 % fewer objects and executes 7 % fewer
   instructions, an HTML page 42 % and 7 %.
+- a sixty-first and a sixty-second round measured every kind of expression with
+  1,000, 4,000 and 16,000 items and corrected what the W3C text asks of static
+  declarations. A running total, `sum($x[position() <= $i])`, a count of
+  `preceding::*` and `//a[$n]` in a loop took time that grew with the square of
+  the number: 3, 17 and 10 seconds for 16,000 nodes, now 4 to 5 ms each.
 
-The sixth to sixtieth rounds were each measured on Linux (a 4-core x86-64
+The sixth to sixty-second rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

@@ -33,6 +33,7 @@ type axisRun struct {
 	seen   int           // evaluations before the list was built
 	built  bool
 	usable bool // false: the anchor's nodes do not qualify
+	nested bool // some of the kept nodes hold others: a part of the list is not preceding::
 
 	kept  NodeSet                 // the nodes of the first step, in document order
 	index map[*xmltree.Node]int32 // for a tree without numbers: kept nodes before each child
@@ -127,23 +128,132 @@ func yesNo(e Expr) bool {
 
 // axisRunPart answers path n, for which isAxisRun holds, from the node cn.
 func (s *ArgStack) axisRunPart(n *PathExpr, ctx *Context, cn *xmltree.Node, lim int) (NodeSet, bool) {
-	if disableLazy || s.treesReused || ctx.PatternTop != nil || cn.Parent == nil || cn.Kind == xmltree.KindAttribute || cn.Kind == xmltree.KindNamespace {
+	r, k, ok := s.axisRunAt(n, ctx, cn, lim)
+	if !ok {
 		return nil, false
+	}
+	return r.part(k, n.Steps[0].Axis)
+}
+
+// axisRunSet is axisRunPart for a reader that asks for the nodes alone: they
+// need not be a part of the list.
+func (s *ArgStack) axisRunSet(n *PathExpr, ctx *Context, cn *xmltree.Node, lim int) (NodeSet, bool) {
+	r, k, ok := s.axisRunAt(n, ctx, cn, lim)
+	if !ok {
+		return nil, false
+	}
+	if r.nested && n.Steps[0].Axis == "preceding" {
+		return r.withoutAncestors(k, cn, lim), true
+	}
+	return r.part(k, n.Steps[0].Axis)
+}
+
+// part is the part of the list that begins or ends at the kept node k.
+func (r *axisRun) part(k int, axis string) (NodeSet, bool) {
+	at := r.place(k)
+	switch axis {
+	case "preceding":
+		if r.nested {
+			return nil, false
+		}
+		fallthrough
+	case "preceding-sibling":
+		return r.nodes[:at:at], true
+	}
+	return r.nodes[at:], true
+}
+
+// place is where the nodes below the first k kept ones end.
+func (r *axisRun) place(k int) int {
+	if r.off != nil {
+		return int(r.off[k])
+	}
+	return k
+}
+
+// withoutAncestors is what the first k kept nodes give, less what those among
+// them that are ancestors of cn do: preceding:: does not select them.
+func (r *axisRun) withoutAncestors(k int, cn *xmltree.Node, lim int) NodeSet {
+	var buf [16]int
+	above := r.ancestors(k, cn, buf[:0])
+	size := r.place(k)
+	switch {
+	case lim > 0:
+		size = min(size, lim)
+	case lim == pathExists:
+		size = min(size, 1)
+	}
+	out := make(NodeSet, 0, size)
+	from := 0
+	for i := len(above); i >= 0 && len(out) < size; i-- {
+		to := r.place(k)
+		if i > 0 {
+			to = r.place(above[i-1])
+		}
+		out = append(out, r.nodes[from:min(to, from+size-len(out))]...)
+		if i > 0 {
+			from = r.place(above[i-1] + 1)
+		}
+	}
+	return out
+}
+
+// ancestors appends the places of the ancestors of cn among the first k kept
+// nodes to above, the innermost first.
+func (r *axisRun) ancestors(k int, cn *xmltree.Node, above []int) []int {
+	for p := cn.Parent; p != nil && k > 0; p = p.Parent {
+		o := p.Order()
+		if j := sort.Search(k, func(j int) bool { return r.kept[j].Order() >= o }); j < k && r.kept[j] == p {
+			above, k = append(above, j), j
+		}
+	}
+	return above
+}
+
+// countPreceding is the number of nodes path n, an axisRun's, selects from the
+// focus node, where its list holds nested nodes and has been made already.
+func (s *ArgStack) countPreceding(n *PathExpr, ctx *Context) (int, bool) {
+	cn := ctx.Node
+	if n.Start != nil || n.Steps[0].Axis != "preceding" || s.runs == nil || cn == nil || disableLazy {
+		return 0, false
+	}
+	for i := range s.runs.ents {
+		if r := &s.runs.ents[i]; r.path == n && r.nested && r.usable && r.dns == ctx.DefaultElemNS && r.anchor == cn.Root() {
+			r, k, ok := s.axisRunAt(n, ctx, cn, 0)
+			if !ok {
+				break
+			}
+			var buf [16]int
+			size := r.place(k)
+			for _, j := range r.ancestors(k, cn, buf[:0]) {
+				size -= r.place(j+1) - r.place(j)
+			}
+			return size, true
+		}
+	}
+	return 0, false
+}
+
+// axisRunAt returns the list for path n and how many of its kept nodes the
+// part from cn begins or ends at.
+func (s *ArgStack) axisRunAt(n *PathExpr, ctx *Context, cn *xmltree.Node, lim int) (*axisRun, int, bool) {
+	if disableLazy || s.treesReused || ctx.PatternTop != nil || cn.Parent == nil || cn.Kind == xmltree.KindAttribute || cn.Kind == xmltree.KindNamespace {
+		return nil, 0, false
 	}
 	axis := n.Steps[0].Axis
 	siblings := axis == "preceding-sibling" || axis == "following-sibling"
 	anchor := cn.Parent
 	if siblings {
 		if len(anchor.Children) < axisRunMin {
-			return nil, false
+			return nil, 0, false
 		}
 	} else if anchor = cn.Root(); cn.Order() == 0 {
-		return nil, false
+		return nil, 0, false
 	}
 	r := s.axisRun(n, anchor, ctx.DefaultElemNS)
 	if !r.built {
 		if r.seen++; r.seen < 2 || lim != 0 && r.seen < axisRunLazy {
-			return nil, false
+			return nil, 0, false
 		}
 		// (Evaluating the parts may take the entry for another path: it is
 		// filled in at the end.)
@@ -154,19 +264,13 @@ func (s *ArgStack) axisRunPart(n *PathExpr, ctx *Context, cn *xmltree.Node, lim 
 		*r = b
 	}
 	if !r.usable {
-		return nil, false
+		return nil, 0, false
 	}
 	k, ok := r.before(cn, siblings, axis)
 	if !ok {
-		return nil, false
+		return nil, 0, false
 	}
-	if r.off != nil {
-		k = int(r.off[k])
-	}
-	if axis == "preceding-sibling" || axis == "preceding" {
-		return r.nodes[:k:k], true
-	}
-	return r.nodes[k:], true
+	return r, k, true
 }
 
 // axisRun returns the entry for a path and an anchor, a new one in place of
@@ -231,7 +335,8 @@ func (r *axisRun) build(ctx *Context, siblings bool) bool {
 		}
 		for i := 1; i < len(kept); i++ {
 			if holdsBelow(kept[i-1], kept[i]) {
-				return false // nested ones: a part of the list is not the axis
+				r.nested = true
+				break
 			}
 		}
 	}
@@ -239,7 +344,13 @@ func (r *axisRun) build(ctx *Context, siblings bool) bool {
 	if len(r.path.Steps) == 1 {
 		return true
 	}
-	rest := &PathExpr{Steps: r.path.Steps[1:]}
+	return r.addBelow(r.path.Steps[1:], sub)
+}
+
+// addBelow sets nodes to what steps select from the kept nodes; sub is a
+// context for the evaluation. false: they are not in document order, each once.
+func (r *axisRun) addBelow(steps []*Step, sub *Context) bool {
+	rest, kept := &PathExpr{Steps: steps}, r.kept
 	rest.memo.use.Store(memoNever | memoPrefix)
 	r.off = make([]int32, len(kept)+1)
 	r.nodes = nil
@@ -253,7 +364,68 @@ func (r *axisRun) build(ctx *Context, siblings bool) bool {
 		r.off[i+1] = int32(len(r.nodes))
 	}
 	r.nodes = r.nodes[:len(r.nodes):len(r.nodes)]
-	return true
+	// What lies below nested nodes is in document order, each once, for some
+	// steps (@k) and not for others (b).
+	return !r.nested || len(r.nodes) == 0 || xmltree.Ascending(r.nodes)
+}
+
+// nodeCut is the set parts were cut from last (cutMemo's for nodes): of
+// $items[position() <= $i]/@amount every node's part is known after a few.
+type nodeCut struct {
+	n   int
+	set NodeSet
+}
+
+// noteNodeCut notes that a part of all, which nothing writes to, may be cut.
+func (ctx *Context) noteNodeCut(all NodeSet) {
+	if len(all) < callMemoMin || ctx == nil || ctx.ArgStack == nil || disableLazy {
+		return
+	}
+	m := &ctx.ArgStack.nodeCut
+	if len(m.set) != len(all) || &m.set[0] != &all[0] {
+		*m = nodeCut{set: all}
+	}
+	m.n++
+}
+
+// holdsNodes reports whether ns is held as the set parts are cut from, so that
+// a small part of it need not be copied.
+func (s *ArgStack) holdsNodes(ns NodeSet) bool {
+	return s != nil && s.nodeCut.n >= cutMin && len(ns) == len(s.nodeCut.set) && &ns[0] == &s.nodeCut.set[0]
+}
+
+// belowCut is what the steps of n (stepsOnly) select from current, a part of
+// the noted set: a part of what they select from all of it.
+func (s *ArgStack) belowCut(n *PathExpr, ctx *Context, current NodeSet) (NodeSet, bool) {
+	all := s.nodeCut.set
+	if s.treesReused || ctx.PatternTop != nil {
+		return nil, false
+	}
+	r := s.axisRun(n, all[0], ctx.DefaultElemNS)
+	if r.built && (len(r.kept) != len(all) || &r.kept[0] != &all[0]) {
+		*r = axisRun{path: n, anchor: all[0], dns: ctx.DefaultElemNS, used: r.used}
+	}
+	if !r.built {
+		b := axisRun{path: n, anchor: all[0], dns: ctx.DefaultElemNS, built: true, kept: all}
+		if xmltree.Ascending(all) && !unfinishedTree(all[0]) && s.noCarriers(all) {
+			sub := scratchCtx(ctx)
+			*sub = *ctx
+			sub.captured = false
+			sub.Pos, sub.Size = 1, 1
+			b.nested = true // (perhaps: addBelow tests the order then)
+			b.usable = b.addBelow(n.Steps, sub)
+			s.giveCtx(sub)
+		}
+		r = s.axisRun(n, all[0], ctx.DefaultElemNS)
+		b.used = r.used
+		*r = b
+	}
+	if !r.usable {
+		return nil, false
+	}
+	at := int((uintptr(unsafe.Pointer(&current[0])) - uintptr(unsafe.Pointer(&all[0]))) / unsafe.Sizeof(all[0]))
+	lo, hi := r.off[at], r.off[at+len(current)]
+	return r.nodes[lo:hi:hi], true
 }
 
 // holdsBelow reports whether a is an ancestor of n, a node after it in the

@@ -245,6 +245,9 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 		}
 		ok = false
 	case *FuncCall:
+		if ok && st.Prefix == "" && st.Local == "subsequence" && stepsOnly(n.Steps, ctx) {
+			return memoPicked
+		}
 		ok = ok && st.Prefix == "" && (st.Local == "doc" || st.Local == "document" || st.Local == "root" || st.Local == "current-group")
 	default:
 		ok = false
@@ -312,7 +315,7 @@ func rememberedPath(n *PathExpr, use uint32, ctx *Context, one *xmltree.Node, cu
 	switch use &^ memoPrefix {
 	case memoRuns:
 		if one != nil {
-			ns, done = ctx.ArgStack.axisRunPart(n, ctx, one, lim)
+			ns, done = ctx.ArgStack.axisRunSet(n, ctx, one, lim)
 		}
 		return ns, nil, done, nil
 	case memoAlways:
@@ -444,4 +447,55 @@ func (s *ArgStack) pathMemo(n *PathExpr, ctx *Context, one *xmltree.Node, curren
 func unfinishedTree(n *xmltree.Node) bool {
 	root := n.Root()
 	return root.Streamed() || root.NoAtomicMerge()
+}
+
+// holderMemo is the list of the nodes below one node (and it itself) that have
+// children, in document order: what the step "//" before a child step with
+// predicates (//item[$n], which is no descendant step) has to go through. For
+// //a[$n], asked for with one $n after the other, it is made once.
+type holderMemo struct {
+	node *xmltree.Node
+	set  NodeSet // not nil once made
+}
+
+// of returns the list for cn, or nil when it is asked for the first time or
+// may not be kept.
+func (m *holderMemo) of(cn *xmltree.Node, elems bool, s *ArgStack) NodeSet {
+	if m.node != cn {
+		*m = holderMemo{node: cn}
+		return nil
+	}
+	if m.set == nil {
+		if s.treesReused || unfinishedTree(cn) {
+			return nil
+		}
+		m.set = appendHolders(make(NodeSet, 0, 16), cn, elems)
+		m.set = m.set[:len(m.set):len(m.set)]
+	}
+	return m.set
+}
+
+// holdersStep reports whether step, on the descendant-or-self axis, selects
+// every node, and next only looks at the children of each.
+func holdersStep(step, next *Step, ctx *Context) bool {
+	return step.Test.Kind == testNode && len(step.Preds) == 0 && step.Postfix == nil && next.Axis == "child" && next.Postfix == nil &&
+		!step.Test.TypedElem && ctx.PatternTop == nil && !disableLazy
+}
+
+// appendHolders appends n and the nodes below it that have children; elems
+// says that only element children count.
+func appendHolders(dst NodeSet, n *xmltree.Node, elems bool) NodeSet {
+	at := len(dst)
+	if !elems && len(n.Children) > 0 {
+		dst = append(dst, n)
+	}
+	for _, c := range n.Children {
+		if elems && c.Kind == xmltree.KindElement && len(dst) == at {
+			dst = append(dst, n)
+		}
+		if len(c.Children) > 0 {
+			dst = appendHolders(dst, c, elems)
+		}
+	}
+	return dst
 }

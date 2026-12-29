@@ -263,7 +263,7 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 	if ns, isNodes := arg.(NodeSet); !isNodes || len(ns) >= callMemoMin {
 		id = longID(arg)
 	}
-	if id.at != nil && s.runs != nil {
+	if id.at != nil && (s.runs != nil || s.cut.kept()) {
 		sep, known := "", len(n.Args) == 1
 		if !known && len(n.Args) == 2 && n.Local == "string-join" {
 			if lit, isLit := n.Args[1].(*LiteralExpr); isLit {

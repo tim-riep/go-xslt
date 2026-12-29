@@ -1332,8 +1332,9 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 			if t.name != "" {
 				key := scopedName(c.pkgKey(child), clarkName(resolveQName(child, t.name)))
 				prev := ss.named[key]
-				if prev != nil && prev.importPrec == t.importPrec {
-					return errAt(child, "err:XTSE0660: duplicate named template %q at the same import precedence", t.name)
+				if prev != nil {
+					c.conflicts.declared("template "+key, prev.importPrec == t.importPrec, child,
+						"err:XTSE0660: duplicate named template %q at the same import precedence", t.name)
 				}
 				ss.named[key] = t // higher precedence compiled later overrides
 			}
@@ -1367,28 +1368,15 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 					return err
 				}
 			}
-		case "param":
-			vd, err := c.compileVarDef(child, true)
+		case "param", "variable":
+			vd, err := c.compileVarDef(child, child.Local() == "param")
 			if err != nil {
 				return err
 			}
 			if err := checkGlobalSelfReference(vd, child); err != nil {
 				return err
 			}
-			c.bindSettledStatic(vd, child)
-			vd.key = scopedName(c.pkgKey(child), clarkName(vd.name))
-			ss.globals = append(ss.globals, vd)
-		case "variable":
-			vd, err := c.compileVarDef(child, false)
-			if err != nil {
-				return err
-			}
-			if err := checkGlobalSelfReference(vd, child); err != nil {
-				return err
-			}
-			if err := c.checkDupGlobal(ss, vd, child); err != nil {
-				return err
-			}
+			c.checkDupGlobal(vd, child)
 			c.bindSettledStatic(vd, child)
 			vd.key = scopedName(c.pkgKey(child), clarkName(vd.name))
 			ss.globals = append(ss.globals, vd)
@@ -1419,8 +1407,9 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 			}
 			fd.unnamed = c.modeKey(child, "")
 			key := scopedName(c.pkgKey(child), funcKey(fd.name.Space, fd.name.Local, len(fd.params)))
-			if prev, ok := ss.functions[key]; ok && prev.importPrec == fd.importPrec {
-				return errAt(child, "err:XTSE0770: duplicate function %s#%d at the same import precedence", fd.name.Local, len(fd.params))
+			if prev, ok := ss.functions[key]; ok {
+				c.conflicts.declared("function "+key, prev.importPrec == fd.importPrec, child,
+					"err:XTSE0770: duplicate function %s#%d at the same import precedence", fd.name.Local, len(fd.params))
 			}
 			// A one-argument stylesheet function must not take the name of a
 			// CONSTRUCTOR FUNCTION either: XPath 3.1 §3.14.4 gives every
@@ -1484,8 +1473,9 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 				if ss.charMapPrec == nil {
 					ss.charMapPrec = map[string]int{}
 				}
-				if prevPrec, exists := ss.charMapPrec[key]; exists && prevPrec == c.importPrec {
-					return errAt(child, "err:XTSE1580: duplicate xsl:character-map %q at the same import precedence", name)
+				if prevPrec, exists := ss.charMapPrec[key]; exists {
+					c.conflicts.declared("character-map "+key, prevPrec == c.importPrec, child,
+						"err:XTSE1580: duplicate xsl:character-map %q at the same import precedence", name)
 				}
 				ss.charMaps[key] = child
 				ss.charMapPrec[key] = c.importPrec
@@ -1557,6 +1547,7 @@ type compiler struct {
 	// staticRecs is every static declaration the cross-module pass met, in
 	// stylesheet tree order.
 	staticRecs []staticDeclRec
+	staticBy   map[string]*staticModule // whose declaration of a static name is in scope during that pass
 	// staticUnset names static parameters that were declared with neither a
 	// @select default nor a host-supplied value. Their value is genuinely
 	// UNKNOWN; use-when keeps the historical "" behaviour, but shadow-
@@ -1581,7 +1572,8 @@ type compiler struct {
 	nsAliasPrecPkg map[string]map[string]int
 	nsAliasPrec    map[string]int                       // stylesheet URI -> import precedence of the recorded alias
 	nsAliasErr     error                                // an alias with an unbound prefix (XTSE0812)
-	conflicts      declConflicts                        // of xsl:output and xsl:namespace-alias (XTSE1560, XTSE0810)
+	conflicts      declConflicts                        // XTSE0630, XTSE0660, XTSE0770, XTSE0810, XTSE1560
+	globalPrec     map[string]int                       // the import precedence of a global variable's last declaration
 	inputTypeAnn   string                               // first explicit input-type-annotations value seen across all modules (XTSE0265)
 	outputSeen     map[string]map[string]outputAttrSeen // xsl:output conflict tracking (XTSE1560): output key ("" = unnamed) -> attr name -> last seen value/precedence
 	// overrideNodes marks the top-level declaration nodes that are direct
@@ -1613,6 +1605,16 @@ func (d *declConflicts) add(key string, err error) {
 	if d.errs[key] == nil {
 		d.keys = append(d.keys, key)
 		d.errs[key] = err
+	}
+}
+
+// declared takes note of a declaration of something declared before: another one
+// of the same import precedence is a conflict, one of higher precedence settles it.
+func (d *declConflicts) declared(key string, same bool, el *xmltree.Node, format string, args ...any) {
+	if same {
+		d.add(key, errAt(el, format, args...))
+	} else {
+		d.settle(key)
 	}
 }
 
@@ -1858,16 +1860,18 @@ func applyOutputAttr(o *Output, el *xmltree.Node, name, v string) {
 	}
 }
 
-// checkDupGlobal raises XTSE0630 for two global variables/params with the same
-// expanded name at the same import precedence.
-func (c *compiler) checkDupGlobal(ss *Stylesheet, vd *VarDef, el *xmltree.Node) error {
-	for _, g := range ss.globals {
-		if g.name.Local == vd.name.Local && g.name.Space == vd.name.Space && g.importPrec == c.importPrec {
-			return errAt(el, "err:XTSE0630: duplicate global variable $%s at the same import precedence", vd.name.Local)
-		}
-	}
+// checkDupGlobal notes XTSE0630 for two global variables/params with the same
+// expanded name at the same import precedence, and none of higher precedence.
+func (c *compiler) checkDupGlobal(vd *VarDef, el *xmltree.Node) {
 	vd.importPrec = c.importPrec
-	return nil
+	key := scopedName(c.pkgKey(el), clarkName(vd.name))
+	if prec, ok := c.globalPrec[key]; ok {
+		c.conflicts.declared("variable "+key, prec == vd.importPrec, el,
+			"err:XTSE0630: duplicate global variable $%s at the same import precedence", vd.name.Local)
+	} else if c.globalPrec == nil {
+		c.globalPrec = map[string]int{}
+	}
+	c.globalPrec[key] = vd.importPrec
 }
 
 // checkDecimalFormat enforces the decimal-format symbol constraints: zero-digit
@@ -3967,7 +3971,7 @@ func pruneScopes(n *xmltree.Node) {
 		// What n has for its names alone is not in scope for its children:
 		// each element of the copy gets what its own names need (§11.9.2,
 		// §5.7.3), and what the copy is put into gives to all of them.
-		if hides(n, c) {
+		if n.NameRef != nil && hides(n, c) { // a document has no names
 			for _, name := range elementNames(n) {
 				if name.Space != "" && name.Prefix != "xml" && !declares(n, name) {
 					n.AddNS(xmltree.NewFixupNS(n, name.Prefix, name.Space))

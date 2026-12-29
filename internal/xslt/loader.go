@@ -6,6 +6,7 @@ import (
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -365,11 +366,16 @@ func embeddedBaseDir(el *xmltree.Node, dir string) string {
 // errModuleCycle is loadFile's error for a module that is being loaded already.
 var errModuleCycle = errors.New("import/include cycle")
 
+var staticErrCode = regexp.MustCompile(`err:((?:XPST|XPTY|XPDY|XTSE|XTTE|XTDE|FO[A-Z]{2})\d{4})`)
+
 // moduleErrCode is the code of the error err of loading the module the
 // xsl:include or xsl:import child names (XSLT 3.0 §3.11).
 func moduleErrCode(child *xmltree.Node, err error) string {
 	switch {
 	case !errors.Is(err, errModuleCycle):
+		if m := staticErrCode.FindStringSubmatch(err.Error()); m != nil {
+			return m[1] // an error in the module's own static expressions
+		}
 		return "XTSE0165"
 	case child.Local() == "import":
 		return "XTSE0210"

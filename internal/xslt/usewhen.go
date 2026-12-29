@@ -1,6 +1,7 @@
 package xslt
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -132,6 +133,57 @@ func (e *staticEnv) ResolveFunc(prefix, local string, args []xpath.Object, _ *xp
 	return nil, false, nil
 }
 
+// checkNames reports the first name of a static expression that is not in its
+// static context (XSLT 3.0 §9.7), also in a part that is never evaluated: a
+// variable that is not static or is declared later, a function that is neither
+// XPath's nor one of the five of XSLT's, an unbound prefix. In forwards compatible
+// processing it is an error only where it is evaluated (§3.10).
+func (e *staticEnv) checkNames(uses []xpath.NameUse) error {
+	if len(uses) == 0 || inForwardsCompatScope(e.el) {
+		return nil
+	}
+	for _, u := range uses {
+		uri := ""
+		switch {
+		case u.Prefix == "":
+			if u.Kind == xpath.UseFunc {
+				uri = xpathFunctionsNS
+			}
+		case strings.HasPrefix(u.Prefix, "Q{"):
+			uri = u.Prefix[2 : len(u.Prefix)-1]
+		case u.Prefix == "xml":
+			uri = "http://www.w3.org/XML/1998/namespace"
+		default:
+			var ok bool
+			if uri, ok = e.el.LookupPrefix(u.Prefix); !ok && (u.Kind == xpath.UseFunc || u.Kind == xpath.UseType) {
+				uri, ok = xpath.FunctionNamespace(u.Prefix)
+			}
+			if !ok {
+				return fmt.Errorf("err:XPST0081: the prefix %q has no namespace binding", u.Prefix)
+			}
+		}
+		switch u.Kind {
+		case xpath.UseType:
+			if uri != xsNS {
+				return fmt.Errorf("err:XPST0051: there is no type %s in a static expression", u)
+			}
+		case xpath.UseVar:
+			key := clark(uri, u.Local)
+			if _, ok := e.params[key]; !ok && !e.unset[key] {
+				return fmt.Errorf("err:XPST0008: there is no static variable $%s before this expression", u)
+			}
+		case xpath.UseFunc:
+			if _, _, ok := xpath.StandardFunction(uri, u.Local, u.Arity); ok {
+				continue
+			}
+			if _, ok := xsltSigs.Has(u.Local, u.Arity); !ok || uri != xpathFunctionsNS || !staticContextXSLTFuncs[u.Local] {
+				return fmt.Errorf("err:XPST0017: there is no function %s#%d in the context of a static expression", u, u.Arity)
+			}
+		}
+	}
+	return nil
+}
+
 // evalBool is the effective boolean value of expr, a use-when expression.
 func (e *staticEnv) evalBool(expr string) (bool, error) {
 	v, err := e.eval(expr)
@@ -142,8 +194,12 @@ func (e *staticEnv) evalBool(expr string) (bool, error) {
 }
 
 func (e *staticEnv) eval(expr string) (xpath.Object, error) {
-	p, err := xpath.Parse(expr)
+	var u xpath.NameUses
+	p, err := xpath.ParseNames(expr, nil, &u)
 	if err != nil {
+		return nil, err
+	}
+	if err := e.checkNames(u.List); err != nil {
 		return nil, err
 	}
 	// A static expression has NO context item at all — referring to "."
@@ -775,7 +831,7 @@ func useWhenAttr(el *xmltree.Node) (string, bool) {
 }
 
 // staticContextXSLTFuncs are the XSLT-defined functions that ARE part of the
-// static context of a use-when expression (XSLT 3.0 §3.9.1) — the four whose
+// static context of a use-when expression (XSLT 3.0 §9.7) — the five whose
 // result depends only on the processor and the stylesheet, not on a source
 // document or an evaluation focus.
 var staticContextXSLTFuncs = map[string]bool{
@@ -783,6 +839,8 @@ var staticContextXSLTFuncs = map[string]bool{
 	"function-available": true,
 	"type-available":     true,
 	"system-property":    true,
+
+	"available-system-properties": true,
 }
 
 // staticHomeDoc returns the document node of the module el belongs to, for

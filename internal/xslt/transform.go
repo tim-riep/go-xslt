@@ -4072,7 +4072,7 @@ func (eng *engine) execApplyTemplates(n *applyTemplates, r rt, out *xmltree.Node
 	} else {
 		// With no @select the instruction processes the CHILDREN of the
 		// context item, which therefore has to be a node (XTTE0510).
-		if r.node != nil && r.node.SynthCtx() {
+		if r.node == nil || r.node.SynthCtx() {
 			return errAt(n.el, "err:XTTE0510: xsl:apply-templates with no select requires a node context item")
 		}
 		nodes = childrenOf(r.node)

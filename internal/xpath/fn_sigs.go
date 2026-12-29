@@ -33,6 +33,11 @@ func sigParseSeqType(s string) (*SeqType, bool) {
 	return st, true
 }
 
+// maxTypedArity is the largest arity of a function item (fn:concat has them all)
+// that carries the types of its parameters: the arity is written by whoever
+// writes the expression, and a list of that length must not use up the memory.
+const maxTypedArity = 1 << 12
+
 // sigApply attaches the catalogued signature of a built-in function to a
 // named function reference. A function with no catalogue entry (or whose
 // return type is not a SequenceType, fn:error's "none") stays untyped.
@@ -47,6 +52,9 @@ func sigApply(f *Function) *Function {
 	form := sig.form(f.Arity)
 	if form == nil || form.retST == nil {
 		return f
+	}
+	if f.Arity > maxTypedArity {
+		return f // concat#2147483647 exists, but nothing can call it
 	}
 	params := make([]*SeqType, f.Arity)
 	for i := range params {

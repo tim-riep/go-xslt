@@ -2317,6 +2317,31 @@ Desktop GUI (**run from `desktop/`**):
   is not raised): a new reader of the other candidates clears it. `Template.before`
   is THE order of rules (XSLT 3.0 §6.4). `QNames` keeps `prefix:local` strings by
   the name's pointer.
+- **Round 61's rules** (static declarations and names; found by random
+  stylesheets and by mutating the suites' files; XSLT 3.0 §3.5.3, §9.5, §9.7).
+  *Duplicates* (XTSE0660, XTSE0770, XTSE0630, XTSE1580) wait in
+  `declConflicts` until every module is read: `declared` says that a declaration
+  of higher import precedence settles them; parameters count like variables. *Static
+  variables*: of several with one name the one with the highest precedence in
+  scope counts (`c.staticBy`, `staticModule.done`), and two that are visible must
+  have `identicalValues`; a module whose xsl:include or xsl:import is excluded by
+  use-when declares nothing. The names of a static expression are checked like all
+  others (`staticEnv.checkNames`), and an error in one keeps its own code
+  (`moduleErrCode`). *What the host's input can size* is bounded before it is
+  allocated: `maxTypedArity` for `concat#N`. `xsl:apply-templates` without a
+  select and without a context item is XTTE0510. Tests: static_rules_test.go,
+  arity_test.go.
+- **Round 62's shortcuts and their contracts** (quadratic shapes; internal/xpath,
+  `disableLazy`). An `axisRun` may be `nested`: the nodes of `preceding::*` or
+  `following::node()` lie in one another, so a part is the list up to a place less
+  the `ancestors` of the focus node, which `axisRunSet` leaves out (a copy) and
+  `countPreceding` subtracts; `axisRunPart` answers only where the part is a cut.
+  `holderMemo` keeps the nodes that have children (or element children), the only
+  ones `//a[$n]` has to look at. `cutMemo` (`noteCut`) and `nodeCut`
+  (`noteNodeCut`) name the ONE sequence or node set that parts were cut from last:
+  `sum($x[position() <= $i])` is a fold over it, `$n[position() <= $i]/@k` a part of
+  what the steps select from all of it. Both rely on a held sequence never being
+  written to; `averageOf` is the one division of fn:avg. Tests: cuts_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of
