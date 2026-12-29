@@ -2312,8 +2312,14 @@ libxslt's time to where it is now:
   sees the parent of its element and does see inherited default values, an
   element with an abstract declaration is not taken by a wildcard beside it, and
   the XSD 1.0 rules for the union of attribute wildcards hold over several steps.
+- a sixty-ninth round changed the schemas and documents of the W3C suite at
+  random, 60,000 of them, and compared the verdicts with a second validator.
+  Schema documents are now checked against the whole grammar the specification
+  gives for them, a test may name only types and functions of the language, names
+  in enumerations are compared with their namespaces, and an extension that adds
+  nothing no longer makes optional content required.
 
-The sixth to sixty-eighth rounds were each measured on Linux (a 4-core x86-64
+The sixth to sixty-ninth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

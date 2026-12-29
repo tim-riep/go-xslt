@@ -91,10 +91,10 @@ func (g *exprGen) set(d int) string {
 	case 2:
 		return "$all[" + g.pred(d-1) + "]"
 	case 3:
-		if g.r.Intn(4) == 0 {
+		if g.r.Intn(2) == 0 {
 			// Attributes among the nodes that an axis is walked from.
 			return "(" + g.set(d-1) + " | " + g.set(d-1) + "/" + g.pick("@*", "@k") + ")/" + g.pick("ancestor::", "descendant::", "descendant-or-self::",
-				"ancestor-or-self::", "parent::", "self::", "following::", "preceding::", "following-sibling::", "preceding-sibling::") + g.pick("node()", "*", "i") + g.pick("", "", "[1]", "[last()]", "[@k]")
+				"ancestor-or-self::", "parent::", "self::", "following::", "preceding::", "following-sibling::", "preceding-sibling::") + g.pick("node()", "node()", "*") + g.pick("", "", "", "[1]", "[@k]")
 		}
 		return "(" + g.set(d-1) + g.pick(" | ", " intersect ", " except ") + g.set(d-1) + ")"
 	case 4:
@@ -239,6 +239,8 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 		"/r/i[concat(@k, @s) = $c/string(@k)][empty($all[@k = '3']) or true()]/@id/string()",
 		"//i[@s = $c/@s][count($all[@k = '3']) >= 0]/u/string()",
 		"count($all[@s = $c/@s][exists($all[@k = '3']/@id)]/@id)",
+		// Once wrong: an attribute and its element.
+		"count(($c | $c/@k | $c/u)/descendant-or-self::node())",
 	}
 	if v, err := strconv.Atoi(os.Getenv("EXPR_GEN")); err == nil {
 		n = v

@@ -267,7 +267,8 @@ func (f *facetSet) checkPatternEnumIn(v string, prim xpath.AtomType, at *xmltree
 			return f.enum.check(f, v, at)
 		}
 		for i, e := range f.enumeration {
-			if valueEqual(v, e, prim) {
+			names := qnamey && at != nil && i < len(f.enumQName) && f.enumQName[i] != ""
+			if !names && valueEqual(v, e, prim) {
 				ok = true
 				break
 			}
@@ -276,12 +277,11 @@ func (f *facetSet) checkPatternEnumIn(v string, prim xpath.AtomType, at *xmltree
 			// the instance's need not be spelled alike, only bound alike
 			// (XSD 1.0 Part 2 §4.3.5 + §3.2.19; notation-0301..0305/0401..
 			// 0404/0701/0702 bind "one" and "smokey" to one namespace). Each
-			// side is expanded against its OWN declaring element.
-			if qnamey && at != nil && i < len(f.enumQName) && f.enumQName[i] != "" {
-				if resolveQName(at, v).String() == f.enumQName[i] {
-					ok = true
-					break
-				}
+			// side is expanded against its OWN declaring element, and one written
+			// alike is another name where the default namespace is another.
+			if names && resolveQName(at, v).String() == f.enumQName[i] {
+				ok = true
+				break
 			}
 		}
 		if !ok {

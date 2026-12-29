@@ -71,6 +71,12 @@ var xsdAllowedAttrs = map[string]map[string]bool{
 	"defaultOpenContent": set("mode", "appliesToEmpty"),
 }
 
+func init() {
+	// The two elements that are no annotated components have no id either.
+	delete(xsdAllowedAttrs["appinfo"], "id")
+	delete(xsdAllowedAttrs["documentation"], "id")
+}
+
 func set(names ...string) map[string]bool {
 	m := make(map[string]bool, len(names)+1)
 	m["id"] = true
@@ -97,6 +103,8 @@ var xsd11OnlyElements = map[string]bool{
 	"assert":             true,
 	"alternative":        true,
 	"override":           true,
+	"assertion":          true,
+	"explicitTimezone":   true,
 }
 
 // xsd11OnlyAttrs are the attributes XSD 1.1 added, by element. notNamespace and
@@ -113,6 +121,10 @@ var xsd11OnlyAttrs = map[string]map[string]bool{
 	"selector":    {"xpathDefaultNamespace": true},
 	"field":       {"xpathDefaultNamespace": true},
 }
+
+// localTypeForbids are the attributes that only a global complex type has
+// (localComplexType in the schema for schema documents).
+var localTypeForbids = map[string]bool{"abstract": true, "block": true, "final": true}
 
 // qnameAttrs are the attributes of a schema document whose value is a QName or
 // a list of them.
@@ -586,7 +598,7 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 		// attributes minOccurs/maxOccurs/form do not apply to it.
 		// xs:defaultOpenContent additionally belongs to the schema PROLOG: it
 		// must precede every component declaration (s3_4_1si02s).
-		seenComponent := false
+		seenComponent, seenDefault := false, false
 		for _, ch := range el.Children {
 			if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 				continue
@@ -594,7 +606,15 @@ func checkDeclConstraints(el *xmltree.Node, v Version) error {
 			switch ch.Local() {
 			case "element", "attribute", "notation", "simpleType", "complexType", "group", "attributeGroup":
 				seenComponent = true
+			case "include", "import", "redefine", "override":
+				if seenComponent || seenDefault {
+					return invalidAt(ch, errElementContent, "xs:%s must precede the schema's component declarations", ch.Local())
+				}
 			case "defaultOpenContent":
+				if seenDefault {
+					return invalidAt(ch, errElementContent, "xs:schema may have at most one xs:defaultOpenContent")
+				}
+				seenDefault = true
 				if seenComponent {
 					return invalidf(errElementContent, "xs:defaultOpenContent must precede the schema's component declarations")
 				}
@@ -860,6 +880,9 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 				if v == Version10 && xsd11OnlyAttrs[el.Local()][a.Local()] {
 					return invalidAt(el, attNotAllowed, "attribute %q of xs:%s is not allowed in XSD 1.0", a.Local(), el.Local())
 				}
+				if el.Local() == "complexType" && localTypeForbids[a.Local()] && !isTopLevelParent(el.Parent) {
+					return invalidAt(el, attNotAllowed, "attribute %q is not allowed on a local xs:complexType", a.Local())
+				}
 				if qnameAttrs[a.Local()] {
 					if q, bad := unboundPrefix(el, a); bad {
 						return invalidAt(el, "src-resolve", "undefined namespace prefix in %q", q)
@@ -968,9 +991,18 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 					if !allowed[ch.Local()] {
 						return invalidf(errElementContent, "element xs:%s is not allowed inside xs:%s", ch.Local(), body.Local())
 					}
+					if v == Version10 && xsd11OnlyElements[ch.Local()] {
+						return invalidAt(ch, errElementContent, "xs:%s is an XSD 1.1 construct (not valid in a 1.0 schema)", ch.Local())
+					}
 				}
 			}
 		}
+		if facetChildren[el.Local()] && el.Local() != "simpleType" && el.Local() != "assertion" && el.Local() != "annotation" {
+			if _, ok := el.AttrLocal("value"); !ok {
+				return invalidAt(el, attMustAppear, "xs:%s requires a value", el.Local())
+			}
+		}
+		return checkContentOrder(el)
 	}
 	return nil
 }

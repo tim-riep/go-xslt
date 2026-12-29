@@ -999,7 +999,7 @@ func (s *Schema) assessNilledElement(typ Type, el *xmltree.Node) error {
 	switch t := typ.(type) {
 	case *SimpleType:
 		for _, a := range el.Attrs {
-			if a.Space() == xsiNS || a.Space() == xmlNS {
+			if isInstanceAttr(a.Space(), a.Local()) {
 				continue
 			}
 			return invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Local())
@@ -1058,7 +1058,7 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 	switch t := typ.(type) {
 	case *SimpleType:
 		for _, a := range el.Attrs {
-			if a.Space() == xsiNS || a.Space() == xmlNS {
+			if isInstanceAttr(a.Space(), a.Local()) {
 				continue
 			}
 			return invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Local())

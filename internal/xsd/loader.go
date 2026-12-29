@@ -1204,6 +1204,9 @@ func (c *compiler) parseGlobalElement(node *xmltree.Node) (err error) {
 	}
 	for _, h := range decl.substGroups {
 		if c.sch.version == Version10 {
+			if c.sch.elements[h] == nil && (h.Space == xsNS || !c.reachableNS(h.Space)) {
+				return invalidAt(node, "src-resolve", "the substitution group head %s of element %s is in a namespace this schema does not import", h, decl.name.Local)
+			}
 			break // a missing component is no error of the schema (Structures 1.0 §5.3; missing001, missing003)
 		}
 		if c.sch.elements[h] == nil || !c.reachableNS(h.Space) {
@@ -2299,6 +2302,10 @@ func (c *compiler) parseList(st *SimpleType, l *xmltree.Node) (err error) {
 	return nil
 }
 
+// parseUnion builds a union. A member that is a restricted union keeps its
+// facets in both versions: 1.0 replaces such a member by its own members (Part 1
+// §3.14.2), which loses them, and 1.1 calls that an error of 1.0 it has corrected
+// (Part 1 §G.1.8, "all restrictions of unions are correctly enforced").
 func (c *compiler) parseUnion(st *SimpleType, u *xmltree.Node) (err error) {
 	defer locate(&err, u)
 	st.variety = vUnion

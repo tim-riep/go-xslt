@@ -17,20 +17,11 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 	for _, a := range el.Attrs {
 		an := xname{a.Space(), a.Local()}
 		u, ui, ok := ix.lookup(an)
-		// xsi:* and xml:* attributes are always permitted, but when one is
-		// *explicitly* declared (e.g. ref="xml:base" use="required", or
-		// ref="xsi:type" with a fixed value) it must still be validated and
-		// counted present — so only skip one that is not declared.
-		if !ok && (an.Space == xsiNS || an.Space == xmlNS) {
-			// In 1.1 an undeclared xml:* attribute is NOT exempt: it needs a named
-			// use or an admitting attribute wildcard — notQName="xml:space", a
-			// ##local-only wildcard, or NO wildcard at all must reject it
-			// (wild027/045/046/055/056; open044.n1/open045.n1/n2 pin the
-			// no-wildcard case). xsi:* stays always-permitted (§3.4.4.2); 1.0
-			// keeps the lenient skip.
-			if s.version != Version10 && an.Space == xmlNS && (wc == nil || !wildcardMatches(wc, an)) {
-				return invalidf("cvc-complex-type.3.2.2", "attribute %s is not allowed", an)
-			}
+		// The four attributes of the instance namespace are permitted everywhere
+		// (cvc-complex-type clause 3, 1.1: clause 2), those of the XML namespace are
+		// not: they need a use or a wildcard as any other. A declared one (ref=
+		// "xsi:type" with a fixed value) is checked like every use.
+		if !ok && isInstanceAttr(an.Space, an.Local) {
 			continue
 		}
 		if ok && u.prohibited {
@@ -265,4 +256,18 @@ func sameFixed(st *SimpleType, a, b string, sa, sb *xmltree.Node) bool {
 
 func lexEqualCollapsed(a, b string) bool {
 	return applyWhiteSpace("collapse", a) == applyWhiteSpace("collapse", b)
+}
+
+// isInstanceAttr reports whether a name is that of one of the attributes which any
+// element may have: xsi:type, xsi:nil, xsi:schemaLocation and
+// xsi:noNamespaceSchemaLocation (Structures §3.4.4, §3.3.4 clause 3.1.1).
+func isInstanceAttr(space, local string) bool {
+	if space != xsiNS {
+		return false
+	}
+	switch local {
+	case "type", "nil", "schemaLocation", "noNamespaceSchemaLocation":
+		return true
+	}
+	return false
 }

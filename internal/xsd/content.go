@@ -40,10 +40,10 @@ func (s *Schema) effParticle(ct *ComplexType, seen ctSeen) *particle {
 		if base, ok := ct.baseType.(*ComplexType); ok {
 			bp := s.effParticle(base, seen)
 			switch {
-			case bp == nil:
+			case emptyAsWritten(bp):
 				return ct.particle
-			case ct.particle == nil:
-				return bp
+			case emptyAsWritten(ct.particle):
+				return bp // <all/> too: it adds nothing, its minOccurs says nothing (§3.4.2.3.3 clauses 2.1.2, 4.2.2)
 			default:
 				// XSD 1.1: extending an xs:all with an xs:all yields one all group
 				// holding the members of both, not a sequence of the two groups

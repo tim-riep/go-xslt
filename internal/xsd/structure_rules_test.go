@@ -1,6 +1,9 @@
 package xsd
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const (
 	ruleA    = `<element name="a" type="xs:string"/>`
@@ -252,6 +255,10 @@ func TestAllLimitedRules(t *testing.T) {
 	g := func(name, body string) string { return `<group name="` + name + `">` + body + `</group>` }
 	base := ruleCT("B", ruleAll(ruleA))
 	optional := ruleCT("B", `<all minOccurs="0">`+ruleA+`</all>`)
+	mixedAll := `<complexType name="B" mixed="true">` + ruleAll(ruleA) + `</complexType>`
+	mixedExt := func(body string) string {
+		return strings.Replace(ruleExt("t:B", body), "<complexContent", `<complexContent mixed="true"`, 1)
+	}
 	root := `<element name="r" type="t:D"/>`
 	runSchemaRules(t, []schemaRule{
 		{"group-whole", verBoth, g("g", ruleAll(ruleA+ruleB)) + ruleRoot(`<group ref="t:g"/>`), "", []string{`+<t:r><b/><a/></t:r>`, `-<t:r><b/></t:r>`}},
@@ -268,6 +275,10 @@ func TestAllLimitedRules(t *testing.T) {
 		{"extends-all-by-all", ver11, base + ruleCT("D", ruleExt("t:B", ruleAll(ruleB))) + root, "", []string{`+<t:r><b/><a/></t:r>`, `+<t:r><a/><b/></t:r>`, `-<t:r><a/></t:r>`}},
 		{"extends-optional-all-by-all", ver11, optional + ruleCT("D", ruleExt("t:B", ruleAll(ruleB))), "cos-all-limited", nil},
 		{"extends-optional-all-by-optional", ver11, optional + ruleCT("D", ruleExt("t:B", `<all minOccurs="0">`+ruleB+`</all>`)) + root, "", []string{`+<t:r/>`, `+<t:r><b/><a/></t:r>`, `-<t:r><a/></t:r>`}},
+		{"extends-mixed-empty-by-all", verBoth, `<complexType name="B" mixed="true"/><complexType name="D">` + mixedExt(ruleAll(ruleB)) + `</complexType>`, "cos-all-limited", nil},
+		{"extends-all-by-mixed-nothing", ver10, mixedAll + `<complexType name="D">` + mixedExt("") + `</complexType>`, "cos-all-limited", nil},
+		{"extends-all-by-mixed-nothing-11", ver11, mixedAll + `<complexType name="D">` + mixedExt("") + `</complexType>`, "", nil},
+		{"extends-mixed-all-by-nothing", verBoth, mixedAll + ruleCT("D", ruleExt("t:B", `<attribute name="k"/>`)), "", nil},
 		{"extends-all-by-sequence", verBoth, base + ruleCT("D", ruleExt("t:B", ruleSeq(ruleB))), "cos-all-limited", nil},
 		{"extends-sequence-by-all", verBoth, ruleCT("B", ruleSeq(ruleA)) + ruleCT("D", ruleExt("t:B", ruleAll(ruleB))), "cos-all-limited", nil},
 		{"extends-all-by-attribute", verBoth, base + ruleCT("D", ruleExt("t:B", `<attribute name="k"/>`)) + root, "", []string{`+<t:r k="1"><a/></t:r>`}},

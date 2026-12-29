@@ -140,10 +140,10 @@ func TestInclusionRules(t *testing.T) {
 	const include = `<include schemaLocation="b.xsd"/>`
 	imp := func(ns, loc string) string { return `<import namespace="` + ns + `" schemaLocation="` + loc + `"/>` }
 	el := func(name, typ string) string { return `<element name="` + name + `" type="` + typ + `"/>` }
-	aIncl := ruleRoot(ruleSeq(`<element ref="t:e"/>`)) + include
+	aIncl := include + ruleRoot(ruleSeq(`<element ref="t:e"/>`))
 	runDocumentRules(t, []documentRule{
 		{"include", verBoth, []string{"a.xsd", aIncl, "b.xsd", el("e", "xs:int")}, "", []string{`+<t:r><t:e>1</t:e></t:r>`, `-<t:r><t:e>x</t:e></t:r>`}},
-		{"include-twice", verBoth, []string{"a.xsd", aIncl + include, "b.xsd", el("e", "xs:int")}, "", nil},
+		{"include-twice", verBoth, []string{"a.xsd", include + aIncl, "b.xsd", el("e", "xs:int")}, "", nil},
 		{"include-not-there", verBoth, []string{"a.xsd", include + ruleRoot("")}, "", []string{`+<t:r/>`}},
 		{"include-not-there-twice", verBoth, []string{"a.xsd", include + include + ruleRoot("")}, "", []string{`+<t:r/>`}},
 		{"include-not-well-formed", verBoth, []string{"a.xsd", include, "=b.xsd", "<schema"}, "!", nil},

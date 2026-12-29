@@ -547,7 +547,13 @@ func (s *Schema) fieldKeyType(n *xmltree.Node) (*SimpleType, error) {
 	}
 	switch t := typ.(type) {
 	case nil:
-		return nil, nil // undeclared element: no verdict, stay conservative
+		// An element that no declaration governs has no simple type (clause 3). One
+		// taken by a skip wildcard is no member of the target node set in 1.1; 1.0
+		// says nothing about it.
+		if s.icNodeVisible(owner) {
+			return nil, invalidf("cvc-identity-constraint.3", "field selects element %s, which has no declaration", nameOf(owner))
+		}
+		return nil, nil
 	case *SimpleType:
 		return t, nil
 	case *ComplexType:

@@ -2453,6 +2453,27 @@ Desktop GUI (**run from `desktop/`**):
   inherited attributes, an extension unites the notQName of both wildcards. Tests:
   alternative_test.go, abstract_test.go, wildunion_test.go,
   `localtests/xsd/content/{abstract,alternative}.testSet`.
+- **Round 69's rules** (internal/xsd; the W3C suite's schemas and instances changed at
+  random and compared with a second validator). *Schema documents*: `contentorder.go`
+  holds the content of every element as the XML representation summaries give it
+  (`contentSummaries`), and `checkContentOrder` reports the first child in the wrong
+  place or one too many: a new element or facet goes into that table.
+  *Names in tests*: a type or function an xs:assert or xs:alternative names must be
+  one of the language, never one of the schema, and its prefix must be bound
+  (`checkXPathName`; Structures 1.1 §3.13.6.2). *QNames*: an enumeration compares names
+  with their namespace, also where they are written alike. *Attributes any element may
+  have* are the four of `isInstanceAttr`; xml:lang needs a use or a wildcard in 1.0 too.
+  *Fields*: an element that nothing declares has no simple type
+  (cvc-identity-constraint.3), one below a skip wildcard is left alone. Two anonymous
+  types are never one, facets or not (`builtinRef`). An extension by a model group
+  written empty (`emptyAsWritten`) keeps the content type of the base; a MIXED type
+  without content has an empty sequence, so an xs:all cannot extend it
+  (`checkAllLimited`, `saysMixed`). A restricted
+  union that is a member of a union keeps its facets in 1.0 too, against the letter of
+  1.0, which 1.1 (§G.1.8) calls an error of 1.0. In internal/xpath, `essentialContexts`
+  must keep an attribute beside its element for descendant-or-self. Tests:
+  contentorder_test.go, xpathnames_test.go, anyelement_test.go, attrcontext_test.go,
+  `localtests/xsd/documents`.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of
@@ -2813,8 +2834,8 @@ Desktop GUI (**run from `desktop/`**):
     that opt-in feature.
 - 🟡 **XSD 1.0 / 1.1 validation** (`internal/xsd`, `test/conformance/xsd_test.go`
   `TestXSD` vs the W3C `xsdtests` suite). **1.0: 99.99% (39,396/39,401). 1.1:
-  99.99% (41,549/41,553)** — `unsupported` is zero in both versions, so
-  of-ran and of-applicable coincide; the 9 remaining fails across both
+  99.99% (41,550/41,553)** — `unsupported` is zero in both versions, so
+  of-ran and of-applicable coincide; the 8 remaining fails across both
   versions are documented suite self-contradictions (disputed/`queried`
   status, TSTF-implementation-determined cases), not engine gaps.
   An EMPTY schema set compiles (built-ins only; `internal/xsd` `Compile(nil,

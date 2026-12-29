@@ -5,7 +5,7 @@ go-xslt is measured against the official W3C test suites. The numbers count
 the engine is (for example, XQuery-only cases are not run against an XPath
 processor). Skipped cases are reported separately and never counted.
 
-Measured on 2026-12-26 against the suite commits `fddf1cf9` (xslt30-test), `201a6e46` (qt3tests) and `7bc3365c` (xsdtests).
+Measured on 2026-12-29 against the suite commits `fddf1cf9` (xslt30-test), `201a6e46` (qt3tests) and `7bc3365c` (xsdtests).
 
 | Suite | Source | Pass rate |
 |---|---|---|
@@ -13,7 +13,7 @@ Measured on 2026-12-26 against the suite commits `fddf1cf9` (xslt30-test), `201a
 | XSLT 3.0 with streaming, schema-awareness and backwards compatibility | same | **99.9%** (12,302 of 12,317) |
 | XPath 3.1 and F&O 3.1 (QT3) | [w3c/qt3tests](https://github.com/w3c/qt3tests) | **99.7%** (22,419 of 22,478) |
 | XSD 1.0 | [w3c/xsdtests](https://github.com/w3c/xsdtests) | **99.99%** (39,396 of 39,401) |
-| XSD 1.1 | same | **99.99%** (41,549 of 41,553) |
+| XSD 1.1 | same | **99.99%** (41,550 of 41,553) |
 
 All basic cases written for XSLT 1.0 pass; of the six that fail, three were
 written for 2.0 and three for 3.0.

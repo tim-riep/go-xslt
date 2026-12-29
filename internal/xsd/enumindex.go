@@ -60,7 +60,8 @@ func (x *enumIndex) key(a *xpath.Atomic, lex string) (string, bool) {
 }
 
 func (x *enumIndex) check(f *facetSet, v string, at *xmltree.Node) error {
-	if _, ok := x.set[v]; ok {
+	names := at != nil && (x.prim == xpath.XSqname || x.prim == xpath.XSnotation)
+	if _, ok := x.set[v]; ok && !names {
 		// As valueEqual: every value it can compare is equal to itself, and
 		// one it cannot (NaN) is taken as written.
 		return nil
@@ -72,7 +73,7 @@ func (x *enumIndex) check(f *facetSet, v string, at *xmltree.Node) error {
 				return nil
 			}
 		}
-	} else if at != nil && (x.prim == xpath.XSqname || x.prim == xpath.XSnotation) {
+	} else if names {
 		// (See checkPatternEnumIn for the names.)
 		name := resolveQName(at, v).String()
 		for _, q := range f.enumQName {

@@ -15,6 +15,7 @@ const (
 	xsNS    = "http://www.w3.org/2001/XMLSchema"
 	xsiNS   = "http://www.w3.org/2001/XMLSchema-instance"
 	xlinkNS = "http://www.w3.org/1999/xlink"
+	fnNS    = "http://www.w3.org/2005/xpath-functions"
 )
 
 // xname is an expanded (namespace-qualified) name — the identity key for schema
@@ -153,7 +154,8 @@ const (
 // computed on demand via effectiveParticle/effectiveAttrs, which walk the base
 // chain (so parse order and forward references do not matter).
 type ComplexType struct {
-	name xname // zero for anonymous types
+	saysMixed bool  // complex content: the {effective mixed} of §3.4.2, not taken over from the base
+	name      xname // zero for anonymous types
 
 	kind         contentKind
 	docs         []Documentation // CompileWithDocs only

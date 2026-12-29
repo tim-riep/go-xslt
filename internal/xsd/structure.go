@@ -21,7 +21,7 @@ var enumAttrValues = map[string][]string{
 
 // boolAttrs are the boolean-valued XSD attributes.
 var boolAttrs = map[string]bool{"abstract": true, "nillable": true, "mixed": true,
-	"inheritable": true /* cta9006/9007err */}
+	"inheritable": true /* cta9006/9007err */, "defaultAttributesApply": true, "appliesToEmpty": true}
 
 // validateAttrValues walks every XSD-namespace element under el and rejects
 // invalid boolean- and enumeration-valued attributes (e.g. abstract="False",
@@ -49,7 +49,7 @@ func validateAttrValues(el *xmltree.Node, seenIDs map[string]bool, ver Version) 
 					return invalidf("cvc-id.2", "duplicate id %q", v)
 				}
 				seenIDs[v] = true
-			case boolAttrs[a.Local()]:
+			case boolAttrs[a.Local()], a.Local() == "fixed" && facetChildren[el.Local()]:
 				switch v {
 				case "true", "false", "1", "0":
 				default:
@@ -296,7 +296,7 @@ func typeTablesEquivalent(a, b *ElementDecl) bool {
 func typeSignature(t Type) string {
 	switch v := t.(type) {
 	case *SimpleType:
-		if v.baseBuiltin && v.name.zero() && !v.facets.any() {
+		if v.builtinRef() {
 			return "b:" + v.prim.String()
 		}
 		if !v.name.zero() {
@@ -808,6 +808,7 @@ func (c *compiler) parseComplexContent(ct *ComplexType, cc *xmltree.Node, mixed 
 	} else {
 		ct.kind = contentElementOnly
 	}
+	ct.saysMixed = mixed
 	// XSD §3.4.2 {content type} clause 2.3.1: "if the effective content is
 	// EMPTY, then the {content type} of the type definition resolved to by the
 	// actual value of the base attribute". An extension that adds only
@@ -1194,10 +1195,23 @@ func (c *compiler) checkAllLimited(ct *ComplexType) error {
 		return nil
 	}
 	baseP := c.sch.effectiveParticle(base)
-	if emptyAsWritten(baseP) || emptyAsWritten(ct.particle) {
+	baseAll, derAll := isAllParticle(baseP), isAllParticle(ct.particle)
+	// The content of a mixed type written without any is an empty sequence, not
+	// nothing (§3.4.2, effective content): an xs:all beside it is not the whole
+	// model. (An extension that adds nothing to an xs:all keeps it in 1.1, whatever
+	// it says of mixed: §3.4.2.3.3 clause 4.2.3.1.)
+	switch {
+	case emptyAsWritten(ct.particle):
+		if c.sch.version == Version10 && baseAll && !emptyAsWritten(baseP) && ct.saysMixed {
+			return invalidf("cos-all-limited.1.2", "an xs:all group may not be extended by mixed content")
+		}
+		return nil
+	case emptyAsWritten(baseP):
+		if derAll && base.kind == contentMixed {
+			return invalidf("cos-all-limited.1.2", "an xs:all group may not extend the mixed type %s", base.name)
+		}
 		return nil
 	}
-	baseAll, derAll := isAllParticle(baseP), isAllParticle(ct.particle)
 	if c.sch.version == Version10 {
 		if baseAll || derAll {
 			return invalidf("cos-all-limited.1.2", "an xs:all group may not be extended with further content")
