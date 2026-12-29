@@ -89,6 +89,7 @@ var workloads = []workload{
 	{"json-roundtrip", "parse-json, json-to-xml, xml-to-json, serialize", []string{"-w", "transform", "-s", "{workloads}/json-roundtrip.xsl", "-p", "json={data}/orders-20k.json"}, ""},
 	{"streaming", "xsl:source-document streamable=yes, bounded memory", []string{"-w", "transform", "-s", "{workloads}/streaming.xsl", "-p", "src={data}/orders-200k.xml"}, ""},
 	{"compile", "compile a large stylesheet 10 times", []string{"-w", "compile", "-n", "10", "-bc", "-s", "{compile}"}, ""},
+	{"compile-schema", "compile a schema of 300 types 10 times: groups, attribute groups, extensions, restrictions, substitution groups", []string{"-w", "compile-schema", "-n", "10", "-xsd", "1.1", "-x", "{data}/types-300.xsd"}, ""},
 	{"many", "the 50 KB document transformed 200 times, compiling each time", []string{"-w", "many", "-n", "200", "-s", "{workloads}/many.xsl"}, "orders-small.xml"},
 	{"many-compiled", "the 50 KB document transformed 200 times, compiled once", []string{"-w", "many-compiled", "-n", "200", "-s", "{workloads}/many.xsl"}, "orders-small.xml"},
 	{"validate-many", "the 50 KB document validated 200 times against a schema compiled once", []string{"-w", "validate-many", "-n", "200", "-x", "{workloads}/validate.xsd"}, "orders-small.xml"},
@@ -217,6 +218,7 @@ func inputs(root string) (data string, compile string) {
 	gen("invoice-rules.xsl", gendata.InvoiceRules)
 	gen("trade.xml", func() string { return gendata.Trade(10) })
 	gen("trade-rules.xsl", gendata.TradeRules)
+	gen("types-300.xsd", func() string { return gendata.Schema(300) })
 	gen("templates-2000.xsl", func() string { return gendata.Templates(2000) })
 	compile = filepath.Join(root, docbook)
 	if _, err := os.Stat(compile); err != nil {

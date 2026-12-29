@@ -25,6 +25,20 @@ func TrimSpace(s string) string {
 	return s
 }
 
+// NextField is the first of the Fields of s and what follows it; "" when there
+// is none.
+func NextField(s string) (field, rest string) {
+	i := 0
+	for i < len(s) && IsSpace(s[i]) {
+		i++
+	}
+	from := i
+	for i < len(s) && !IsSpace(s[i]) {
+		i++
+	}
+	return s[from:i], s[i:]
+}
+
 // Fields splits s at runs of XML white space, like strings.Fields.
 func Fields(s string) []string {
 	n, in := 0, false

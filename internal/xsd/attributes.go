@@ -69,6 +69,9 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 					}
 				}
 			}
+			if gd.hasFixed && !fixedAttrEqual(gd.typ, a.Value, gd.fixed, el, gd.vcScope) {
+				return errFixedAttr(an, gd.fixed)
+			}
 			continue
 		}
 		ix.markPresent(an, ui)
@@ -93,19 +96,8 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 				}
 			}
 		}
-		if u.hasFixed {
-			// cvc-attribute.4 compares in the governing type's value space —
-			// no blanket collapse: a preserve-whiteSpace string keeps its
-			// spacing significant (attO008 vs attO007).
-			var eq bool
-			if u.decl.typ != nil {
-				eq = u.decl.typ.fixedEqual(a.Value, u.fixed, el, u.vcScope)
-			} else {
-				eq = lexEqualCollapsed(a.Value, u.fixed)
-			}
-			if !eq {
-				return invalidf("cvc-attribute.4", "attribute %s must equal the fixed value %q", an, u.fixed)
-			}
+		if u.hasFixed && !fixedAttrEqual(u.decl.typ, a.Value, u.fixed, el, u.vcScope) {
+			return errFixedAttr(an, u.fixed)
 		}
 	}
 	for i, u := range uses {
@@ -155,6 +147,22 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 		}
 	}
 	return nil
+}
+
+// fixedAttrEqual reports whether the value of an attribute of el equals the fixed
+// one (Attribute Locally Valid, clause 4), be that of its use or of the global
+// declaration a wildcard finds. It compares in the governing type's value space —
+// no blanket collapse: a preserve-whiteSpace string keeps its spacing significant
+// (attO008 vs attO007).
+func fixedAttrEqual(typ *SimpleType, v, fixed string, el, scope *xmltree.Node) bool {
+	if typ == nil {
+		return lexEqualCollapsed(v, fixed)
+	}
+	return typ.fixedEqual(v, fixed, el, scope)
+}
+
+func errFixedAttr(n xname, fixed string) error {
+	return invalidf("cvc-attribute.4", "attribute %s must equal the fixed value %q", n, fixed)
 }
 
 // attrUseIndex answers validateAttributes' two questions about an element's

@@ -14,32 +14,102 @@ package xsd
 // unchecked, so it never rejects the schemas the suite holds valid there.
 
 func (c *compiler) checkAllUPA() error {
+	u := newUPACheck(c.sch)
 	for _, ct := range c.allCTs { // named AND anonymous complex types
-		if err := checkUPA(c.sch, c.sch.effectiveParticle(ct)); err != nil {
+		if err := u.check(c.sch.effectiveParticle(ct)); err != nil {
 			return locateSchemaError(err, c.madeBy[ct])
 		}
 	}
 	return nil
 }
 
-func checkUPA(sch *Schema, root *particle) error {
+func checkUPA(sch *Schema, root *particle) error { return newUPACheck(sch).check(root) }
+
+// upaCheck checks one content model after the other. What it knows of the names
+// (which are numbered) stays, the memory for the positions is used again.
+type upaCheck struct {
+	sch *Schema
+
+	ids   map[xname]int32
+	name  []xname // by number
+	seen  []int32 // the set a name was seen in last, by number
+	owner []int32 // and the position there that matches it
+	set   int32
+	decls map[*ElementDecl]span // the numbers of the names a declaration matches,
+	match []int32               // a part of match
+
+	nodes  []upaNode
+	kids   []int32 // the members of the groups
+	lists  []int32 // the lists of positions that follow others
+	lasts  []int32 // scratch
+	at     []int32 // scratch
+	edges  []upaEdge
+	order  []int32 // the positions something follows, in the order they were met
+	wilds  []int32 // scratch
+	active map[*modelGroup]int32
+	shared map[*particle]int32 // the nodes, when a model is too much to unfold
+	budget int
+}
+
+type span struct{ lo, hi int32 }
+
+// upaNode is a particle of the unfolded model. The nodes of one below it follow
+// it, so that the second copy of a group is the first one moved.
+type upaNode struct {
+	term any
+	kids span  // of kids, for a group
+	twin int32 // the node this is another copy of, or itself
+	null bool  // it can match nothing at all
+	none bool  // it can match nothing but that
+	loop bool  // its last positions are followed by its first ones
+	open bool  // being looked at: a group within itself is not looked at again
+	busy bool  // the same for follows
+	next int32 // its first edge plus one, last its last one
+	last int32
+}
+
+// upaEdge says that the positions of list may come after a position.
+type upaEdge struct {
+	list span
+	next int32 // the next edge of the same position plus one
+}
+
+func newUPACheck(sch *Schema) *upaCheck {
+	return &upaCheck{sch: sch, ids: map[xname]int32{}, decls: map[*ElementDecl]span{}, active: map[*modelGroup]int32{}}
+}
+
+func (c *upaCheck) check(root *particle) error {
 	if root == nil {
 		return nil
 	}
-	root, twins := upaUnfold(root)
-	f := &upaFollows{upaSets: newUPASets(), sets: map[*particle][][]*particle{}}
-	f.add(root, map[*modelGroup]bool{})
+	c.set++
+	c.budget = 1 << 17
+	wilds := 0
+	if c.distinct(root, 0, &wilds) {
+		return nil
+	}
+	c.nodes, c.kids, c.lists, c.edges, c.order = c.nodes[:0], c.kids[:0], c.lists[:0], c.edges[:0], c.order[:0]
+	c.budget = 1 << 17
+	top := c.unfold(root)
+	if c.budget <= 0 {
+		// Too much of it: check the shared tree, each particle one node.
+		c.nodes, c.kids, c.shared = c.nodes[:0], c.kids[:0], map[*particle]int32{}
+		clear(c.active)
+		top = c.unfold(root)
+		c.shared = nil
+	}
+	c.follows(top)
 
-	var first []*particle
-	f.first(root, &first, map[*modelGroup]bool{})
-	c := &upaCheck{sch: sch, twins: twins, names: map[*ElementDecl]map[xname]bool{}, ids: map[xname]int{}, decls: map[*ElementDecl][]int{}}
-	if err := c.noCollision([][]*particle{first}); err != nil {
+	at := int32(len(c.lists))
+	c.lists = c.first(top, c.lists)
+	c.edges = append(c.edges, upaEdge{list: span{at, int32(len(c.lists))}})
+	if err := c.noCollision(int32(len(c.edges))); err != nil {
 		return err
 	}
-	var last [][]*particle
-	for _, pos := range f.order {
-		set := f.sets[pos]
-		if sameLists(set, last) {
+	var last int32
+	for _, pos := range c.order {
+		set := c.nodes[pos].next
+		if c.sameLists(set, last) {
 			continue // the elements of a repeated choice: one set for all
 		}
 		if err := c.noCollision(set); err != nil {
@@ -50,21 +120,54 @@ func checkUPA(sch *Schema, root *particle) error {
 	return nil
 }
 
-// sameLists reports whether a and b are made of the very same lists.
-func sameLists(a, b [][]*particle) bool {
-	if len(a) != len(b) {
+// distinct reports whether no two element particles of the model match a common
+// name and it has no wildcards that could compete: such a model, nearly every
+// one, is deterministic whatever its groups are. False says nothing.
+func (c *upaCheck) distinct(p *particle, depth int, wilds *int) bool {
+	if p == nil || p.max == 0 {
+		return true
+	}
+	if c.budget--; c.budget < 0 || depth > 500 {
 		return false
 	}
-	for i := range a {
-		if len(a[i]) != len(b[i]) || len(a[i]) > 0 && &a[i][0] != &b[i][0] {
-			return false
+	switch t := p.term.(type) {
+	case *ElementDecl:
+		ids := c.matches(t)
+		for _, id := range c.match[ids.lo:ids.hi] {
+			if c.seen[id] == c.set {
+				return false
+			}
+			c.seen[id] = c.set
+		}
+	case *wildcard:
+		// (One wildcard and any elements are no competitors in 1.1.)
+		*wilds++
+		return *wilds == 1 && c.sch != nil && c.sch.version != Version10
+	case *modelGroup:
+		for _, sub := range t.particles {
+			if !c.distinct(sub, depth+1, wilds) {
+				return false
+			}
 		}
 	}
 	return true
 }
 
-// upaUnfold returns a structurally identical copy of root in which every
-// particle and model group is a FRESH object, so that one named model group
+// sameLists reports whether the sets of two positions are made of the very same
+// lists.
+func (c *upaCheck) sameLists(a, b int32) bool {
+	for a != 0 && b != 0 {
+		ea, eb := &c.edges[a-1], &c.edges[b-1]
+		if ea.list != eb.list {
+			return false
+		}
+		a, b = ea.next, eb.next
+	}
+	return a == b
+}
+
+// unfold makes a structurally identical copy of a particle in which every
+// particle and model group is a node of its OWN, so that one named model group
 // reached through two different xs:group references contributes two DISTINCT
 // sets of Glushkov positions.
 //
@@ -98,92 +201,96 @@ func sameLists(a, b [][]*particle) bool {
 // the group, and the number of rounds read says which, so the two are not
 // competitors. In the second copy each particle is the TWIN of its original,
 // which is one particle of the schema, no competitor either.
-func upaUnfold(root *particle) (*particle, map[*particle]*particle) {
-	u := upaUnfolder{budget: 1 << 17, active: map[*modelGroup]*particle{}}
-	out := u.unfold(root)
-	if u.budget <= 0 {
-		return root, nil // budget exhausted: check the shared tree, as before
-	}
-	return out, u.twins
-}
-
-type upaUnfolder struct {
-	budget int
-	active map[*modelGroup]*particle
-	twins  map[*particle]*particle // nil when no group was written out twice
-}
-
-// pair records the particles of b, a copy of a, as the twins of a's.
-func (u *upaUnfolder) pair(a, b *particle, open map[*modelGroup]bool) {
-	if first := u.twins[a]; first != nil {
-		a = first
-	}
-	u.twins[b] = a
-	ga, _ := a.term.(*modelGroup)
-	gb, _ := b.term.(*modelGroup)
-	if ga == nil || gb == nil || open[gb] {
-		return
-	}
-	open[gb] = true
-	for i := range min(len(ga.particles), len(gb.particles)) {
-		u.pair(ga.particles[i], gb.particles[i], open)
-	}
-}
-
-func (u *upaUnfolder) unfold(p *particle) *particle {
+func (c *upaCheck) unfold(p *particle) int32 {
+	at := int32(len(c.nodes))
 	if p == nil {
-		return nil
+		c.nodes = append(c.nodes, upaNode{twin: at, null: true, none: true})
+		return at
 	}
-	if mg, ok := p.term.(*modelGroup); ok && p.max > 1 && p.min == p.max && u.active[mg] == nil {
-		once := &particle{min: 1, max: 1, term: mg}
-		a, b := u.unfold(once), u.unfold(once)
-		if u.budget > 0 {
-			if u.twins == nil {
-				u.twins = map[*particle]*particle{}
-			}
-			u.pair(a, b, map[*modelGroup]bool{})
+	mg, isGroup := p.term.(*modelGroup)
+	if c.shared != nil {
+		if prev, ok := c.shared[p]; ok {
+			return prev
 		}
-		return &particle{min: 1, max: 1, term: &modelGroup{compositor: cSeq, particles: []*particle{a, b}}}
+		c.shared[p] = at
+	} else if c.budget--; c.budget < 0 {
+		return 0
+	} else if isGroup {
+		if prev, on := c.active[mg]; on {
+			return prev // cyclic group reference: keep the cycle
+		}
 	}
-	if u.budget <= 0 {
-		return p
+	// A counted particle with min == max never offers a loop-vs-exit CHOICE
+	// (unrolled it is deterministic: loop until min, then exit), and the
+	// cross-iteration first-set edges are already carried by every edge entering
+	// the particle — so adding the loop edge there only manufactures collisions
+	// between loop and exit successors that the unrolled model does not have
+	// (mgZ005: b{2,2} followed by b{1,1} is valid).
+	c.nodes = append(c.nodes, upaNode{term: p.term, twin: at, null: p.min == 0, none: p.max == 0,
+		loop: p.max == unbounded || p.max > 1 && p.min != p.max})
+	if !isGroup || p.max == 0 {
+		return at
 	}
-	u.budget--
-	np := &particle{min: p.min, max: p.max, term: p.term}
-	mg, ok := p.term.(*modelGroup)
-	if !ok {
-		return np
+	if p.max > 1 && p.min == p.max && c.shared == nil {
+		once := &particle{min: 1, max: 1, term: mg}
+		c.nodes[at].term = twiceSeq
+		lo := c.room(2)
+		a := c.unfold(once)
+		b := c.unfold(once)
+		c.kids[lo], c.kids[lo+1] = a, b
+		c.nodes[at].kids = span{lo, lo + 2}
+		if n := b - a; int32(len(c.nodes))-b == n {
+			for i := a; i < b; i++ {
+				c.nodes[i+n].twin = c.nodes[i].twin
+			}
+		}
+		c.nodes[at].null = c.nodes[a].null
+		return at
 	}
-	if prev, on := u.active[mg]; on {
-		return prev // cyclic group reference: keep the cycle
+	c.active[mg] = at
+	lo := c.room(len(mg.particles))
+	// A choice can match nothing as soon as one branch can (an empty one matches
+	// nothing, not even ε), a sequence or xs:all when every member can.
+	choice := mg.compositor == cChoice
+	null := !choice
+	for i, sub := range mg.particles {
+		k := c.unfold(sub)
+		c.kids[lo+int32(i)] = k
+		if c.nodes[k].null == choice {
+			null = choice
+		}
 	}
-	u.active[mg] = np
-	defer delete(u.active, mg)
-	nmg := &modelGroup{compositor: mg.compositor, particles: make([]*particle, 0, len(mg.particles))}
-	np.term = nmg
-	for _, sub := range mg.particles {
-		nmg.particles = append(nmg.particles, u.unfold(sub))
-	}
-	return np
+	n := &c.nodes[at]
+	n.kids = span{lo, lo + int32(len(mg.particles))}
+	n.null = n.null || null
+	delete(c.active, mg)
+	return at
 }
 
-// upaMatchNames returns the set of element names position decl can match: its
+// twiceSeq stands for the sequence of the two copies of a group.
+var twiceSeq = &modelGroup{compositor: cSeq}
+
+// room makes room for n members in kids.
+func (c *upaCheck) room(n int) int32 {
+	at := len(c.kids)
+	for range n {
+		c.kids = append(c.kids, 0)
+	}
+	return int32(at)
+}
+
+// eachMatch calls fn with every element name position decl can match: its
 // own name plus every transitive substitution-group member it permits (without
 // the abstract ones in XSD 1.0). Expansion applies only to the GLOBAL declaration a
 // head actually is — a local element sharing a head's name is not a head.
-func upaMatchNames(sch *Schema, decl *ElementDecl, cache map[*ElementDecl]map[xname]bool) map[xname]bool {
-	if m, ok := cache[decl]; ok {
-		return m
-	}
-	names := map[xname]bool{}
-	cache[decl] = names
+func eachMatch(sch *Schema, decl *ElementDecl, fn func(xname)) {
 	if sch == nil && !decl.abstract || sch != nil && sch.takesName(decl) {
-		names[decl.name] = true
+		fn(decl.name)
 	}
-	if sch == nil || sch.elements[decl.name] != decl {
-		return names
+	if sch == nil || len(sch.substMembers[decl.name]) == 0 || sch.elements[decl.name] != decl {
+		return
 	}
-	seen := map[xname]bool{}
+	seen := map[xname]bool{decl.name: true}
 	var walk func(h xname)
 	walk = func(h xname) {
 		for _, m := range sch.substMembers[h] {
@@ -194,65 +301,62 @@ func upaMatchNames(sch *Schema, decl *ElementDecl, cache map[*ElementDecl]map[xn
 			// 1.1 counts ABSTRACT members for schema-time UPA too (bug 4337,
 			// wg upa.xsd); 1.0 keeps the M25 exclusion (elemZ028 family).
 			if sch.takesName(m) && sch.substitutionAllowed(decl, m) {
-				names[m.name] = true
+				fn(m.name)
 			}
 			walk(m.name)
 		}
 	}
 	walk(decl.name)
+}
+
+// upaMatchNames is the set of the names eachMatch gives.
+func upaMatchNames(sch *Schema, decl *ElementDecl, cache map[*ElementDecl]map[xname]bool) map[xname]bool {
+	if m, ok := cache[decl]; ok {
+		return m
+	}
+	names := map[xname]bool{}
+	cache[decl] = names
+	eachMatch(sch, decl, func(n xname) { names[n] = true })
 	return names
 }
 
-// upaCheck compares the names the positions of a decision set match. The
-// names are numbered, so that a set costs a few steps per name and no map.
-type upaCheck struct {
-	sch   *Schema
-	twins map[*particle]*particle // see upaUnfold
-	names map[*ElementDecl]map[xname]bool
-	ids   map[xname]int
-	decls map[*ElementDecl][]int // the numbers of the names a declaration matches
-	name  []xname                // by number
-	owner []*particle            // the position that matches a name, in the
-	seen  []int                  // set numbered seen
-	set   int
-}
-
-func (c *upaCheck) matches(d *ElementDecl) []int {
+// matches is the part of c.match with the numbers of the names of d.
+func (c *upaCheck) matches(d *ElementDecl) span {
 	ids, ok := c.decls[d]
 	if !ok {
-		names := upaMatchNames(c.sch, d, c.names)
-		ids = make([]int, 0, len(names))
-		for n := range names {
+		ids.lo = int32(len(c.match))
+		eachMatch(c.sch, d, func(n xname) {
 			id, ok := c.ids[n]
 			if !ok {
-				id = len(c.name)
+				id = int32(len(c.name))
 				c.ids[n] = id
 				c.name = append(c.name, n)
-				c.owner = append(c.owner, nil)
+				c.owner = append(c.owner, 0)
 				c.seen = append(c.seen, 0)
 			}
-			ids = append(ids, id)
-		}
+			c.match = append(c.match, id)
+		})
+		ids.hi = int32(len(c.match))
 		c.decls[d] = ids
 	}
 	return ids
 }
 
-// noCollision fails if two distinct positions of the set made of lists can
-// match the same element: two element positions whose match-name sets
-// intersect (substitution groups expanded), or two wildcards whose namespace
-// constraints overlap.
-func (c *upaCheck) noCollision(lists [][]*particle) error {
+// noCollision fails if two distinct positions of the set made of the lists of an
+// edge and those behind it can match the same element: two element positions whose
+// match-name sets intersect (substitution groups expanded), or two wildcards whose
+// namespace constraints overlap.
+func (c *upaCheck) noCollision(edge int32) error {
 	c.set++
-	var wilds []*particle
-	for _, list := range lists {
-		for _, pos := range list {
-			if first := c.twins[pos]; first != nil {
-				pos = first
-			}
-			switch t := pos.term.(type) {
+	c.wilds = c.wilds[:0]
+	for e := edge; e != 0; e = c.edges[e-1].next {
+		l := c.edges[e-1].list
+		for _, pos := range c.lists[l.lo:l.hi] {
+			pos = c.nodes[pos].twin
+			switch t := c.nodes[pos].term.(type) {
 			case *ElementDecl:
-				for _, id := range c.matches(t) {
+				ids := c.matches(t)
+				for _, id := range c.match[ids.lo:ids.hi] {
 					if c.seen[id] == c.set && c.owner[id] != pos {
 						return invalidf("cos-nonambig", "content model is not deterministic (UPA): element %s", c.name[id])
 					}
@@ -262,19 +366,16 @@ func (c *upaCheck) noCollision(lists [][]*particle) error {
 				// Wildcard-vs-wildcard competition violates UPA in BOTH versions:
 				// XSD 1.1 §3.8.6.4 only made wildcards weak against ELEMENT
 				// declarations (wildI009/010/013/014, all243, all305).
-				for _, other := range wilds {
-					if other == pos {
-						continue
-					}
-					if wildcardsOverlap(other.term.(*wildcard), t) {
+				for _, other := range c.wilds {
+					if other != pos && wildcardsOverlap(c.nodes[other].term.(*wildcard), t) {
 						return invalidf("cos-nonambig", "content model is not deterministic (UPA): overlapping wildcards")
 					}
 				}
-				wilds = append(wilds, pos)
+				c.wilds = append(c.wilds, pos)
 			}
 		}
 	}
-	if c.sch.version != Version10 || len(wilds) == 0 {
+	if len(c.wilds) == 0 || c.sch.version != Version10 {
 		return nil
 	}
 	// Element-vs-wildcard overlap (cos-nonambig, 1.0 only — in 1.1 the
@@ -282,15 +383,17 @@ func (c *upaCheck) noCollision(lists [][]*particle) error {
 	// sibling element position's name competes with it. Match names include
 	// substitution members. Safe only now that maxOccurs=0 particles are
 	// pruned (particlesJd005/Jf005).
-	for _, list := range lists {
-		for _, pos := range list {
-			ed, isEl := pos.term.(*ElementDecl)
+	for e := edge; e != 0; e = c.edges[e-1].next {
+		l := c.edges[e-1].list
+		for _, pos := range c.lists[l.lo:l.hi] {
+			ed, isEl := c.nodes[pos].term.(*ElementDecl)
 			if !isEl {
 				continue
 			}
-			for _, w := range wilds {
-				for _, id := range c.matches(ed) {
-					if wildcardMatches(w.term.(*wildcard), c.name[id]) {
+			ids := c.matches(ed)
+			for _, w := range c.wilds {
+				for _, id := range c.match[ids.lo:ids.hi] {
+					if wildcardMatches(c.nodes[w].term.(*wildcard), c.name[id]) {
 						return invalidf("cos-nonambig", "content model is not deterministic (UPA): element %s vs wildcard", c.name[id])
 					}
 				}
@@ -300,10 +403,152 @@ func (c *upaCheck) noCollision(lists [][]*particle) error {
 	return nil
 }
 
-// wildcardsOverlap reports whether two wildcards can admit a common name. It is
-// deliberately conservative: only the namespace constraint is considered, and a
-// union wildcard (whose parts would need pairwise intersection) counts as
-// overlapping nothing.
+// first appends the positions n can begin with to out.
+func (c *upaCheck) first(n int32, out []int32) []int32 {
+	p := &c.nodes[n]
+	if p.none || p.open {
+		return out // a maxOccurs=0 particle matches nothing (particlesJd005/Jf005)
+	}
+	g, ok := p.term.(*modelGroup)
+	if !ok {
+		return append(out, n)
+	}
+	p.open = true
+	for _, k := range c.kids[p.kids.lo:p.kids.hi] {
+		out = c.first(k, out)
+		if g.compositor == cSeq && !c.nodes[k].null {
+			break
+		}
+	}
+	p.open = false
+	return out
+}
+
+// last appends the positions n can end with to out.
+func (c *upaCheck) last(n int32, out []int32) []int32 {
+	p := &c.nodes[n]
+	if p.none || p.open {
+		return out
+	}
+	g, ok := p.term.(*modelGroup)
+	if !ok {
+		return append(out, n)
+	}
+	p.open = true
+	kids := c.kids[p.kids.lo:p.kids.hi]
+	if g.compositor == cSeq {
+		for i := len(kids) - 1; i >= 0; i-- {
+			out = c.last(kids[i], out)
+			if !c.nodes[kids[i]].null {
+				break
+			}
+		}
+	} else {
+		for _, k := range kids {
+			out = c.last(k, out)
+		}
+	}
+	p.open = false
+	return out
+}
+
+// follow records that the positions of list may come after each position n can
+// end with.
+func (c *upaCheck) follow(n int32, list span) {
+	if list.lo == list.hi {
+		return
+	}
+	c.lasts = c.last(n, c.lasts[:0])
+	for _, l := range c.lasts {
+		c.edges = append(c.edges, upaEdge{list: list})
+		e, p := int32(len(c.edges)), &c.nodes[l]
+		if p.next == 0 {
+			p.next = e
+			c.order = append(c.order, l)
+		} else {
+			c.edges[p.last-1].next = e
+		}
+		p.last = e
+	}
+}
+
+// follows gathers the follow set of every position below n, as the lists it is
+// made of: the first positions of what may come next, a list that all the
+// positions it follows share.
+func (c *upaCheck) follows(n int32) {
+	p := &c.nodes[n]
+	if p.none {
+		return // a maxOccurs=0 particle contributes no positions
+	}
+	if g, ok := p.term.(*modelGroup); ok {
+		if p.busy {
+			return
+		}
+		p.busy = true
+		kids := c.kids[p.kids.lo:p.kids.hi]
+		switch g.compositor {
+		case cSeq:
+			// What may follow member i are the first positions of the members
+			// behind it, up to the first that cannot be left out: a part of
+			// one list for the whole sequence.
+			base := len(c.at)
+			for i, k := range kids {
+				c.at = append(c.at, int32(len(c.lists))) // where a member's begin
+				if i > 0 {
+					c.lists = c.first(k, c.lists)
+				}
+			}
+			c.at = append(c.at, int32(len(c.lists)))
+			at := c.at[base:]
+			end := len(kids) // the member behind the last that may follow
+			for i := len(kids) - 1; i >= 0; i-- {
+				c.follow(kids[i], span{at[i+1], at[end]})
+				if !c.nodes[kids[i]].null {
+					end = i + 1
+				}
+			}
+			c.at = c.at[:base]
+		case cAll:
+			// In an all-group any member may follow any other. Three or more
+			// single positions share one list with all of them: that a
+			// position is in the set after itself shows no collision that
+			// the set after a third one does not have.
+			lo := int32(len(c.lists))
+			single := true
+			for _, k := range kids {
+				_, group := c.nodes[k].term.(*modelGroup)
+				single = single && !group
+				c.lists = c.first(k, c.lists)
+			}
+			hi := int32(len(c.lists))
+			if single && hi-lo > 2 {
+				for _, k := range kids {
+					c.follow(k, span{lo, hi})
+				}
+				break
+			}
+			for i, k := range kids {
+				lo := int32(len(c.lists))
+				for j, other := range kids {
+					if i != j {
+						c.lists = c.first(other, c.lists)
+					}
+				}
+				c.follow(k, span{lo, int32(len(c.lists))})
+			}
+		}
+		for _, k := range kids {
+			c.follows(k)
+		}
+		p.busy = false
+	}
+	if p.loop {
+		lo := int32(len(c.lists))
+		c.lists = c.first(n, c.lists)
+		c.follow(n, span{lo, int32(len(c.lists))})
+	}
+}
+
 // anyNSOutside reports whether any namespace in list survives the exclusions.
 func anyNSOutside(list, excl []string) bool {
 	for _, ns := range list {
@@ -314,6 +559,10 @@ func anyNSOutside(list, excl []string) bool {
 	return false
 }
 
+// wildcardsOverlap reports whether two wildcards can admit a common name. It is
+// deliberately conservative: only the namespace constraint is considered, and a
+// union wildcard (whose parts would need pairwise intersection) counts as
+// overlapping nothing.
 func wildcardsOverlap(a, b *wildcard) bool {
 	if len(a.parts) > 0 || len(b.parts) > 0 {
 		return false
@@ -420,164 +669,4 @@ func (u *upaSets) nullable(p *particle) bool {
 		u.cut = false
 	}
 	return null
-}
-
-func (u *upaSets) first(p *particle, out *[]*particle, seen map[*modelGroup]bool) {
-	if p == nil || p.max == 0 {
-		return // a maxOccurs=0 particle matches nothing (particlesJd005/Jf005)
-	}
-	switch t := p.term.(type) {
-	case *ElementDecl, *wildcard:
-		*out = append(*out, p)
-	case *modelGroup:
-		if seen[t] {
-			return
-		}
-		seen[t] = true
-		for _, sub := range t.particles {
-			u.first(sub, out, seen)
-			if t.compositor == cSeq && !u.nullable(sub) {
-				break
-			}
-		}
-		delete(seen, t)
-	}
-}
-
-func (u *upaSets) last(p *particle, out *[]*particle, seen map[*modelGroup]bool) {
-	if p == nil || p.max == 0 {
-		return // a maxOccurs=0 particle matches nothing
-	}
-	switch t := p.term.(type) {
-	case *ElementDecl, *wildcard:
-		*out = append(*out, p)
-	case *modelGroup:
-		if seen[t] {
-			return
-		}
-		seen[t] = true
-		if t.compositor == cSeq {
-			for i := len(t.particles) - 1; i >= 0; i-- {
-				u.last(t.particles[i], out, seen)
-				if !u.nullable(t.particles[i]) {
-					break
-				}
-			}
-		} else {
-			for _, sub := range t.particles {
-				u.last(sub, out, seen)
-			}
-		}
-		delete(seen, t)
-	}
-}
-
-// upaFollows gathers the follow set of every position, as the lists it is
-// made of: the first positions of what may come next, a list that all the
-// positions it follows share.
-type upaFollows struct {
-	*upaSets
-	sets  map[*particle][][]*particle
-	order []*particle // the positions in the order they were met
-}
-
-func (f *upaFollows) follow(l *particle, next []*particle) {
-	if len(next) == 0 {
-		return
-	}
-	set, ok := f.sets[l]
-	if !ok {
-		f.order = append(f.order, l)
-	}
-	f.sets[l] = append(set, next)
-}
-
-func (f *upaFollows) add(p *particle, seen map[*modelGroup]bool) {
-	if p == nil || p.max == 0 {
-		return // a maxOccurs=0 particle contributes no positions
-	}
-	if t, ok := p.term.(*modelGroup); ok {
-		if seen[t] {
-			return
-		}
-		seen[t] = true
-		defer delete(seen, t)
-		switch t.compositor {
-		case cSeq:
-			// What may follow member i are the first positions of the members
-			// behind it, up to the first that cannot be left out: a part of
-			// one list for the whole sequence.
-			var firsts []*particle
-			at := make([]int, len(t.particles)+1) // where a member's begin
-			for i, sub := range t.particles {
-				at[i] = len(firsts)
-				if i > 0 {
-					f.first(sub, &firsts, map[*modelGroup]bool{})
-				}
-			}
-			n := len(t.particles)
-			at[n] = len(firsts)
-			end := n // the member behind the last that may follow
-			for i := n - 1; i >= 0; i-- {
-				if next := firsts[at[min(i+1, n)]:at[end]]; len(next) > 0 {
-					var lastI []*particle
-					f.last(t.particles[i], &lastI, map[*modelGroup]bool{})
-					for _, l := range lastI {
-						f.follow(l, next)
-					}
-				}
-				if !f.nullable(t.particles[i]) {
-					end = i + 1
-				}
-			}
-		case cAll:
-			// In an all-group any member may follow any other. Three or more
-			// single positions share one list with all of them: that a
-			// position is in the set after itself shows no collision that
-			// the set after a third one does not have.
-			var all []*particle
-			single := true
-			for _, sub := range t.particles {
-				_, group := sub.term.(*modelGroup)
-				single = single && !group
-				f.first(sub, &all, map[*modelGroup]bool{})
-			}
-			if single && len(all) > 2 {
-				for _, l := range all {
-					f.follow(l, all)
-				}
-				break
-			}
-			for i := range t.particles {
-				var lastI, others []*particle
-				f.last(t.particles[i], &lastI, map[*modelGroup]bool{})
-				for j := range t.particles {
-					if i != j {
-						f.first(t.particles[j], &others, map[*modelGroup]bool{})
-					}
-				}
-				for _, l := range lastI {
-					f.follow(l, others)
-				}
-			}
-		}
-		for _, sub := range t.particles {
-			f.add(sub, seen)
-		}
-	}
-	// A repeatable particle can loop: its last positions are followed by its
-	// first. A counted particle with min == max never offers a loop-vs-exit
-	// CHOICE (unrolled it is deterministic: loop until min, then exit), and the
-	// cross-iteration first-set edges are already carried by every edge entering
-	// the particle — so adding the loop edge there only manufactures collisions
-	// between loop and exit successors that the unrolled model does not have
-	// (mgZ005: b{2,2} followed by b{1,1} is valid).
-	if p.max == unbounded || (p.max > 1 && p.min != p.max) {
-		var fp, lp []*particle
-		f.first(p, &fp, map[*modelGroup]bool{})
-		f.last(p, &lp, map[*modelGroup]bool{})
-		for _, l := range lp {
-			f.follow(l, fp)
-		}
-	}
 }

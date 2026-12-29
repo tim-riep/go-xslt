@@ -138,113 +138,101 @@ func contains(ss []string, s string) bool {
 	return false
 }
 
+// edcCheck remembers the element declarations of one content model by name, for
+// "Element Declarations Consistent"; its maps serve all models of a schema.
+type edcCheck struct {
+	ids    map[xname]int32 // the names, numbered
+	decls  []edcDecl       // by number
+	names  []int32         // those of this model, in the order they were met
+	groups map[*modelGroup]int32
+	model  int32 // the number of this model
+	wilds  []*wildcard
+}
+
+type edcDecl struct {
+	decl  *ElementDecl
+	model int32 // the model it was met in last
+}
+
+func (e *edcCheck) begin() {
+	if e.ids == nil {
+		e.ids, e.groups = map[xname]int32{}, map[*modelGroup]int32{}
+	}
+	e.model++
+	e.names, e.wilds = e.names[:0], e.wilds[:0]
+}
+
+// add files d and returns the declaration of its name met before, if any.
+func (e *edcCheck) add(d *ElementDecl) *ElementDecl {
+	id, ok := e.ids[d.name]
+	if !ok {
+		id = int32(len(e.decls))
+		e.ids[d.name] = id
+		e.decls = append(e.decls, edcDecl{})
+	}
+	at := &e.decls[id]
+	prev := at.decl
+	if at.model != e.model {
+		prev = nil
+		e.names = append(e.names, id)
+	}
+	*at = edcDecl{d, e.model}
+	return prev
+}
+
+// enter reports whether g is met for the first time in this model.
+func (e *edcCheck) enter(g *modelGroup) bool {
+	if e.groups[g] == e.model {
+		return false
+	}
+	e.groups[g] = e.model
+	return true
+}
+
+func inconsistent(d *ElementDecl) error {
+	return invalidf("cos-element-consistent", "inconsistent element declarations for %s in one content model", d.name)
+}
+
 // checkElementConsistency enforces "Element Declarations Consistent": two
 // element particles with the same expanded name in one content model must have
 // the same type. It walks the particle tree (following group references, with a
 // cycle guard).
-func checkElementConsistency(p *particle) error {
-	sigs := map[xname]string{}
-	seen := map[*modelGroup]bool{}
-	var walk func(pp *particle) error
-	walk = func(pp *particle) error {
-		if pp == nil {
-			return nil
-		}
-		switch t := pp.term.(type) {
-		case *ElementDecl:
-			s := typeSignature(t.typ)
-			if prev, ok := sigs[t.name]; ok && prev != s {
-				return invalidf("cos-element-consistent", "inconsistent element declarations for %s in one content model", t.name)
-			}
-			sigs[t.name] = s
-		case *modelGroup:
-			if seen[t] {
-				return nil
-			}
-			seen[t] = true
-			for _, sub := range t.particles {
-				if err := walk(sub); err != nil {
-					return err
-				}
-			}
-		}
+func (c *compiler) checkElementConsistency(p *particle) error {
+	if p == nil {
 		return nil
 	}
-	return walk(p)
+	c.edc.begin()
+	return c.edc.walk(p)
 }
 
-// typeSignature yields a comparison key for a type that treats two references to
-// the same built-in or named type as equal (avoiding false EDC violations from
-// distinct built-in wrapper instances).
-// checkElementConsistency11 is the XSD 1.1 half of cos-element-consistent.
-func (c *compiler) checkElementConsistency11(p *particle) error {
-	type entry struct {
-		sig  string
-		alts int
-		decl *ElementDecl
-	}
-	sigs := map[xname]entry{}
-	var wcs []*wildcard
-	seen := map[*modelGroup]bool{}
-	var collect func(pp *particle) error
-	collect = func(pp *particle) error {
-		if pp == nil {
-			return nil
-		}
-		switch t := pp.term.(type) {
-		case *ElementDecl:
-			add := func(n xname, sig string, alts int, d *ElementDecl) error {
-				if prev, ok := sigs[n]; ok && (prev.sig != sig || prev.alts != alts) {
-					return invalidf("cos-element-consistent",
-						"inconsistent element declarations for %s in one content model", n)
-				}
-				sigs[n] = entry{sig, alts, d}
-				return nil
-			}
-			if err := add(t.name, typeSignature(t.typ), len(t.alternatives), t); err != nil {
-				return err
-			}
-			// Substitution members participate — ABSTRACT ones included
-			// (§3.8.6.3 with bug 4337; the M25 instance-side exclusion of
-			// abstract members stays untouched).
-			if c.sch.elements[t.name] == t {
-				seenM := map[xname]bool{}
-				var walk func(h xname) error
-				walk = func(h xname) error {
-					for _, m := range c.sch.substMembers[h] {
-						if seenM[m.name] {
-							continue
-						}
-						seenM[m.name] = true
-						if err := add(m.name, typeSignature(m.typ), len(m.alternatives), m); err != nil {
-							return err
-						}
-						if err := walk(m.name); err != nil {
-							return err
-						}
-					}
-					return nil
-				}
-				if err := walk(t.name); err != nil {
-					return err
-				}
-			}
-		case *wildcard:
-			wcs = append(wcs, t)
-		case *modelGroup:
-			if seen[t] {
-				return nil
-			}
-			seen[t] = true
-			for _, sub := range t.particles {
-				if err := collect(sub); err != nil {
-					return err
-				}
-			}
-		}
+func (e *edcCheck) walk(p *particle) error {
+	if p == nil {
 		return nil
 	}
-	if err := collect(p); err != nil {
+	switch t := p.term.(type) {
+	case *ElementDecl:
+		if prev := e.add(t); prev != nil && prev != t && !sameTypeRef(prev.typ, t.typ) {
+			return inconsistent(t)
+		}
+	case *modelGroup:
+		if e.enter(t) {
+			for _, sub := range t.particles {
+				if err := e.walk(sub); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// checkElementConsistency11 is the XSD 1.1 half of cos-element-consistent.
+func (c *compiler) checkElementConsistency11(p *particle) error {
+	if p == nil {
+		return nil
+	}
+	c.edc.begin()
+	if err := c.collectConsistent11(p); err != nil {
 		return err
 	}
 	// Wildcard-vs-local clause, {TYPE TABLE} reading only (the M29 blunt
@@ -254,23 +242,75 @@ func (c *compiler) checkElementConsistency11(p *particle) error {
 	// way, so conditional type assignment must not diverge — the local and the
 	// GLOBAL declaration of that name need equivalent type tables
 	// (wild078/079/081 invalid; wild080 skip-exempt; wild082 equal tables).
-	for _, w := range wcs {
+	for _, w := range c.edc.wilds {
 		if w.process == "skip" {
 			continue
 		}
-		for n, e := range sigs {
-			if !wildcardMatches(w, n) {
+		for _, id := range c.edc.names {
+			d := c.edc.decls[id].decl
+			g, ok := c.sch.elements[d.name]
+			if !ok || g == d || !wildcardMatches(w, d.name) {
 				continue
 			}
-			g, ok := c.sch.elements[n]
-			if !ok || g == e.decl {
-				continue
-			}
-			if !typeTablesEquivalent(e.decl, g) {
+			if !typeTablesEquivalent(d, g) {
 				return invalidf("cos-element-consistent",
-					"element %s: type table differs from the global declaration a wildcard match would be assessed against", n)
+					"element %s: type table differs from the global declaration a wildcard match would be assessed against", d.name)
 			}
 		}
+	}
+	return nil
+}
+
+func (c *compiler) collectConsistent11(p *particle) error {
+	if p == nil {
+		return nil
+	}
+	switch t := p.term.(type) {
+	case *ElementDecl:
+		if err := c.addConsistent11(t); err != nil {
+			return err
+		}
+		// Substitution members participate — ABSTRACT ones included
+		// (§3.8.6.3 with bug 4337; the M25 instance-side exclusion of
+		// abstract members stays untouched).
+		if len(c.sch.substMembers[t.name]) > 0 && c.sch.elements[t.name] == t {
+			seen := map[xname]bool{}
+			var walk func(h xname) error
+			walk = func(h xname) error {
+				for _, m := range c.sch.substMembers[h] {
+					if seen[m.name] {
+						continue
+					}
+					seen[m.name] = true
+					if err := c.addConsistent11(m); err != nil {
+						return err
+					}
+					if err := walk(m.name); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			return walk(t.name)
+		}
+	case *wildcard:
+		c.edc.wilds = append(c.edc.wilds, t)
+	case *modelGroup:
+		if c.edc.enter(t) {
+			for _, sub := range t.particles {
+				if err := c.collectConsistent11(sub); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (c *compiler) addConsistent11(d *ElementDecl) error {
+	prev := c.edc.add(d)
+	if prev != nil && prev != d && (len(prev.alternatives) != len(d.alternatives) || !sameTypeRef(prev.typ, d.typ)) {
+		return inconsistent(d)
 	}
 	return nil
 }
@@ -286,30 +326,34 @@ func typeTablesEquivalent(a, b *ElementDecl) bool {
 	}
 	for i, x := range a.alternatives {
 		y := b.alternatives[i]
-		if x.rawTest != y.rawTest || typeSignature(x.typ) != typeSignature(y.typ) {
+		if x.rawTest != y.rawTest || !sameTypeRef(x.typ, y.typ) {
 			return false
 		}
 	}
 	return true
 }
 
-func typeSignature(t Type) string {
-	switch v := t.(type) {
+// sameTypeRef reports whether a and b are the same type, two references to the
+// same built-in or named type included (avoiding false violations from distinct
+// built-in wrapper instances).
+func sameTypeRef(a, b Type) bool {
+	switch x := a.(type) {
 	case *SimpleType:
-		if v.builtinRef() {
-			return "b:" + v.prim.String()
+		y, ok := b.(*SimpleType)
+		switch {
+		case !ok:
+			return false
+		case x == y:
+			return true
+		case x.builtinRef() || y.builtinRef():
+			return x.builtinRef() && y.builtinRef() && x.prim == y.prim
 		}
-		if !v.name.zero() {
-			return "s:" + v.name.String()
-		}
-		return fmt.Sprintf("sa:%p", v)
+		return !x.name.zero() && x.name == y.name
 	case *ComplexType:
-		if !v.name.zero() {
-			return "c:" + v.name.String()
-		}
-		return fmt.Sprintf("ca:%p", v)
+		y, ok := b.(*ComplexType)
+		return ok && (x == y || !x.name.zero() && x.name == y.name)
 	}
-	return "?"
+	return a == b
 }
 
 // checkAttrGroupCycles rejects a schema whose named attribute groups reference
@@ -511,7 +555,7 @@ func (c *compiler) parseComplexTypeInto(ct *ComplexType, node *xmltree.Node) (er
 		return err
 	}
 	ct.particle = p
-	if err := checkElementConsistency(ct.particle); err != nil {
+	if err := c.checkElementConsistency(ct.particle); err != nil {
 		return err
 	}
 	uses, wc, err := c.parseAttributes(node)
@@ -759,8 +803,8 @@ func checkFacetsBeforeAttrs(body *xmltree.Node) error {
 func (c *compiler) parseComplexContent(ct *ComplexType, cc *xmltree.Node, mixed bool) (err error) {
 	defer locate(&err, cc)
 	// src-ct.5 (1.1): @mixed on complexType and complexContent must not
-	// conflict when both are present (s3_4_1si09s). 1.0 keeps the lenient
-	// OR-combination below untouched.
+	// conflict when both are present (s3_4_1si09s). In 1.0 the one of
+	// complexContent wins (§3.4.2, effective mixed).
 	if c.sch.version == Version11 {
 		if ccm, ok := cc.AttrLocal("mixed"); ok {
 			if ctm, ok2 := cc.Parent.AttrLocal("mixed"); ok2 {
@@ -771,8 +815,8 @@ func (c *compiler) parseComplexContent(ct *ComplexType, cc *xmltree.Node, mixed 
 			}
 		}
 	}
-	if boolAttrTrue(cc, "mixed") {
-		mixed = true
+	if _, ok := cc.AttrLocal("mixed"); ok {
+		mixed = boolAttrTrue(cc, "mixed")
 	}
 	ext := firstXSChild(cc, "extension")
 	res := firstXSChild(cc, "restriction")
@@ -792,7 +836,7 @@ func (c *compiler) parseComplexContent(ct *ComplexType, cc *xmltree.Node, mixed 
 		return err
 	}
 	ct.particle = p
-	if err := checkElementConsistency(ct.particle); err != nil {
+	if err := c.checkElementConsistency(ct.particle); err != nil {
 		return err
 	}
 	uses, wc, err := c.parseAttributes(body)
@@ -857,7 +901,7 @@ func (c *compiler) parseParticle(ch *xmltree.Node) (_ *particle, err error) {
 		if err != nil {
 			return nil, err
 		}
-		return &particle{min: min, max: max, term: mg}, nil
+		return c.mem.newParticle(particle{min: min, max: max, term: mg}), nil
 	case "group":
 		ref, ok := ch.AttrLocal("ref")
 		if !ok {
@@ -874,15 +918,17 @@ func (c *compiler) parseParticle(ch *xmltree.Node) (_ *particle, err error) {
 		if !ok {
 			return nil, invalidf("src-resolve", "unresolved group ref %s", ref)
 		}
-		return &particle{min: min, max: max, term: g, ref: true}, nil
+		return c.mem.newParticle(particle{min: min, max: max, term: g, ref: true}), nil
 	case "element":
 		ed, err := c.parseLocalElement(ch)
 		if err != nil {
 			return nil, err
 		}
-		p := &particle{min: min, max: max, term: ed}
-		if d := c.docsOf(ch); d != nil {
-			p.docs = &d
+		p := c.mem.newParticle(particle{min: min, max: max, term: ed})
+		if c.keepDocs {
+			if d := c.docsOf(ch); d != nil {
+				p.docs = &d
+			}
 		}
 		return p, nil
 	case "any":
@@ -890,14 +936,15 @@ func (c *compiler) parseParticle(ch *xmltree.Node) (_ *particle, err error) {
 		if err != nil {
 			return nil, err
 		}
-		return &particle{min: min, max: max, term: w}, nil
+		return c.mem.newParticle(particle{min: min, max: max, term: w}), nil
 	}
 	return nil, invalidf(errElementContent, "unexpected particle xs:%s", ch.Local())
 }
 
 func (c *compiler) parseModelGroup(node *xmltree.Node) (_ *modelGroup, err error) {
 	defer locate(&err, node)
-	mg := &modelGroup{msgs: assertMessages(node)}
+	mg := c.mem.groups.New()
+	mg.msgs = assertMessages(node)
 	switch node.Local() {
 	case "choice":
 		mg.compositor = cChoice
@@ -917,6 +964,15 @@ func (c *compiler) parseModelGroup(node *xmltree.Node) (_ *modelGroup, err error
 				return nil, err
 			}
 			if p.max != 0 {
+				if mg.particles == nil {
+					n := 0
+					for _, ch := range node.Children {
+						if ch.Kind == xmltree.KindElement {
+							n++
+						}
+					}
+					mg.particles = c.mem.lists.List(n)[:0]
+				}
 				mg.particles = append(mg.particles, p)
 			}
 		case "annotation":
@@ -1325,8 +1381,8 @@ func (c *compiler) checkDerivedContent(ct *ComplexType) error {
 	// and the extension's particles are concatenated, and a redeclared
 	// element with a different type is inconsistent there even though each
 	// half is consistent alone (complex017: child1 integer vs date).
-	if ct.derivation == "extension" {
-		if err := checkElementConsistency(c.sch.effectiveParticle(ct)); err != nil {
+	if ct.derivation == "extension" && c.sch.version == Version10 {
+		if err := c.checkElementConsistency(c.sch.effectiveParticle(ct)); err != nil {
 			return err
 		}
 	}
@@ -1911,7 +1967,7 @@ func (c *compiler) parseLocalElement(ch *xmltree.Node) (_ *ElementDecl, err erro
 	} else if ok {
 		ns = tn
 	}
-	ed := &ElementDecl{name: xname{ns, name}}
+	ed := c.mem.newElement(ElementDecl{name: xname{ns, name}})
 	if err := c.fillElementCommon(ed, ch); err != nil {
 		return nil, err
 	}
@@ -2008,7 +2064,7 @@ func (c *compiler) parseWildcard(ch *xmltree.Node) (_ *wildcard, err error) {
 				if attrWildcard {
 					return nil, invalidf("w-props-correct.5", "##definedSibling is not allowed on xs:anyAttribute")
 				}
-				w.notSibling = true
+				w.notSibling, c.siblings = true, true
 			case len(tok) >= 2 && tok[:2] == "##":
 				return nil, invalidf(attInvalid, "invalid notQName token %q", tok)
 			default:
@@ -2112,14 +2168,14 @@ func (c *compiler) fillWildcardSiblings(p *particle, oc *openContent) {
 // the same sibling exclusion — its ##definedSibling names the content model's
 // elements too (wild074).
 func (c *compiler) fillAllWildcardSiblings() {
+	if !c.siblings {
+		return
+	}
 	for _, ct := range c.allCTs {
 		c.fillWildcardSiblings(ct.particle, ct.openContent)
 	}
 }
 
-// parseAttributes collects the attribute uses (and any attribute wildcard) that
-// are direct children of node (a complexType, extension, restriction, or
-// attributeGroup).
 // errWildcardIntersection: src-ct.4 and src-attribute_group.2 of XSD 1.0. The
 // two constraints are one rule for two places.
 func errWildcardIntersection(node *xmltree.Node) error {
@@ -2130,11 +2186,44 @@ func errWildcardIntersection(node *xmltree.Node) error {
 	return invalidAt(node, rule, "the intersection of the attribute wildcards is not expressible in XSD 1.0")
 }
 
+// useList is a list of attribute uses with distinct names.
+type useList struct {
+	uses   []*attrUse
+	byName map[xname]bool // from the seventeenth on
+}
+
+func (l *useList) has(n xname) bool {
+	if l.byName != nil {
+		return l.byName[n]
+	}
+	for _, u := range l.uses {
+		if u.decl.name == n {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *useList) add(u *attrUse) {
+	l.uses = append(l.uses, u)
+	switch {
+	case l.byName != nil:
+		l.byName[u.decl.name] = true
+	case len(l.uses) > 16:
+		l.byName = make(map[xname]bool, 2*len(l.uses))
+		for _, u := range l.uses {
+			l.byName[u.decl.name] = true
+		}
+	}
+}
+
+// parseAttributes collects the attribute uses (and any attribute wildcard) that
+// are direct children of node (a complexType, extension, restriction, or
+// attributeGroup).
 func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcard, err error) {
 	defer locate(&err, node)
-	var uses []*attrUse
+	var seen useList
 	var wc *wildcard
-	seen := map[xname]bool{}
 	for _, ch := range node.Children {
 		switch {
 		case isXS(ch, "attribute"):
@@ -2143,11 +2232,10 @@ func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcar
 				return nil, nil, err
 			}
 			if u != nil {
-				if seen[u.decl.name] {
+				if seen.has(u.decl.name) {
 					return nil, nil, invalidf("ct-props-correct.4", "duplicate attribute %s", u.decl.name)
 				}
-				seen[u.decl.name] = true
-				uses = append(uses, u)
+				seen.add(u)
 			}
 		case isXS(ch, "attributeGroup"):
 			ref, ok := ch.AttrLocal("ref")
@@ -2168,15 +2256,15 @@ func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcar
 			// ct-props-correct.4: two attribute uses of the same name, however they
 			// are reached, are an error — a referenced group may not reintroduce a
 			// name already contributed here.
+			seen.uses = slices.Grow(seen.uses, len(ag.uses))
 			for _, gu := range ag.uses {
-				if seen[gu.decl.name] {
-					if slices.Contains(uses, gu) {
+				if seen.has(gu.decl.name) {
+					if slices.Contains(seen.uses, gu) {
 						continue // the same use, of a group reached twice: {attribute uses} is a set
 					}
 					return nil, nil, invalidf("ct-props-correct.4", "duplicate attribute %s", gu.decl.name)
 				}
-				seen[gu.decl.name] = true
-				uses = append(uses, gu)
+				seen.add(gu)
 			}
 			if c.sch.version == Version10 && !wcIntersectionExpressible10(wc, ag.wildcard) {
 				return nil, nil, errWildcardIntersection(ch)
@@ -2193,7 +2281,7 @@ func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcar
 			wc = intersectWildcards(w, wc)
 		}
 	}
-	return uses, wc, nil
+	return seen.uses, wc, nil
 }
 
 // intersectWildcards is the Attribute Wildcard Intersection of two wildcards
@@ -2339,7 +2427,8 @@ func builtinAttrDecl(n xname) (*AttributeDecl, bool) {
 
 func (c *compiler) parseAttrUse(ch *xmltree.Node) (_ *attrUse, err error) {
 	defer locate(&err, ch)
-	u := &attrUse{docs: c.docsOf(ch), msgs: assertMessages(ch)}
+	u := c.mem.uses.New()
+	u.docs, u.msgs = c.docsOf(ch), assertMessages(ch)
 	// Use-level {inheritable}: an explicit attribute on the use wins over the
 	// referenced declaration's (cta0012); resolved after the decl below.
 	useInh, hasUseInh := ch.AttrLocal("inheritable")
@@ -2385,7 +2474,8 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (_ *attrUse, err error) {
 		if err != nil {
 			return nil, err
 		}
-		u.decl = &AttributeDecl{name: xname{ns, name}, typ: st,
+		u.decl = c.mem.attributes.New()
+		*u.decl = AttributeDecl{name: xname{ns, name}, typ: st,
 			inheritable: boolAttrTrue(ch, "inheritable"), docs: u.docs, msgs: u.msgs}
 	}
 	if hasUseInh {
@@ -2401,10 +2491,10 @@ func (c *compiler) parseAttrUse(ch *xmltree.Node) (_ *attrUse, err error) {
 		u.prohibited = true
 	}
 	if d, ok := ch.AttrLocal("default"); ok {
-		u.def, u.hasDefault, u.vcScope = d, true, nsScope(ch)
+		u.def, u.hasDefault, u.vcScope = d, true, c.nsScope(ch)
 	}
 	if fx, ok := ch.AttrLocal("fixed"); ok {
-		u.fixed, u.hasFixed, u.vcScope = fx, true, nsScope(ch)
+		u.fixed, u.hasFixed, u.vcScope = fx, true, c.nsScope(ch)
 	}
 	if u.prohibited && u.hasFixed {
 		// use="prohibited" together with an explicit fixed value: XSD 1.1 makes

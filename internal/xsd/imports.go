@@ -93,11 +93,8 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 			}
 		}
 	}
-	var keep func(n *xmltree.Node) bool
-	keep = func(n *xmltree.Node) bool {
-		if n.Kind != xmltree.KindElement {
-			return true
-		}
+	// available answers the vc: attributes of one element.
+	available := func(n *xmltree.Node) bool {
 		if v, ok := n.Attr(vcNS, "minVersion"); ok {
 			if f, ok := vcDecimal(n, v, "minVersion"); ok && our < f {
 				return false
@@ -153,6 +150,16 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 				return false
 			}
 		}
+		return true
+	}
+	var keep func(n *xmltree.Node) bool
+	keep = func(n *xmltree.Node) bool {
+		if n.Kind != xmltree.KindElement {
+			return true
+		}
+		if hasVersioning(n) && !available(n) {
+			return false
+		}
 		kept := n.Children[:0]
 		for _, ch := range n.Children {
 			if keep(ch) {
@@ -164,6 +171,17 @@ func stripVersioning(el *xmltree.Node, ver Version) (bool, error) {
 	}
 	rootKept := keep(el)
 	return rootKept, vcErr
+}
+
+// hasVersioning reports whether el has an attribute of the versioning namespace,
+// which nearly no element has.
+func hasVersioning(el *xmltree.Node) bool {
+	for _, a := range el.Attrs {
+		if a.Space() == vcNS {
+			return true
+		}
+	}
+	return false
 }
 
 // vcFacetSupported reports whether this processor, at version ver, supports the
@@ -381,7 +399,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			if err != nil {
 				continue // unresolvable location — skip
 			}
-			doc, err := xmltree.ParseLenient11(data)
+			doc, err := c.trees.parse(data)
 			if err != nil {
 				return badDocument(c.documentName(path), resolvedDocRule(ch.Local()), "included schema %s not well-formed: %v", loc, err)
 			}
@@ -395,7 +413,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				return locateSchemaError(err, ch)
 			}
 			visited[path+"\x00"+adopted(subTns)] = true
-			ckey := contentKey(adopted(subTns), data)
+			ckey := c.contentKey(adopted(subTns), data)
 			// Dedupe by content too: a cyclic import that resolves back to an
 			// already-collected document (including the primary) must not be
 			// re-collected, or its components would register twice. A REDEFINE
@@ -415,8 +433,8 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				}
 				continue
 			}
-			visited["c:"+data], visited[ckey] = true, true
-			visited[followedKey(filepath.Dir(path), data)] = true
+			visited["c:"+c.textID(data)], visited[ckey] = true, true
+			visited[c.followedKey(filepath.Dir(path), data)] = true
 			// (moved) An include/redefine/override of a no-namespace schema adopts this
 			// document's target namespace (chameleon); an import keeps its own.
 			subAdopt := ""
@@ -449,7 +467,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	if err != nil {
 		return nil // unresolvable location: components simply unavailable
 	}
-	doc, err := xmltree.ParseLenient11(data)
+	doc, err := c.trees.parse(data)
 	if err != nil {
 		return badDocument(c.documentName(path), "src-override.1", "overridden schema %s not well-formed: %v", loc, err)
 	}
@@ -467,7 +485,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	if err := directiveTnsOK(ch, sd.tns, subTns, loc); err != nil {
 		return err
 	}
-	ckey := "ovc:" + sig + "\x00" + data
+	ckey := "ovc:" + sig + "\x00" + c.textID(data)
 	if subTns == "" {
 		ckey = sd.tns + "\x00" + ckey
 	}
@@ -479,8 +497,8 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	// document handed to Compile that is also an override target (the suite's
 	// role="overridden") contributes only its TRANSFORMED self, never its
 	// plain components alongside (s3_4_2_4ii08/ii10).
-	visited["overridden:"+data] = true
-	visited[followedKey(filepath.Dir(path), data)] = true
+	visited["overridden:"+c.textID(data)] = true
+	visited[c.followedKey(filepath.Dir(path), data)] = true
 	if sd.tns != "" {
 		adoptNamespace(sub, sd.tns) // before the override: its children are not of sub
 	}
@@ -503,8 +521,8 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 
 // contentKey is the mark in compile's visited set that the components of the
 // schema document text were collected with the target namespace tns.
-func contentKey(tns, text string) string {
-	return "c:" + tns + "\x00" + text
+func (c *compiler) contentKey(tns, text string) string {
+	return "c:" + tns + "\x00" + c.textID(text)
 }
 
 // adoptNamespace makes the schema document el, if it has no target namespace,

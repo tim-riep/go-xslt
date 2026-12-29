@@ -2332,8 +2332,16 @@ libxslt's time to where it is now:
   library run on 32-bit platforms. Compiling a stylesheet takes less than half the
   objects (DocBook: 128,000 to under 50,000), although every module is now checked;
   one with 2,000 templates takes 21 % fewer instructions.
+- a seventy-third round compiles XSD schemas with a fraction of the garbage: the
+  check that every child has one particle only, the consistency of declarations
+  and the derivation of attributes work without tables per type, the components
+  come from shared blocks, and the memory of the parsed schema documents serves
+  the next ones. The schema of XHTML 1.0 takes 1,500 objects instead of 35,000 and
+  half the time, one of 300 types a tenth of the objects and half the time. An
+  attribute that a wildcard admits must now equal the fixed value of its global
+  declaration.
 
-The sixth to seventy-second rounds were each measured on Linux (a 4-core x86-64
+The sixth to seventy-third rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

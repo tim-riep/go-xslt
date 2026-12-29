@@ -196,12 +196,19 @@ const XSINS = "http://www.w3.org/2001/XMLSchema-instance"
 // The value is the same either way; only the backing bytes differ.
 const XSLTNS = "http://www.w3.org/1999/XSL/Transform"
 
+// XSDNS is the XML Schema namespace, handed out in the same way: the compiler of
+// schemas compares with it for every element, several times.
+const XSDNS = "http://www.w3.org/2001/XMLSchema"
+
 // wellKnownURI returns uri as the package constant's own string when it
-// is one of the namespace URIs the readers hand out that way (XSLTNS), and
+// is one of the namespace URIs the readers hand out that way (XSLTNS, XSDNS), and
 // uri itself otherwise.
 func wellKnownURI(uri string) string {
-	if uri == XSLTNS {
+	switch uri {
+	case XSLTNS:
 		return XSLTNS
+	case XSDNS:
+		return XSDNS
 	}
 	return uri
 }

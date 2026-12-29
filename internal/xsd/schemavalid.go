@@ -72,12 +72,6 @@ var xsdAllowedAttrs = map[string]map[string]bool{
 	"defaultOpenContent": set("mode", "appliesToEmpty"),
 }
 
-func init() {
-	// The two elements that are no annotated components have no id either.
-	delete(xsdAllowedAttrs["appinfo"], "id")
-	delete(xsdAllowedAttrs["documentation"], "id")
-}
-
 func set(names ...string) map[string]bool {
 	m := make(map[string]bool, len(names)+1)
 	m["id"] = true
@@ -135,13 +129,72 @@ var qnameAttrs = map[string]bool{
 	"notQName": true,
 }
 
+// schemaElem is what the tables of this file say of one element of the XSD
+// namespace, for checkSchemaElement to look up once.
+type schemaElem struct {
+	attrs      map[string]uint8           // nil: an element the tables do not know
+	children   map[string]bool            // nil: not checked here
+	derivation map[string]map[string]bool // of its restriction and extension
+	facet      bool                       // must have a value
+}
+
+// What a schemaElem says of an attribute.
+const (
+	attrAllowed uint8 = 1 << iota
+	attrOnly11
+	attrGlobal // only on a global complex type
+	attrQName
+)
+
+var schemaElems = map[string]schemaElem{}
+
+func init() {
+	// The two elements that are no annotated components have no id either.
+	delete(xsdAllowedAttrs["appinfo"], "id")
+	delete(xsdAllowedAttrs["documentation"], "id")
+	for el, allowed := range xsdAllowedAttrs {
+		attrs := make(map[string]uint8, len(allowed))
+		for a := range allowed {
+			is := attrAllowed
+			if xsd11OnlyAttrs[el][a] {
+				is |= attrOnly11
+			}
+			if el == "complexType" && localTypeForbids[a] {
+				is |= attrGlobal
+			}
+			if qnameAttrs[a] {
+				is |= attrQName
+			}
+			attrs[a] = is
+		}
+		schemaElems[el] = schemaElem{attrs: attrs}
+	}
+	for el, children := range xsdAllowedChildren {
+		e := schemaElems[el]
+		e.children = children
+		schemaElems[el] = e
+	}
+	for el, d := range derivChildrenByParent {
+		e := schemaElems[el]
+		e.derivation = d
+		schemaElems[el] = e
+	}
+	for el := range facetChildren {
+		if el != "simpleType" && el != "assertion" && el != "annotation" {
+			e := schemaElems[el]
+			e.facet = true
+			schemaElems[el] = e
+		}
+	}
+}
+
 // unboundPrefix returns the first name in the attribute a whose prefix is not
 // bound where it is written: no QName, so it names nothing (src-resolve).
 func unboundPrefix(el, a *xmltree.Node) (string, bool) {
 	if strings.IndexByte(a.Value, ':') < 0 {
 		return "", false
 	}
-	for _, q := range xmltree.Fields(a.Value) {
+	for q, rest := xmltree.NextField(a.Value); q != ""; q, rest = xmltree.NextField(rest) {
 		if i := strings.IndexByte(q, ':'); i > 0 {
 			if _, bound := el.LookupPrefix(q[:i]); !bound {
 				return q, true
@@ -870,21 +923,23 @@ func invalidAt(n *xmltree.Node, code, format string, args ...any) *Error {
 // its direct children).
 func checkSchemaElement(el *xmltree.Node, v Version) error {
 	if el.Kind == xmltree.KindElement && el.Space() == xsNS {
-		if allowed, known := xsdAllowedAttrs[el.Local()]; known {
+		spec := schemaElems[el.Local()]
+		if spec.attrs != nil {
 			for _, a := range el.Attrs {
 				if a.Space() != "" {
 					continue // foreign / xsi:* attributes are permitted
 				}
-				if !allowed[a.Local()] {
+				is := spec.attrs[a.Local()]
+				if is&attrAllowed == 0 {
 					return invalidf(attNotAllowed, "attribute %q is not allowed on xs:%s", a.Local(), el.Local())
 				}
-				if v == Version10 && xsd11OnlyAttrs[el.Local()][a.Local()] {
+				if is&attrOnly11 != 0 && v == Version10 {
 					return invalidAt(el, attNotAllowed, "attribute %q of xs:%s is not allowed in XSD 1.0", a.Local(), el.Local())
 				}
-				if el.Local() == "complexType" && localTypeForbids[a.Local()] && !isTopLevelParent(el.Parent) {
+				if is&attrGlobal != 0 && !isTopLevelParent(el.Parent) {
 					return invalidAt(el, attNotAllowed, "attribute %q is not allowed on a local xs:complexType", a.Local())
 				}
-				if qnameAttrs[a.Local()] {
+				if is&attrQName != 0 {
 					if q, bad := unboundPrefix(el, a); bad {
 						return invalidAt(el, "src-resolve", "undefined namespace prefix in %q", q)
 					}
@@ -907,7 +962,7 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 				}
 			}
 		}
-		if allowedCh, known := xsdAllowedChildren[el.Local()]; known {
+		if allowedCh := spec.children; allowedCh != nil {
 			for _, ch := range el.Children {
 				if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 					continue // text / foreign elements handled elsewhere
@@ -979,7 +1034,7 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 		}
 		// restriction/extension children depend on their context (simple type vs
 		// simpleContent vs complexContent), so validate them from the parent.
-		if allowedD, ok := derivChildrenByParent[el.Local()]; ok {
+		if allowedD := spec.derivation; allowedD != nil {
 			for _, body := range el.Children {
 				if !isXS(body, "restriction") && !isXS(body, "extension") {
 					continue
@@ -998,7 +1053,7 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 				}
 			}
 		}
-		if facetChildren[el.Local()] && el.Local() != "simpleType" && el.Local() != "assertion" && el.Local() != "annotation" {
+		if spec.facet {
 			if _, ok := el.AttrLocal("value"); !ok {
 				return invalidAt(el, attMustAppear, "xs:%s requires a value", el.Local())
 			}

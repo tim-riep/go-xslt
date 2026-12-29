@@ -522,9 +522,12 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 		// A well-known URI is the constant's own string (wellKnownURI's
 		// rule, written out: the constant is not a window substring).
 		uri := a.Value
-		if uri == XSLTNS {
+		switch uri {
+		case XSLTNS:
 			uri = XSLTNS
-		} else {
+		case XSDNS:
+			uri = XSDNS
+		default:
 			uri = strings.Clone(uri)
 		}
 		frame[local] = uri

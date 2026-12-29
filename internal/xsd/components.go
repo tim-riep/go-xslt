@@ -112,7 +112,7 @@ type facetSet struct {
 	// ("" where the value is not a resolvable QName). Read only for an
 	// xs:QName/xs:NOTATION-based type, whose enumeration is a set of expanded
 	// names rather than of lexical strings (see checkPatternEnumIn).
-	enumQName []string
+	enumQName []xname
 	// enumScope has the namespaces of each enumeration entry of a list or union
 	// that can hold an xs:QName or xs:NOTATION; nil for any other type.
 	enumScope []*xmltree.Node

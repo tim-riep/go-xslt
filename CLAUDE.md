@@ -851,7 +851,7 @@ Desktop GUI (**run from `desktop/`**):
   nightly (fails on any number differing from the published one). `scripts/bench/main.go` benchmarks it
   against xsltproc/xmllint (`go run scripts/bench/main.go`).
   `go run ./scripts/perfab -a origin/main -b .` is the global A/B check every
-  performance change must pass: 28 workloads (`scripts/perfab/workloads/`,
+  performance change must pass: 29 workloads (`scripts/perfab/workloads/`,
   inputs from `scripts/internal/gendata`) on two builds, alternating, with a
   PASS only if no workload is slower, bigger or different (README there).
   On a noisy machine `-ir` judges instructions executed (cachegrind,
@@ -2537,6 +2537,28 @@ Desktop GUI (**run from `desktop/`**):
   bits*: `int` may have 32 bits, so a position is taken with `sqToInt`, `farPosition` or
   `positionalIndex`, which clamp, and dates and durations count in int64; CI vets for
   GOARCH=386. Tests: mathfn_test.go, hugenumbers_test.go, nsnodes_test.go, slab_test.go.
+- **Round 73's rules** (compiling a schema with less garbage; internal/xsd, workload
+  `compile-schema`). `upaCheck` (upa.go) is ONE per compile, its memory used again for
+  every content model: `distinct` accepts at once a model whose names all differ and
+  whose wildcards compete with nothing, the rest is numbered (`unfold`) and its
+  follow sets walked; `upa_ref_test.go` keeps the version by sets as the reference
+  (`TestSchemaChecksMatchScans`). `edcCheck` (`c.edc`) is the same for "Element
+  Declarations Consistent"; `sameTypeRef` says whether two declarations have one type.
+  `schemaMemory` (memory.go) makes particles, groups, declarations and uses in slabs: a
+  component lives as long as its Schema anyway, whatever is made per CALL must not
+  come from there. `schemaTrees` parses the schema documents in a ParseMemory each and
+  releases them at the good end of `compile`: a compiled Schema must not refer to any
+  node of its documents (`nsScope` makes the copy that carries the namespaces of a
+  QName, one per declaring element, read only). After a change to what a component
+  keeps run the XSD suite with `GO_XSLT_POISON=1`. `c.builtins` holds one SimpleType
+  per reference to a built-in type: never changed. `textID` numbers the texts of
+  documents, so that the keys of the visited set hold no copy. *Attributes admitted by
+  a wildcard* are held against the fixed value of their global declaration
+  (`fixedAttrEqual`; §3.2.4.1 clause 4), a standalone attribute node too. In 1.0
+  `complexContent/@mixed` wins over the one of the complexType (§3.4.2).
+  The readers hand out the XSD namespace as `xmltree.XSDNS`, like the XSLT one.
+  `schemaElems` (schemavalid.go) is what `checkSchemaElement` looks up once per element,
+  made in `init` from the tables: a new rule goes into those.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

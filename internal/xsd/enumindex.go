@@ -75,9 +75,9 @@ func (x *enumIndex) check(f *facetSet, v string, at *xmltree.Node) error {
 		}
 	} else if names {
 		// (See checkPatternEnumIn for the names.)
-		name := resolveQName(at, v).String()
+		name := resolveQName(at, v)
 		for _, q := range f.enumQName {
-			if q != "" && q == name {
+			if !q.zero() && q == name {
 				return nil
 			}
 		}

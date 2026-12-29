@@ -576,7 +576,13 @@ func (s *Schema) validateCloned(el *xmltree.Node, opts NodeValidateOptions) erro
 		if d.typ == nil {
 			return nil
 		}
-		return s.validateAttributeValue(el, d.typ)
+		if err := s.validateAttributeValue(el, d.typ); err != nil {
+			return err
+		}
+		if d.hasFixed && !fixedAttrEqual(d.typ, el.Value, d.fixed, el, d.vcScope) {
+			return errFixedAttr(name, d.fixed)
+		}
+		return nil
 	}
 	decl, ok := s.elements[name]
 	if !ok || decl == nil {

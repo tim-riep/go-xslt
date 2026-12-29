@@ -281,3 +281,25 @@ func TestSchemaTypeCasting(t *testing.T) {
 		t.Error("substitution for an undeclared head")
 	}
 }
+
+// A standalone attribute is governed by the global declaration of its name, the
+// fixed value included (Structures 1.1 §3.2.4.1 clause 4).
+func TestValidateNodeAttributeFixed(t *testing.T) {
+	for _, v := range []Version{Version10, Version11} {
+		s, err := Compile([]string{`<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+			<xs:attribute name="a" type="xs:decimal" fixed="1.0"/></xs:schema>`}, "", v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for inst, valid := range map[string]bool{`<x a="1"/>`: true, `<x a="2"/>`: false, `<x a="z"/>`: false} {
+			doc, err := xmltree.ParseLenient11(inst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := xmltree.RootElement(doc).Attrs[0]
+			if err := s.ValidateNode(a, NodeValidateOptions{Strict: true}); (err == nil) != valid {
+				t.Errorf("%v %s: %v", v, inst, err)
+			}
+		}
+	}
+}

@@ -73,8 +73,22 @@ func (d sourceDoc) dir(baseDir string) string {
 
 // followedKey is the mark in compile's visited set that the references of the
 // schema document text have been followed from the directory dir.
-func followedKey(dir, text string) string {
-	return "d:" + filepath.Clean(dir) + "\x00" + text
+func (c *compiler) followedKey(dir, text string) string {
+	return "d:" + filepath.Clean(dir) + "\x00" + c.textID(text)
+}
+
+// textID stands for the text of a schema document in the keys of compile's
+// visited set, which would be copies of the document otherwise.
+func (c *compiler) textID(text string) string {
+	id, ok := c.texts[text]
+	if !ok {
+		if c.texts == nil {
+			c.texts = map[string]string{}
+		}
+		id = strconv.Itoa(len(c.texts))
+		c.texts[text] = id
+	}
+	return id
 }
 
 // compile is every Compile. prior holds schema documents read before, by path,
@@ -90,7 +104,8 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		}
 		return sch, err
 	}
-	root, err := xmltree.ParseLenient11(docs[0].text)
+	var trees schemaTrees
+	root, err := trees.parse(docs[0].text)
 	if err != nil {
 		return nil, badDocument("", rootRule, "schema not well-formed: %v", err)
 	}
@@ -120,7 +135,8 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		}
 	}
 	c := &compiler{
-		notations:  map[string]bool{},
+		trees:      &trees,
+		notations:  map[xname]bool{},
 		madeBy:     map[any]*xmltree.Node{},
 		docNames:   map[*xmltree.Node]string{},
 		moved:      map[*xmltree.Node]*xmltree.Node{},
@@ -138,7 +154,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	var collected []*schemaDoc
 	entryDir := docs[0].dir(baseDir)
 	primaryNS, _ := primary.AttrLocal("targetNamespace")
-	visited := map[string]bool{"c:" + docs[0].text: true, contentKey(primaryNS, docs[0].text): true, followedKey(entryDir, docs[0].text): true}
+	visited := map[string]bool{"c:" + c.textID(docs[0].text): true, c.contentKey(primaryNS, docs[0].text): true, c.followedKey(entryDir, docs[0].text): true}
 	if err := c.collect(primary, entryDir, docs[0].path, &collected, visited, ""); err != nil {
 		return nil, err
 	}
@@ -152,13 +168,13 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		// A hinted document may have the text of one already collected and lie
 		// in another directory: its components are the same ones, but its
 		// relative references name other files, so those are still followed.
-		known := visited["c:"+d.text] || visited["overridden:"+d.text]
-		if known && (d.path == "" || visited[followedKey(dir, d.text)]) {
+		known := visited["c:"+c.textID(d.text)] || visited["overridden:"+c.textID(d.text)]
+		if known && (d.path == "" || visited[c.followedKey(dir, d.text)]) {
 			continue
 		}
-		visited["c:"+d.text] = true
-		visited[followedKey(dir, d.text)] = true
-		extra, err := xmltree.ParseLenient11(d.text)
+		visited["c:"+c.textID(d.text)] = true
+		visited[c.followedKey(dir, d.text)] = true
+		extra, err := c.trees.parse(d.text)
 		if err != nil {
 			// A supplementary document we cannot read (the suite has UTF-16 ones,
 			// which our parser does not decode) simply contributes no components —
@@ -170,7 +186,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			continue
 		}
 		tns, _ := el.AttrLocal("targetNamespace")
-		visited[contentKey(tns, d.text)] = true
+		visited[c.contentKey(tns, d.text)] = true
 		mark := len(collected)
 		if d.path == "" {
 			c.docNames[extra] = "Schemas[" + strconv.Itoa(i+1) + "]"
@@ -222,10 +238,10 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 					return nil, invalidAt(ch, "n-props-correct", "xs:notation %q requires public or system", nm)
 				}
 				nk := xname{sd.tns, nm}
-				if c.notations[nk.String()] {
+				if c.notations[nk] {
 					return nil, invalidAt(ch, "sch-props-correct.2", "duplicate notation %s", nk)
 				}
-				c.notations[nk.String()] = true
+				c.notations[nk] = true
 			case "simpleType", "complexType":
 				k, err := named()
 				if err != nil {
@@ -238,7 +254,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 					sch.types[k] = &SimpleType{name: k}
 					simpleW = append(simpleW, work{sd, ch})
 				} else {
-					sch.types[k] = &ComplexType{name: k}
+					sch.types[k] = c.mem.newComplexType(ComplexType{name: k})
 					complexW = append(complexW, work{sd, ch})
 				}
 			case "element":
@@ -249,7 +265,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 				if _, dup := sch.elements[k]; dup {
 					return nil, invalidAt(ch, "sch-props-correct.2", "duplicate element declaration %s", k)
 				}
-				decl := &ElementDecl{name: k}
+				decl := c.mem.newElement(ElementDecl{name: k})
 				sch.elements[k] = decl
 				c.globals = append(c.globals, decl)
 				c.madeBy[decl] = ch
@@ -653,10 +669,18 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	}
 	sch.cacheSimpleTypes()
 	sch.memory = new(sync.Pool)
+	trees.release()
 	return sch, nil
 }
 
 type compiler struct {
+	trees    *schemaTrees
+	mem      schemaMemory
+	texts    map[string]string               // see textID
+	builtins [256]*SimpleType                // see builtinType
+	scopes   map[*xmltree.Node]*xmltree.Node // see nsScope
+	siblings bool                            // a wildcard has ##definedSibling
+	edc      edcCheck                        // see checkElementConsistency
 	// madeBy is the element each complex type and global element declaration was
 	// made of, for the position of an error found once all of them are complete.
 	madeBy map[any]*xmltree.Node
@@ -685,8 +709,8 @@ type compiler struct {
 	redefineType      map[xname]Type
 	redefineGroup     map[xname]*modelGroup
 	redefineAttrGroup map[xname]*attrGroupDef
-	// notations holds the names of the declared notations, in Clark form.
-	notations map[string]bool
+	// notations holds the names of the declared notations.
+	notations map[xname]bool
 	// open holds every simpleType whose definition is being parsed, with its
 	// derivation kind ("restriction"/"list"/"union"): a reference to one from
 	// inside its own definition (an inline type naming the enclosing one,
@@ -1252,7 +1276,7 @@ func (c *compiler) fillElementCommon(decl *ElementDecl, node *xmltree.Node) (err
 		decl.fixed, decl.hasFixed = f, true
 	}
 	if decl.hasDefault || decl.hasFixed {
-		decl.vcScope = nsScope(node)
+		decl.vcScope = c.nsScope(node)
 	}
 	if typeRef, ok := node.AttrLocal("type"); ok {
 		t, err := c.resolveTypeTolerant(node, typeRef)
@@ -1303,10 +1327,10 @@ func (c *compiler) parseGlobalAttribute(node *xmltree.Node) (err error) {
 	ad.inheritable = boolAttrTrue(node, "inheritable")
 	c.sch.hasInheritable = c.sch.hasInheritable || ad.inheritable
 	if d, ok := node.AttrLocal("default"); ok {
-		ad.def, ad.hasDefault, ad.vcScope = d, true, nsScope(node)
+		ad.def, ad.hasDefault, ad.vcScope = d, true, c.nsScope(node)
 	}
 	if f, ok := node.AttrLocal("fixed"); ok {
-		ad.fixed, ad.hasFixed, ad.vcScope = f, true, nsScope(node)
+		ad.fixed, ad.hasFixed, ad.vcScope = f, true, c.nsScope(node)
 	}
 	if err := checkValueConstraint(st, node, c.sch.version); err != nil {
 		return err
@@ -1458,7 +1482,11 @@ func (c *compiler) resolveType(node *xmltree.Node, qname string) (Type, error) {
 			return lt, nil
 		}
 		if at, ok := builtinAtom(n.Local); ok {
+			if st := c.builtins[uint8(at)]; st != nil {
+				return st, nil
+			}
 			st := &SimpleType{variety: vAtomic, baseBuiltin: true, prim: at}
+			c.builtins[uint8(at)] = st
 			if at == xpath.XSdateTimeStamp {
 				// §3.4.28: dateTimeStamp carries {explicitTimezone: required,
 				// fixed} (zone101/102, d3_4_28si11s). The facets keep linkBase
@@ -1578,7 +1606,7 @@ type stDep struct {
 func simpleTypeDeps(node *xmltree.Node) []stDep {
 	var deps []stDep
 	add := func(ref string, on *xmltree.Node, hard bool) {
-		for _, q := range xmltree.Fields(ref) {
+		for q, rest := xmltree.NextField(ref); q != ""; q, rest = xmltree.NextField(rest) {
 			deps = append(deps, stDep{resolveQName(on, q), hard})
 		}
 	}
@@ -2154,7 +2182,7 @@ func (c *compiler) checkFacetLiterals(st *SimpleType, r *xmltree.Node) error {
 		case "enumeration":
 			enum = true
 			if scoped {
-				st.facets.enumScope = append(st.facets.enumScope, nsScope(f))
+				st.facets.enumScope = append(st.facets.enumScope, c.nsScope(f))
 			}
 		case "minInclusive", "maxInclusive", "minExclusive", "maxExclusive":
 		default:
@@ -2400,10 +2428,19 @@ func (c *compiler) parseFacets(st *SimpleType, r *xmltree.Node) (err error) {
 				patternSrc = append(patternSrc, val)
 			}
 		case "enumeration":
+			if len(st.facets.enumeration) == 0 {
+				n := 0
+				for _, e := range r.Children {
+					if isXS(e, "enumeration") {
+						n++
+					}
+				}
+				st.facets.enumeration, st.facets.enumQName = make([]string, 0, n), make([]xname, 0, n)
+			}
 			st.facets.enumeration = append(st.facets.enumeration, val)
 			// Expanded here, where the facet element's own namespace bindings
 			// are in hand; consulted only for a QName/NOTATION-based type.
-			st.facets.enumQName = append(st.facets.enumQName, resolveQName(f, val).String())
+			st.facets.enumQName = append(st.facets.enumQName, resolveQName(f, val))
 			st.facets.hasEnum = true
 		case "minInclusive":
 			st.facets.minIncl, st.facets.hasMinIncl = val, true
@@ -2549,12 +2586,22 @@ func resolveQName(node *xmltree.Node, q string) xname {
 // nsScope returns an element node of its own that has the namespaces in scope
 // at node declared on it: what resolveQName needs once compiling is done,
 // without keeping the schema document's tree.
-func nsScope(node *xmltree.Node) *xmltree.Node {
+func (c *compiler) nsScope(node *xmltree.Node) *xmltree.Node {
+	for node.Parent != nil && node.Parent.Kind == xmltree.KindElement && len(node.NSDecls()) == 0 {
+		node = node.Parent
+	}
+	if scope := c.scopes[node]; scope != nil {
+		return scope
+	}
 	scope := &xmltree.Node{Kind: xmltree.KindElement}
 	for prefix, uri := range node.InScopeNamespaces() {
 		ns := &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri}
 		scope.AddNS(ns)
 	}
+	if c.scopes == nil {
+		c.scopes = map[*xmltree.Node]*xmltree.Node{}
+	}
+	c.scopes[node] = scope
 	return scope
 }
 
