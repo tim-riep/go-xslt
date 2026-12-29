@@ -375,16 +375,16 @@ func maKeySeqCompareColl(a, b []Item, coll func(x, y string) int) (int, error) {
 
 // maKeyCompare orders two atomic sort-key items with fn:sort semantics: NaN
 // (and the empty sequence, handled by the caller) sorts least, numeric keys
-// compare numerically, string-family keys by codepoint, and a mixed numeric/
-// non-numeric pair is XPTY0004.
+// compare numerically, string-family keys by codepoint, and a pair the
+// operator lt does not compare is XPTY0004.
 func maKeyCompare(x, y Item) (int, error) {
 	ax, okx := x.(*Atomic)
 	ay, oky := y.(*Atomic)
 	if !okx || !oky {
 		return 0, fmt.Errorf("err:XPTY0004: sort key must be atomic")
 	}
-	xn := ax.IsNumeric() && math.IsNaN(ax.Float())
-	yn := ay.IsNumeric() && math.IsNaN(ay.Float())
+	xn := (ax.T == XSdouble || ax.T == XSfloat) && math.IsNaN(ax.Float())
+	yn := (ay.T == XSdouble || ay.T == XSfloat) && math.IsNaN(ay.Float())
 	if xn || yn {
 		switch {
 		case xn && yn:
@@ -395,7 +395,7 @@ func maKeyCompare(x, y Item) (int, error) {
 			return 1, nil
 		}
 	}
-	if ax.IsNumeric() != ay.IsNumeric() {
+	if same := ax.T == ay.T && (ax.T == XSstring || ax.T == XSuntypedAtomic || ax.T == XSinteger); !same && cmpTypeError("<", ax, ay) != nil {
 		return 0, fmt.Errorf("err:XPTY0004: incomparable sort keys")
 	}
 	cmp, ok := atomicCompare(ax, ay)

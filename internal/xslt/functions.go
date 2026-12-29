@@ -77,6 +77,14 @@ func (eng *engine) userFunc(el *xmltree.Node, uri, local string, arity int) (*Fu
 	return fd, ok
 }
 
+// absentInItems are the functions of the XSLT part of the dynamic context that
+// raise an error where it is absent (xpath.Context.HostAbsent).
+var absentInItems = map[string]string{
+	"current-group": "XTDE1061", "current-grouping-key": "XTDE1071",
+	"current-merge-group": "XTDE3480", "current-merge-key": "XTDE3510",
+}
+
+// callFunc calls a function of the stylesheet or of XSLT; false: there is none,
 // an "unknown function" error.
 func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *evalEnv, ctx *xpath.Context) (xpath.Object, bool, error) {
 	// User-defined xsl:function (always namespace-qualified).
@@ -114,6 +122,14 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 	}
 	if err != nil {
 		return nil, true, err
+	}
+	if ctx != nil && ctx.HostAbsent {
+		if code := absentInItems[local]; code != "" {
+			return nil, true, errAt(nil, "err:%s: %s() has no value in a function called dynamically", code, local)
+		}
+		if local == "regex-group" {
+			return "", true, nil
+		}
 	}
 	// Registry-based XSLT context functions (current-group, current-merge-*,
 	// accumulator-before/after, …) registered by instr_*.go via init().
@@ -219,7 +235,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		if composite {
 			// The whole second-argument sequence is ONE tuple to look up
 			// (mirrors CompositeKeyString's use in keyIndexOn exactly).
-			values = []string{ks.canon(xpath.CompositeKeyString(xpath.Items(argN(args, 1))), collURI)}
+			values = []string{ks.compositeKey(xpath.Items(argN(args, 1)), collURI)}
 		} else if n, ok := argN(args, 1).(*xmltree.Node); ok {
 			// One plain node, as evalFunc hands a string parameter its path
 			// argument.
@@ -348,7 +364,21 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			}
 		}
 		var out xpath.NodeSet
+		var items []xpath.Item
 		for _, it := range xpath.Items(args[0]) {
+			if _, isNode := it.(*xmltree.Node); isNode {
+				items = append(items, it)
+				continue
+			}
+			vals, err := xpath.Atomize(xpath.FromItems([]xpath.Item{it}))
+			if err != nil {
+				return nil, true, err
+			}
+			for _, v := range vals {
+				items = append(items, v)
+			}
+		}
+		for _, it := range items {
 			// ToString needs an Object, not a bare Item: xpath.Items(NodeSet)
 			// yields raw *xmltree.Node items, which ToString's type switch
 			// does not itself recognize (only its NodeSet/Sequence wrappers)
@@ -459,7 +489,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		// xsl:function/variable/key/accumulator body (005/006/007), or a
 		// context where the XSLT dynamic context is not available at all, such
 		// as a match pattern or a dynamically-called function item (008/016/017).
-		if ctx != nil && ctx.NoOutputURI {
+		if ctx != nil && ctx.HostAbsent {
 			return xpath.EmptySequence, true, nil
 		}
 		uri := eng.currentOutputURI()
@@ -550,17 +580,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			el = env.el
 		}
 		uri, local := elementAvailableName(el, name)
-		_, known := xsltElemSpecs[local]
-		// xsl:import-schema is available exactly when this run claims
-		// schema-awareness — which is what its own declRegistry entry
-		// enforces, rejecting the declaration outright otherwise. Reporting
-		// anything else here contradicts system-property('xsl:is-schema-aware')
-		// in the same run (catalog-006 asserts the two agree: an XSLT element
-		// may be unavailable only when that property says "no").
-		if local == "import-schema" && uri == NS {
-			return featuresAt(el).SchemaAware, true, nil
-		}
-		return uri == NS && (known || elementAvailableExtra[local]), true, nil
+		return xsltElementAvailable(el, uri, local), true, nil
 
 	case "type-available":
 		name := xpath.ToString(arg0(args))
@@ -571,7 +591,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		if env != nil {
 			el = env.el
 		}
-		uri, local := resolveAvailableName(el, name, "")
+		uri, local := resolveAvailableName(el, name, defaultNamespace(el))
 		return typeAvailable(el, uri, local), true, nil
 
 	case "unparsed-entity-uri", "unparsed-entity-public-id":
@@ -917,15 +937,18 @@ func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
 		// Coerce the argument to the parameter's declared @as type under the
 		// function-conversion rules (e.g. xs:anyURI → xs:string, numeric
 		// promotion) — function-1015. A supplied value the conversion
-		// rules cannot reconcile with the declared type is XPTY0004, as for
-		// any function call (XSLT 3.0 §10.3.2 refers to XPath)
-		// (function-1019: 'banana' passed where xs:integer is declared).
+		// rules cannot reconcile with the declared type is an error as in
+		// any function call (XSLT 3.0 §10.3.2 refers to XPath): XPTY0004
+		// (function-1019: 'banana' passed where xs:integer is declared), or
+		// that of the atomization or cast that failed.
 		// The rules are those without XPath 1.0 compatibility mode, also
 		// for a call written where that mode is on (§10.3.2).
 		if p.as != "" {
 			cv, ok := eng.coerceAs(p.as, v, p.el)
 			if !ok {
-				return errAt(p.el, "err:XPTY0004: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
+				err := xpath.DeclaredTypeError(p.as, v, asTypeCtx(p.el),
+					fmt.Sprintf("supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as))
+				return errAt(p.el, "%v", err)
 			}
 			v = cv
 		}
@@ -1357,12 +1380,34 @@ func funcAvailableName(el *xmltree.Node, name string) (uri, local string) {
 	return resolveAvailableName(el, name, xpathFunctionsNS)
 }
 
+// xsltElementAvailable answers element-available for a resolved name, written on
+// el. xsl:import-schema is available exactly when the stylesheet claims
+// schema-awareness, as system-property('xsl:is-schema-aware') says (catalog-006).
+func xsltElementAvailable(el *xmltree.Node, uri, local string) bool {
+	if uri != NS {
+		return false
+	}
+	if local == "import-schema" {
+		return featuresAt(el).SchemaAware
+	}
+	_, known := xsltElemSpecs[local]
+	return known || elementAvailableExtra[local]
+}
+
 // elementAvailableName is funcAvailableName's analog for fn:element-available:
-// an unprefixed name defaults to the XSLT namespace instead of the standard
-// function namespace (function-0302: element-available('get-a-life') is
-// false, but so would a bare 'value-of' be true — a10/$zls||'value-of').
+// an unprefixed name is in the default namespace of el, none included.
 func elementAvailableName(el *xmltree.Node, name string) (uri, local string) {
-	return resolveAvailableName(el, name, NS)
+	return resolveAvailableName(el, name, defaultNamespace(el))
+}
+
+// defaultNamespace is the one an unprefixed name in the argument of
+// element-available and type-available is in (XSLT 3.0 §24.2.2, §24.3.1).
+func defaultNamespace(el *xmltree.Node) string {
+	if el == nil {
+		return ""
+	}
+	uri, _ := el.LookupPrefix("")
+	return uri
 }
 
 // resolveAvailableName is the shared QName-resolution logic behind
@@ -1372,6 +1417,7 @@ func elementAvailableName(el *xmltree.Node, name string) (uri, local string) {
 // in-scope namespaces (a prefix rebound to some OTHER uri does not match);
 // an unprefixed name defaults to defaultNS.
 func resolveAvailableName(el *xmltree.Node, name, defaultNS string) (uri, local string) {
+	name = xmltree.TrimSpace(name)
 	if u, l, ok := bracedEQName(name); ok {
 		return u, l
 	}
@@ -1954,7 +2000,12 @@ func (k *memoKey) item(it xpath.Item) bool {
 		return false // whether two are equivalent is not known
 	default:
 		tag, _ := xpath.ItemAtomTypeTag(it)
-		s := xpath.KeyString(it)
+		// The value as it is written, not as eq compares it: a function may
+		// tell two equal dates with other timezones apart.
+		s := xpath.ToString(it)
+		if a, ok := it.(*xpath.Atomic); ok && (a.T == xpath.XSqname || a.T == xpath.XSnotation) {
+			s += " " + xpath.KeyString(it)
+		}
 		fmt.Fprintf(&k.b, "%d:%d:%s", tag, len(s), s)
 	}
 	return true

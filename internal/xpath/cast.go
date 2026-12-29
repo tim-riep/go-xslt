@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -550,23 +549,35 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 func derivedStringValid(target AtomType, s string) bool {
 	switch target {
 	case XSlanguage:
-		return reLangLex.MatchString(s)
+		return IsLanguage(s)
 	case XSname:
-		return reNameLex.MatchString(s)
+		return xmltree.IsName(s)
 	case XSncname, XSid, XSidref, XSentity:
-		return reNCNameLex.MatchString(s)
+		return xmltree.IsNCName(s)
 	case XSnmtoken:
-		return reNmtokenLex.MatchString(s)
+		return xmltree.IsNmtoken(s)
 	}
 	return true
 }
 
-var (
-	reLangLex    = regexp.MustCompile(`^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$`)
-	reNameLex    = regexp.MustCompile("^[" + NameStartClass + "][" + NameCharClass + "]*$")
-	reNCNameLex  = regexp.MustCompile("^[" + NCNameStartClass + "][" + NCNameCharClass + "]*$")
-	reNmtokenLex = regexp.MustCompile("^[" + NameCharClass + "]+$")
-)
+// IsLanguage reports whether s is in the lexical space of xs:language:
+// [a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*.
+func IsLanguage(s string) bool {
+	run, first := 0, true
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', !first && c >= '0' && c <= '9':
+			if run++; run > 8 {
+				return false
+			}
+		case c == '-' && run > 0:
+			run, first = 0, false
+		default:
+			return false
+		}
+	}
+	return run > 0
+}
 
 // whitespaceFacet applies the XSD whitespace facet implied by a derived string
 // type: "replace" (tab/newline/CR → space) for xs:normalizedString, "collapse"
@@ -1075,12 +1086,12 @@ func CallConstructor(local string, arg Object) (Object, bool, error) {
 		complexContent(nd) == xmltree.ContentEmpty || complexContent(nd) == xmltree.ContentElementOnly) {
 		return constructorOfMany(local, t, arg)
 	}
+	switch it.(type) {
+	case *Array, *Map, *Function: // (some casts take an array for its first value)
+		return constructorOfMany(local, t, arg)
+	}
 	res, err := CastTo(it, t)
 	if err != nil {
-		switch it.(type) {
-		case *Array, *Map, *Function:
-			return constructorOfMany(local, t, arg)
-		}
 		return nil, true, err
 	}
 	return res, true, nil

@@ -1,7 +1,6 @@
 package xsd
 
 import (
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -546,22 +545,6 @@ slow:
 
 // Approximate XML productions (Unicode letters) for the string-family types
 // whose lexical space xpath.CastTo does not itself validate.
-// XML Name productions (approximate but broad enough not to reject valid names):
-// NameStartChar admits Nl (letter-numbers, e.g. Roman numerals) as well as \p{L};
-// NameChar adds \p{N}, combining marks \p{M}, and the extender codepoints.
-var (
-	reLanguage = regexp.MustCompile(`^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$`)
-	// The XML Name productions, built from the same range tables that back the
-	// XSD regex escapes \i and \c (internal/xpath/regex_class.go), so a value
-	// and a pattern can never disagree about what a name character is.
-	reNCName  = regexp.MustCompile(`^[` + xpath.NCNameStartClass + `][` + xpath.NCNameCharClass + `]*$`)
-	reName    = regexp.MustCompile(`^[` + xpath.NameStartClass + `][` + xpath.NameCharClass + `]*$`)
-	reNmtoken = regexp.MustCompile(`^[` + xpath.NameCharClass + `]+$`)
-	reInteger = regexp.MustCompile(`^[+-]?[0-9]+$`)
-	reDecimal = regexp.MustCompile(`^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)$`)
-	reDouble  = regexp.MustCompile(`^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
-)
-
 // validQNameLexical checks the structural shape of a QName: (NCName ':')? NCName,
 // with a DELIBERATELY permissive NCName reading — the first rune must be a letter
 // or '_' and later runes must be name-ish (letters, digits, marks, ._-, extender
@@ -651,13 +634,13 @@ func checkPrimitiveLexical(prim xpath.AtomType, v string) error {
 		}
 		return nil
 	case xpath.XSlanguage:
-		return matchLexical(reLanguage, prim, v)
+		return checkLexical(xpath.IsLanguage(v), prim, v)
 	case xpath.XSname:
-		return matchLexical(reName, prim, v)
+		return checkLexical(xmltree.IsName(v), prim, v)
 	case xpath.XSncname, xpath.XSid, xpath.XSidref, xpath.XSentity:
-		return checkLexical(isNCNameLex(v), prim, v)
+		return checkLexical(xmltree.IsNCName(v), prim, v)
 	case xpath.XSnmtoken:
-		return matchLexical(reNmtoken, prim, v)
+		return checkLexical(xmltree.IsNmtoken(v), prim, v)
 	case xpath.XShexBinary:
 		return checkLexical(validHexBinary(v), prim, v)
 	case xpath.XSbase64Binary:
@@ -670,7 +653,7 @@ func checkPrimitiveLexical(prim xpath.AtomType, v string) error {
 		case "INF", "+INF", "-INF", "NaN":
 			return nil
 		}
-		return matchLexical(reDouble, prim, v)
+		return checkLexical(isDoubleLex(v), prim, v)
 	default:
 		// The integer/decimal lexical spaces need an explicit guard: xpath.CastTo
 		// truncates "1.5"→1 for integers and accepts big.Rat fraction syntax
@@ -833,10 +816,6 @@ func validAnyURI10(s string) bool {
 		}
 	}
 	return true
-}
-
-func matchLexical(re *regexp.Regexp, prim xpath.AtomType, v string) error {
-	return checkLexical(re.MatchString(v), prim, v)
 }
 
 func checkLexical(ok bool, prim xpath.AtomType, v string) error {

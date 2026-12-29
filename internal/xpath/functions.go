@@ -44,7 +44,7 @@ func evalFunc(n *FuncCall, ctx *Context, slot *Atomic) (Object, error) {
 		}
 		prefix, local := n.Prefix, n.Local
 		ctx.capture() // the partial application keeps ctx (its focus)
-		held := ctx.forItem()
+		held := ctx.forItem(local)
 		return partialFunc(calledFunc(prefix, local, len(template), ctx), template, isHole, holes, ctx, func(filled []Object) (Object, error) {
 			return dispatchFunc(prefix, local, filled, held)
 		})
@@ -150,13 +150,9 @@ func evalFunc(n *FuncCall, ctx *Context, slot *Atomic) (Object, error) {
 		// pass too, but reporting that from evalFusedArg — a result more,
 		// a word carried across the loop — cost every call more than the
 		// test it saved: sort read 0.25 % more.) Under 1.0 compatibility
-		// checkSig has rules of its own (compat10): argsPass10 is the test
-		// for them.
-		if f := sig.form(len(n.Args)); f != nil && bc {
-			if !(f.self10 || f.allSkip || len(args) == 0 || f.argsPass10(args, n.pass.Load())) {
-				args, err = checkSig(sig, nsFn, n.Local, args, ctx)
-			}
-		} else if f == nil || !(f.allSkip || len(args) == 0 || f.argsPass(args, n.pass.Load())) {
+		// checkSig has rules of its own (compat10), for an argument that
+		// does not pass.
+		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || bc && f.self10 || f.argsPass(args, n.pass.Load())) {
 			args, err = checkSig(sig, nsFn, n.Local, args, ctx)
 		}
 		if err == nil {
@@ -740,33 +736,20 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 		if local == "QName" {
 			return constructQName(ctx, firstArgOrEmpty(args))
 		}
-		if local == "anyURI" {
-			// The constructor applies the XPath-level URI well-formedness
-			// check that the shared CastTo (XSD-lenient) does not.
+		// These have rules of the context: the version of XSD (+INF, years of
+		// zeros), and the form of a URI, which the shared CastTo leaves alone.
+		if t, ok := AtomTypeByName(local); ok && (t == XSdouble || t == XSfloat || t == XSgYear || t == XSgYearMonth || t == XSanyURI) {
 			items, err := Atomize(firstArgOrEmpty(args))
 			if err != nil {
 				return nil, err
 			}
-			if len(items) == 0 {
+			switch len(items) {
+			case 0:
 				return emptySeq, nil
+			case 1:
+				return castInContext(items[0], t, ctx)
 			}
-			return castInContext(items[0], XSanyURI, ctx)
-		}
-		// double/float/gYear/gYearMonth go through castInContext too, for the
-		// same reason anyURI does: the XSD-version-specific "+INF"/all-zero-
-		// year checks live there, not in the shared (XSD-1.1-lenient) CastTo
-		// (K2-SeqExprCast-231/232, xs-double-004, xs-float-004,
-		// cbcl-cast-gYear-002/003, cbcl-cast-gYearMonth-003 — all use the
-		// xs:T(...) constructor-function spelling, not "cast as").
-		if t, ok := AtomTypeByName(local); ok && (t == XSdouble || t == XSfloat || t == XSgYear || t == XSgYearMonth) {
-			items, err := Atomize(firstArgOrEmpty(args))
-			if err != nil {
-				return nil, err
-			}
-			if len(items) == 0 {
-				return emptySeq, nil
-			}
-			return castInContext(items[0], t, ctx)
+			return nil, fmt.Errorf("err:XPTY0004: %s() requires a single atomic value, got %d items", local, len(items))
 		}
 		if v, ok, err := CallConstructor(local, firstArgOrEmpty(args)); ok {
 			return v, err
@@ -970,15 +953,7 @@ func constructQName(ctx *Context, a Object) (Object, error) {
 	}
 	space := ""
 	if prefix != "" {
-		if n, ok := nsForKnownPrefix(prefix); ok {
-			space = n
-		} else if ctx != nil && ctx.NS != nil {
-			if n, ok := ctx.NS.ResolveNS(prefix); ok {
-				space = n
-			} else {
-				return nil, fmt.Errorf("err:FONS0004: no namespace declared for prefix %q", prefix)
-			}
-		} else {
+		if space, ok = ctx.prefixURI(prefix); !ok {
 			return nil, fmt.Errorf("err:FONS0004: no namespace declared for prefix %q", prefix)
 		}
 	} else if ctx != nil {
@@ -1225,9 +1200,18 @@ func stringOrContextArg(c *Context, a []Object) (string, error) {
 		return "", err
 	}
 	if len(a) == 0 {
-		return ToString(o), nil
+		return contextString(o)
 	}
 	return stringParam(a, 0), nil
+}
+
+// contextString is string(.) for the context item o.
+func contextString(o Object) (string, error) {
+	switch firstItem(o).(type) {
+	case *Map, *Array, *Function:
+		return "", errors.New("err:FOTY0014: a map/array/function has no string value")
+	}
+	return ToString(o), nil
 }
 
 // plainStringArg is the string an xs:string argument of the common shapes
@@ -2736,7 +2720,11 @@ func fnString(c *Context, a []Object) (Object, error) {
 		if c.Node == nil && c.CtxItem == nil {
 			return nil, fmt.Errorf("err:XPDY0002: fn:string() has no context item")
 		}
-		return ToString(argOrContext(c, a)), nil
+		s, err := contextString(argOrContext(c, a))
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
 	}
 	// One node without a typed value, most often.
 	var n *xmltree.Node

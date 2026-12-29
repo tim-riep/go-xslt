@@ -2,11 +2,11 @@ package xsd
 
 import (
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
+	"github.com/tim-riep/go-xslt/internal/xpath"
 )
 
 // Structural validation of the schema document against the "schema for schemas"
@@ -292,9 +292,6 @@ func union(a, b map[string]bool) map[string]bool {
 	return m
 }
 
-// reNonNegInt is the nonNegativeInteger lexical space (optional +, digits).
-var reNonNegInt = regexp.MustCompile(`^\+?[0-9]+$`)
-
 // ncNameElems are the XSD elements whose @name must be a valid NCName.
 var ncNameElems = map[string]bool{
 	"element": true, "attribute": true, "simpleType": true, "complexType": true,
@@ -306,7 +303,7 @@ var ncNameElems = map[string]bool{
 // it is a valid nonNegativeInteger; on overflow it returns a very large sentinel
 // (still valid) so the min≤max comparison stays correct.
 func occursValue(s string) (int, bool) {
-	if !reNonNegInt.MatchString(s) {
+	if !isIntegerLex(s) || s[0] == '-' {
 		return 0, false
 	}
 	n, err := strconv.Atoi(s)
@@ -946,7 +943,7 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 				}
 			}
 		}
-		if lang, ok := el.Attr(xmlNS, "lang"); ok && !reLanguage.MatchString(lang) {
+		if lang, ok := el.Attr(xmlNS, "lang"); ok && !xpath.IsLanguage(lang) {
 			return invalidf(attInvalid, "xml:lang %q is not a valid xs:language", lang)
 		}
 		// The schema-for-schemas gives component elements element-only content:

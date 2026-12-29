@@ -120,7 +120,7 @@ func TestCoreFunctions(t *testing.T) {
 		{name: "entities without a context", body: `<xsl:function name="f:u"><xsl:sequence select="unparsed-entity-uri('e')"/></xsl:function><xsl:template match="/"><xsl:value-of select="f:u()"/></xsl:template>`, code: "XPDY0002"},
 		{name: "entities without a document", body: `<xsl:variable name="e" as="element()"><e/></xsl:variable><xsl:value-of select="unparsed-entity-public-id('e', $e)"/>`, code: "XTDE1380"},
 		// §20.9 and the F&O names of §20.
-		{body: doc(`element-available('xsl:if'), element-available('if'), element-available('Q{}if'), element-available('xsl:none'), element-available('xsl:import-schema')`), want: "true true false false false"},
+		{body: doc(`element-available('xsl:if'), element-available('if'), element-available('Q{}if'), element-available('xsl:none'), element-available('xsl:import-schema')`), want: "true false false false false"},
 		{body: doc(`element-available('1x')`), code: "XTDE1440"},
 		{body: doc(`element-available('q:x')`), code: "XTDE1440"},
 		{body: doc(`type-available('xs:integer'), type-available('xs:anyType'), type-available('xs:dateTimeStamp'), type-available('xs:none'), type-available('integer'), type-available('Q{http://www.w3.org/2001/XMLSchema}date')`), want: "true true true false false true"},

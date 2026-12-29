@@ -522,9 +522,8 @@ func simplyTypedElement(c *xmltree.Node) bool {
 // builtinTypeLocalName resolves a kind test's TypeName to the local part of a
 // built-in XML Schema type, reporting false when the name provably denotes
 // something else. A braced name carries its URI outright; a prefixed one
-// resolves through the static context (the conventional xs prefix and the
-// standard prefixes are always bound, matching itemTypePrefixErr, and an
-// UNBOUND prefix names nothing at all).
+// resolves through the static context, a conventional one that is not bound to
+// what it usually means (any other UNBOUND prefix names nothing at all).
 func builtinTypeLocalName(name string, ctx *Context) (string, bool) {
 	if uri, local, braced := parseBracedName(name); braced {
 		return local, uri == nsXS
@@ -533,14 +532,9 @@ func builtinTypeLocalName(name string, ctx *Context) (string, bool) {
 	if p == "" {
 		return localOfEQName(name), true
 	}
-	uri, ok := nsForKnownPrefix(p) // includes the conventional xs
+	uri, ok := ctx.prefixURI(p)
 	if !ok {
-		if ctx == nil || ctx.NS == nil {
-			return "", false
-		}
-		if uri, ok = ctx.NS.ResolveNS(p); !ok {
-			return "", false
-		}
+		return "", false
 	}
 	return localOfEQName(name), uri == nsXS
 }

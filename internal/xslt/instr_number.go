@@ -259,9 +259,9 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 	}
 
 	text := num2Format(nums, f, sep, size, lang, ordinal)
-	if text != "" {
-		out.Append(eng.textNode(text, false))
-	}
+	// Also when it is empty: a node of the sequence (XSLT 3.0 §12.3), which
+	// goes with the content it is put into.
+	out.Append(eng.textNode(text, false))
 	return nil
 }
 
@@ -390,11 +390,10 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 			return nil, false, errAt(n.el, "err:XTTE1000: xsl:number/@select did not select a node")
 		}
 		node = nd
-	} else if node == nil || (node.Kind == xmltree.KindText && node.Parent == nil) {
+	} else if node == nil || node.SynthCtx() || node.RealItem() != nil {
 		// No @select and no @value: xsl:number numbers the context item,
 		// which must be a node. A missing context item, or an atomic context
-		// item (modelled as a parentless synthetic text node — see
-		// evalEnv/for-each), is XTTE0990 (number-0823/0824/1004).
+		// item (itemText), is XTTE0990 (number-0823/0824/1004).
 		return nil, false, errAt(n.el, "err:XTTE0990: xsl:number: the context item is absent or is not a node")
 	}
 	var m num2matcher
@@ -801,6 +800,11 @@ func (n *num2Number) countAny(m *num2matcher, node *xmltree.Node) (int64, error)
 	if _, err := w.tree(root); err != nil {
 		return 0, err
 	}
+	if node.Kind == xmltree.KindNamespace {
+		if _, err := w.visit(node); err != nil {
+			return 0, err
+		}
+	}
 	if e != nil {
 		e.last, e.count = node, w.count
 	}
@@ -945,6 +949,9 @@ func (w *num2AnyWalk) visit(nd *xmltree.Node) (bool, error) {
 func (w *num2AnyWalk) tree(nd *xmltree.Node) (bool, error) {
 	if done, err := w.visit(nd); done || err != nil {
 		return done, err
+	}
+	if w.node.Kind == xmltree.KindNamespace && w.node.Parent == nd {
+		return true, nil // the caller visits it (w.node here puts w.m on the heap)
 	}
 	if w.node.Kind == xmltree.KindAttribute && w.node.Parent == nd {
 		for _, a := range nd.Attrs {
@@ -1247,6 +1254,9 @@ func num2FormatOne(v num2Val, token, groupSep string, groupSize int, lang, ordin
 		// (number-0901/0902's stylesheet comment notes this explicitly).
 		if alpha := num2AlphabetOf(tr[0]); alpha != nil {
 			return num2AlphaIn(num, alpha)
+		}
+		if v, ok := xpath.NumberInSequence(num, token); ok {
+			return v
 		}
 	}
 	// Unknown token: fall back to plain decimal.

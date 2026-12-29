@@ -137,7 +137,8 @@ func qnFnQName(c *Context, a []Object) (Object, error) {
 }
 
 // qnStringy reports whether an item is usable as an xs:string argument: a bare
-// Go string, or an xs:string/xs:untypedAtomic/xs:anyURI atomic. Numeric,
+// Go string, or an atomic of xs:string and what is derived from it,
+// xs:untypedAtomic or xs:anyURI. Numeric,
 // boolean, QName and other atomics are rejected (ExpandedQNameConstructFunc015/016).
 // A node is one the argument check has passed on as it is (argSpec.fast).
 func qnStringy(it Item) bool {
@@ -145,7 +146,7 @@ func qnStringy(it Item) bool {
 	case string:
 		return true
 	case *Atomic:
-		return v.T == XSstring || v.T == XSuntypedAtomic || v.T == XSanyURI
+		return isComparableAsString(v)
 	case *xmltree.Node:
 		return v != nil && (plainNode(v) || stringNode(v))
 	}
@@ -157,12 +158,12 @@ func qnStringy(it Item) bool {
 func qnValidLexical(s string) (pre, loc string, ok bool) {
 	if i := strings.IndexByte(s, ':'); i >= 0 {
 		pre, loc = s[:i], s[i+1:]
-		if !reNCNameLex.MatchString(pre) || !reNCNameLex.MatchString(loc) {
+		if !xmltree.IsNCName(pre) || !xmltree.IsNCName(loc) {
 			return "", "", false
 		}
 		return pre, loc, true
 	}
-	if !reNCNameLex.MatchString(s) {
+	if !xmltree.IsNCName(s) {
 		return "", "", false
 	}
 	return "", s, true
@@ -271,7 +272,7 @@ func qnFnResolveQName(c *Context, a []Object) (Object, error) {
 	// local="thi:ng", which fails this exactly because it still has one) and
 	// neither may start with a character outside the NCName start class
 	// (type-0155's "pre:+thing" local="+thing").
-	if loc == "" || !reNCNameLex.MatchString(loc) || (pre != "" && !reNCNameLex.MatchString(pre)) {
+	if !xmltree.IsNCName(loc) || (pre != "" && !xmltree.IsNCName(pre)) {
 		return nil, fmt.Errorf("err:FOCA0002: invalid lexical QName %q", lexical)
 	}
 	uri := ""

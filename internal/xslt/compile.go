@@ -264,6 +264,9 @@ type Template struct {
 	// alone, after every pattern rewrite; false (the ordinary path) for a
 	// template the finishing pass never saw.
 	ctxFree bool
+	// lastName is the local name every node has that the pattern matches, ""
+	// if there is not one name (xpath.Pattern.LastNames). Set with alone.
+	lastName string
 	// versionOK records that checkBackwardsCompatVersion passed for el when
 	// the compile finished. Its answer depends only on el's own @version and
 	// its module's registered features, both fixed by then, so a call need
@@ -274,6 +277,18 @@ type Template struct {
 	asString  bool // as FuncDef.asString
 }
 
+// lastNameOf is what Template.lastName holds.
+func lastNameOf(p *xpath.Pattern) string {
+	name, one := "", true
+	if p == nil || !p.LastNames(func(_ xmltree.Kind, local string) {
+		one = one && (name == "" || name == local)
+		name = local
+	}) || !one {
+		return ""
+	}
+	return name
+}
+
 // finishTemplates fills in each template's read-only alone list (see
 // Template.alone) and its ctxFree and versionOK flags.
 func finishTemplates(ss *Stylesheet) {
@@ -281,6 +296,7 @@ func finishTemplates(ss *Stylesheet) {
 	for i, t := range ss.templates {
 		t.alone = all[i : i+1 : i+1]
 		t.ctxFree = t.pattern != nil && t.pattern.NeedsOnlyDefaultNS()
+		t.lastName = lastNameOf(t.pattern)
 		t.versionOK = checkBackwardsCompatVersion(t.el) == nil
 	}
 }
@@ -731,11 +747,14 @@ type CompileOptions struct {
 	Features *Features
 	// Packages are the library packages xsl:use-package can find.
 	Packages []PackageSource
+	// URI is where the stylesheet was read from, its static base URI; empty:
+	// the directory baseDir.
+	URI string
 }
 
 // CompileWith is CompileFrom with per-compile options.
 func CompileWith(src, baseDir string, o CompileOptions) (*Stylesheet, error) {
-	return compileModule(src, baseDir, "", nil, o.Packages, nil, o)
+	return compileModule(src, baseDir, o.URI, nil, o.Packages, nil, o)
 }
 
 // features resolves o.Features against the process-wide defaults.
@@ -863,7 +882,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	ss.files = files
 	ss.feat = feat
 	ss.packages = pkgs
-	if baseDir != "" {
+	if baseDir != "" || selfPath != "" {
 		// A module base (xmltree.Node.Base, set above and — per module — in
 		// gatherModules/loadFile below) means every eval() now needs its
 		// per-node static-base walk (staticBaseFor), not just when an

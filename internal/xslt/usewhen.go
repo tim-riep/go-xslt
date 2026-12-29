@@ -104,14 +104,13 @@ func (e *staticEnv) ResolveFunc(prefix, local string, args []xpath.Object, _ *xp
 			return nil, true, err
 		}
 		uri, local := elementAvailableName(e.el, name)
-		_, known := xsltElemSpecs[local]
-		return uri == NS && known, true, nil
+		return xsltElementAvailable(e.el, uri, local), true, nil
 	case "type-available":
 		name := xpath.ToString(arg0(args))
 		if err := checkQNameArg(&evalEnv{el: e.el}, name, "XTDE1428"); err != nil {
 			return nil, true, err
 		}
-		uri, local := resolveAvailableName(e.el, name, "")
+		uri, local := resolveAvailableName(e.el, name, defaultNamespace(e.el))
 		// A static expression is evaluated before any xsl:import-schema has been
 		// compiled, so only the built-in types can be in scope here.
 		return typeAvailable(e.el, uri, local), true, nil
@@ -180,6 +179,7 @@ func (e *staticEnv) checkNames(uses []xpath.NameUse) error {
 				return fmt.Errorf("err:XPST0008: there is no static variable $%s before this expression", u)
 			}
 		case xpath.UseFunc:
+			u.Rebind(uri)
 			if _, _, ok := xpath.StandardFunction(uri, u.Local, u.Arity); ok {
 				continue
 			}

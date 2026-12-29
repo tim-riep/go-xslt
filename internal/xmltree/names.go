@@ -137,6 +137,22 @@ var ncNameASCII = func() (t [utf8.RuneSelf]uint8) {
 	return t
 }()
 
+// IsNmtoken reports whether s is an Nmtoken: NameChars, colons included, and at
+// least one of them.
+func IsNmtoken(s string) bool {
+	for i := 0; i < len(s); {
+		r, n := rune(s[i]), 1
+		if r >= utf8.RuneSelf {
+			r, n = utf8.DecodeRuneInString(s[i:])
+		}
+		if r == utf8.RuneError && n == 1 || !IsNameChar(r) {
+			return false
+		}
+		i += n
+	}
+	return s != ""
+}
+
 // IsName reports whether s is a Name (colons allowed anywhere, as in the XML
 // 1.0 production).
 func IsName(s string) bool {

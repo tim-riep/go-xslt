@@ -268,6 +268,14 @@ func (n *itrIterate) carry(eng *engine, cur map[string]xpath.Object, nx *itrNext
 }
 
 func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
+	rule := eng.applyStack // no current template rule in here (§6.7)
+	eng.applyStack = nil
+	err := n.run(eng, r, out)
+	eng.applyStack = rule
+	return err
+}
+
+func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 	v, err := eng.eval(n.sel, n.el, r)
 	if err != nil {
 		return err

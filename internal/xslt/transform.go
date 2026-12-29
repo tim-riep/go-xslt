@@ -754,12 +754,13 @@ func (eng *engine) invokeInitialTemplate(tmpl *Template, r rt, out *xmltree.Node
 	if err != nil {
 		return err
 	}
-	tunnelIn, err := eng.tunnelFrom(callerParams, r)
+	w := &withParams{defs: callerParams, r: r}
+	tunnelIn, err := eng.tunnelFrom(w)
 	if err != nil {
 		return err
 	}
 	eng.captureEntryValue = true
-	_, err = eng.invokeTemplate(tmpl, r, out, callerParams, tunnelIn, r)
+	_, err = eng.invokeTemplate(tmpl, r, out, w, tunnelIn)
 	eng.captureEntryValue = false
 	return err
 }
@@ -1238,7 +1239,7 @@ entryKind:
 		// the OUTERMOST rule via eng.depth==1, not a rule it in turn calls).
 		eng.restrictInitialAccumulators(sel, e.Mode)
 		eng.captureEntryValue = true
-		err := eng.applyToNodes(sel, e.Mode, resultRoot, modeParams, r)
+		err := eng.applyToNodes(sel, e.Mode, resultRoot, &withParams{defs: modeParams, r: r})
 		eng.captureEntryValue = false
 		if err != nil {
 			return nil, nil, err
@@ -1382,7 +1383,7 @@ func (ss *Stylesheet) transformInto(srcXML string, params map[string]string, bas
 	// No initial mode is supplied: it is the default-mode of the top-level
 	// package (XSLT 3.0 §2.3.3), the unnamed mode when that is absent.
 	eng.restrictInitialAccumulators(xpath.NodeSet{doc}, ss.defaultMode)
-	if err := eng.applyToNodes(xpath.NodeSet{doc}, ss.defaultMode, resultRoot, nil, rt{node: doc, pos: 1, size: 1}); err != nil {
+	if err := eng.applyToNodes(xpath.NodeSet{doc}, ss.defaultMode, resultRoot, nil); err != nil {
 		return nil, nil, err
 	}
 	if err := eng.checkPrincipalSealed(); err != nil {
@@ -2674,7 +2675,7 @@ func (eng *engine) newEvalScratch(args *xpath.ArgStack, pattern bool) *evalScrat
 	sc.setConstants(eng)
 	if pattern {
 		sc.env.eng, sc.env.ns = eng, &sc.ns
-		sc.ctx.NoOutputURI, sc.ctx.Pos, sc.ctx.Size = true, 1, 1
+		sc.ctx.HostAbsent, sc.ctx.Pos, sc.ctx.Size = true, 1, 1
 	}
 	return sc
 }
@@ -3054,7 +3055,7 @@ func resolveDefaultCollation(v string) (func(a, b string) int, string) {
 // collation iff their canonical forms are byte-identical, so a hash-map index
 // keyed by this form is collation-aware.
 func (ks *keyState) canon(s, collURI string) string {
-	if collURI == "" {
+	if collURI == "" || !xpath.KeyIsText(s) {
 		return s
 	}
 	keyer, known := ks.keyers[collURI]
@@ -3069,6 +3070,14 @@ func (ks *keyState) canon(s, collURI string) string {
 		return s
 	}
 	return string(keyer(s))
+}
+
+// compositeKey is the index form of the values of a composite key.
+func (ks *keyState) compositeKey(items []xpath.Item, collURI string) string {
+	if collURI == "" {
+		return xpath.CompositeKeyString(items, nil)
+	}
+	return xpath.CompositeKeyString(items, func(s string) string { return ks.canon(s, collURI) })
 }
 
 // --- variable values --------------------------------------------------------
@@ -4136,6 +4145,12 @@ func (eng *engine) execApplyTemplates(n *applyTemplates, r rt, out *xmltree.Node
 			return err
 		}
 	}
+	var ws withParams
+	var w *withParams
+	if len(n.params) > 0 {
+		ws.defs, ws.r = n.params, r
+		w = &ws
+	}
 	var nodes, buf xpath.NodeSet
 	if k := len(eng.selBufs); k > 0 && len(n.sorts) == 0 {
 		buf, eng.selBufs = eng.selBufs[k-1], eng.selBufs[:k-1]
@@ -4148,7 +4163,7 @@ func (eng *engine) execApplyTemplates(n *applyTemplates, r rt, out *xmltree.Node
 		// in a spare one, cleared and kept for the next (one allocation per
 		// apply-templates was the largest malloc count of an identity
 		// transform).
-		err := eng.applyToNodes(static, eng.resolveMode(n.mode), out, n.params, r)
+		err := eng.applyToNodes(static, eng.resolveMode(n.mode), out, w)
 		clear(static)
 		eng.selBufs = append(eng.selBufs, static[:0])
 		return err
@@ -4186,7 +4201,7 @@ func (eng *engine) execApplyTemplates(n *applyTemplates, r rt, out *xmltree.Node
 		}
 		nodes = xpath.NodeSet(sorted)
 	}
-	return eng.applyToNodes(nodes, eng.resolveMode(n.mode), out, n.params, r)
+	return eng.applyToNodes(nodes, eng.resolveMode(n.mode), out, w)
 }
 
 // staticSelect evaluates an xsl:apply-templates select of the shape
@@ -4243,20 +4258,40 @@ func itemsAsNodes(items []xpath.Item) xpath.NodeSet {
 	return ns
 }
 
-// applyToNodes applies templates to nodes in mode. callerR is the context
-// (context item/position/size) of the xsl:apply-templates instruction itself
-// — with-param select expressions are evaluated against callerR, NOT against
-// each selected node's own context (XSLT: params are computed using the focus
-// of the instruction that supplies them, which does not vary as apply-templates
-// iterates over the nodes it selected).
-func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.Node, params []*VarDef, callerR rt) error {
-	// Compute incoming tunnel params (with-param tunnel="yes") once, in the
-	// CALLER's context (callerR) — matching the doc comment above and the
-	// non-tunnel with-param handling elsewhere in this file (as-0703: a
-	// relative select like "item-list/item2" must resolve against the
-	// apply-templates instruction's own context item, not always the
-	// document root).
-	tunnelIn, err := eng.tunnelFrom(params, callerR)
+// withParams are the values an instruction supplies with xsl:with-param. They are
+// evaluated in the context of that instruction, r and what else the engine holds
+// of it (mode, template rule, group …), and so before any of that changes for the
+// template invoked; and once, however many nodes xsl:apply-templates selects.
+type withParams struct {
+	defs   []*VarDef
+	r      rt
+	many   bool                    // more than one template may ask: vals keeps the values
+	vals   []suppliedParam         // by place in defs; def nil: not asked for yet
+	tunnel map[string]xpath.Object // what tunnelFrom gave
+}
+
+// value is the value of w.defs[i], for a w.many.
+func (w *withParams) value(eng *engine, i int) (xpath.Object, error) {
+	if w.vals != nil && w.vals[i].def != nil {
+		return w.vals[i].val, nil
+	}
+	v, err := eng.evalVarDef(w.defs[i], w.r)
+	if err == nil {
+		if w.vals == nil {
+			w.vals = make([]suppliedParam, len(w.defs))
+		}
+		w.vals[i] = suppliedParam{v, w.defs[i]}
+	}
+	return v, err
+}
+
+// applyToNodes applies templates to nodes in mode. w has the parameters of the
+// xsl:apply-templates instruction, nil if there are none.
+func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.Node, w *withParams) error {
+	if w != nil && len(nodes) > 1 {
+		w.many = true
+	}
+	tunnelIn, err := eng.tunnelFrom(w)
 	if err != nil {
 		return err
 	}
@@ -4293,15 +4328,10 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 		}
 		r := rt{node: node, pos: i + 1, size: size}
 		cands := eng.matchingTemplates(node, mode)
-		// on-multiple-match="fail": conflict resolution leaving two rules of
-		// the SAME import precedence and priority is XTDE0540 rather than a
-		// silent "last one wins" (error-0540a). Two branches of ONE union
-		// pattern are compiled as separate rules of the SAME xsl:template and
-		// are not a conflict (mode-1516, spec bug 30402).
-		if len(cands) > 1 && cands[0].importPrec == cands[1].importPrec &&
-			cands[0].priority == cands[1].priority && cands[0].el != cands[1].el &&
-			eng.sheet.modeDef(mode).attrs["on-multiple-match"] == "fail" {
-			return errAt(cands[0].el, "err:XTDE0540: more than one template rule matches and the mode specifies on-multiple-match=\"fail\"")
+		if len(cands) > 1 && cands[0].importPrec == cands[1].importPrec {
+			if err := eng.ambiguous(cands, mode); err != nil {
+				return err
+			}
 		}
 		if len(cands) == 0 {
 			if err := eng.pendingErr; err != nil && strings.Contains(err.Error(), "XTDE0640") {
@@ -4317,12 +4347,12 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 			// declares a matching xsl:param (as-0601: with-params on an
 			// apply-templates matching "/" must still reach templates two
 			// element levels below, through two built-in-rule hops).
-			if err := eng.builtinTemplate(node, mode, out, params, callerR); err != nil {
+			if err := eng.builtinTemplate(node, mode, out, w); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := eng.invokeRuleFast(cands, 0, node, mode, r, out, params, tunnelIn, callerR); err != nil {
+		if err := eng.invokeRuleFast(cands, 0, node, mode, r, out, w, tunnelIn); err != nil {
 			return err
 		}
 	}
@@ -4340,10 +4370,10 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 // template-heavy run spent per node. Every other case takes the three
 // functions as before. The work and its order are exactly theirs: a change to
 // any of them is made here too.
-func (eng *engine) invokeRuleFast(cands []*Template, idx int, node *xmltree.Node, mode string, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) error {
+func (eng *engine) invokeRuleFast(cands []*Template, idx int, node *xmltree.Node, mode string, r rt, out *xmltree.Node, w *withParams, tunnelIn map[string]xpath.Object) error {
 	tmpl := cands[idx]
-	if len(callerParams) > 0 || tmpl.ctxItem != nil || eng.inMerge || eng.inStreamable || !tmpl.versionOK {
-		return eng.invokeRule(cands, idx, node, mode, r, out, callerParams, tunnelIn, callerR)
+	if w != nil || tmpl.ctxItem != nil || eng.inMerge || eng.inStreamable || !tmpl.versionOK {
+		return eng.invokeRule(cands, idx, node, mode, r, out, w, tunnelIn)
 	}
 	// invokeTemplate's depth check, before anything else changes (its own
 	// deferred restorations would have undone the frame and the mode).
@@ -4387,7 +4417,24 @@ func (eng *engine) invokeRuleFast(cands []*Template, idx int, node *xmltree.Node
 
 // invokeRule executes candidate template cands[idx] for node, recording the
 // frame so xsl:next-match / xsl:apply-imports can run lower-ranked rules.
-func (eng *engine) invokeRule(cands []*Template, idx int, node *xmltree.Node, mode string, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) error {
+func (eng *engine) invokeRule(cands []*Template, idx int, node *xmltree.Node, mode string, r rt, out *xmltree.Node, w *withParams, tunnelIn map[string]xpath.Object) error {
+	if w == nil {
+		return eng.invokeRuleSupplied(cands, idx, node, mode, r, out, nil, tunnelIn)
+	}
+	var buf [4]suppliedParam
+	var supplied []suppliedParam
+	if k := len(cands[idx].params); k <= len(buf) {
+		supplied = buf[:k]
+	} else {
+		supplied = make([]suppliedParam, k)
+	}
+	if err := eng.supplyParams(cands[idx], w, supplied); err != nil {
+		return err
+	}
+	return eng.invokeRuleSupplied(cands, idx, node, mode, r, out, supplied, tunnelIn)
+}
+
+func (eng *engine) invokeRuleSupplied(cands []*Template, idx int, node *xmltree.Node, mode string, r rt, out *xmltree.Node, supplied []suppliedParam, tunnelIn map[string]xpath.Object) error {
 	prevMode := eng.curMode
 	eng.curMode = mode
 	eng.applyStack = append(eng.applyStack, applyFrame{node: node, mode: mode, cands: cands, idx: idx})
@@ -4395,23 +4442,39 @@ func (eng *engine) invokeRule(cands []*Template, idx int, node *xmltree.Node, mo
 		eng.applyStack = eng.applyStack[:len(eng.applyStack)-1]
 		eng.curMode = prevMode
 	}()
-	_, err := eng.invokeTemplate(cands[idx], r, out, callerParams, tunnelIn, callerR)
+	_, err := eng.invokeTemplateSupplied(cands[idx], r, out, supplied, tunnelIn)
 	return err
 }
 
-// callerR is the context in which callerParams' with-param select expressions
-// are evaluated — the context of the calling instruction (apply-templates/
-// call-template/apply-imports/next-match), which for apply-templates differs
-// from r (the matched node currently being processed).
-func (eng *engine) invokeTemplate(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
+// invokeTemplate invokes tmpl with the parameters of w, nil if there are none.
+func (eng *engine) invokeTemplate(tmpl *Template, r rt, out *xmltree.Node, w *withParams, tunnelIn map[string]xpath.Object) (xpath.Object, error) {
+	if w == nil {
+		return eng.invokeTemplateSupplied(tmpl, r, out, nil, tunnelIn)
+	}
+	var buf [4]suppliedParam
+	var supplied []suppliedParam
+	if k := len(tmpl.params); k <= len(buf) {
+		supplied = buf[:k]
+	} else {
+		supplied = make([]suppliedParam, k)
+	}
+	if err := eng.supplyParams(tmpl, w, supplied); err != nil {
+		return nil, err
+	}
+	return eng.invokeTemplateSupplied(tmpl, r, out, supplied, tunnelIn)
+}
+
+// invokeTemplateSupplied is invokeTemplate with the values of the parameters:
+// supplied has a place for each of tmpl's, nil if the instruction has none.
+func (eng *engine) invokeTemplateSupplied(tmpl *Template, r rt, out *xmltree.Node, supplied []suppliedParam, tunnelIn map[string]xpath.Object) (xpath.Object, error) {
 	eng.depth++
-	v, err := eng.invokeTemplateCounted(tmpl, r, out, callerParams, tunnelIn, callerR)
+	v, err := eng.invokeTemplateCounted(tmpl, r, out, supplied, tunnelIn)
 	eng.depth--
 	return v, err
 }
 
 // invokeTemplateCounted is invokeTemplate inside its depth count.
-func (eng *engine) invokeTemplateCounted(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
+func (eng *engine) invokeTemplateCounted(tmpl *Template, r rt, out *xmltree.Node, supplied []suppliedParam, tunnelIn map[string]xpath.Object) (xpath.Object, error) {
 	if eng.tooDeep() {
 		return nil, errAt(tmpl.el, "err:XPDY0130: template recursion too deep (possible non-terminating stylesheet)")
 	}
@@ -4421,9 +4484,9 @@ func (eng *engine) invokeTemplateCounted(tmpl *Template, r rt, out *xmltree.Node
 		}
 	}
 	if tmpl.ctxItem != nil || eng.inMerge || eng.inStreamable {
-		return eng.invokeTemplateIsolated(tmpl, r, out, callerParams, tunnelIn, callerR)
+		return eng.invokeTemplateIsolated(tmpl, r, out, supplied, tunnelIn)
 	}
-	return eng.invokeTemplateBody(tmpl, r, out, callerParams, tunnelIn, callerR)
+	return eng.invokeTemplateBody(tmpl, r, out, supplied, tunnelIn)
 }
 
 // invokeTemplate is split in three so that each part's defers stay few enough
@@ -4439,7 +4502,7 @@ func (eng *engine) invokeTemplateCounted(tmpl *Template, r rt, out *xmltree.Node
 // invokeTemplateIsolated is invokeTemplate for a template that declares an
 // xsl:context-item, or a call made inside an xsl:merge-action or a declared-
 // streamable construct.
-func (eng *engine) invokeTemplateIsolated(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
+func (eng *engine) invokeTemplateIsolated(tmpl *Template, r rt, out *xmltree.Node, supplied []suppliedParam, tunnelIn map[string]xpath.Object) (xpath.Object, error) {
 	// xsl:context-item constrains the focus the body runs in — and with
 	// use="absent" removes it entirely. It applies at EVERY entry point
 	// (call-template, apply-templates, next-match/apply-imports and the
@@ -4489,7 +4552,7 @@ func (eng *engine) invokeTemplateIsolated(tmpl *Template, r rt, out *xmltree.Nod
 			eng.inStreamable, eng.curGroup, eng.curGroupOK, eng.curKey, eng.curKeyOK = savedIn, savedGroup, savedOK, savedKey, savedKeyOK
 		}()
 	}
-	return eng.invokeTemplateBody(tmpl, r, out, callerParams, tunnelIn, callerR)
+	return eng.invokeTemplateBody(tmpl, r, out, supplied, tunnelIn)
 }
 
 // suppliedParam is a with-param value computed for a template call, together
@@ -4499,34 +4562,26 @@ type suppliedParam struct {
 	def *VarDef
 }
 
-// invokeTemplateBody evaluates the supplied parameters in the caller's scope,
-// then runs the template in its own (see invokeTemplate).
+// invokeTemplateBody runs the template in a scope of its own.
 //
 // With out nil the template's result is RETURNED as a value instead of
 // being written (bodyValue's call-template leaf wants the callee's typed
 // result without a temporary tree); only a template with @as is invoked so.
 //
-// Every xsl:with-param is evaluated in the context of the CALLING
-// instruction, so all supplied values must be computed BEFORE the callee's
-// scope exists and before any of its parameters are bound. Evaluating them
-// lazily inside the binding loop let an already-bound callee parameter
-// shadow the caller's variable of the same name (copy-4306: a recursive
-// call whose with-param body reads $count must see the CALLER's $count, not
-// the value just bound for the callee's own $count). A parameter's DEFAULT,
-// by contrast, is evaluated in the callee's scope and may legitimately
-// refer to an earlier parameter of the same template, so it stays inside
-// runTemplate's loop.
+// The values of every xsl:with-param are there already (supplyParams): they
+// belong to the CALLING instruction, whose variables a bound parameter of the
+// callee must not shadow (copy-4306: a recursive call whose with-param body
+// reads $count must see the CALLER's $count). A parameter's DEFAULT, by
+// contrast, is evaluated in the callee's scope and may legitimately refer to
+// an earlier parameter of the same template, so it stays inside runTemplate's
+// loop.
 //
 // The supplied values are filed by the PARAMETER'S POSITION (supplied[i]
 // is for tmpl.params[i], def nil when nothing was supplied), in an array
-// on the stack for up to four parameters: a map keyed by the parameter's
-// name was two allocations and a hash per entry on every call. The array
-// lives in invokeTemplateSupplied's frame, so a call without parameters
-// (most template rules) does not clear it; the scope switch is written out
-// in both so neither call gains a frame.
-func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
-	if len(callerParams) > 0 {
-		return eng.invokeTemplateSupplied(tmpl, r, out, callerParams, tunnelIn, callerR)
+// on the stack for up to four parameters.
+func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, supplied []suppliedParam, tunnelIn map[string]xpath.Object) (xpath.Object, error) {
+	if supplied != nil {
+		return eng.invokeTemplateWith(tmpl, r, out, supplied, tunnelIn)
 	}
 	// A template body is lexically scoped like a function body: globals, its
 	// own parameters and locals — never the local variables of the template or
@@ -4559,40 +4614,35 @@ func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, c
 	return v, err
 }
 
-// supplyParams evaluates the values callerParams supply for tmpl's non-tunnel
-// parameters into supplied, which has a place for each parameter.
-func (eng *engine) supplyParams(tmpl *Template, callerParams []*VarDef, callerR rt, supplied []suppliedParam) error {
+// supplyParams gives the values w supplies for tmpl's non-tunnel parameters, a
+// place for each parameter, in supplied. (It does not return the slice: that would
+// put its callers' arrays on the heap.)
+func (eng *engine) supplyParams(tmpl *Template, w *withParams, supplied []suppliedParam) error {
 	for i, p := range tmpl.params {
 		if p.tunnel {
 			continue
 		}
-		cp := findParam(callerParams, p.name)
-		if cp == nil || cp.tunnel {
+		k := paramIndex(w.defs, p.name)
+		if k < 0 || w.defs[k].tunnel {
 			continue
 		}
-		v, err := eng.evalVarDef(cp, callerR)
+		var v xpath.Object
+		var err error
+		if w.many {
+			v, err = w.value(eng, k)
+		} else {
+			v, err = eng.evalVarDef(w.defs[k], w.r)
+		}
 		if err != nil {
 			return err
 		}
-		supplied[i] = suppliedParam{v, cp}
+		supplied[i] = suppliedParam{v, w.defs[k]}
 	}
 	return nil
 }
 
-// invokeTemplateSupplied is invokeTemplateBody for a call with parameters.
-func (eng *engine) invokeTemplateSupplied(tmpl *Template, r rt, out *xmltree.Node, callerParams []*VarDef, tunnelIn map[string]xpath.Object, callerR rt) (xpath.Object, error) {
-	var supplied []suppliedParam
-	var suppliedBuf [4]suppliedParam
-	if len(tmpl.params) <= len(suppliedBuf) {
-		supplied = suppliedBuf[:len(tmpl.params)]
-	} else {
-		supplied = make([]suppliedParam, len(tmpl.params))
-	}
-	if err := eng.supplyParams(tmpl, callerParams, callerR, supplied); err != nil {
-		return nil, err
-	}
-	// The scope switch of invokeTemplateBody, after the caller's values are
-	// in hand.
+// invokeTemplateWith is invokeTemplateBody for a call with parameters.
+func (eng *engine) invokeTemplateWith(tmpl *Template, r rt, out *xmltree.Node, supplied []suppliedParam, tunnelIn map[string]xpath.Object) (xpath.Object, error) {
 	callerScopes := eng.scopes
 	var own bool
 	eng.scopes, own = eng.calleeScopes(callerScopes)
@@ -4829,7 +4879,13 @@ func (eng *engine) instrValue(in instruction, r rt, str bool) (xpath.Object, err
 		}
 		return eng.bodyValue(n.otherwise, r, str)
 	case *callTemplate:
-		tmpl, tunnelIn, err := eng.callTarget(n, r)
+		var ws withParams
+		var w *withParams
+		if len(n.params) > 0 {
+			ws.defs, ws.r = n.params, r
+			w = &ws
+		}
+		tmpl, tunnelIn, err := eng.callTarget(n, w)
 		if err != nil {
 			return nil, err
 		}
@@ -4837,17 +4893,17 @@ func (eng *engine) instrValue(in instruction, r rt, str bool) (xpath.Object, err
 			// An untyped callee writes its result as content: it is
 			// collected in a temporary tree, as the whole body was.
 			frag := newValueFrag()
-			if _, err := eng.invokeTemplate(tmpl, r, frag, n.params, tunnelIn, r); err != nil {
+			if _, err := eng.invokeTemplate(tmpl, r, frag, w, tunnelIn); err != nil {
 				return nil, err
 			}
 			return fragAsSequence(frag), nil
 		}
 		if n.tail != 0 {
-			if left, err := eng.callInTail(n, tmpl, tunnelIn, r); left {
+			if left, err := eng.callInTail(n, tmpl, tunnelIn, w); left {
 				return xpath.EmptySequence, err
 			}
 		}
-		return eng.invokeTemplate(tmpl, r, nil, n.params, tunnelIn, r)
+		return eng.invokeTemplate(tmpl, r, nil, w, tunnelIn)
 	}
 	return nil, fmt.Errorf("unknown instruction %T", in)
 }
@@ -4893,51 +4949,58 @@ func templateLabel(t *Template) string {
 
 // tunnelFrom builds the tunnel-parameter map for a call: the current tunnel map
 // extended/overridden by the tunnel with-params in params.
-func (eng *engine) tunnelFrom(params []*VarDef, r rt) (map[string]xpath.Object, error) {
-	hasTunnel := false
-	for _, p := range params {
-		if p.tunnel {
-			hasTunnel = true
-			break
-		}
-	}
-	if !hasTunnel && eng.tunnel == nil {
+// It is nil where the call adds none: the current ones stay.
+func (eng *engine) tunnelFrom(w *withParams) (map[string]xpath.Object, error) {
+	if w == nil {
 		return nil, nil
 	}
-	out := map[string]xpath.Object{}
+	if w.tunnel != nil {
+		return w.tunnel, nil
+	}
+	if !slices.ContainsFunc(w.defs, func(p *VarDef) bool { return p.tunnel }) {
+		return nil, nil
+	}
+	out := make(map[string]xpath.Object, len(eng.tunnel)+1)
 	for k, v := range eng.tunnel {
 		out[k] = v
 	}
-	for _, p := range params {
+	for _, p := range w.defs {
 		if !p.tunnel {
 			continue
 		}
-		v, err := eng.evalVarDef(p, r)
+		v, err := eng.evalVarDef(p, w.r)
 		if err != nil {
 			return nil, err
 		}
 		out[clark(p.name.Space, p.name.Local)] = v
 	}
+	w.tunnel = out
 	return out, nil
 }
 
 func (eng *engine) execCallTemplate(n *callTemplate, r rt, out *xmltree.Node) error {
-	tmpl, tunnelIn, err := eng.callTarget(n, r)
+	var ws withParams
+	var w *withParams
+	if len(n.params) > 0 {
+		ws.defs, ws.r = n.params, r
+		w = &ws
+	}
+	tmpl, tunnelIn, err := eng.callTarget(n, w)
 	if err != nil {
 		return err
 	}
 	if n.tail != 0 && tmpl.as == "" {
-		if left, err := eng.callInTail(n, tmpl, tunnelIn, r); left {
+		if left, err := eng.callInTail(n, tmpl, tunnelIn, w); left {
 			return err
 		}
 	}
-	_, err = eng.invokeTemplate(tmpl, r, out, n.params, tunnelIn, r)
+	_, err = eng.invokeTemplate(tmpl, r, out, w, tunnelIn)
 	return err
 }
 
 // callTarget resolves the template an xsl:call-template names, checks the
 // call's parameters against it, and evaluates its tunnel parameters.
-func (eng *engine) callTarget(n *callTemplate, r rt) (*Template, map[string]xpath.Object, error) {
+func (eng *engine) callTarget(n *callTemplate, w *withParams) (*Template, map[string]xpath.Object, error) {
 	tmpl := eng.sheet.templateFor(n.el, n.key)
 	if tmpl == nil {
 		return nil, nil, errAt(n.el, "err:XTSE0650: no template named %q", n.name)
@@ -4964,7 +5027,7 @@ func (eng *engine) callTarget(n *callTemplate, r rt) (*Template, map[string]xpat
 			return nil, nil, errAt(n.el, "err:XTSE0680: template %q has no parameter named %q", n.name, p.name.Local)
 		}
 	}
-	tunnelIn, err := eng.tunnelFrom(n.params, r)
+	tunnelIn, err := eng.tunnelFrom(w)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -5413,7 +5476,7 @@ func (eng *engine) execCopySelect(n *copyInstr, r rt, out *xmltree.Node) error {
 	if !ok {
 		// A non-node item is "copied" by simply outputting its value, like
 		// xsl:sequence would.
-		return appendAtomicItem(out, items[0])
+		return eng.emitSequenceValue(v, out)
 	}
 	node := nd
 	// XSLT 3.0 §11.9.1: the contained sequence constructor is evaluated
@@ -5435,6 +5498,14 @@ func (eng *engine) execCopySelect(n *copyInstr, r rt, out *xmltree.Node) error {
 // copied (the context item, or the one @select chose), r the focus its body
 // runs with.
 func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xmltree.Node) error {
+	if it := r.item; node == nil && it != nil || node != nil && node.RealItem() != nil {
+		// A map, an array or a function, or another value that is no node:
+		// xsl:copy returns it as it is (§11.9.1).
+		if it == nil {
+			it = node.RealItem()
+		}
+		return eng.emitSequenceValue(xpath.FromItems([]xpath.Item{it}), out)
+	}
 	if node == nil {
 		// xsl:copy has no @select: it copies the context item, so a dynamic
 		// context with no context item at all (error-0945a: xsl:copy reached
@@ -5992,10 +6063,10 @@ func appendLiteralText(out *xmltree.Node, s string, doe bool) {
 // result tree exactly when it is a plain document node: a result that is not
 // built as a tree (method json or adaptive without build-tree="yes",
 // prepareRawRoot) and an @as-typed value collector carry
-// NoAtomicMerge/KeepDocItems and legitimately hold maps and arrays, and other
+// KeepDocItems and legitimately hold maps and arrays, and other
 // content is covered by XTDE0450 in appendAtomicItem.
 func (eng *engine) checkSerializableItems(v xpath.Object, out *xmltree.Node) error {
-	if out == nil || out.Kind != xmltree.KindDocument || out.NoAtomicMerge() || out.KeepDocItems() {
+	if out == nil || out.Kind != xmltree.KindDocument || out.KeepDocItems() {
 		return nil
 	}
 	if out != eng.principalRoot && (eng.secondaryDocDepth == 0 || eng.tempOutputDepth > 0) {
@@ -6045,7 +6116,8 @@ func (eng *engine) emitSequenceValueOpts(v xpath.Object, out *xmltree.Node, keep
 		return nil
 	}
 	items := xpath.Items(v)
-	if !out.NoAtomicMerge() {
+	if !out.NoAtomicMerge() || out.Kind == xmltree.KindDocument && !out.KeepDocItems() {
+		// (A result with an item-separator keeps its items apart, but is a tree.)
 		// Constructing tree CONTENT (element/RTF): arrays flatten into their
 		// members, XDM's content-construction flattening rule (an array
 		// contributed to element content contributes each of its members as
@@ -6170,7 +6242,7 @@ func appendAtomicItem(out *xmltree.Node, it xpath.Item) error {
 		// check this folds in — maps/arrays are function items too (a
 		// distinct Go type here, but the same XDM function-item category).
 		// The same holds for the content of a document node.
-		if out.Kind == xmltree.KindElement || out.Kind == xmltree.KindDocument && !out.NoAtomicMerge() && !out.KeepDocItems() {
+		if out.Kind == xmltree.KindElement || out.Kind == xmltree.KindDocument && !out.KeepDocItems() {
 			return errAt(nil, "err:XTDE0450: a function item cannot appear in constructed content")
 		}
 		out.Append(xmltree.NewCarrier(it))
@@ -6566,7 +6638,29 @@ func attrPrefixConflicts(out *xmltree.Node, name *xmltree.Name) bool {
 	return false
 }
 
+// ambiguous is the error of a mode with on-multiple-match="fail" for a node whose
+// two best rules have the same import precedence and priority (XTDE0540), and nil
+// for any other. Two branches of ONE union pattern are rules of the same
+// xsl:template and no conflict (mode-1516, spec bug 30402). xsl:next-match and
+// xsl:apply-imports choose their rule by the same criteria (§6.8).
+func (eng *engine) ambiguous(cands []*Template, mode string) error {
+	if len(cands) > 1 && cands[0].importPrec == cands[1].importPrec &&
+		cands[0].priority == cands[1].priority && cands[0].el != cands[1].el &&
+		eng.sheet.modeDef(mode).attrs["on-multiple-match"] == "fail" {
+		return errAt(cands[0].el, "err:XTDE0540: more than one template rule matches and the mode specifies on-multiple-match=\"fail\"")
+	}
+	return nil
+}
+
 func (eng *engine) execAnalyzeString(n *analyzeString, r rt, out *xmltree.Node) error {
+	rule := eng.applyStack // no current template rule in here (§6.7)
+	eng.applyStack = nil
+	err := eng.analyzeString(n, r, out)
+	eng.applyStack = rule
+	return err
+}
+
+func (eng *engine) analyzeString(n *analyzeString, r rt, out *xmltree.Node) error {
 	ns, selVal, isNodes, err := eng.evalNodesScratch(n.sel, n.el, r)
 	if err != nil {
 		return err
@@ -6657,8 +6751,9 @@ func (eng *engine) execAnalyzeString(n *analyzeString, r rt, out *xmltree.Node) 
 		body := n.nonMatching
 		if sg.matching {
 			body = n.matching
-			eng.regexGroups = append(eng.regexGroups, sg.groups)
 		}
+		// (Nothing is captured in a non-matching substring, §17.2.)
+		eng.regexGroups = append(eng.regexGroups, sg.groups)
 		// The context item inside matching/non-matching-substring is the
 		// substring; model it as a synthetic text node so "." works. Atomic
 		// is set so a plain "xsl:sequence select='.'" copy of it still joins
@@ -6667,9 +6762,7 @@ func (eng *engine) execAnalyzeString(n *analyzeString, r rt, out *xmltree.Node) 
 		// (analyze-string-091b).
 		synthetic := itemText(xpath.NewString(sg.text), true) // an xs:string (§17.1)
 		err := eng.execSequence(body, rt{node: synthetic, pos: i + 1, size: size}, out)
-		if sg.matching {
-			eng.regexGroups = eng.regexGroups[:len(eng.regexGroups)-1]
-		}
+		eng.regexGroups = eng.regexGroups[:len(eng.regexGroups)-1]
 		if err != nil {
 			return err
 		}
@@ -6964,7 +7057,7 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (*keyIndex, 
 				// @composite="yes": the use value's items together form ONE
 				// compound tuple key (key-096/097), not a multi-value key —
 				// the opposite of the composite="no" default just below.
-				k := ks.canon(xpath.CompositeKeyString(xpath.Items(val)), kd.collURI)
+				k := ks.compositeKey(xpath.Items(val), kd.collURI)
 				idx.add(k, node)
 				return
 			}
@@ -7271,6 +7364,18 @@ func (eng *engine) sequenceFromBody(body []instruction, r rt) ([]xpath.Item, err
 			items = append(items, nd)
 			continue
 		}
+		if it := c.RealItem(); it != nil && !c.Atomic() {
+			// An array is atomized to its members, a map or function has no
+			// atomized value (step 3).
+			for _, it := range xpath.Flatten([]xpath.Item{it}) {
+				switch it.(type) {
+				case *xpath.Map, *xpath.Function:
+					return nil, errAt(nil, "err:FOTY0013: a map or function item cannot be part of a string value")
+				}
+				items = append(items, it)
+			}
+			continue
+		}
 		items = append(items, c)
 	}
 	outOfBand(len(frag.Children))
@@ -7543,14 +7648,18 @@ func (eng *engine) keyBody(body []instruction, el *xmltree.Node, ctx rt) (xpath.
 	}
 	frag := newValueFrag()
 	eng.tempOutputDepth++ // no xsl:result-document here (XTDE1480)
-	// Nor is there a current mode but the unnamed one (§5.3.4).
-	mode := eng.curMode
-	eng.curMode = ""
-	if ss := eng.sheet; ss.pkgs != nil {
-		eng.curMode = modeKey(ss.pkgAt(el), "")
+	// Nor is there a current template rule (§6.7), or, in an xsl:sort, a current
+	// mode but the unnamed one (§6.6: "No other instruction changes" it).
+	mode, rule := eng.curMode, eng.applyStack
+	eng.applyStack = nil
+	if el.Local() == "sort" {
+		eng.curMode = ""
+		if ss := eng.sheet; ss.pkgs != nil {
+			eng.curMode = modeKey(ss.pkgAt(el), "")
+		}
 	}
 	err := eng.execSequence(body, ctx, frag)
-	eng.curMode = mode
+	eng.curMode, eng.applyStack = mode, rule
 	eng.tempOutputDepth--
 	if err != nil {
 		return nil, err
@@ -7558,45 +7667,63 @@ func (eng *engine) keyBody(body []instruction, el *xmltree.Node, ctx rt) (xpath.
 	return fragAsSequence(frag), nil
 }
 
-// sortKeyIsNumeric reports whether v is a single, genuinely numeric atomic
-// value (empty is true for an empty-sequence key, which doesn't count either
-// way toward the default data-type="number" inference in sortNodes).
-// The three take the key's ALREADY atomized value (sortNodes atomizes each key
-// once and asks all of its questions of the result).
-func sortKeyIsNumeric(items []xpath.Item) (numeric, empty bool) {
-	if len(items) == 0 {
-		return false, true
-	}
-	if len(items) != 1 {
-		return false, false
-	}
-	a, ok := items[0].(*xpath.Atomic)
-	return ok && a.IsNumeric(), false
+// sortColumnTypes gathers what the keys of a column without a data-type are, to
+// decide how they are compared: by the operator lt, once untyped values are
+// strings (XSLT 3.0 §13.1.2).
+type sortColumnTypes struct {
+	n     int
+	class byte // xpath.OrderClass of the keys
+	mixed bool // there are keys of two classes, or of a type without an order
+	// notDecimal and notExact: a key that is no xs:decimal, and one its double
+	// does not stand for (sortExactDataType).
+	notDecimal, notExact bool
+	float, double        bool
 }
 
-// sortKeyIsOrderableNonString mirrors sortKeyIsNumeric for the date/time/
-// duration family (see xpath.Atomic.IsOrderableNonString).
-func sortKeyIsOrderableNonString(items []xpath.Item) (orderable, empty bool) {
-	if len(items) == 0 {
-		return false, true
+// add takes in a key.
+func (c *sortColumnTypes) add(a *xpath.Atomic) {
+	class, ok := xpath.OrderClass(a)
+	c.n++
+	c.mixed = c.mixed || !ok || c.class != 0 && class != c.class
+	c.class = class
+	if class == 'n' {
+		decimal, exact := xpath.DecimalKey(a)
+		c.notDecimal = c.notDecimal || !decimal
+		c.notExact = c.notExact || !exact
+		c.float = c.float || a.T == xpath.XSfloat
+		c.double = c.double || a.T == xpath.XSdouble
 	}
-	if len(items) != 1 {
-		return false, false
-	}
-	a, ok := items[0].(*xpath.Atomic)
-	return ok && a.IsOrderableNonString(), false
 }
 
-// sortKeyIsUnorderedDuration reports whether the key is a single general
-// xs:duration value (date-053: sorting by that type, with no @data-type, is
-// XTDE1030 — it has no defined 'lt' ordering, unlike yearMonthDuration/
-// dayTimeDuration, which sortKeyIsOrderableNonString already handles).
-func sortKeyIsUnorderedDuration(items []xpath.Item) bool {
-	if len(items) != 1 {
-		return false
+// addText takes in a key that is a string or an untyped value.
+func (c *sortColumnTypes) addText() {
+	c.n++
+	c.mixed = c.mixed || c.class != 0 && c.class != 's'
+	c.class = 's'
+}
+
+// incomparable reports a pair of keys the operator lt does not compare
+// (XTDE1030, XTTE2230).
+func (c *sortColumnTypes) incomparable() bool { return c.mixed && c.n > 1 }
+
+// dataType is the data type the column is compared by, "" for text.
+func (c *sortColumnTypes) dataType() string {
+	switch {
+	case c.class == 0 || c.class == 's' || c.mixed:
+		return ""
+	case c.class == 'n':
+		return inferredNumeric(!c.notDecimal, !c.notExact)
 	}
-	a, ok := items[0].(*xpath.Atomic)
-	return ok && a.IsUnorderedDuration()
+	return sortValueDataType
+}
+
+// sortNumber is a key as a number: its own if it is one, for its string may
+// stand for another (that of an xs:float does not say which double it is).
+func sortNumber(v any, s string) float64 {
+	if a, ok := v.(*xpath.Atomic); ok && a != nil && a.IsNumeric() {
+		return a.Float()
+	}
+	return xpath.ToNumber(s)
 }
 
 // sortValueDataType is an internal compareKey/dataTypes sentinel (never a
@@ -7784,45 +7911,7 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 		}
 		dataTypes[si], orders[si], caseOrders[si], colls[si], collKeys[si] = dt, ord, co, coll, ck
 	}
-	// XSLT 2.0+ §14.3: when @data-type is omitted, a sort key whose value is
-	// always numeric (across every item) defaults to data-type="number"
-	// instead of "text" (sort-013/015/051/062). allNumeric[ki] tracks that
-	// per key column, based on the key's REAL atomic type (not its lexical
-	// shape), so a numeric-looking but genuinely textual key never flips.
-	// allOrderable[ki] tracks the same thing for the date/time/duration
-	// family: with no @data-type, such keys default to comparison BY VALUE
-	// (chronological/by magnitude), not by their lexical string form
-	// (date-019/date-054: dateTime/yearMonthDuration keys sort in instant/
-	// magnitude order, which differs from codepoint string order).
-	allNumeric := make([]bool, len(sorts))
-	anyNumericSeen := make([]bool, len(sorts))
-	allOrderable := make([]bool, len(sorts))
-	anyOrderableSeen := make([]bool, len(sorts))
-	anyUnorderedDuration := make([]bool, len(sorts))
-	// notDecimal and notExact: a numeric key that is no xs:decimal, and one
-	// its double does not stand for (sortExactDataType).
-	notDecimal := make([]bool, len(sorts))
-	notExact := make([]bool, len(sorts))
-	// XTDE1030 tracking: with no @data-type the keys are compared with the
-	// XPath "lt" operator, which is an ERROR between a number and a string
-	// (error-1030a: sorting "1 to 5, 'fred'"). xs:untypedAtomic keys — the
-	// normal case, a node's string value — are exempt: they cast to whatever
-	// the comparison needs.
-	sawNumericKey := make([]bool, len(sorts))
-	sawStringKey := make([]bool, len(sorts))
-	// An xs:untypedAtomic key (a node's string value — by far the commonest
-	// case) compares happily against a string or a number, because it casts to
-	// whatever the comparison needs. It does NOT compare against a date/time/
-	// duration: the value comparison would have to cast it to xs:string, and
-	// xs:string lt xs:date is a type error — which xsl:sort reports as
-	// XTDE1030 (sort-080 sorts untyped @at attributes together with a real
-	// xs:date).
-	sawUntypedKey := make([]bool, len(sorts))
-	sawTemporalKey := make([]bool, len(sorts))
-	for si, sk := range sorts {
-		allNumeric[si] = sk.dataType == nil
-		allOrderable[si] = sk.dataType == nil
-	}
+	types := make([]sortColumnTypes, len(sorts)) // of the columns without a data-type
 	n, nk := len(nodes), len(sorts)
 	items := make([]sortItem, n)
 	// One flat array per column serves every item's keys and vals (and nums
@@ -7862,15 +7951,7 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 						// (In 1.0 compatibility mode a plural key is its
 						// first item.)
 						if sk.dataType == nil {
-							if allNumeric[si] {
-								anyNumericSeen[si] = true
-								allNumeric[si] = false
-							}
-							if allOrderable[si] {
-								anyOrderableSeen[si] = true
-								allOrderable[si] = false
-							}
-							sawUntypedKey[si] = true
+							types[si].addText()
 						}
 						k.keys[si] = xpath.NodeSetString(ns[:1])
 						continue
@@ -7883,13 +7964,7 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 				// No @select and no body: select="." (XSLT 3.0 §13.1.1), here
 				// of a plain node, as above.
 				if sk.dataType == nil {
-					if allNumeric[si] {
-						anyNumericSeen[si], allNumeric[si] = true, false
-					}
-					if allOrderable[si] {
-						anyOrderableSeen[si], allOrderable[si] = true, false
-					}
-					sawUntypedKey[si] = true
+					types[si].addText()
 				}
 				k.keys[si] = node.StringValue()
 				continue
@@ -7904,64 +7979,20 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 			// surfaced before as well: the inference checks that used to
 			// atomize first treated an error as an empty key, changing no
 			// state, so nothing observable happened between there and here.
-			// The usual one value is held in a stack array, not a sequence
-			// allocated per key; a plural key only needs its count, for the
-			// XTTE1020 below.
-			var oneAtom [1]xpath.Item
-			atoms := oneAtom[:0]
 			atom, nAtoms, aerr := xpath.AtomizeOperand(v)
-			if aerr != nil {
+			switch {
+			case aerr != nil:
 				return nil, aerr
-			}
-			if nAtoms == 1 {
-				oneAtom[0] = atom
-				atoms = oneAtom[:1]
-			} else if nAtoms > 1 {
+			case nAtoms > 1:
+				// XTTE1020: a sort key value of more than one item, after
+				// atomization and any conversion, is a type error.
 				return nil, errAt(sk.el, "err:XTTE1020: the xsl:sort key value is a sequence of %d items", nAtoms)
-			} else if nAtoms == 0 && sk.dataType == nil {
+			case sk.dataType != nil:
+			case nAtoms == 0:
 				none.add(i, si, n, nk)
-			}
-			if allNumeric[si] {
-				if num, empty := sortKeyIsNumeric(atoms); !empty {
-					anyNumericSeen[si] = true
-					if !num {
-						allNumeric[si] = false
-					}
-				}
-			}
-			if allOrderable[si] {
-				if ord, empty := sortKeyIsOrderableNonString(atoms); !empty {
-					anyOrderableSeen[si] = true
-					if !ord {
-						allOrderable[si] = false
-					}
-				}
-			}
-			if sk.dataType == nil && sortKeyIsUnorderedDuration(atoms) {
-				anyUnorderedDuration[si] = true
-			}
-			// XTTE1020: after atomization and any @data-type conversion, a
-			// sort key value that is a sequence of more than one item is a
-			// type error (error-1020a: select="(.,.,.)").
-			if len(atoms) > 1 {
-				return nil, errAt(sk.el, "err:XTTE1020: the xsl:sort key value is a sequence of %d items", len(atoms))
-			}
-			if sk.dataType == nil && len(atoms) == 1 {
-				if a, ok := atoms[0].(*xpath.Atomic); ok {
-					switch {
-					case a.IsNumeric():
-						sawNumericKey[si] = true
-						decimal, exact := xpath.DecimalKey(a)
-						notDecimal[si] = notDecimal[si] || !decimal
-						notExact[si] = notExact[si] || !exact
-					case a.T == xpath.XSuntypedAtomic:
-						sawUntypedKey[si] = true
-					case a.IsStringFamily():
-						sawStringKey[si] = true
-					}
-					if a.IsOrderableNonString() {
-						sawTemporalKey[si] = true
-					}
+			default:
+				if a, ok := atom.(*xpath.Atomic); ok {
+					types[si].add(a)
 				}
 			}
 			k.keys[si] = s
@@ -7970,21 +8001,14 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 		items[i] = k
 	}
 	for si, sk := range sorts {
-		switch {
-		case sk.dataType != nil:
-		case sawNumericKey[si] && sawStringKey[si]:
-			return nil, errAt(sk.el, "err:XTDE1030: xsl:sort key values of incomparable types (numeric and string)")
-		case sawTemporalKey[si] && (sawUntypedKey[si] || sawStringKey[si] || sawNumericKey[si]):
-			return nil, errAt(sk.el, "err:XTDE1030: xsl:sort key values of incomparable types (a date/time/duration value alongside an untyped, string or numeric one)")
-		case anyUnorderedDuration[si]:
-			// A general xs:duration key has no defined ordering with
-			// @data-type left to its default (date-053): XTDE1030, not a
-			// silent fallback to lexical string or value comparison.
-			return nil, errAt(sk.el, "err:XTDE1030: xsl:sort key value of type xs:duration does not support ordering; specify @data-type or @collation")
-		case allNumeric[si] && anyNumericSeen[si]:
-			dataTypes[si] = inferredNumeric(!notDecimal[si], !notExact[si])
-		case allOrderable[si] && anyOrderableSeen[si]:
-			dataTypes[si] = sortValueDataType
+		if sk.dataType != nil {
+			continue
+		}
+		if types[si].incomparable() {
+			return nil, errAt(sk.el, "err:XTDE1030: the xsl:sort key values are not all of types that can be ordered with one another; cast them, or specify @data-type")
+		}
+		if dt := types[si].dataType(); dt != "" {
+			dataTypes[si] = dt
 		}
 	}
 	// A numeric column is converted ONCE per item here; compareKey used to
@@ -8001,7 +8025,11 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 			items[i].nums = numsFlat[i*nk : (i+1)*nk : (i+1)*nk]
 			for ki := range sorts {
 				if dataTypes[ki] == "number" || dataTypes[ki] == sortExactDataType {
-					items[i].nums[ki] = xpath.ToNumber(items[i].keys[ki])
+					f := sortNumber(items[i].vals[ki], items[i].keys[ki])
+					if types[ki].float && !types[ki].double {
+						f = float64(float32(f)) // the least common type of floats and decimals
+					}
+					items[i].nums[ki] = f
 				}
 			}
 		}
@@ -8185,13 +8213,13 @@ func childrenOf(n *xmltree.Node) xpath.NodeSet {
 	return xpath.NodeSet(n.Children[:len(n.Children):len(n.Children)])
 }
 
-func findParam(params []*VarDef, name xmltree.Name) *VarDef {
-	for _, p := range params {
+func paramIndex(params []*VarDef, name xmltree.Name) int {
+	for i, p := range params {
 		if p.name.Local == name.Local && p.name.Space == name.Space {
-			return p
+			return i
 		}
 	}
-	return nil
+	return -1
 }
 
 func elOrDoc(el, doc *xmltree.Node) *xmltree.Node {

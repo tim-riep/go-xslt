@@ -197,7 +197,7 @@ func ToString(o Object) string {
 }
 
 // NodeSetString is ToString of a node set: the string value of its first
-// node in document order, or "" for an empty set.
+// node, or "" for an empty set.
 func NodeSetString(ns NodeSet) string {
 	if len(ns) == 0 {
 		return ""
@@ -256,18 +256,15 @@ func NormalizeNodes(ns []*xmltree.Node) []*xmltree.Node { return NodeSet(ns).nor
 // set holding just that node (a typed node's value normalized by its type).
 func NodeString(n *xmltree.Node) string { return nodeStringValue(n) }
 
-// first returns the node first in document order.
+// first returns the first node of the sequence. That is the first one in
+// document order only for what a path gives: reverse($n) and sort($n) are
+// node sets in an order of their own, and XPath 3.1 speaks of the first item
+// (§3.1.5.2 for 1.0 compatibility; XSLT 3.0 §5.6.1, §11.4.3).
 func (ns NodeSet) first() *xmltree.Node {
 	if len(ns) == 0 {
 		return nil
 	}
-	best := ns[0]
-	for _, n := range ns[1:] {
-		if docOrderBefore(n, best) {
-			best = n
-		}
-	}
-	return best
+	return ns[0]
 }
 
 // Detach returns ns as a set of its own: a copy, when ns may alias a scratch

@@ -118,6 +118,14 @@ func sdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 }
 
 func (n *sdSourceDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
+	rule := eng.applyStack // no current template rule in here (§6.7)
+	eng.applyStack = nil
+	err := n.run(eng, r, out)
+	eng.applyStack = rule
+	return err
+}
+
+func (n *sdSourceDocument) run(eng *engine, r rt, out *xmltree.Node) error {
 	href, err := eng.evalAVT(n.href, n.el, r)
 	if err != nil {
 		return err

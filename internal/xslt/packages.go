@@ -72,7 +72,7 @@ func parsePkgVersion(s string) (pkgVersion, bool) {
 		}
 		v.parts = append(v.parts, n)
 	}
-	if named && !reXMLNCName.MatchString(suffix) {
+	if named && !isNCName(suffix) {
 		return v, false
 	}
 	v.suffix = suffix

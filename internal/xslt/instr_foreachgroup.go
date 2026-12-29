@@ -259,6 +259,14 @@ func (n *fegInstr) population(eng *engine, r rt) ([]*xmltree.Node, error) {
 }
 
 func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
+	rule := eng.applyStack // no current template rule in here (§6.7)
+	eng.applyStack = nil
+	err := n.run(eng, r, out)
+	eng.applyStack = rule
+	return err
+}
+
+func (n *fegInstr) run(eng *engine, r rt, out *xmltree.Node) error {
 	pop, err := n.population(eng, r)
 	if err != nil {
 		return err

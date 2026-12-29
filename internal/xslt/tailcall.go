@@ -235,22 +235,24 @@ func (eng *engine) runTailTemplate(tmpl *Template, r rt, out *xmltree.Node, supp
 
 // callInTail reports whether the marked call n of tmpl is left to
 // runTailTemplate, and hands it the parameters then.
-func (eng *engine) callInTail(n *callTemplate, tmpl *Template, tunnelIn map[string]xpath.Object, r rt) (bool, error) {
+func (eng *engine) callInTail(n *callTemplate, tmpl *Template, tunnelIn map[string]xpath.Object, w *withParams) (bool, error) {
 	t := &eng.patState().tail
 	if t.tmpl != tmpl || t.again || eng.depth != t.depth+n.tail || eng.inMerge || eng.inStreamable || disableTailCalls {
 		return false, nil
 	}
-	return true, eng.supplyTail(t, tmpl, n.params, tunnelIn, r)
+	return true, eng.supplyTail(t, tmpl, w, tunnelIn)
 }
 
-func (eng *engine) supplyTail(t *tailState, tmpl *Template, params []*VarDef, tunnelIn map[string]xpath.Object, r rt) error {
-	supplied := t.supplied
-	if len(supplied) != len(tmpl.params) {
-		supplied = make([]suppliedParam, len(tmpl.params))
-	}
-	clear(supplied)
-	if err := eng.supplyParams(tmpl, params, r, supplied); err != nil {
-		return err
+func (eng *engine) supplyTail(t *tailState, tmpl *Template, w *withParams, tunnelIn map[string]xpath.Object) error {
+	var supplied []suppliedParam
+	if w != nil {
+		if supplied = t.supplied; len(supplied) != len(tmpl.params) {
+			supplied = make([]suppliedParam, len(tmpl.params))
+		}
+		clear(supplied)
+		if err := eng.supplyParams(tmpl, w, supplied); err != nil {
+			return err
+		}
 	}
 	t.again, t.supplied, t.tunnel = true, supplied, tunnelIn
 	return nil
@@ -288,11 +290,15 @@ func (eng *engine) applyInTail(n *applyTemplates, r rt) (bool, error) {
 	if tmpl.ctxItem != nil || !tmpl.versionOK {
 		return false, nil
 	}
-	tunnelIn, err := eng.tunnelFrom(n.params, r)
+	var w *withParams
+	if len(n.params) > 0 {
+		w = &withParams{defs: n.params, r: r}
+	}
+	tunnelIn, err := eng.tunnelFrom(w)
 	if err != nil {
 		return true, err
 	}
-	if err := eng.supplyTail(t, tmpl, n.params, tunnelIn, r); err != nil {
+	if err := eng.supplyTail(t, tmpl, w, tunnelIn); err != nil {
 		return true, err
 	}
 	t.apply, t.node, t.mode = tmpl, node, mode

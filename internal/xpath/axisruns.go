@@ -601,7 +601,7 @@ func (s *ArgStack) runningSum(ns NodeSet) (float64, bool) {
 	if !r.summed {
 		r.summed = true
 		r.sums = make([]float64, 0, len(r.nodes))
-		sum := 0.0
+		sum := negZero
 		for _, nd := range r.nodes {
 			if !NodeAtomizesUntyped(nd) {
 				break

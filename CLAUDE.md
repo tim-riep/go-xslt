@@ -22,6 +22,8 @@ dragging in the GUI's Wails/CGo dependencies:
   `github.com/tim-riep/go-xslt/engine`). Re-exports `internal/engine` via type
   aliases: `Transform(Request) Result`, `TransformTo(io.Writer, Request) Result`
   (bounded-memory output), `Request`/`Result`/`Diagnostic`/…
+  `Request.StylesheetURI` is where the stylesheet was read from: its static base
+  URI only (imports, file access and result documents stay with `BaseDir`).
   `Request.SourceURI` is where the source was read from (a path or URI): it is
   the source document's document-uri and base-uri; `BaseDir` stays the
   stylesheet's (imports, static base, result-document hrefs). Empty: the source
@@ -391,7 +393,7 @@ Desktop GUI (**run from `desktop/`**):
   with `BenchmarkBuiltinCall`). A new function without a catalogue line fails
   `TestBuiltinCatalogComplete`; do not add ad-hoc argument-type checks to an
   implementation. Function-typed parameters are checked as `function(*)`;
-  under `Context.BC10` the rules of 1.0 compatibility mode apply in its place
+  under `Context.BC10` the rules of 1.0 compatibility mode come first
   (`sigForm.compat10`: the first item, fn:string, fn:number; §3.1.5.2).
 - **`Stylesheet.NoNextMatch`** (compile.go) is set when no module of the
   stylesheet — used packages and overrides included, one compiler compiles
@@ -1577,8 +1579,8 @@ Desktop GUI (**run from `desktop/`**):
   value in place only when it is the very front (or back) of a buffer it
   made, up to the buffer's used end (`within` + the slot's length); a slice
   it handed out is capacity-cut. `dvBucketClass` must give two values
-  `dvEqual` finds equal the same key, `ComparableClass` must partition values
-  as `CompareAtomic`'s second result does, and `CollatedIndex` needs a
+  `dvEqual` finds equal the same key, `OrderClass` must partition values
+  as the operator lt does, and `CollatedIndex` needs a
   collation that is a total preorder (`TestValueClasses`,
   `TestCollatedIndexMatchesScan`): a new atomic type goes into the first two.
   `keyScope` searches an entry list for a subtree's part, which is contiguous
@@ -2154,17 +2156,17 @@ Desktop GUI (**run from `desktop/`**):
 - **Rules of the coverage round** (tests for what the W3C suites do not reach;
   spec_*_test.go in internal/xpath, ins_*_test.go in internal/xslt).
   *Arguments* are checked in ONE place, in 1.0 compatibility mode too
-  (`sigForm.compat10`): there a parameter for a node, a map, an array or a
-  function refuses another value, one for xs:string or xs:double converts. An
+  (`sigForm.compat10`): there an argument of another type than expected is
+  converted by `convert10` (first item; fn:string for xs:string, fn:number for
+  xs:double and for xs:numeric, where XPath 1.0 had numbers), and what that gives
+  goes through the usual rules like any argument (Round 76; before, an xs:date
+  parameter took an xs:dateTime). An
   implementation therefore reads them with `stringParam`, `mapParam`,
-  `arrayParam`, `hofFunc` and does not check again; for xs:QName, numeric and
-  xs:anyAtomicType it must, since the mode leaves those to it.
+  `arrayParam`, `hofFunc` and does not check again.
   The mode is for STATIC calls only: a function item, a partial application or a
   call made by fn:for-each has a context without it (`Context.forItem`), and
   whoever makes a new kind of function item takes that context too. The arguments
-  of a stylesheet function never follow it (XSLT 3.0 §10.3.2). `pass10` says
-  that compat10 has nothing to do, so a change to one is made in the other;
-  `sigForm.self10` (fn:concat) skips both, for an implementation that answers
+  of a stylesheet function never follow it (XSLT 3.0 §10.3.2). `sigForm.self10` (fn:concat) skips it, for an implementation that answers
   every argument exactly as compat10 would. `TestCompat10StaticCallsOnly`,
   `TestCompat10EmptyArguments`.
   *Patterns*: an error while matching means "no match" for every pattern of the
@@ -2616,6 +2618,45 @@ Desktop GUI (**run from `desktop/`**):
   `TestInnerContextsKnowTheOuterOne`, `TestMadeOfLiteral`,
   `TestPatternsHaveTheStaticContext`, `TestDefaultCollationEverywhere`,
   `TestPatternPredicatesHaveABooleanValue`, `TestTestsHaveABooleanValue`.
+- **Round 76's rules** (functions and the dynamic context, XSLT 3.0 §5.3.4, compared construct by
+  construct with another processor). *xsl:with-param* values are `withParams`: evaluated
+  in the context of the instruction, before mode, template rule, merge group or scopes
+  change for the callee (`supplyParams` in `invokeRule` and `invokeTemplate`), and once,
+  however many nodes xsl:apply-templates selects (`many`); a nil one means no parameters,
+  and the paths without any must stay free of it. Whoever invokes a template hands the
+  VALUES on. *The current template rule* is absent (`eng.applyStack` nil, XTDE0560) in
+  xsl:iterate, xsl:for-each-group, xsl:merge, xsl:source-document, xsl:analyze-string and
+  the content of xsl:sort and xsl:merge-key (§6.7); the mode only in xsl:sort (§6.6);
+  captured substrings are empty in xsl:non-matching-substring. *A function called
+  dynamically*, an inline function included, has none of the host's part of the context
+  (`xpath.Context.HostAbsent`, `absentInItems`): a new function of that part goes into
+  that table. `eng.ambiguous` is on-multiple-match="fail", for xsl:next-match and
+  xsl:apply-imports too. An argument of a stylesheet function that cannot be converted
+  has the error of its atomization or cast (`DeclaredTypeError`). `NodeSet.first` is the
+  first item, not the first in document order. *Prefixes*: math:, map:, array:, fn: and
+  xs: mean what they are bound to, and only unbound the namespaces they usually stand
+  for. Whoever checks the names of an expression (`NameUses`) calls `NameUse.Rebind`
+  for a function, which writes the namespace into the expression, so that nothing
+  asks during a run; a QName from a string takes `Context.prefixURI`. *Numbers*: `NumberInSequence`
+  (numberseq.go) is THE place for further numbering sequences, of format-integer,
+  format-date and xsl:number. `Template.lastName` keeps rules of another name from being
+  matched where a mode has too few for an index (`rulesNamed`). *Items that are no nodes* (maps, arrays,
+  functions) reach every place nodes do: simple content atomizes them (`sequenceFromBody`),
+  xsl:copy and the built-in rules hand them to `emitSequenceValue`, which flattens arrays
+  for a tree; a result with an item-separator (NoAtomicMerge without KeepDocItems) IS a
+  tree. *Comparing values*: `CompareAtomic` answers for some pairs no operator
+  compares (a date and a dateTime); what may be compared is `cmpTypeError`'s to say, by
+  classes `OrderClass` (lt). xsl:sort and xsl:merge-key gather the types of a column in
+  `sortColumnTypes` (XTDE1030, XTTE2230 for a pair lt has no answer for) and take a
+  number from the value, never from its text (`sortNumber`). `KeyString` marks what is
+  no string with a NUL, so that a collation leaves it alone (`KeyIsText`); the values of
+  a composite key are folded one by one. *Lexical spaces*
+  of names, languages and doubles are read by functions (`xmltree.IsNCName`, `IsName`,
+  `IsNmtoken`, `xpath.IsLanguage`, `isDoubleLex`), never by a regular expression; their
+  definitions as such stand in lexscan_test.go. Differences to the other
+  processor that the text settles: current-merge-group#0 has no value, `current()` in an
+  inline function is the item of the expression. Tests: itemkinds_test.go, norule_test.go,
+  withparam_test.go, numberseq_test.go, valueorder_test.go, valuepairs_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

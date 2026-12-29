@@ -301,6 +301,9 @@ func (d deepEq) item(a, b Item) bool {
 	if d.coll != nil && isComparableAsString(aa) && isComparableAsString(bb) {
 		return d.strEq(aa.Lexical(), bb.Lexical())
 	}
+	if cmpTypeError("=", aa, bb) != nil {
+		return false // a date is no dateTime, whatever instant it starts at
+	}
 	cmp, ok := atomicCompare(aa, bb)
 	return ok && cmp == 0
 }

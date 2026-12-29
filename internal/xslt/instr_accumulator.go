@@ -267,6 +267,11 @@ func acc2focus(ctx *xpath.Context) error {
 // the document, and returns the memoized value for the relevant node.
 func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xpath.Object, bool, error) {
 	nameStr := xpath.ToString(args[0])
+	if strings.IndexByte(nameStr, ':') >= 0 {
+		if err := checkQNameArg(env, nameStr, "XTDE3340"); err != nil {
+			return nil, true, err
+		}
+	}
 	def := eng.accNamed(env.el, nameStr)
 	if def == nil {
 		return nil, true, errAt(nil, "err:XTDE3340: no xsl:accumulator named %q", nameStr)

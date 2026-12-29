@@ -107,6 +107,7 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 				u.Ref.Local = v.hidden
 			}
 		case xpath.UseFunc:
+			u.Rebind(uri)
 			standard, known, arityOK := xpath.StandardFunction(uri, u.Local, u.Arity)
 			if !standard {
 				if uri != NS {

@@ -353,7 +353,7 @@ func plainStringItem(o Object) (string, bool) {
 	case string:
 		return v, true
 	case *Atomic:
-		if v.T == XSstring || v.T == XSuntypedAtomic {
+		if isStringType(v.T) || v.T == XSuntypedAtomic {
 			return v.Lexical(), true
 		}
 	case Sequence:
@@ -1337,7 +1337,7 @@ func generateIDComparison(n *CompareExpr, ctx *Context) (Object, bool) {
 // function would do anything else.
 func generateIDNode(fc *FuncCall, ctx *Context) (n *xmltree.Node, empty, ok bool) {
 	if len(fc.Args) == 0 {
-		if ctx.Node == nil {
+		if ctx.Node == nil || ctx.Node.SynthCtx() { // no node: the function's error
 			return nil, false, false
 		}
 		return ctx.Node, false, true

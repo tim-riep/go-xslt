@@ -343,27 +343,6 @@ func (a *Atomic) IsNumeric() bool { return isNumericType(a.T) }
 // xs:untypedAtomic, which is deliberately type-agnostic).
 func (a *Atomic) IsStringFamily() bool { return isStringType(a.T) }
 
-// IsOrderableNonString reports whether a's type is comparable via
-// CompareAtomic but is neither numeric nor string-family (the date/time and
-// yearMonthDuration/dayTimeDuration primitives) — for hosts implementing
-// xsl:sort's default comparison, which for such values orders by VALUE
-// rather than by their lexical string form (date-019/date-054: dateTime/
-// yearMonthDuration keys with no @data-type sort chronologically/by
-// magnitude, not lexically). The general xs:duration is deliberately
-// excluded: it has no defined 'lt' ordering (mixed month/second components
-// aren't totally comparable), so a host sorting by it with no @data-type
-// must reject it (XTDE1030 — date-053), not silently order it somehow.
-func (a *Atomic) IsOrderableNonString() bool {
-	if a.IsNumeric() || isComparableAsString(a) || a.T == XSduration {
-		return false
-	}
-	return isDateTimeType(a.T) || isDurationType(a.T)
-}
-
-// IsUnorderedDuration reports whether a is the general xs:duration type
-// (not a yearMonthDuration/dayTimeDuration subtype) — see IsOrderableNonString.
-func (a *Atomic) IsUnorderedDuration() bool { return a.T == XSduration }
-
 // Float returns the value as a float64 (for numeric and where meaningful).
 func (a *Atomic) Float() float64 {
 	switch {

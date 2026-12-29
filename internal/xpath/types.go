@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
 )
 
 // mkey is the op:same-key canonical form of a map key: a category plus a
@@ -110,79 +111,60 @@ func mapKey(it Item) mkey {
 //   - date/time values: eq compares by instant, not by the original lexical
 //     timezone spelling (two equivalent offsets, e.g. -05:00 and its UTC
 //     form, are eq) — key-069.
+//
+// Every value that is not a string starts with a NUL, which no string has.
 func KeyString(it Item) string {
-	// Route every representation (a bare Go scalar, an *Atomic, OR a
-	// synthetic text node stamped with ItemAtomTypeTag — a for-each/filter/
-	// analyze-string context item over an atomic sequence, e.g. the integers
-	// of "97 to 105" in key-073/074/075) through the SAME typed conversion
-	// toAtomic already gives fn:data(): only that recovers the item's real
-	// type (XSinteger, say) instead of falling through to its bare lexical
-	// text with no numeric/date-time category at all.
+	// Every representation (a bare Go value, an *Atomic, or a text node that
+	// stands for an atomic value, as in a loop over 97 to 105) goes through the
+	// conversion of fn:data, which knows its type.
 	a, err := toAtomic(it)
 	if err != nil {
 		return itemString(it)
 	}
-	switch {
-	case a.IsNumeric():
+	if a.IsNumeric() {
 		return numericKeyString(a)
-	case isDateTimeType(a.T):
-		t := a.T
-		if t == XSdateTimeStamp {
-			t = XSdateTime
-		}
-		if a.hasTZ {
-			return "x:" + t.String() + ":Z:" + formatDateTime(t, a.tmv().UTC(), false)
-		}
-		return "x:" + t.String() + "::" + formatDateTime(t, a.tmv(), false)
-	case a.T == XSqname || a.T == XSnotation:
-		// A QName/NOTATION value IS its expanded name (XSD 1.0 Part 2
-		// §3.2.18/§3.2.19), and "eq" compares exactly that — the prefix is
-		// lexical spelling only. Three attributes written one:mp3, first:mp3
-		// and (default-namespaced) mp3 are therefore ONE key value, which is
-		// the whole point of notation-0305. The "q:" tag keeps such a value
-		// from colliding with an unrelated string that happens to be spelled
-		// the same way, exactly as "n:" does for numerics above.
-		return "q:{" + a.qnv().Space + "}" + a.qnv().Local
-	default:
-		return a.Lexical()
 	}
+	if k, ok := otherBucketKey(a); ok {
+		// Booleans, dates and times by their instant, durations, QNames by their
+		// expanded name, binary values: what eq compares.
+		return "\x00" + k
+	}
+	return a.Lexical()
 }
 
-// numericKeyString renders a numeric key value's "n:"-tagged canonical form.
-// Deliberately NOT mapKey's exact-value-space rational form: xsl:key/key()
-// compare like "eq", which for two DIFFERENT numeric subtypes promotes the
-// narrower one up to the wider one's precision (decimal cast to double, in
-// particular, so number(q)=3.7 (a double) and the literal 3.7 (a decimal)
-// must be one key even though their EXACT binary/decimal values differ —
-// key-004). a.Lexical() already IS that shared canonical form: XPath's
-// number-to-string rule renders every numeric subtype's value through the
-// same "shortest round-trip" text (integer 1, decimal 1.0 and double 1.0 all
-// render "1"; a double and a decimal holding the same 3.7 both render
-// "3.7"), so reusing it (unlike mapKey, which intentionally keeps xs:double
-// and xs:decimal apart) gives exactly the cross-subtype unification "eq"
-// needs. The "n:" tag only keeps a number from colliding with an unrelated,
-// identically-spelled explicit string (key-081). NaN is the one exception:
-// "eq" never considers NaN equal to anything, not even another NaN, so
-// (unlike mapKey, which treats every NaN as one map key) each NaN here gets
-// a unique, never-matching key instead of the shared literal text "NaN".
+// numericKeyString is KeyString of a number: its shortest decimal form, which
+// a decimal and the double nearest to it share, as eq finds them equal (a map
+// key, op:same-key, tells them apart). NaN is equal to nothing, so each one is
+// a key of its own; zero has no sign.
 func numericKeyString(a *Atomic) string {
-	if (a.T == XSdouble || a.T == XSfloat) && math.IsNaN(a.f) {
-		return fmt.Sprintf("nan:%p", new(byte))
+	if a.T == XSdouble || a.T == XSfloat {
+		if math.IsNaN(a.f) {
+			return fmt.Sprintf("\x00nan:%p", new(byte))
+		}
+		if a.f == 0 {
+			return "\x00n:0"
+		}
 	}
-	return "n:" + a.Lexical()
+	return "\x00n:" + a.Lexical()
 }
 
-// CompositeKeyString joins a fixed-order tuple of items into the single
-// canonical key string for an xsl:key/@composite="yes" declaration (key-096/
-// 097): unlike the default (composite="no") multi-value key, where a
-// use-sequence's items each index the node SEPARATELY, a composite key's
-// items together form ONE compound key — so items are joined (each rendered
-// via KeyString, length-prefixed so no arity/content combination can collide
-// with another) rather than indexed individually.
-func CompositeKeyString(items []Item) string {
+// KeyIsText reports whether a KeyString is that of a string, which a collation
+// compares.
+func KeyIsText(k string) bool { return k == "" || k[0] != 0 }
+
+// CompositeKeyString is the one key string of the items of a composite xsl:key
+// (XSLT 3.0 §20.2.2): equal for sequences that are deep-equal, in which NaN is
+// equal to itself. canon is applied to the strings among them, for a collation.
+func CompositeKeyString(items []Item, canon func(string) string) string {
 	b := strconv.Itoa(len(items))
 	for _, it := range items {
 		s := KeyString(it)
+		if strings.HasPrefix(s, "\x00nan:") {
+			s = "\x00nan"
+		} else if canon != nil && KeyIsText(s) {
+			s = canon(s)
+			b += ":s"
+		}
 		b += ":" + strconv.Itoa(len(s)) + ":" + s
 	}
 	return b

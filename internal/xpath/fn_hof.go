@@ -124,7 +124,7 @@ func lookupFunction(ctx *Context, ns, local string, arity int) (*Function, bool)
 		captured := ctx
 		if ctx != nil {
 			ctx.capture()
-			captured = ctx.forItem()
+			captured = ctx.forItem(local)
 		}
 		return sigApply(&Function{Arity: arity, NS: ns, Name: local, Call: func(args []Object) (Object, error) {
 			if !registryHas(ns, local) {
@@ -141,7 +141,7 @@ func lookupFunction(ctx *Context, ns, local string, arity int) (*Function, bool)
 		if hc, ok := ctx.Funcs.(HostFuncCatalog); ok {
 			if lo, hi, known := hc.HostFuncArity(ns, local); known && arity >= lo && arity <= hi {
 				ctx.capture()
-				captured, hostLocal := ctx.forItem(), local
+				captured, hostLocal := ctx.forItem(local), local
 				return &Function{Arity: arity, NS: ns, Name: local, Call: func(args []Object) (Object, error) {
 					v, ok, err := captured.Funcs.ResolveFunc("", hostLocal, args, captured)
 					if err != nil {
@@ -225,13 +225,7 @@ func hofFunctionLookup(ctx *Context, args []Object) (Object, error) {
 	}
 	ns := q.qnv().Space
 	if ns == "" && q.qnv().Prefix != "" {
-		if n, ok := nsForKnownPrefix(q.qnv().Prefix); ok {
-			ns = n
-		} else if ctx.NS != nil {
-			if n, ok := ctx.NS.ResolveNS(q.qnv().Prefix); ok {
-				ns = n
-			}
-		}
+		ns, _ = ctx.prefixURI(q.qnv().Prefix)
 	}
 	// Note: an empty namespace URI is NOT defaulted to the fn namespace — a QName
 	// in no namespace names no built-in function, so the lookup yields ().

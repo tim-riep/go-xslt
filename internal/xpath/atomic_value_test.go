@@ -129,6 +129,9 @@ func TestTyKeyString(t *testing.T) {
 		{NewQName(xmltree.Name{Space: "urn:a", Local: "x", Prefix: "p"}), NewQName(xmltree.Name{Space: "urn:a", Local: "x", Prefix: "q"})},
 		{NewString("a"), NewUntyped("a")},
 		{float64(2), NewInteger(2)},
+		{dt("2000-01-01T12:00:00"), dt("2000-01-01T12:00:00Z")}, // the implicit timezone
+		{NewDouble(0), NewDouble(math.Copysign(0, -1))},
+		{NewDuration(XSyearMonthDuration, Duration{}), NewDuration(XSdayTimeDuration, Duration{})},
 	}
 	for _, c := range eq {
 		if KeyString(c.a) != KeyString(c.b) {
@@ -138,9 +141,10 @@ func TestTyKeyString(t *testing.T) {
 	ne := []struct{ a, b Item }{
 		{NewString("4"), NewInteger(4)},
 		{NewDouble(math.NaN()), NewDouble(math.NaN())},
-		{dt("2000-01-01T12:00:00"), dt("2000-01-01T12:00:00Z")},
 		{NewQName(xmltree.Name{Space: "urn:a", Local: "x"}), NewString("x")},
 		{NewInteger(1), NewInteger(2)},
+		{NewString("n:4"), NewInteger(4)},
+		{NewString("true"), true},
 	}
 	for _, c := range ne {
 		if KeyString(c.a) == KeyString(c.b) {
@@ -151,7 +155,7 @@ func TestTyKeyString(t *testing.T) {
 		t.Errorf("a non-atomizable item keys by its (empty) string value")
 	}
 	// Composite keys: the tuple as a whole, order and arity significant.
-	if CompositeKeyString([]Item{NewString("a"), NewInteger(1)}) != CompositeKeyString([]Item{NewUntyped("a"), NewDouble(1)}) {
+	if CompositeKeyString([]Item{NewString("a"), NewInteger(1)}, nil) != CompositeKeyString([]Item{NewUntyped("a"), NewDouble(1)}, nil) {
 		t.Errorf("composite keys of eq tuples must match")
 	}
 	for _, pair := range [][2][]Item{
@@ -159,7 +163,7 @@ func TestTyKeyString(t *testing.T) {
 		{{NewString("a:1"), NewString("b")}, {NewString("a"), NewString("1:b")}},
 		{{NewString("a")}, {NewString("a"), NewString("")}},
 	} {
-		if CompositeKeyString(pair[0]) == CompositeKeyString(pair[1]) {
+		if CompositeKeyString(pair[0], nil) == CompositeKeyString(pair[1], nil) {
 			t.Errorf("composite keys %v and %v must differ", pair[0], pair[1])
 		}
 	}
@@ -243,7 +247,7 @@ func TestTyConversions(t *testing.T) {
 		{"s", "s"}, {true, "true"}, {false, "false"},
 		{math.NaN(), "NaN"}, {math.Inf(1), "Infinity"}, {math.Inf(-1), "-Infinity"},
 		{float64(12), "12"}, {0.5, "0.5"}, {1e21, "1000000000000000000000"},
-		{NodeSet{}, ""}, {NodeSet{b, a}, "x"}, {Sequence{}, ""},
+		{NodeSet{}, ""}, {NodeSet{b, a}, " 4.5 "}, {Sequence{}, ""},
 		{Sequence{NewInteger(3), NewInteger(4)}, "3"}, {NewDouble(2), "2"},
 		{NewMap(), ""}, {NewArray(nil), ""},
 		{Sequence{true}, "true"}, {Sequence{false}, "false"}, {Sequence{"x"}, "x"},
@@ -297,23 +301,11 @@ func TestTyDocumentOrderUnnumbered(t *testing.T) {
 			t.Errorf("position %d: %s, want %s", i, ns[i].Local(), want[i].Local())
 		}
 	}
-	if ToString(NodeSet{b, c}) != c.StringValue() {
-		t.Errorf("string() of a node-set is the first node's in document order")
-	}
 }
 
 // TestTyAtomicAccessors pins the small exported accessors on *Atomic.
 func TestTyAtomicAccessors(t *testing.T) {
-	ymd, _ := CastTo(NewString("P1Y"), XSyearMonthDuration)
-	dur, _ := CastTo(NewString("P1Y"), XSduration)
 	date, _ := CastTo(NewString("2000-01-01Z"), XSdate)
-	if !date.IsOrderableNonString() || !ymd.IsOrderableNonString() || dur.IsOrderableNonString() ||
-		NewInteger(1).IsOrderableNonString() || NewString("a").IsOrderableNonString() {
-		t.Errorf("IsOrderableNonString: xs:duration has no ordering; dates and the two subtypes do")
-	}
-	if !dur.IsUnorderedDuration() || ymd.IsUnorderedDuration() {
-		t.Errorf("IsUnorderedDuration")
-	}
 	if !NewString("a").IsStringFamily() || NewUntyped("a").IsStringFamily() {
 		t.Errorf("IsStringFamily: xs:untypedAtomic is not in the string family")
 	}

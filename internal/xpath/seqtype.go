@@ -1640,6 +1640,16 @@ func itemAsFunction(it Item) *Function {
 	}}
 }
 
+// DeclaredTypeError is the error of a function call whose argument
+// CoerceToDeclaredTypeCtx did not bring to the type asType.
+func DeclaredTypeError(asType string, value Object, ctx *Context, what string) error {
+	st := declaredType(asType, ctx)
+	if st == nil {
+		return fmt.Errorf("err:XPTY0004: %s", what)
+	}
+	return conversionError(st, value, ctx, what)
+}
+
 // conversionError says why the function conversion rules (XPath 3.1 §3.1.5.2)
 // did not bring av to the type st: the error of its atomization, XPTY0117 for
 // an xs:untypedAtomic where a namespace-sensitive type is expected, the error

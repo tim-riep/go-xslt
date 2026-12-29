@@ -347,7 +347,7 @@ type mrgKeyVal struct {
 
 func (k *mrgKeyVal) num() float64 {
 	if !k.hasNum {
-		k.n, k.hasNum = xpath.ToNumber(k.s), true
+		k.n, k.hasNum = sortNumber(k.item, k.s), true
 	}
 	return k.n
 }
@@ -478,6 +478,14 @@ func mrgItemKey(it xpath.Item, s string) (mrgKeyVal, error) {
 }
 
 func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
+	rule := eng.applyStack // no current template rule in here (§6.7)
+	eng.applyStack = nil
+	err := m.run(eng, r, out)
+	eng.applyStack = rule
+	return err
+}
+
+func (m *mrgInstr) run(eng *engine, r rt, out *xmltree.Node) error {
 	// Documents read via for-each-source carry their merge-source's
 	// use-accumulators restriction only while this merge runs.
 	mark := len(eng.mrgUndo)
@@ -870,7 +878,7 @@ func mrgCollatorFor(k *mrgKey, spec mrgKeySpec) (coll func(a, b string) int, cas
 // the merge itself never touches xs:sort's shared string-comparison path.
 //
 // Values fall into classes comparable within themselves only
-// (xpath.ComparableClass), so it is enough to know which classes each source
+// (xpath.OrderClass), so it is enough to know which classes each source
 // has at each key: comparing every two items was quadratic.
 func mrgCheckComparable(items []*mrgItem, orders []mrgOrder) error {
 	type at struct {
@@ -892,7 +900,7 @@ func mrgCheckComparable(items []*mrgItem, orders []mrgOrder) error {
 				continue
 			}
 			var f found
-			f.class, f.ok = mrgClass(a)
+			f.class, f.ok = xpath.OrderClass(a)
 			p := at{it.source, ki}
 			if !slices.Contains(classes[p], f) {
 				classes[p] = append(classes[p], f)
@@ -916,15 +924,6 @@ func mrgCheckComparable(items []*mrgItem, orders []mrgOrder) error {
 	return nil
 }
 
-// mrgClass is xpath.ComparableClass, but for NaN, which "le" compares without an
-// error to every number.
-func mrgClass(a *xpath.Atomic) (class byte, ok bool) {
-	if a.IsNumeric() {
-		return 'n', true
-	}
-	return xpath.ComparableClass(a)
-}
-
 // mrgOneClass reports that every two values of each key position can be compared.
 func mrgOneClass(items []*mrgItem, orders []mrgOrder) bool {
 	if len(items) == 0 {
@@ -937,7 +936,7 @@ func mrgOneClass(items []*mrgItem, orders []mrgOrder) bool {
 		var class byte
 		for _, it := range items {
 			k := &it.keys[ki]
-			c, ok := byte('s'), true // text, as ComparableClass has it
+			c, ok := byte('s'), true // text, as OrderClass has it
 			if !k.text {
 				if k.item == nil {
 					continue
@@ -946,7 +945,7 @@ func mrgOneClass(items []*mrgItem, orders []mrgOrder) bool {
 				if !isAtomic {
 					return false
 				}
-				c, ok = mrgClass(a)
+				c, ok = xpath.OrderClass(a)
 			}
 			if !ok || class != 0 && c != class {
 				return false
@@ -1061,15 +1060,13 @@ func mrgCompare(a, b *mrgItem, orders []mrgOrder) int {
 // gives no data-type. Sort keys are then "compared using the rules appropriate
 // to their datatype" after xs:untypedAtomic is cast to xs:string (XSLT 3.0
 // §13.1.2, which §15.5 makes the merge-key rule), so the decision rests on the
-// keys' TYPES, as in sortNodes: "number" when every non-empty key is numeric,
-// value comparison when every one is a date/time/duration, otherwise text. A
-// numeric-looking string or untyped key ("10", "9") is text.
+// keys' types, as in sortOrder (sortColumnTypes). A numeric-looking string or
+// untyped key ("10", "9") is text.
 func mrgEffectiveDataType(items []*mrgItem, ki int, k *mrgKey) string {
 	if _, ok := k.el.AttrLocal("data-type"); ok {
 		return "" // explicit (including AVT) — leave as-is
 	}
-	allNum, allOrd, anySeen := true, true, false
-	allDecimal, allExact := true, true
+	var col sortColumnTypes
 	for _, it := range items {
 		key := &it.keys[ki]
 		if key.text {
@@ -1078,22 +1075,11 @@ func mrgEffectiveDataType(items []*mrgItem, ki int, k *mrgKey) string {
 		if key.item == nil {
 			continue
 		}
-		anySeen = true
 		a, ok := key.item.(*xpath.Atomic)
-		if !ok || !a.IsNumeric() {
-			allNum = false
-		} else if decimal, exact := xpath.DecimalKey(a); !decimal || !exact {
-			allDecimal, allExact = allDecimal && decimal, false
+		if !ok {
+			return ""
 		}
-		if !ok || !a.IsOrderableNonString() {
-			allOrd = false
-		}
+		col.add(a)
 	}
-	switch {
-	case anySeen && allNum:
-		return inferredNumeric(allDecimal, allExact)
-	case anySeen && allOrd:
-		return sortValueDataType
-	}
-	return ""
+	return col.dataType()
 }

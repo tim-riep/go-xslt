@@ -292,15 +292,15 @@ func validIdentityNameTest(s string, node *xmltree.Node) bool {
 	}
 	if i := strings.IndexByte(s, ':'); i >= 0 {
 		prefix, local := s[:i], s[i+1:]
-		if !reNCName.MatchString(prefix) {
+		if !xmltree.IsNCName(prefix) {
 			return false
 		}
 		if _, ok := node.LookupPrefix(prefix); !ok {
 			return false // undefined namespace prefix
 		}
-		return local == "*" || reNCName.MatchString(local)
+		return local == "*" || xmltree.IsNCName(local)
 	}
-	return reNCName.MatchString(s)
+	return xmltree.IsNCName(s)
 }
 
 // evalNodes evaluates a selector or field path p of ic from node, returning

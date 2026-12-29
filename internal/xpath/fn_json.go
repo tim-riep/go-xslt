@@ -1323,12 +1323,15 @@ func serApply(p *serParams, name, val string) error {
 // parameter; an xs:QName key is an implementation-defined parameter and is
 // ignored — including one in no namespace, which is not the standard
 // parameter of that name (serialize-xml-120b: QName("","indent") does not
-// switch indentation on).
+// switch indentation on). So is every other name (F&O 3.1 §1.5: "It is not an
+// error if the options map contains options with names other than those
+// described").
 func serMapKey(k Item) (string, bool) {
-	if a, ok := k.(*Atomic); ok && a.T == XSqname {
+	if a, ok := k.(*Atomic); ok && !isComparableAsString(a) {
 		return "", false
 	}
-	return itemString(k), true
+	name := itemString(k)
+	return name, serStdParams[name]
 }
 
 // serSetMapValue applies one map-form parameter, enforcing the value types of
@@ -1545,15 +1548,15 @@ func serSetLexical(p *serParams, c *xmltree.Node, val string) error {
 	return serApply(p, name, val)
 }
 
-// serStringItem returns the lexical value of an item that is an xs:string or
-// xs:untypedAtomic (or a bare Go string), and false for any other type — used
+// serStringItem returns the lexical value of an item that is an xs:string (or of a
+// type derived from it) or xs:untypedAtomic (or a bare Go string), and false for any other type — used
 // to enforce the use-character-maps key/value string types (139b/140b/141b).
 func serStringItem(it Item) (string, bool) {
 	switch v := it.(type) {
 	case string:
 		return v, true
 	case *Atomic:
-		if v.T == XSstring || v.T == XSuntypedAtomic {
+		if isStringType(v.T) || v.T == XSuntypedAtomic {
 			return v.Lexical(), true
 		}
 	}

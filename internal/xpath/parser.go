@@ -672,19 +672,20 @@ func (p *parser) parseArrow() (Expr, error) {
 		return left, nil
 	}
 	ar := &ArrowExpr{Base: left}
+	var named []string // the prefixes of the functions named, as written; "$" for others
 	for p.cur().kind == tArrow {
 		p.next()
 		var step ArrowStep
-		named := "$" // the prefix of a function named, as written
+		prefix := "$"
 		switch p.cur().kind {
 		case tName:
 			name := p.next().text
 			if uri, local, ok := parseBracedName(name); ok {
 				step.Pre, step.Name = bracedPrefixForURI(uri), local
-				named = bracedName(name)
+				prefix = bracedName(name)
 			} else {
 				step.Pre, step.Name = splitQName(name)
-				named = step.Pre
+				prefix = step.Pre
 			}
 		case tDollar:
 			p.next()
@@ -712,10 +713,13 @@ func (p *parser) parseArrow() (Expr, error) {
 			return nil, err
 		}
 		step.Args = args
-		if named != "$" {
-			p.useFunc(named, step.Name, len(args)+1)
-		}
 		ar.Steps = append(ar.Steps, step)
+		named = append(named, prefix)
+	}
+	for i := range ar.Steps { // (they stay where they are from here on)
+		if st := &ar.Steps[i]; named[i] != "$" {
+			p.useFunc(named[i], st.Name, len(st.Args)+1, &st.Pre, nil)
+		}
 	}
 	return ar, nil
 }
@@ -1671,30 +1675,32 @@ func (p *parser) parsePrimary() (Expr, error) {
 				return nil, fmt.Errorf("err:FOAR0002: function arity %s is out of range", arity.text)
 			}
 			if uri, local, ok := parseBracedName(name); ok {
-				p.useFunc(bracedName(name), local, n)
+				p.useFunc(bracedName(name), local, n, nil, nil)
 				return &NamedFuncRef{URI: uri, Local: local, Arity: n}, nil
 			}
 			prefix, local := splitQName(name)
 			if prefix == "" && reservedFunctionNames[local] {
 				return nil, fmt.Errorf("err:XPST0003: %q is a reserved function name", local)
 			}
-			p.useFunc(prefix, local, n)
-			return &NamedFuncRef{Prefix: prefix, Local: local, Arity: n}, nil
+			ref := &NamedFuncRef{Prefix: prefix, Local: local, Arity: n}
+			p.useFunc(prefix, local, n, nil, &ref.URI)
+			return ref, nil
 		}
 		args, err := p.parseArgList()
 		if err != nil {
 			return nil, err
 		}
 		if uri, local, ok := parseBracedName(name); ok {
-			p.useFunc(bracedName(name), local, len(args))
+			p.useFunc(bracedName(name), local, len(args), nil, nil)
 			return p.newCall(bracedPrefixForURI(uri), local, args), nil
 		}
 		prefix, local := splitQName(name)
 		if prefix == "" && reservedFunctionNames[local] {
 			return nil, fmt.Errorf("err:XPST0003: %q is a reserved function name", local)
 		}
-		p.useFunc(prefix, local, len(args))
-		return p.newCall(prefix, local, args), nil
+		call := p.newCall(prefix, local, args)
+		p.useFunc(prefix, local, len(args), &call.Prefix, nil)
+		return call, nil
 	}
 	return nil, fmt.Errorf("expected an expression, got %s", p.found())
 }

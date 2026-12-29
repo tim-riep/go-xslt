@@ -64,25 +64,13 @@ func isDecimalLex(v string) bool {
 	return i == len(v) && (intDigits > 0 || fracDigits > 0)
 }
 
-// isNCNameLex reports whether v matches reNCName. An all-ASCII value is
-// decided here — the ASCII part of NameStartChar minus ':' is [A-Za-z_], and
-// NameChar adds [-.0-9] — anything else is left to the regexp.
-func isNCNameLex(v string) bool {
-	if len(v) == 0 {
-		return false
-	}
+// isDoubleLex reports whether v, which is not one of INF, +INF, -INF and NaN, is
+// in the lexical space of xs:double: a decimal, perhaps with an exponent.
+func isDoubleLex(v string) bool {
 	for i := 0; i < len(v); i++ {
-		c := v[i]
-		switch {
-		case c >= 0x80:
-			return reNCName.MatchString(v)
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_':
-		case i > 0 && (c >= '0' && c <= '9' || c == '-' || c == '.'):
-		default:
-			// An ASCII byte no NCName may hold at this position; a later
-			// non-ASCII byte cannot make the value match.
-			return false
+		if v[i] == 'e' || v[i] == 'E' {
+			return isDecimalLex(v[:i]) && isIntegerLex(v[i+1:])
 		}
 	}
-	return true
+	return isDecimalLex(v)
 }

@@ -2357,8 +2357,13 @@ libxslt's time to where it is now:
   `function-lookup` finds the functions of the stylesheet. A stylesheet with a hundred
   template rules takes 6 % fewer instructions, one that also names a default collation
   or a default namespace for XPath 23 % fewer.
+- a seventy-sixth round is about correctness more than speed: values of
+  `xsl:with-param` are evaluated once, however many nodes `xsl:apply-templates`
+  selects, and in the context of the instruction they are written in. In a mode with
+  a few template rules those for other element names are left out before their
+  patterns are looked at: 5 % fewer instructions for a stylesheet with several modes.
 
-The sixth to seventy-fifth rounds were each measured on Linux (a 4-core x86-64
+The sixth to seventy-sixth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

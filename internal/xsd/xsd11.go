@@ -100,6 +100,7 @@ func checkXPathName(u xpath.NameUse, node *xmltree.Node, variable, defaultNS str
 	case xpath.UseNodeType:
 		return xpath.NodeTypeError(u, uri)
 	case xpath.UseFunc:
+		u.Rebind(uri)
 		if _, known, arityOK := xpath.StandardFunction(uri, u.Local, u.Arity); !known {
 			return invalidf("XPST0017", "there is no function %s()", u)
 		} else if !arityOK {

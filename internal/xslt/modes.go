@@ -405,7 +405,14 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 	if mk.all {
 		return mk.cands[xpath.MatchKind(node)]
 	}
-	return eng.matchingTemplatesWalk(node, mk.rulesFor(node), mk.shared.best)
+	rules := mk.rulesFor(node)
+	if mk.index == nil && len(rules) < ruleIndexMin {
+		// Too few for an index: those of another name are left out here, before
+		// a context is made for the pattern of one.
+		var buf [ruleIndexMin]*Template
+		return eng.matchingTemplatesWalk(node, rulesNamed(buf[:0], rules, node.Local()), mk.shared.best)
+	}
+	return eng.matchingTemplatesWalk(node, rules, mk.shared.best)
 }
 
 // patState is the engine's per-run pattern-matching state (engine.pat): the
@@ -544,6 +551,16 @@ func (mr *modeRules) make(eng *engine, mode string) {
 		mr.cands[k] = c[:len(c):len(c)]
 	}
 	mr.all = true
+}
+
+// rulesNamed appends to dst the rules that a node of the local name may match.
+func rulesNamed(dst, rules []*Template, local string) []*Template {
+	for _, t := range rules {
+		if t.lastName == "" || t.lastName == local {
+			dst = append(dst, t)
+		}
+	}
+	return dst
 }
 
 // matchingTemplatesWalk is matchingTemplates over the rules themselves; with best
@@ -769,7 +786,10 @@ func (eng *engine) staticMatchCtx(dns string) *xpath.Context {
 // rule's own recursive apply-templates over children, so a real template
 // several built-in-rule hops down can still receive them (as-0601/0702/0703/
 // 0901/1001/1101).
-func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree.Node, params []*VarDef, callerR rt) error {
+func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree.Node, w *withParams) error {
+	if w != nil {
+		w.many = true
+	}
 	policy := eng.sheet.modeDef(mode).onNoMatch
 	if item := node.RealItem(); item != nil && (policy == "" || policy == "text-only-copy" || policy == "shallow-skip") {
 		// Of the items that are no nodes, these two process the members of an
@@ -781,7 +801,7 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 			for _, m := range item.Members() {
 				items = append(items, xpath.Items(m)...)
 			}
-			return eng.applyToNodes(itemsAsNodes(items), mode, out, params, callerR)
+			return eng.applyToNodes(itemsAsNodes(items), mode, out, w)
 		case *xpath.Function, *xpath.Map:
 			return nil
 		}
@@ -793,7 +813,7 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 		// (W3C bug 30219/30220 — mode-1437a "deep skip should not skip
 		// document node", next-match-034).
 		if node.Kind == xmltree.KindDocument {
-			return eng.applyToNodes(childrenOf(node), mode, out, params, callerR)
+			return eng.applyToNodes(childrenOf(node), mode, out, w)
 		}
 		return nil
 	case "fail":
@@ -806,21 +826,24 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 			if len(node.Attrs) > 0 {
 				attrs := make(xpath.NodeSet, len(node.Attrs))
 				copy(attrs, node.Attrs)
-				if err := eng.applyToNodes(attrs, mode, out, params, callerR); err != nil {
+				if err := eng.applyToNodes(attrs, mode, out, w); err != nil {
 					return err
 				}
 			}
-			return eng.applyToNodes(childrenOf(node), mode, out, params, callerR)
+			return eng.applyToNodes(childrenOf(node), mode, out, w)
 		}
 		return nil
 	case "shallow-copy":
-		return eng.shallowCopyAndRecurse(node, mode, out, params, callerR)
+		return eng.shallowCopyAndRecurse(node, mode, out, w)
 	case "deep-copy":
+		if it := node.RealItem(); it != nil {
+			return eng.emitSequenceValue(xpath.FromItems([]xpath.Item{it}), out)
+		}
 		return eng.emitNode(node, out, false, false)
 	default: // text-only-copy (the classic XSLT built-ins)
 		switch node.Kind {
 		case xmltree.KindDocument, xmltree.KindElement:
-			return eng.applyToNodes(childrenOf(node), mode, out, params, callerR)
+			return eng.applyToNodes(childrenOf(node), mode, out, w)
 		case xmltree.KindText, xmltree.KindAttribute:
 			out.Append(eng.textNode(node.StringValue(), false))
 		}
@@ -828,7 +851,10 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 	}
 }
 
-func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *xmltree.Node, params []*VarDef, callerR rt) error {
+func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *xmltree.Node, w *withParams) error {
+	if it := node.RealItem(); it != nil {
+		return eng.emitSequenceValue(xpath.FromItems([]xpath.Item{it}), out) // as xsl:copy does
+	}
 	switch node.Kind {
 	case xmltree.KindElement:
 		// (Out of the run's slabs, with room for what the original has: copyNodeInstr.)
@@ -859,11 +885,11 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		// The built-in shallow-copy rule applies templates to the attributes
 		// as well as the children (a matching rule can transform them).
 		if len(node.Attrs) > 0 {
-			if err := eng.applyToNodes(node.Attrs[:len(node.Attrs):len(node.Attrs)], mode, el, params, callerR); err != nil {
+			if err := eng.applyToNodes(node.Attrs[:len(node.Attrs):len(node.Attrs)], mode, el, w); err != nil {
 				return err
 			}
 		}
-		if err := eng.applyToNodes(childrenOf(node), mode, el, params, callerR); err != nil {
+		if err := eng.applyToNodes(childrenOf(node), mode, el, w); err != nil {
 			return err
 		}
 		xmltree.FinishContent(el)
@@ -882,7 +908,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 			d.SetBase(xpath.NodeBaseURI(node, ""))
 			d.SetEphemeral(true)
 			mergeUnparsed(d, node)
-			if err := eng.applyToNodes(childrenOf(node), mode, d, params, callerR); err != nil {
+			if err := eng.applyToNodes(childrenOf(node), mode, d, w); err != nil {
 				return err
 			}
 			if len(d.Attrs) > 0 || len(d.NSDecls()) > 0 {
@@ -898,7 +924,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		// an atomic value in it is not next to one outside (appendContent).
 		attrs, ns := len(out.Attrs), len(out.NSDecls())
 		apart(out)
-		if err := eng.applyToNodes(childrenOf(node), mode, out, params, callerR); err != nil {
+		if err := eng.applyToNodes(childrenOf(node), mode, out, w); err != nil {
 			return err
 		}
 		if len(out.Attrs) > attrs || len(out.NSDecls()) > ns {

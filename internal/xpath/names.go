@@ -15,6 +15,25 @@ type NameUse struct {
 	Prefix, Local string // as written; the prefix of a name with a URI is "Q{uri}"
 	Arity         int
 	Ref           *VarRef // the reference itself (UseVar)
+
+	// Where the expression keeps the function's prefix, or else the URI of its
+	// namespace (UseFunc).
+	call, uri *string
+}
+
+// Rebind tells the expression that the prefix of u, a function written with one of
+// the conventional prefixes, stands for the namespace uri: what is written
+// math:sqrt() is no standard function where math is bound to another namespace.
+func (u NameUse) Rebind(uri string) {
+	if known, ok := nsForKnownPrefix(u.Prefix); !ok || u.Prefix == "" || known == uri {
+		return
+	}
+	if u.call != nil {
+		*u.call = bracedPrefixForURI(uri)
+	}
+	if u.uri != nil {
+		*u.uri = uri
+	}
 }
 
 // String is the name as written.
@@ -207,9 +226,9 @@ func (p *Parsed) Renamed() bool {
 	return found
 }
 
-func (p *parser) useFunc(prefix, local string, arity int) {
+func (p *parser) useFunc(prefix, local string, arity int, call, uri *string) {
 	if p.names != nil {
-		p.names.List = append(p.names.List, NameUse{Kind: UseFunc, Prefix: prefix, Local: local, Arity: arity})
+		p.names.List = append(p.names.List, NameUse{Kind: UseFunc, Prefix: prefix, Local: local, Arity: arity, call: call, uri: uri})
 	}
 }
 

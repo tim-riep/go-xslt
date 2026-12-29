@@ -514,7 +514,7 @@ func sumNumeric(atoms []*Atomic, kind AtomType) *Atomic {
 		}
 		return NewDecimal(r)
 	default:
-		var s float64
+		s := negZero // which is the sum of nothing but itself
 		for _, a := range atoms {
 			s += a.Float()
 		}
@@ -546,6 +546,8 @@ func uniformDurationType(atoms []*Atomic) (AtomType, bool) {
 	return t, true
 }
 
+var negZero = math.Copysign(0, -1)
+
 func aggregate(o Object, op string, zero Object, coll func(a, b string) int) (Object, error) {
 	switch v := o.(type) {
 	case NodeSet:
@@ -572,7 +574,7 @@ func aggregatePlainNodes(ns NodeSet, op string) (Object, bool) {
 	if len(ns) == 0 {
 		return nil, false
 	}
-	var s, best float64
+	s, best := negZero, 0.0
 	hasNaN := false
 	for i, nd := range ns {
 		if !NodeAtomizesUntyped(nd) {
@@ -595,9 +597,6 @@ func aggregatePlainNodes(ns NodeSet, op string) (Object, bool) {
 	}
 	switch op {
 	case "sum":
-		if len(ns) == 1 {
-			return NewDouble(best), true // a single value is its own sum: -0 stays -0
-		}
 		return NewDouble(s), true
 	case "avg":
 		return NewDouble(s / float64(len(ns))), true

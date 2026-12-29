@@ -66,12 +66,19 @@ func normalizedExponentSep(df DecimalFormat) rune {
 func numFormatNumber(c *Context, a []Object) (Object, error) {
 	df := DefaultDecimalFormat()
 	name := ""
-	if len(a) > 2 {
+	if len(a) > 2 && !numIsEmpty(a[2]) {
 		// The decimal-format name is a QName resolved in the static context
 		// (leading/trailing whitespace stripped) and keyed by its expanded
 		// {uri}local form — so an alias prefix or a Q{uri}local literal reaches
 		// the same registered format (numberformat81/87).
-		name = expandDFName(xmltree.TrimSpace(ToString(a[2])), c)
+		written := ToString(a[2])
+		uri, local, ok := expandName(xmltree.TrimSpace(written), c)
+		if !ok {
+			return nil, fmt.Errorf("err:FODF1280: %q is not the name of a decimal format", written)
+		}
+		if name = local; uri != "" {
+			name = "{" + uri + "}" + local
+		}
 	}
 	if c != nil && c.DecimalFormats != nil {
 		if d, ok := c.DecimalFormats[name]; ok {
@@ -133,37 +140,35 @@ func (st *ArgStack) picture(text string, df DecimalFormat) (*numPicture, error) 
 	return p, nil
 }
 
-// expandDFName resolves a decimal-format name (a lexical QName, a Q{uri}local
-// literal, or an unprefixed NCName) to its {uri}local expanded form using the
-// static namespace context. The unnamed default stays "".
-func expandDFName(name string, c *Context) string {
-	if name == "" {
-		return ""
-	}
-	clark := func(uri, local string) string {
-		if uri == "" {
-			return local
-		}
-		return "{" + uri + "}" + local
-	}
+// expandName expands an EQName given as a string, its white space trimmed: a
+// lexical QName by the statically known namespaces, no prefix meaning no
+// namespace, or Q{uri}local. ok is false for one that is neither or has a
+// prefix nothing declares.
+func expandName(name string, c *Context) (uri, local string, ok bool) {
 	if strings.HasPrefix(name, "Q{") {
-		if end := strings.IndexByte(name, '}'); end > 0 {
-			return clark(xmltree.TrimSpace(name[2:end]), name[end+1:])
+		end := strings.IndexByte(name, '}')
+		if end < 0 || strings.Contains(name[2:end], "{") {
+			return "", "", false
+		}
+		return strings.Join(xmltree.Fields(name[2:end]), " "), name[end+1:], xmltree.IsNCName(name[end+1:])
+	}
+	pre, local, ok := qnValidLexical(name)
+	if !ok || pre == "" {
+		return "", local, ok
+	}
+	uri, ok = c.prefixURI(pre)
+	return uri, local, ok
+}
+
+// prefixURI is the namespace prefix stands for: the one it is bound to, else
+// that of a conventional prefix.
+func (c *Context) prefixURI(prefix string) (string, bool) {
+	if c != nil && c.NS != nil {
+		if uri, ok := c.NS.ResolveNS(prefix); ok {
+			return uri, true
 		}
 	}
-	if i := strings.IndexByte(name, ':'); i >= 0 {
-		pre, local := name[:i], name[i+1:]
-		uri := ""
-		if n, ok := nsForKnownPrefix(pre); ok {
-			uri = n
-		} else if c != nil && c.NS != nil {
-			if n, ok := c.NS.ResolveNS(pre); ok {
-				uri = n
-			}
-		}
-		return clark(uri, local)
-	}
-	return name
+	return nsForKnownPrefix(prefix)
 }
 
 // fmtNum is a format-number input: an exact non-negative magnitude with its
@@ -1605,24 +1610,17 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 			}
 			return strResult(c, sign+numberWordsLang(n64, primary, ordinal, lang, variant)), nil
 		}
-	case "Α", "α": // Greek Α/α alphabetic sequence (format-integer-049/050)
-		if fits && n64 > 0 {
-			return strResult(c, sign+alphabetSequence(n64, greekAlphabet(primary == "Α"))), nil
-		}
-	case "一": // Kanji 一 numerals (format-integer-052)
-		if fits && n64 > 0 && n64 < 10000 {
-			return strResult(c, sign+kanjiNumeral(n64)), nil
-		}
 	}
 
 	// A decimal-digit-pattern picture (App. §4.6.1): optional-digit-signs
 	// ('#'), mandatory digits of ONE family (ASCII or Thai/Arabic-Indic/
 	// Osmanya…), and arbitrary grouping-separator characters between them.
-	// A single-character token from a Unicode numbering sequence (circled
-	// ①-⑳, parenthesized ⑴-⒇, digit-period ⒈-⒛) produces the n-th member
-	// (format-integer-046/047/048).
-	if start, seqLen, ok := unicodeNumberSeq(primary); ok && fits && n64 >= 1 && n64 <= int64(seqLen) {
-		return strResult(c, sign+string(rune(start)+rune(n64-1))), nil
+	// A token of another numbering sequence comes first: ① is a digit
+	// (format-integer-046 to 052).
+	if fits {
+		if v, ok := NumberInSequence(n64, primary); ok {
+			return strResult(c, sign+v), nil
+		}
 	}
 	if dp, ok := parseDigitPattern(primary); ok {
 		digits := abs.String()
@@ -1975,30 +1973,6 @@ func greekAlphabet(upper bool) []rune {
 		}
 	}
 	return out
-}
-
-// kanjiNumeral renders 1..9999 with the Japanese/Chinese numerals: a unit
-// (千 百 十) is written without a leading 一, and empty places are skipped
-// (151 → 百五十一, 302 → 三百二, 2025 → 二千二十五; format-integer-052).
-func kanjiNumeral(n int64) string {
-	digits := []rune("〇一二三四五六七八九")
-	var b strings.Builder
-	for _, u := range []struct {
-		v    int64
-		unit rune
-	}{{1000, '千'}, {100, '百'}, {10, '十'}} {
-		if d := n / u.v; d > 0 {
-			if d > 1 {
-				b.WriteRune(digits[d])
-			}
-			b.WriteRune(u.unit)
-		}
-		n %= u.v
-	}
-	if n > 0 {
-		b.WriteRune(digits[n])
-	}
-	return b.String()
 }
 
 func ordinalSuffix(n int64) string {

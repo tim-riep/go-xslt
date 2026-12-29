@@ -8,6 +8,8 @@ import (
 	_ "time/tzdata" // the Olson database, embedded: $place must not depend on the host having zoneinfo
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
 func init() {
@@ -57,7 +59,7 @@ func formatDTArgs(c *Context, a []Object) (Object, error) {
 		}
 	}
 	if len(a) > 3 && !numIsEmpty(a[3]) {
-		p, err := calendarPrefix(ToString(a[3]))
+		p, err := calendarPrefix(ToString(a[3]), c)
 		if err != nil {
 			return nil, err
 		}
@@ -107,30 +109,13 @@ var knownCalendars = map[string]bool{
 // Q{uri}local) and returns the "[Calendar: AD]" prefix for a calendar we do
 // not implement. A no-namespace name outside the spec's list, or a name that
 // is not a QName, is FOFD1340 (format-date-en152/155/156/157/158).
-func calendarPrefix(cal string) (string, error) {
-	namespaced := false
-	local := cal
-	switch {
-	case strings.HasPrefix(cal, "Q{"):
-		i := strings.IndexByte(cal, '}')
-		if i < 0 {
-			return "", fmt.Errorf("err:FOFD1340: invalid calendar name %q", cal)
-		}
-		namespaced = i > 2
-		local = cal[i+1:]
-	case strings.Contains(cal, ":"):
-		i := strings.IndexByte(cal, ':')
-		if !derivedStringValid(XSncname, cal[:i]) {
-			return "", fmt.Errorf("err:FOFD1340: invalid calendar name %q", cal)
-		}
-		namespaced = true // an unresolvable prefix: implementation-defined calendar
-		local = cal[i+1:]
-	}
-	if !derivedStringValid(XSncname, local) {
+func calendarPrefix(cal string, c *Context) (string, error) {
+	uri, local, ok := expandName(xmltree.TrimSpace(cal), c)
+	if !ok {
 		return "", fmt.Errorf("err:FOFD1340: invalid calendar name %q", cal)
 	}
 	switch {
-	case namespaced:
+	case uri != "":
 		return "[Calendar: AD]", nil
 	case local == "AD" || local == "ISO":
 		return "", nil
@@ -433,6 +418,9 @@ func presentNumberOrName(comp rune, num int, name, mod string, wmin, wmax int, o
 	case mod == "w" || mod == "W" || mod == "Ww":
 		opts.usedLang = true
 		return numberWordsLang(int64(num), mod, ordinal, opts.lang, ""), nil
+	}
+	if v, ok := NumberInSequence(int64(num), mod); ok { // (§9.8.4.1: a token of format-integer)
+		return padRightSpaces(v, wmin), nil
 	}
 	if ordinal {
 		opts.usedLang = true

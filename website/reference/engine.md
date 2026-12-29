@@ -56,6 +56,7 @@ type Request struct {
 	ParamExprs      map[string]string // … or as the value of an XPath expression
 	InitialTemplate string            // named template to start with
 	BaseDir         string            // resolves relative URIs; empty = no file reads
+	StylesheetURI   string            // where Stylesheet was read from (static-base-uri); empty = BaseDir
 	SourceURI       string            // where Source was read from; empty = parsed against BaseDir
 	Security        Security
 	Features        Features          // optional XSLT 3.0 features; zero = all off

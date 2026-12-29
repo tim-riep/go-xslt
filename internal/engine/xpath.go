@@ -297,6 +297,7 @@ func checkNames(names []xpath.NameUse, vars varBindings) error {
 				return fmt.Errorf("err:XPST0008: the variable $%s is not declared", u)
 			}
 		case xpath.UseFunc:
+			u.Rebind(uri)
 			_, known, arityOK := xpath.StandardFunction(uri, u.Local, u.Arity)
 			if known && !arityOK {
 				return fmt.Errorf("err:XPST0017: %s() does not accept %d arguments", u, u.Arity)

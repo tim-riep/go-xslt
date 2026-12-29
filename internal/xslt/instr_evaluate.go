@@ -356,6 +356,7 @@ func (eng *engine) evCheckNames(n *evEvaluate, uses []xpath.NameUse, nsEl *xmltr
 				return errAt(n.el, "err:XPST0008: $%s is no parameter of the xsl:evaluate instruction", u)
 			}
 		case xpath.UseFunc:
+			u.Rebind(uri)
 			if standard, _, ok := xpath.StandardFunction(uri, u.Local, u.Arity); standard {
 				if !ok || uri == xpathFunctionsNS && evNotAvailable[u.Local] {
 					return errAt(n.el, "err:XPST0017: there is no function %s#%d in the static context of xsl:evaluate", u, u.Arity)

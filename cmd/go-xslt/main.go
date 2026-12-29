@@ -231,6 +231,9 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		req.Stylesheet = string(text)
 		req.BaseDir = filepath.Dir(styleName)
+		if abs, err := filepath.Abs(styleName); err == nil {
+			req.StylesheetURI = abs
+		}
 	} else {
 		if req.Source == "" {
 			fmt.Fprintln(stderr, "go-xslt: no stylesheet (-s) and no source that embeds one")

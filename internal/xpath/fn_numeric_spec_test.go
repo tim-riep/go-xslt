@@ -368,8 +368,7 @@ func TestNumFormatNumberSpec(t *testing.T) {
 		// Fewer digits than one group; leading zeros inside the fraction.
 		{"format-number(12, '#,###')", "12"},
 		{"format-number(1.05, '0.00')", "1.05"},
-		// An empty or absent $decimal-format-name means the unnamed format.
-		{"format-number(1.5, '0.0', '')", "1.5"},
+		// An absent $decimal-format-name means the unnamed format.
 		{"format-number(1.5, '0.0', ())", "1.5"},
 		// Passive prefix and suffix.
 		{"format-number(42, 'n=0 units')", "n=42 units"},

@@ -42,3 +42,13 @@ func TestFirstItemUnder10(t *testing.T) {
 		t.Errorf("%s, want %s", got, want)
 	}
 }
+
+// The first item is the first of the sequence, not of the document: reverse()
+// and sort() give nodes in an order of their own.
+func TestFirstItemOfOrderedNodes(t *testing.T) {
+	sheet := `<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/>
+		<xsl:template match="/"><r a="{reverse(//b/@x)}" b="{sort(//b/@x)}" c="{(//b/@y, //b/@x)}"><xsl:value-of select="reverse(//b)"/>|<xsl:value-of select="name((//b/@y, //b/@x))"/>|<xsl:value-of select="reverse(//b)/@x"/>|<xsl:value-of select="concat(sort(//b/@x), '')"/></r></xsl:template></xsl:stylesheet>`
+	if got, want := crRun(t, sheet, `<a><b x="q">1</b><b x="p" y="7">2</b></a>`, true), `<r a="p" b="p" c="7">2|y|q|p</r>`; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+}

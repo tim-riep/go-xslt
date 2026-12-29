@@ -1703,7 +1703,7 @@ func (run *strbRun) processOne(eng *engine, inner instruction, it *strbIterState
 	case *forEach:
 		return false, eng.forEachIteration(c.body, r, out)
 	case *applyTemplates:
-		return false, eng.applyToNodes(xpath.NodeSet{rec}, eng.resolveMode(c.mode), out, nil, r)
+		return false, eng.applyToNodes(xpath.NodeSet{rec}, eng.resolveMode(c.mode), out, nil)
 	case *copyOf:
 		// Reuse the real xsl:copy-of, pointed at the record itself: its
 		// namespace-fixup and base-uri handling are not worth re-deriving.

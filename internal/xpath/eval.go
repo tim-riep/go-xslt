@@ -146,11 +146,11 @@ type Context struct {
 	// place. The per-item loops (applyPredicateOrdered) reuse one scratch
 	// context across items only while it is not captured.
 	captured bool
-	// NoOutputURI suppresses fn:current-output-uri(): it marks an evaluation
-	// that is NOT writing a result document — a match/grouping PATTERN, or a
-	// function item called dynamically — where XSLT 3.0 leaves the current
-	// output URI absent (current-output-uri-008/016/017).
-	NoOutputURI bool
+	// HostAbsent says that what the host adds to the dynamic context is absent:
+	// in a pattern and in a function item called dynamically, an inline function
+	// included (XSLT 3.0 §5.3.4: the current group and merge group, the captured
+	// substrings, the current output URI).
+	HostAbsent bool
 	// ViaFunctionItem marks a context that was CAPTURED into a function item
 	// by a named function reference, rather than one a direct call sees.
 	// XSLT 3.0 §10.3.6 draws exactly this line for a context-dependent
@@ -1055,7 +1055,7 @@ func evalNodeNamedFuncRef(n *NamedFuncRef, ctx *Context) (Object, error) {
 		ctx.capture()
 		if !captured.ViaFunctionItem || captured.BC10 {
 			c := *captured
-			c.ViaFunctionItem = true
+			c.ViaFunctionItem, c.HostAbsent = true, true
 			c.BC10 = false // (forItem)
 			captured = &c
 		}
@@ -1600,14 +1600,15 @@ func (c *Context) capture() {
 // c without 1.0 compatibility mode, which "has no effect on dynamic function
 // calls, […] partial function application, or implicit function calls that
 // occur when evaluating functions such as fn:for-each and fn:filter" (XPath 3.1
-// §3.1.5.2). The caller has captured c.
-func (c *Context) forItem() *Context {
-	if c == nil || !c.BC10 {
+// §3.1.5.2), and for a function of the host without its part of the context
+// (HostAbsent). The caller has captured c.
+func (c *Context) forItem(local string) *Context {
+	if c == nil || !c.BC10 && (c.HostAbsent || !strings.HasPrefix(local, "current-") && local != "regex-group") {
 		return c
 	}
 	var d Context
 	d.copyOf(c)
-	d.BC10 = false
+	d.BC10, d.HostAbsent = false, true
 	return &d
 }
 
@@ -1711,9 +1712,7 @@ func (f *inlineFunc) eval(fr *inlineFrame, args []Object) (Object, error) {
 	*c = *captured
 	c.captured = false
 	c.Node, c.CtxItem, c.Pos, c.Size, c.NoFocus = nil, nil, 0, 0, true
-	// The current output URI is likewise absent inside a function invoked
-	// dynamically (current-output-uri-017).
-	c.NoOutputURI = true
+	c.HostAbsent = true
 	c.calls = f.calls
 	n := f.def
 	locals := c.locals
@@ -3583,15 +3582,7 @@ func castInContext(it Item, target AtomType, ctx *Context) (Object, error) {
 			}
 			space := ""
 			if prefix != "" {
-				if n, ok := nsForKnownPrefix(prefix); ok {
-					space = n
-				} else if ctx != nil && ctx.NS != nil {
-					if n, ok := ctx.NS.ResolveNS(prefix); ok {
-						space = n
-					} else {
-						return nil, fmt.Errorf("err:FONS0004: no namespace declared for prefix %q", prefix)
-					}
-				} else {
+				if space, lok = ctx.prefixURI(prefix); !lok {
 					return nil, fmt.Errorf("err:FONS0004: no namespace declared for prefix %q", prefix)
 				}
 			} else if ctx != nil {
@@ -3673,7 +3664,7 @@ func evalArrow(n *ArrowExpr, ctx *Context) (Object, error) {
 			pre, name := step.Pre, step.Name
 			cc := ctx
 			if holes > 0 { // a partial application (kept: ctx.capture below)
-				cc = ctx.forItem()
+				cc = ctx.forItem(name)
 				fn = calledFunc(pre, name, len(args), ctx)
 			}
 			call = func(filled []Object) (Object, error) { return dispatchFunc(pre, name, filled, cc) }

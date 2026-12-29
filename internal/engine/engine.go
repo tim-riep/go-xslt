@@ -95,6 +95,12 @@ type Request struct {
 	// whatever the declaration says. No effect on Transform, whose Output is
 	// a Go string (see EncodeText).
 	EncodeOutput bool `json:"encodeOutput,omitempty"`
+	// StylesheetURI is the URI (or file path) Stylesheet was read from. It becomes
+	// the static base URI of its expressions (fn:static-base-uri) and the base of
+	// the relative references they resolve, as doc('x.xml'); BaseDir, which should
+	// be its directory, stays the base of xsl:import, xsl:include and of result
+	// documents, and what Security allows. Empty: BaseDir is the static base URI.
+	StylesheetURI string `json:"stylesheetURI,omitempty"`
 	// SourceURI is the URI (or file path) the Source document was read from.
 	// It becomes the document URI and the base URI of the source document
 	// (fn:document-uri, fn:base-uri, and relative references resolved from
@@ -252,6 +258,7 @@ func compileOptions(req Request) xslt.CompileOptions {
 	return xslt.CompileOptions{
 		Files:    FileGuard(req.Security, req.BaseDir),
 		Packages: pkgs,
+		URI:      sourceURIOf(req.StylesheetURI),
 		Features: &xslt.Features{
 			SchemaAware:         feat.SchemaAware,
 			BackwardsCompatible: feat.BackwardsCompatible,
