@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -651,6 +652,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		}
 	}
 	sch.cacheSimpleTypes()
+	sch.memory = new(sync.Pool)
 	return sch, nil
 }
 

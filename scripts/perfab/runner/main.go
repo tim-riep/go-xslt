@@ -9,7 +9,7 @@
 // (through a build overlay), so a revision that predates it can be measured
 // too. It must therefore use only the public engine API.
 //
-//	runner -w transform|validate|compile|many|many-compiled [-s style] [-x schema]
+//	runner -w transform|validate|validate-many|compile|many|many-compiled [-s style] [-x schema]
 //	       [-xsd 1.0|1.1] [-o out] [-n count] [-p name=value]... [-bc] [-it name] [source]
 package main
 
@@ -33,12 +33,12 @@ func (l *listFlag) String() string     { return strings.Join(*l, ",") }
 func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
 func main() {
-	kind := flag.String("w", "transform", "workload kind: transform, validate, compile, many, many-compiled")
+	kind := flag.String("w", "transform", "workload kind: transform, validate, validate-many, compile, many, many-compiled")
 	style := flag.String("s", "", "stylesheet file")
 	schema := flag.String("x", "", "schema file")
 	xsd := flag.String("xsd", "1.0", "XSD version")
 	out := flag.String("o", "", "output file (the principal result; validate writes its verdict)")
-	count := flag.Int("n", 1, "repetitions for compile, many and many-compiled")
+	count := flag.Int("n", 1, "repetitions for compile, many, many-compiled and validate-many")
 	bc := flag.Bool("bc", false, "backwards-compatible processing")
 	it := flag.String("it", "", "initial template")
 	var params listFlag
@@ -71,6 +71,8 @@ func main() {
 		err = validate(w, *schema, *xsd, sourcePath, source)
 	case "compile":
 		err = compile(*style, *count, *bc)
+	case "validate-many":
+		err = validateMany(w, *schema, *xsd, sourcePath, source, *count)
 	case "many", "many-compiled":
 		err = many(w, *kind == "many-compiled", *count, request(*style, source, sourcePath, *bc, *it, params))
 	default:
@@ -132,6 +134,25 @@ func validate(w io.Writer, schema, version, sourcePath, source string) error {
 	for _, d := range res.Diagnostics {
 		fmt.Fprintf(w, "%d:%d [%s] %s\n", d.Line, d.Col, d.Code, d.Message)
 	}
+	return nil
+}
+
+// validateMany validates the same small instance n times against a schema that
+// is compiled once.
+func validateMany(w io.Writer, schema, version, sourcePath, source string, n int) error {
+	b, err := os.ReadFile(schema)
+	if err != nil {
+		return err
+	}
+	s, diags := engine.CompileSchema(engine.ValidateRequest{Schemas: []string{string(b)}, Version: engine.XSDVersion(version), BaseDir: filepath.Dir(schema), Security: engine.Security{AllowAllFiles: true}})
+	if s == nil {
+		return diagnostics(diags)
+	}
+	var last engine.ValidateResult
+	for i := 0; i < n; i++ {
+		last = s.Validate(engine.InstanceRequest{Instance: source})
+	}
+	fmt.Fprintf(w, "valid=%v\n", last.Valid)
 	return nil
 }
 

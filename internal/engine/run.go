@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xslt"
 )
 
@@ -33,6 +34,7 @@ func run(ctx context.Context, req Request) Result {
 	}
 
 	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, Fetcher: req.Security.fetcher(), Files: files, Limits: req.Limits.internal(), Context: ctx}
+	entry.SourceMemory = xmltree.NewParseMemory()
 	rr, terr := ss.TransformEntry(req.Source, entry, req.BaseDir)
 	if terr != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(terr, "run")}}
@@ -41,6 +43,7 @@ func run(ctx context.Context, req Request) Result {
 	for _, s := range rr.Secondary {
 		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: s.Href, Content: s.Content, Method: s.Method, Encoding: s.Encoding})
 	}
+	entry.SourceMemory.Release() // the result holds texts only
 	if err := req.Limits.checkOutputSize(0, res); err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}

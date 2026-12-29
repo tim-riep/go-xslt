@@ -847,7 +847,7 @@ Desktop GUI (**run from `desktop/`**):
   nightly (fails on any number differing from the published one). `scripts/bench/main.go` benchmarks it
   against xsltproc/xmllint (`go run scripts/bench/main.go`).
   `go run ./scripts/perfab -a origin/main -b .` is the global A/B check every
-  performance change must pass: 26 workloads (`scripts/perfab/workloads/`,
+  performance change must pass: 28 workloads (`scripts/perfab/workloads/`,
   inputs from `scripts/internal/gendata`) on two builds, alternating, with a
   PASS only if no workload is slower, bigger or different (README there).
   On a noisy machine `-ir` judges instructions executed (cachegrind,
@@ -2285,6 +2285,25 @@ Desktop GUI (**run from `desktop/`**):
   settles: `xsl:unnamed` names no mode (XTDE0045), secondary results are resolved
   against the base output URI, a relative one made absolute. Tests:
   `TestEvaluateStaticContext`, `TestAtomicContextItem`, ins_transform_test.go.
+- **Round 59's rules** (memory that serves the next document). An
+  `xmltree.ParseMemory` (parsemem.go) holds the first slabs of nodes, pointers and
+  names, and the tokenizer's buffers. Whoever parses with one (`ParseIn`,
+  `ParseLenient11In`) releases it when NO node, name or namespace node of the
+  document can be reached any more, and only after a normal end (never in a defer:
+  after an error or a panic it is garbage). Used where only texts leave the call:
+  `Schema.Validate`, the facade's transformations without a result document
+  (`Entry.SourceMemory`; a `RunResult.Root` shares names with the source) and
+  `EvalXPath`. A cache that lives longer than a run must therefore never hold a
+  source node, or a set by its array. `GO_XSLT_POISON=1` spoils the nodes instead
+  of using them again; run the XSD suites with it after a change here, and the
+  XSLT ones with `TransformEntry` made to use one. parseDecoded hands
+  `&slab, &ptrSlab` to `slabs`: as results of the call they cost every parse 1 %.
+  In internal/xsd `callMemory` (callmemory.go) keeps the copy of the Schema, its
+  maps and stacks for the next call: what belongs to ONE instance must be emptied
+  in `giveMemory`, what is known of the schema (child models, attribute uses)
+  stays. The automata do not: their work counter would make a verdict depend on
+  the calls before. `EvalXPath` and the QT3 harness evaluate with an `ArgStack`;
+  `QT3_PLAIN=1` takes it away. `TestParseMemoryLeavesNothingBehind`.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

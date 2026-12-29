@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xslt"
 )
 
@@ -115,6 +116,9 @@ func (s *Stylesheet) TransformContext(ctx context.Context, tr TransformRequest) 
 	}
 	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: tr.Security.fetcher(), Files: FileGuard(tr.Security, s.baseDir), Limits: tr.Limits.internal(), Context: ctx, ResultDocument: tr.ResultDocument, OutputAndDocument: tr.OutputAndDocument}
 	tr.documents(&entry)
+	if !tr.ResultDocument && !tr.OutputAndDocument { // a document shares names with the source
+		entry.SourceMemory = xmltree.NewParseMemory()
+	}
 	rr, err := s.ss.TransformEntry(tr.Source, entry, s.baseDir)
 	if err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
@@ -125,6 +129,9 @@ func (s *Stylesheet) TransformContext(ctx context.Context, tr TransformRequest) 
 	}
 	for _, sec := range rr.Secondary {
 		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: sec.Href, Content: sec.Content, Method: sec.Method, Encoding: sec.Encoding})
+	}
+	if entry.SourceMemory != nil {
+		entry.SourceMemory.Release() // the result holds texts only
 	}
 	if err := tr.Limits.checkOutputSize(0, res); err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
@@ -151,6 +158,7 @@ func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr Tra
 	if tr.Limits.MaxOutputBytes > 0 {
 		lw.max = tr.Limits.MaxOutputBytes
 	}
+	entry.SourceMemory = xmltree.NewParseMemory()
 	rr, err := s.ss.TransformEntryTo(lw, tr.Source, entry, s.baseDir, chunkableStylesheet(s.src))
 	if err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
@@ -159,6 +167,7 @@ func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr Tra
 	for _, sec := range rr.Secondary {
 		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: sec.Href, Content: sec.Content, Method: sec.Method, Encoding: sec.Encoding})
 	}
+	entry.SourceMemory.Release()
 	if err := tr.Limits.checkOutputSize(lw.n, res); err != nil {
 		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}

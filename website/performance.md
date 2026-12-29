@@ -2247,8 +2247,16 @@ libxslt's time to where it is now:
   never evaluated, the variables and functions of the stylesheet that are not
   public stay hidden, `fn:transform` checks its options and takes packages, and an
   atomic context item is refused by every function that asks for a node.
+- a fifty-ninth round asked what a service leaves behind that validates or
+  transforms many small documents with something compiled once. The nodes of a
+  document that nobody keeps now serve the next one, and so do the maps and stacks
+  of a validation: 200 validations of a 50 KB document take 78 ms instead of
+  247 ms and leave 1 MB of garbage instead of 118 MB; 200 transformations of it
+  take 15 % less time and leave 138 MB instead of 245 MB. And `EvalXPath` got the
+  indexes the stylesheets have had for long: `//a[@id = //a/@ref]` on 2,000
+  elements took 1.6 seconds and now takes 4 ms.
 
-The sixth to fifty-eighth rounds were each measured on Linux (a 4-core x86-64
+The sixth to fifty-ninth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

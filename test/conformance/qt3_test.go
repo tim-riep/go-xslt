@@ -1333,7 +1333,11 @@ func runCase(tc fotsCase, env fotsEnv, loadDoc func(string, string) (*xmltree.No
 		// An environment without a "." source (the catalog's "empty" env) has
 		// NO focus: '.', position() and the context-defaulting functions raise
 		// XPDY0002 there (fn-local-name-1a/73, fn-name-23, fn-node-name-32).
-		return &xpath.Context{Node: ctxNode, NoFocus: ctxNode == nil, Pos: 1, Size: 1, NS: ns, Vars: vars, Resolver: resolver, BaseURI: baseURI, DecimalFormats: decFmts, SchemaTypes: schemaTypes, DefaultElemNS: defaultElemNS, XMLVersion: xmlVersion, XSDVersion: xsdVersion, BC10: bc10, DefaultLanguage: defaultLanguage, DefaultCollation: defaultCollation}
+		c := &xpath.Context{Node: ctxNode, NoFocus: ctxNode == nil, Pos: 1, Size: 1, NS: ns, Vars: vars, Resolver: resolver, BaseURI: baseURI, DecimalFormats: decFmts, SchemaTypes: schemaTypes, DefaultElemNS: defaultElemNS, XMLVersion: xmlVersion, XSDVersion: xsdVersion, BC10: bc10, DefaultLanguage: defaultLanguage, DefaultCollation: defaultCollation}
+		if os.Getenv("QT3_PLAIN") != "1" { // without it nothing is remembered or indexed
+			c.ArgStack = new(xpath.ArgStack)
+		}
+		return c
 	}
 	for _, p := range env.Params {
 		if p.Select == "" {

@@ -48,7 +48,7 @@ var errTooDeep = fmt.Errorf("elements nested more than %d levels deep (implement
 // that also takes the C0 character references of 1.1, and fn:parse-xml must
 // NOT get that leniency — the QT3 suite expects 1.0-processor errors there.
 func Parse(src string) (*Node, error) {
-	return parseRepairing(decodeBOM(src), "", nil, nil, false)
+	return parseRepairing(decodeBOM(src), "", nil, nil, false, nil)
 }
 
 // ParseWithBase parses like Parse, but also resolves a DOCTYPE's external
@@ -58,7 +58,7 @@ func Parse(src string) (*Node, error) {
 // local .dtd of character entities like &egrave;). baseDir == "" behaves
 // exactly like Parse (no external subset is ever fetched).
 func ParseWithBase(src, baseDir string) (*Node, error) {
-	return parseRepairing(decodeBOM(src), baseDir, nil, nil, false)
+	return parseRepairing(decodeBOM(src), baseDir, nil, nil, false, nil)
 }
 
 // ParseLenient11 parses like Parse but bridges declared XML 1.1 documents to
@@ -113,7 +113,7 @@ func ParseLenient11WithBaseStripSpaceFS(src, baseDir string, files *fsaccess.Gua
 
 func parseLenient11WithBaseStrip(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook) (*Node, error) {
 	src = decodeBOM(src) // UTF-16 sources become UTF-8 before any tokenizing
-	return parseRepairing(src, baseDir, files, strip, declaresXML11(src))
+	return parseRepairing(src, baseDir, files, strip, declaresXML11(src), nil)
 }
 
 // maxNameRepairs bounds the repair rounds of parseRepairing: each round
@@ -133,7 +133,7 @@ const maxNameRepairs = 32
 // nothing. c0Refs additionally bridges the character references to C0
 // controls an XML 1.1 document may use (substC0Refs); it is for documents that
 // declare version 1.1 and are read by a lenient entry point.
-func parseRepairing(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook, c0Refs bool) (*Node, error) {
+func parseRepairing(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook, c0Refs bool, mem *ParseMemory) (*Node, error) {
 	prepped := src
 	var restore map[rune]rune
 	if c0Refs {
@@ -143,7 +143,7 @@ func parseRepairing(src, baseDir string, files *fsaccess.Guard, strip StripSpace
 	var repair *strings.Replacer // the same for what the DTD reads from files
 	var first error
 	for attempt := 0; ; attempt++ {
-		doc, err := parseWith(prepped, baseDir, files, strip, repair)
+		doc, err := parseWith(prepped, baseDir, files, strip, repair, mem)
 		if err == nil {
 			if len(restore) > 0 || len(tokens) > 0 {
 				restoreSentinels(doc, restore, tokens)
@@ -369,10 +369,10 @@ func restoreSentinels(n *Node, runes map[rune]rune, tokens map[string]rune) {
 }
 
 func parseRaw(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook) (*Node, error) {
-	return parseWith(src, baseDir, files, strip, nil)
+	return parseWith(src, baseDir, files, strip, nil, nil)
 }
 
-func parseWith(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook, repair *strings.Replacer) (*Node, error) {
+func parseWith(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook, repair *strings.Replacer, mem *ParseMemory) (*Node, error) {
 	// A byte-order mark is an encoding signature, not document content: Go's
 	// decoder would otherwise hand back a U+FEFF character-data token ahead of
 	// the root element, which then rides through the transform into the result
@@ -380,7 +380,7 @@ func parseWith(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook,
 	src = decodeBOM(src)
 	at := doctypeAt(src)
 	if at < 0 {
-		return parseDecoded(src, strip, nil)
+		return parseDecoded(src, strip, nil, mem)
 	}
 	// The DTD is read before the tokenizer runs, and the entities whose text is
 	// more than character data are spliced into the source (entities.go).
@@ -393,7 +393,7 @@ func parseWith(src, baseDir string, files *fsaccess.Guard, strip StripSpaceHook,
 	if err != nil {
 		return nil, err
 	}
-	doc, err := parseDecoded(out, strip, d)
+	doc, err := parseDecoded(out, strip, d, mem)
 	if pe, ok := err.(*ParseError); ok && len(d.spliced) > 0 {
 		moved := *pe
 		newPlaces(d, src, out).move(&moved.Line, &moved.Col)
@@ -413,16 +413,28 @@ const (
 	ptrSlabSize  = 1023
 )
 
+// openFrame is what parseDecoded keeps about an open element.
+type openFrame struct {
+	node     *Node
+	frame    map[string]string // prefix -> uri (default prefix "")
+	def      string            // frame[""]
+	scope    uint32            // the frame's number (see nameTable)
+	raw      string            // the name as written (tokenizer.rawName)
+	mark     int
+	preserve bool
+}
+
 // parseDecoded is parseRaw after the byte-order mark. The tokenizer normalizes
 // the white space of attribute values (tokenizer.normAttr). types is the DTD of
-// src, if it has one.
-func parseDecoded(src string, strip StripSpaceHook, types *dtd) (*Node, error) {
+// src, if it has one, and mem the memory for its nodes, if they are not kept.
+func parseDecoded(src string, strip StripSpaceHook, types *dtd, mem *ParseMemory) (*Node, error) {
 	// Undeclaring a prefix (xmlns:p="") is legal only in XML 1.1 (Namespaces
 	// 1.1); in a 1.0 document it breaks the Namespaces 1.0 constraint "No
 	// Prefix Undeclaring" (addB139: such a schema document is no schema).
 	xml10 := !declaresXML11(src)
 	hasDTD := types != nil
-	tz := newTokenizer(sourceOf(src), nil)
+	tz := newTokenizer(sourceOf(src), nil) // (on the stack, where the loop finds its fields faster)
+	childBuf := mem.lend(tz)               // the stack children are collected on, see below
 	if hasDTD {
 		tz.entity, tz.entityAttr = types.content, types.attrs
 	}
@@ -470,15 +482,6 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd) (*Node, error) {
 	// tag's name was a fresh string from encoding/xml): the tokenizer hands
 	// them out as substrings of the source, which cost nothing, and the map
 	// lookups cost ~4% of a whole identity transform.
-	type openFrame struct {
-		node     *Node
-		frame    map[string]string // prefix -> uri (default prefix "")
-		def      string            // frame[""]
-		scope    uint32            // the frame's number (see nameTable)
-		raw      string            // the name as written (tokenizer.rawName)
-		mark     int
-		preserve bool
-	}
 	scopes := uint32(1)             // the namespace scopes numbered so far
 	open := make([]openFrame, 1, 8) // sized for the usual depth in one allocation
 	open[0] = openFrame{node: doc, scope: 1, frame: map[string]string{
@@ -502,10 +505,7 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd) (*Node, error) {
 	// variable the closures share.)
 	var slab []Node
 	var ptrSlab []*Node
-	if len(src) < 16*nodeSlabSize {
-		n := strings.Count(src, "<") + strings.Count(src, "=") + strings.Count(src, "\n") + 1
-		slab, ptrSlab = make([]Node, min(n, nodeSlabSize)), make([]*Node, min(n, ptrSlabSize))
-	}
+	mem.slabs(src, &slab, &ptrSlab)
 	newNode := func() *Node {
 		if len(slab) == 0 {
 			slab = make([]Node, nodeSlabSize)
@@ -534,7 +534,6 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd) (*Node, error) {
 	// is where its node's children start) and copied into an exact-size
 	// slice when the element closes — one allocation per element instead of
 	// the 1-2-4-8 regrowth of append, and no slack capacity retained.
-	var childBuf []*Node
 	addChild := func(parent, child *Node) {
 		child.Parent = parent
 		childBuf = append(childBuf, child)
@@ -908,6 +907,7 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd) (*Node, error) {
 	if hasDTD {
 		assignOrder(doc) // see stamp
 	}
+	tz.names.mem.takeBack(tz, childBuf) // (after an error they are garbage)
 	return doc, nil
 }
 

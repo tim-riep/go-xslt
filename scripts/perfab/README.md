@@ -43,7 +43,8 @@ named-template recursion, the HTML output method, a JSON round trip,
 streaming (`xsl:source-document streamable="yes"`, whose peak RSS must stay
 small), XSD 1.1 with assertions and identity constraints, compile-only,
 200 transforms of the small document in one process (compiling every time,
-and compiled once), and what a validation service does all day: a compiled
+and compiled once), 200 validations of it against a schema compiled once
+(`validate-many`), and what a validation service does all day: a compiled
 Schematron, with many rules in several modes and many namespaces in scope, run
 200 times over a small invoice (`validator`), and one whose time goes into the
 rules and tests themselves (`schematron`): a hundred rules in one mode, many for

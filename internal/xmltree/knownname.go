@@ -67,7 +67,12 @@ type nameTable struct {
 	// intern, if set, gives the string a name may keep in place of a part of
 	// the input: a stream reader's window must not be held on to.
 	intern func(string) string
+
+	mem *ParseMemory // what the table is made of, if its names are not kept
 }
+
+// nameSlabSize is the size of the largest slab of names.
+const nameSlabSize = 64
 
 // maxKnownNames bounds the table: a document with more names than this starts
 // a new one, now and then.
@@ -136,7 +141,7 @@ func (n *nameTable) find(raw string, name xml.Name, mayClear bool) *knownName {
 		}
 	}
 	if len(n.known) == 0 {
-		n.known = make([]knownName, min(max(n.count, 4), 64))
+		n.known = n.mem.knownSlab(min(max(n.count, 4), nameSlabSize))
 	}
 	k := &n.known[0]
 	n.known = n.known[1:]
@@ -163,7 +168,7 @@ func (n *nameTable) grow(mayClear bool) {
 		clear(n.twins)
 		return
 	}
-	n.slots = make([]*knownName, max(2*len(old), 16))
+	n.slots = n.mem.slotTable(max(2*len(old), 16))
 	mask := uint(len(n.slots) - 1)
 	for _, k := range old {
 		if k == nil {
@@ -241,7 +246,7 @@ func (n *nameTable) share(k *knownName, space, prefix string) *Name {
 		}
 	}
 	if len(n.shared) == 0 {
-		n.shared = make([]sharedName, min(max(n.count, 4), 64))
+		n.shared = n.mem.sharedSlab(min(max(n.count, 4), nameSlabSize))
 	}
 	s := &n.shared[0]
 	n.shared = n.shared[1:]

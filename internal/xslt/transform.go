@@ -651,6 +651,10 @@ type Entry struct {
 	// ResultDocument asks for the principal result as RunResult.Document in
 	// place of the Output (TransformEntry only).
 	ResultDocument bool
+	// SourceMemory is what the tree of the source text is made of, if the caller
+	// releases it once it has let go of the RunResult, whose trees may share
+	// names with the source.
+	SourceMemory *xmltree.ParseMemory
 	// OutputAndDocument asks for both (TransformEntry only); it wins over
 	// ResultDocument.
 	OutputAndDocument bool
@@ -801,7 +805,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 			return nil, nil, retErr
 		}
 	} else if xmltree.TrimSpace(srcXML) != "" {
-		d, err := xmltree.ParseLenient11WithBaseStripSpaceFS(srcXML, baseDir, e.filesOr(ss), ss.space.hook(ss.feat.SchemaAware))
+		d, err := xmltree.ParseIn(e.SourceMemory, srcXML, baseDir, e.filesOr(ss), ss.space.hook(ss.feat.SchemaAware))
 		if err != nil {
 			if pe, ok := err.(*xmltree.ParseError); ok {
 				return nil, nil, &CompileError{Line: pe.Line, Col: pe.Col, Msg: "source: " + pe.Msg}

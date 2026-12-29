@@ -460,14 +460,12 @@ func (s *Schema) ValidateNode(n *xmltree.Node, opts NodeValidateOptions) error {
 	// deliberately NOT consulted: for XSLT the imported schema set is fixed
 	// STATICALLY by xsl:import-schema (XSLT 3.0 §26.2, XTSE0220's consistency
 	// requirement), never discovered from an instance's xsi:schemaLocation.
-	local := *s
+	m := s.takeMemory()
+	local, compiled := &m.schema, s
 	// ID/IDREF are DOCUMENT-level constraints (XSLT 3.0 §24's XTTE1555), so an
 	// episode rooted at an ELEMENT does not enforce uniqueness — see
 	// idTable.elementScope.
-	local.ids = &idTable{bound: map[string]idBinding{}, elementScope: !opts.Document}
-	local.childModels = map[*ComplexType]*childModel{}
-	local.typeCache = map[*xmltree.Node]Type{}
-	local.unassessed = map[*xmltree.Node]bool{}
+	local.ids.elementScope = !opts.Document
 	if local.version == Version11 && local.hasAsserts {
 		// Recorded only where assertTree can ever read them: see
 		// Schema.hasAsserts.
@@ -475,8 +473,6 @@ func (s *Schema) ValidateNode(n *xmltree.Node, opts NodeValidateOptions) error {
 	}
 	local.nodeTypes = map[*xmltree.Node]Type{}
 	local.nodeNilled = map[*xmltree.Node]bool{}
-	local.nodeDefaults = map[*xmltree.Node][]defaultAttr{}
-	local.perCall = true
 	// No instance TEXT exists to re-scan for <!ENTITY … NDATA …> declarations,
 	// so the xs:ENTITY value space comes from the owning document's own
 	// already-parsed table (Node.Unparsed, set by the parser and carried across
@@ -484,7 +480,7 @@ func (s *Schema) ValidateNode(n *xmltree.Node, opts NodeValidateOptions) error {
 	// is entity-valid there — the conservative reading.
 	local.unparsed = unparsedOf(n)
 	local.lenientEntities = opts.LenientEntities
-	s = &local
+	s = local
 
 	if n.Kind == xmltree.KindElement {
 		if e := s.checkLateHints(n); e != nil {
@@ -513,6 +509,7 @@ func (s *Schema) ValidateNode(n *xmltree.Node, opts NodeValidateOptions) error {
 	if opts.StripElementOnlyWhitespace {
 		s.stripElementOnlyWhitespace(back)
 	}
+	compiled.giveMemory(m) // (after an error it is garbage)
 	return nil
 }
 

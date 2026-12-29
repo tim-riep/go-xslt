@@ -91,6 +91,7 @@ var workloads = []workload{
 	{"compile", "compile a large stylesheet 10 times", []string{"-w", "compile", "-n", "10", "-bc", "-s", "{compile}"}, ""},
 	{"many", "the 50 KB document transformed 200 times, compiling each time", []string{"-w", "many", "-n", "200", "-s", "{workloads}/many.xsl"}, "orders-small.xml"},
 	{"many-compiled", "the 50 KB document transformed 200 times, compiled once", []string{"-w", "many-compiled", "-n", "200", "-s", "{workloads}/many.xsl"}, "orders-small.xml"},
+	{"validate-many", "the 50 KB document validated 200 times against a schema compiled once", []string{"-w", "validate-many", "-n", "200", "-x", "{workloads}/validate.xsd"}, "orders-small.xml"},
 	{"validator", "a compiled Schematron run 200 times over a small invoice, compiled once", []string{"-w", "many-compiled", "-n", "200", "-s", "{data}/invoice-rules.xsl"}, "invoice.xml"},
 	{"schematron", "a compiled Schematron run 200 times: a hundred rules in one mode for a few names, long tests that begin with //", []string{"-w", "many-compiled", "-n", "200", "-s", "{data}/trade-rules.xsl"}, "trade.xml"},
 }

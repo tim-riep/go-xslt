@@ -44,11 +44,15 @@ type canceled struct{ err error }
 // ValidateOptsCtx is ValidateOpts that stops when ctx is done, returning an
 // error that wraps ctx.Err().
 func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, maxErrors int) (res *Result, rerr error) {
-	doc, err := xmltree.ParseLenient11(instance)
+	mem := xmltree.NewParseMemory()
+	doc, err := xmltree.ParseLenient11In(mem, instance)
 	if err != nil {
+		mem.Release()
 		return notWellFormed(err), nil
 	}
-	return s.validateTree(ctx, doc, xmltree.UnparsedEntities(xmltree.DecodeBOM(instance)), lang, maxErrors)
+	res, rerr = s.validateTree(ctx, doc, xmltree.UnparsedEntities(xmltree.DecodeBOM(instance)), lang, maxErrors)
+	mem.Release() // the result holds texts and places, no node (not after a panic)
+	return res, rerr
 }
 
 // ValidateDocument is ValidateOptsCtx for a parsed document, which it only
@@ -85,13 +89,17 @@ func (s *Schema) validateTree(ctx context.Context, doc *xmltree.Node, unparsed m
 	}
 	// Validate against a shallow copy so the ID/IDREF binding of this instance
 	// stays private to this call (the component maps are read-only here).
-	local := *s
-	local.childModels = map[*ComplexType]*childModel{}
-	local.ids = &idTable{bound: map[string]idBinding{}}
-	local.typeCache = map[*xmltree.Node]Type{}
+	mem := s.takeMemory()
+	res, rerr = s.validateIn(mem, ctx, doc, root, unparsed, lang, maxErrors)
+	s.giveMemory(mem) // (not after a panic)
+	return res, rerr
+}
+
+// validateIn is validateTree with the per-call copy of the Schema in mem.
+func (s *Schema) validateIn(mem *callMemory, ctx context.Context, doc, root *xmltree.Node, unparsed map[string]bool, lang string, maxErrors int) (res *Result, rerr error) {
+	local := &mem.schema
 	local.noXSI = doc.BindsNoXSI()
 	local.unparsed = unparsed
-	local.unassessed = map[*xmltree.Node]bool{}
 	if local.version == Version11 && local.hasAsserts {
 		// Recorded only where assertTree can ever read them: see
 		// Schema.hasAsserts.
@@ -102,8 +110,6 @@ func (s *Schema) validateTree(ctx context.Context, doc *xmltree.Node, unparsed m
 	// evaluation reads them as well, and the two entry points must reach the
 	// identical verdict on the identical document — the invariant
 	// TestValidateNodeMatchesValidate pins across 51,245 instances.
-	local.nodeDefaults = map[*xmltree.Node][]defaultAttr{}
-	local.perCall = true
 	local.coll = &collector{max: maxErrors}
 	if ctx.Done() != nil {
 		polls := 0
@@ -115,7 +121,7 @@ func (s *Schema) validateTree(ctx context.Context, doc *xmltree.Node, unparsed m
 			return nil
 		}
 	}
-	s = &local
+	s = local
 	finish := func() *Result {
 		for _, e := range s.coll.errs {
 			e.pickMessage(lang)
@@ -1155,8 +1161,11 @@ func (s *Schema) noteSuppliedTextSlow(decl *ElementDecl, el *xmltree.Node) {
 }
 
 func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[xname]*keyTable, decl *ElementDecl) error {
+	kids := len(s.scratchBuf.kids)
 	if s.assertAnnos == nil {
-		return s.validateComplexContent(ct, el, scopes, decl, nil)
+		err := s.validateComplexContent(ct, el, scopes, decl, nil)
+		s.scratchBuf.kids = s.scratchBuf.kids[:kids]
+		return err
 	}
 	// An annotation is read by assertTree alone, for the subtree of an
 	// element whose type has assertions, once that element's content is
@@ -1173,6 +1182,7 @@ func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[x
 		s.openAsserts(el)
 	}
 	err := s.validateComplexContent(ct, el, scopes, decl, cm)
+	s.scratchBuf.kids = s.scratchBuf.kids[:kids]
 	if open {
 		s.assertOpen--
 	}
@@ -1256,7 +1266,7 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 	}
 	// The element children and whether any text child is more than white
 	// space, both in one pass (contentElementOnly asked them separately).
-	kids, nonWS := childElementsAndText(el)
+	kids, nonWS := s.childElementsAndText(el)
 	switch ct.kind {
 	case contentEmpty:
 		// An EMPTY content type opened by appliesToEmpty admits wildcard
@@ -2282,7 +2292,10 @@ func childElements(el *xmltree.Node) []*xmltree.Node {
 
 // childElementsAndText is childElements(el) together with whether el has a
 // text child that nonWSText holds of, in one pass over the children.
-func childElementsAndText(el *xmltree.Node) (kids []*xmltree.Node, nonWS bool) {
+//
+// Where text stands between them, the children are gathered on the call's stack
+// (validateScratch.kids), which validateComplex takes back.
+func (s *Schema) childElementsAndText(el *xmltree.Node) (kids []*xmltree.Node, nonWS bool) {
 	n := 0
 	for _, ch := range el.Children {
 		switch ch.Kind {
@@ -2300,13 +2313,23 @@ func childElementsAndText(el *xmltree.Node) (kids []*xmltree.Node, nonWS bool) {
 	case len(el.Children):
 		return el.Children[:n:n], nonWS
 	}
-	out := make([]*xmltree.Node, 0, n)
+	var out []*xmltree.Node
+	base, sc := 0, s.scratchSpace()
+	if sc != nil {
+		sc.kids = slices.Grow(sc.kids, n)
+		out, base = sc.kids, len(sc.kids)
+	} else {
+		out = make([]*xmltree.Node, 0, n)
+	}
 	for _, ch := range el.Children {
 		if ch.Kind == xmltree.KindElement {
 			out = append(out, ch)
 		}
 	}
-	return out, nonWS
+	if sc != nil {
+		sc.kids = out
+	}
+	return out[base:len(out):len(out)], nonWS
 }
 
 func hasChildElements(el *xmltree.Node) bool {

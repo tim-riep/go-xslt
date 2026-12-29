@@ -171,7 +171,8 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 		}
 		return XPathResult{Diagnostics: []Diagnostic{d}}
 	}
-	ctx := &xpath.Context{Pos: 1, Size: 1}
+	ctx := &xpath.Context{Pos: 1, Size: 1, ArgStack: new(xpath.ArgStack)} // (with it come the indexes, too)
+	var mem *xmltree.ParseMemory
 	if cctx.Done() != nil {
 		polls := 0
 		ctx.Interrupt = func() error {
@@ -186,7 +187,8 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 		// ParseLenient11WithBase (not the plain Parse EvalXPath used before)
 		// so a DOCTYPE's external SYSTEM subset resolves against BaseDir too,
 		// consistent with how the XSLT engine parses its own source document.
-		doc, perr := xmltree.ParseLenient11WithBaseFS(req.Source, req.BaseDir, FileGuard(req.Security, req.BaseDir))
+		mem = xmltree.NewParseMemory()
+		doc, perr := xmltree.ParseIn(mem, req.Source, req.BaseDir, FileGuard(req.Security, req.BaseDir), nil)
 		if perr != nil {
 			d := xpathDiag("parse", perr)
 			if pe, ok := perr.(*xmltree.ParseError); ok {
@@ -267,6 +269,9 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 	// than xpath.ToString, which is empty for maps/arrays (they have no string
 	// value) and returns only the first item for multi-item sequences.
 	res.Value = strings.Join(parts, "\n")
+	if mem != nil {
+		mem.Release() // the result holds texts only
+	}
 	return res
 }
 

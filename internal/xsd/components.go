@@ -487,6 +487,9 @@ type Schema struct {
 	icTables []icTable
 	icHost   *xmltree.Node
 	perCall  bool
+
+	// memory holds callMemory of earlier validations (callmemory.go).
+	memory *sync.Pool
 }
 
 // loadedDoc is one read of a schema document: its text, or why there is none.
@@ -547,6 +550,9 @@ type validateScratch struct {
 	// the matcher (the explainer's, the A/B comparison's) records anything.
 	declStack  []*ElementDecl
 	matchDecls []*ElementDecl
+	// kids holds the child elements of the elements being validated, for those
+	// with text between them (childElementsAndText).
+	kids []*xmltree.Node
 	// nfas keeps explainContent's automata: a document with one mistake often
 	// has it many times.
 	nfas map[any]*nfa
