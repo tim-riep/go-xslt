@@ -1,7 +1,5 @@
 package xpath
 
-import "fmt"
-
 // UsesFunction reports whether the pattern's expression tree contains an
 // unprefixed call to the named function anywhere, including inside nested
 // predicates. XSLT uses this for XTSE1060/XTSE1070: current-group() and
@@ -196,74 +194,6 @@ func walkFuncCalls(e Expr, visit func(*FuncCall) bool) bool {
 		}
 	}
 	return false
-}
-
-// patternOuterFunctions is the closed set of functions XSLT's Pattern grammar
-// admits as the leading primary of a path pattern (XSLT 2.0 IdKeyPattern,
-// XSLT 3.0 FunctionCallP/OuterFunctionName). Anything else there does not match
-// the Pattern production.
-var patternOuterFunctions = map[string]bool{
-	"doc": true, "id": true, "element-with-id": true, "key": true, "root": true,
-}
-
-// CheckGrammar reports XTSE0340 when the pattern, though a legal XPath
-// expression, does not match XSLT's Pattern production. Two restrictions are
-// checked here, both concerning function calls:
-//
-//   - a function call may only be the LEADING primary of a path pattern, never
-//     a later step (match-080: "/key('k', 42)//a");
-//   - the function called there must be one of the OuterFunctionNames
-//     (match-077: "copy-of($x)//a") and each of its arguments must be a literal
-//     or a variable reference (match-079: "key('k', 40+2)//a").
-//
-// Predicates are deliberately not walked: a PredicateList in a pattern may
-// contain an arbitrary XPath expression.
-func (p *Pattern) CheckGrammar() error {
-	if p == nil {
-		return nil
-	}
-	for _, alt := range p.alts {
-		if err := checkPatternOuterCall(alt.Start); err != nil {
-			return err
-		}
-		for _, s := range alt.Steps {
-			if s == nil || s.Postfix == nil {
-				continue
-			}
-			if _, isCall := s.Postfix.(*FuncCall); isCall {
-				return fmt.Errorf("err:XTSE0340: a function call may only appear at the start of a pattern")
-			}
-		}
-	}
-	for _, ex := range p.exprAlts {
-		if _, isCall := ex.(*FuncCall); isCall {
-			if err := checkPatternOuterCall(ex); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func checkPatternOuterCall(e Expr) error {
-	call, ok := e.(*FuncCall)
-	if !ok {
-		return nil
-	}
-	if call.Prefix != "" && call.Prefix != "fn" {
-		return fmt.Errorf("err:XTSE0340: %s:%s is not allowed at the start of a pattern", call.Prefix, call.Local)
-	}
-	if !patternOuterFunctions[call.Local] {
-		return fmt.Errorf("err:XTSE0340: %s() is not allowed at the start of a pattern", call.Local)
-	}
-	for _, a := range call.Args {
-		switch a.(type) {
-		case *LiteralExpr, *VarRef, *ContextItemExpr:
-		default:
-			return fmt.Errorf("err:XTSE0340: arguments of %s() in a pattern must be literals or variable references", call.Local)
-		}
-	}
-	return nil
 }
 
 // PatternCall names one function call appearing anywhere in a pattern,

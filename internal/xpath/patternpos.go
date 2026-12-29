@@ -254,7 +254,7 @@ func matchSinglePred(step *Step, n *xmltree.Node, ctx *Context) (match, done boo
 		}
 	}
 	sub := scratchCtx(ctx)
-	*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: n, CtxItem: n.RealItem(), Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals, ArgStack: ctx.ArgStack}
+	*sub = Context{SchemaTypes: ctx.SchemaTypes, RootlessTree: true, Node: n, CtxItem: n.RealItem(), Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals, ArgStack: ctx.ArgStack}
 	v, err := evalExpr(pred, sub)
 	ctx.ArgStack.giveCtx(sub)
 	if err != nil {
@@ -468,6 +468,7 @@ func (s *ArgStack) startSet(ex Expr, ns NodeSet) nodeLookup {
 type anchorKey struct {
 	ex     Expr
 	anchor *xmltree.Node
+	all    bool // from anchor and all nodes below it (matchFarPattern)
 }
 
 // maxAnchorSets bounds the sets remembered; past it they start afresh.
@@ -475,26 +476,22 @@ const maxAnchorSets = 64
 
 // anchorSet returns what ex, which is focusOnly, selects from anchor, when
 // it is remembered.
-func (s *ArgStack) anchorSet(ex Expr, anchor *xmltree.Node) (nodeLookup, bool) {
+func (s *ArgStack) anchorSet(ex Expr, anchor *xmltree.Node, all bool) (nodeLookup, bool) {
 	if s.sibs == nil {
 		return nodeLookup{}, false
 	}
-	l, ok := s.sibs.anchors[anchorKey{ex, anchor}]
+	l, ok := s.sibs.anchors[anchorKey{ex, anchor, all}]
 	return l, ok
 }
 
-func (s *ArgStack) keepAnchorSet(ex Expr, anchor *xmltree.Node, v Object) {
-	ns, ok := v.(NodeSet)
-	if !ok {
-		return
-	}
+func (s *ArgStack) keepAnchorSet(ex Expr, anchor *xmltree.Node, ns NodeSet, all bool) {
 	if s.sibs == nil {
 		s.sibs = new(sibMemos)
 	}
 	if s.sibs.anchors == nil || len(s.sibs.anchors) >= maxAnchorSets {
 		s.sibs.anchors = map[anchorKey]nodeLookup{}
 	}
-	s.sibs.anchors[anchorKey{ex, anchor}] = newNodeLookup(ns)
+	s.sibs.anchors[anchorKey{ex, anchor, all}] = newNodeLookup(ns)
 }
 
 // keptMemo returns the memo for step and parent, when its list still stands,

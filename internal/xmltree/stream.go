@@ -334,7 +334,7 @@ func (s *StreamReader) Advance() (StreamEvent, error) {
 			}
 
 		case tokComment:
-			n := &Node{Kind: KindComment, Value: tz.str}
+			n := &Node{Kind: KindComment, Value: normalizeLineEnds(tz.str)}
 			s.stamp(n)
 			s.top().Append(n)
 			return StreamEvent{Kind: StreamLeaf, Node: n, Depth: len(s.open) - 1}, nil
@@ -346,7 +346,7 @@ func (s *StreamReader) Advance() (StreamEvent, error) {
 			if msg := checkTarget(tz.target); msg != "" {
 				return StreamEvent{}, s.tok.errAtTag("<?"+tz.target, msg)
 			}
-			n := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: tz.str}
+			n := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: normalizeLineEnds(tz.str)}
 			s.stamp(n)
 			s.top().Append(n)
 			return StreamEvent{Kind: StreamLeaf, Node: n, Depth: len(s.open) - 1}, nil
@@ -772,8 +772,8 @@ func (s *StreamReader) charData(t string) *Node {
 	// whatever becomes of the run, no later one may take it.
 	n := fr.text
 	fr.text = nil
-	if top == s.doc && strings.Trim(t, " \t\r\n") == "" {
-		return nil
+	if t == "" || top == s.doc && strings.Trim(t, " \t\r\n") == "" {
+		return nil // (an empty CDATA section leaves no text node, XDM 3.1 §6.7)
 	}
 	if top.Kind == KindElement && s.elemOnly != nil && s.elemOnly[fr.raw] && strings.Trim(t, " \t\r\n") == "" {
 		return nil

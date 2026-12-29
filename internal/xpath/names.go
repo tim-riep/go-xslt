@@ -1,6 +1,7 @@
 package xpath
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -30,7 +31,8 @@ const (
 	UseVar NameKind = iota
 	UseFunc
 	UsePrefix
-	UseType // an atomic type that is none of the built-in ones by its local name
+	UseType     // an atomic type that is none of the built-in ones by its local name
+	UseNodeType // the type of an element or attribute test, not written with xs: or Q{…}
 )
 
 // NameUses collects the names of the expressions parsed with it, so that a host
@@ -97,11 +99,20 @@ func (p *parser) useFunc(prefix, local string, arity int) {
 	}
 }
 
-func (p *parser) useType(name string) {
+func (p *parser) useType(name string, kind NameKind) {
 	if p.names != nil {
 		prefix, local := splitVarName(name)
-		p.names.List = append(p.names.List, NameUse{Kind: UseType, Prefix: prefix, Local: local})
+		p.names.List = append(p.names.List, NameUse{Kind: kind, Prefix: prefix, Local: local})
 	}
+}
+
+// NodeTypeError is the static error for u, a UseNodeType whose namespace is uri
+// (without a prefix the default one of elements), where no schema is in scope.
+func NodeTypeError(u NameUse, uri string) error {
+	if uri == nsXS && kindTestTypeKnown(u.Local) {
+		return nil
+	}
+	return fmt.Errorf("err:XPST0008: there is no type %s", u)
 }
 
 func (p *parser) usePrefix(prefix string) {

@@ -167,7 +167,7 @@ func (p *parser) parseItemType() (ItemType, error) {
 		return it, nil
 	}
 	if p.cur().kind != tName {
-		return ItemType{}, fmt.Errorf("expected item type, got %q", p.cur().text)
+		return ItemType{}, fmt.Errorf("expected an item type, got %s", p.found())
 	}
 	name := p.cur().text
 	switch name {
@@ -239,7 +239,7 @@ func (p *parser) parseItemType() (ItemType, error) {
 		if p.schemaWithheld {
 			return ItemType{}, fmt.Errorf("err:XTDE3160: %s names no type available to this expression", name)
 		}
-		p.useType(name)
+		p.useType(name, UseType)
 		return ItemType{Kind: itAtomic, Atom: XSanyAtomicType, AtomPrefix: lexicalTypePrefix(name)}, nil
 	}
 	if p.names != nil {

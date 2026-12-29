@@ -304,6 +304,10 @@ func checkNames(names []xpath.NameUse, vars varBindings) error {
 			if !known {
 				return fmt.Errorf("err:XPST0017: there is no function %s()", u)
 			}
+		case xpath.UseNodeType:
+			if err := xpath.NodeTypeError(u, uri); err != nil {
+				return err
+			}
 		case xpath.UseType:
 			if uri != predeclaredNS["xs"] {
 				return fmt.Errorf("err:XPST0051: there is no type %s", u)

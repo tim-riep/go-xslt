@@ -2282,8 +2282,16 @@ libxslt's time to where it is now:
   A schema with deeply nested groups or long chains of extensions compiles in time
   that grows with its size: 500 nested groups in 0.04 s in place of 6 s, a chain of
   250 extensions in 1.4 s in place of 37 s.
+- a sixty-fifth round compared what is accepted and what it means: the XML reader
+  with a second parser on mutated documents (line ends in attributes, comments and
+  processing instructions, an empty CDATA section, names such as `p:-b`), mutated
+  expressions and match patterns with another processor, and match patterns with
+  the definition in the specification itself, on 180,000 random patterns:
+  `(a | b)/c`, `/(a)[1]`, `$v/(a)`, `self::node()` and patterns with `except` now
+  match exactly the nodes they should. Syntax errors in expressions say what was
+  found and what was expected.
 
-The sixth to sixty-fourth rounds were each measured on Linux (a 4-core x86-64
+The sixth to sixty-fifth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

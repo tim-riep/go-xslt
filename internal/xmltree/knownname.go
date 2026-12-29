@@ -222,7 +222,9 @@ func (n *nameTable) attribute(k *knownName, frame map[string]string, scope uint3
 
 func (n *nameTable) prefixed(k *knownName, frame map[string]string) *Name {
 	uri := frame[k.name.Space]
-	if uri == "" { // not declared, or undeclared as XML 1.1 allows
+	if !startsName(k.name.Local) {
+		n.bad = "the name " + k.raw + " is no qualified name"
+	} else if uri == "" { // not declared, or undeclared as XML 1.1 allows
 		n.bad = "namespace prefix " + k.name.Space + " is not declared (in the name " + k.raw + ")"
 	}
 	return n.share(k, uri, k.name.Space)

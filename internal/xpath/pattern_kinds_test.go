@@ -14,9 +14,11 @@ import (
 func TestKindOnlyPatternsMatchLikeTheSteps(t *testing.T) {
 	kindOnly := []string{"node()", "@*", "*", "text()", "comment()", "processing-instruction()",
 		"@*|node()", "node()|@*", "*|text()", "element()", "element(*)", "attribute()", "attribute(*)",
-		"document-node()", ".", "child::node()", "attribute::node()", "attribute::text()", "self::node()",
+		"document-node()", ".", "child::node()", "attribute::node()", "attribute::text()",
 		"namespace-node()", "child::document-node()", "comment()|processing-instruction()|text()", "self::*"}
-	general := []string{"order", "*:order", "Q{}order", "Q{urn:x}*", "x:*", "/", "/*", "//*", "a/b",
+	general := []string{
+		"self::node()", // an attribute only without a parent (XSLT 3.0 §5.5.3)
+		"order", "*:order", "Q{}order", "Q{urn:x}*", "x:*", "/", "/*", "//*", "a/b",
 		"node()[1]", ".[@id]", "processing-instruction('pi')", "element(order)", "attribute(id)",
 		"element(*, xs:string)", "document-node(element(*))", "text()|order", "@*|order",
 		"descendant::*", "id('x')", "$v"}

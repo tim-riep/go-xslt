@@ -78,9 +78,6 @@ func checkPatternGroupingFuncs(el *xmltree.Node, pat *xpath.Pattern) error {
 	if pat == nil {
 		return nil
 	}
-	if err := pat.CheckGrammar(); err != nil {
-		return errAt(el, "%v", err)
-	}
 	if pat.UsesFunction("current-group") {
 		return errAt(el, "err:XTSE1060: current-group() may not be used within a pattern")
 	}

@@ -85,7 +85,7 @@ func TestPatternsFromAValue(t *testing.T) {
 	ab, cb := a.Children[0], c.Children[0]
 	alone := xmltree.NewElement(xmltree.Name{Local: "b"})
 	for src, want := range map[string][]*xmltree.Node{
-		`$v`: {a}, `$v/b`: {ab}, `$v//b`: {ab}, `$w//b`: {ab, cb}, `root($v)//b`: {ab, cb},
+		`$v`: {a}, `$v/b`: {ab}, `$v//b`: {ab}, `$w//b`: {ab, cb},
 		`(b except $v/b)`: {cb, alone}, `(b intersect a/b)`: nil /* both from the same node, §5.5.3 */, `(b intersect $v/b)`: {ab}, `r//b`: {ab, cb}, `c/b`: {cb}, `//b`: {ab, cb},
 		`((a | b))`: {a, ab, cb, alone}, `(a) | (c)`: {a, c}, `b[ancestor::c]`: {cb},
 	} {

@@ -243,6 +243,24 @@ func TestCaBackwardsCompatibleComparison(t *testing.T) {
 		{expr: "r/a = r/c and not(r/a != r/c)", want: "true"},
 		{expr: "r/a < r/b", want: "true"}, // 3 < 10 numerically, not as strings
 		{expr: "r/* = r/c", want: "true"},
+		// A single xs:boolean makes the other operand its effective boolean
+		// value, for every operator (XPath 3.1 §3.7.2, H.3.1).
+		{expr: "true() > number('0.5')", want: "false"},
+		{expr: "true() >= 'x'", want: "true"},
+		{expr: "'x' <= true() and '' < true() and not(r/missing >= true())", want: "true"},
+		{expr: "() = false() and false() >= ()", want: "true"},
+		{expr: "true() = (1, 2)", code: "FORG0006"},
+		{expr: "(true(), false()) = 'true'", code: "XPTY0004"},
+		// Values of other types compare by their type.
+		{expr: "xs:date('2020-01-01Z') = '2020-01-01Z'", code: "XPTY0004"},
+		{expr: "xs:dateTime('2020-01-01T12:00:00Z') = xs:dateTime('2020-01-01T13:00:00+01:00')", want: "true"},
+		{expr: "xs:date('2020-01-01') != xs:date('2020-01-01')", want: "false"},
+		{expr: "xs:date('2020-01-01') < xs:date('2021-01-01')", want: "false"}, // both NaN
+		{expr: "xs:date('2020-01-01') = 1", want: "false"},
+		{expr: "xs:float('0.1') = 0.1 or 0.1 = xs:untypedAtomic('1e-1x')", want: "false"},
+		{expr: "0.1 = ('x', 1e-1) and ('x', 'y') != 1", want: "true"},
+		{expr: "r/s != r/s or r/s = r/missing", want: "false"},
+		{expr: "[1, 2] = 2 and [3] > ('x', 2)", want: "true"},
 		// The range fast path is not taken in this mode; results agree.
 		{expr: "2 = (1 to 3)", want: "true"},
 		{expr: "(1 to 3) > 3", want: "false"},
@@ -314,7 +332,9 @@ func TestCaComparisonErrors(t *testing.T) {
 	bc := func(c *Context) { c.BC10 = true }
 	caRun(t, "<r><a>3</a></r>", bc, []caCase{
 		{expr: "r/a = ()", want: "false"},
-		{expr: "r/a = (1, true())", want: "true"},
+		{expr: "r/a = (3, true())", want: "true"},
+		// "3" is no xs:boolean (§3.7.2: cast to the other value's type).
+		{expr: "r/a = (1, true())", code: "FORG0001"},
 		{expr: "4 > r/a and 3 >= r/a and not(3 > r/a)", want: "true"},
 		{expr: "xs:boolean('true') = 'false'", want: "true"},
 		{expr: "xs:boolean('false') = 0", want: "true"},

@@ -233,17 +233,17 @@ func FuzzAttrNorm(f *testing.F) {
 }
 
 // normalizeAttrWhitespace is the reference for tokenizer.normAttr: a LITERAL
-// tab, LF or CR inside a quoted attribute value becomes a space (XML 1.0
-// §3.3.3), in the source, before anything else reads it. Comments, CDATA
-// sections, processing instructions and the DOCTYPE are left alone; every
-// replacement is byte for byte.
+// tab, LF or CR inside a quoted attribute value becomes a space, a CR LF one
+// space (XML 1.0 §2.11, §3.3.3), in the source, before anything else
+// reads it. Comments, CDATA sections, processing instructions and the DOCTYPE
+// are left alone.
 func normalizeAttrWhitespace(src string) string {
 	if !strings.ContainsAny(src, "\t\n\r") {
 		return src
 	}
 	var b []byte
 	n := len(src)
-	i := 0
+	i, done := 0, 0
 	for i < n {
 		if src[i] != '<' {
 			i++
@@ -308,9 +308,13 @@ func normalizeAttrWhitespace(src string) string {
 					q = 0
 				} else if c == '\n' || c == '\t' || c == '\r' {
 					if b == nil {
-						b = []byte(src)
+						b = make([]byte, 0, n)
 					}
-					b[j] = ' '
+					b = append(b, src[done:j]...)
+					if c != '\n' || src[j-1] != '\r' {
+						b = append(b, ' ')
+					}
+					done = j + 1
 				}
 			} else if c == '"' || c == '\'' {
 				q = c
@@ -321,8 +325,5 @@ func normalizeAttrWhitespace(src string) string {
 		}
 		i = j + 1
 	}
-	if b == nil {
-		return src
-	}
-	return string(b)
+	return string(append(b, src[done:]...))
 }

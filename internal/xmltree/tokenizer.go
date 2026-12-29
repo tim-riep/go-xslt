@@ -1021,7 +1021,7 @@ Input:
 			return false
 		}
 		// A literal tab, LF or CR in an attribute value is a space under
-		// normAttr (see the field), each by itself: a CR pairs with no LF.
+		// normAttr (see the field), a CR LF one (XML 1.0 §2.11, §3.3.3).
 		if normAttr && (b == '\t' || b == '\n' || b == '\r') {
 			if b == '\n' {
 				t.nl++
@@ -1031,8 +1031,10 @@ Input:
 				buf = append(buf, s[start:t.pos-1]...)
 				raw = false
 			}
-			buf = append(buf, ' ')
-			b0, b1 = b1, ' '
+			if b != '\n' || b1 != '\r' {
+				buf = append(buf, ' ')
+			}
+			b0, b1 = b1, b
 			continue Input
 		}
 		// Unescaped \r and \r\n become \n.

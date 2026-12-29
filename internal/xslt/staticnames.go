@@ -66,6 +66,8 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 					continue
 				}
 				uri = xpathFunctionsNS // the default function namespace
+			} else if u.Kind == xpath.UseNodeType {
+				uri = xpathDefaultNS(el)
 			}
 		case strings.HasPrefix(u.Prefix, "Q{"):
 			uri = u.Prefix[2 : len(u.Prefix)-1]
@@ -75,7 +77,7 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 				switch known, isKnown := xpath.FunctionNamespace(u.Prefix); {
 				case u.Kind == xpath.UseFunc && isKnown:
 					uri = known
-				case u.Kind == xpath.UseType && isKnown:
+				case (u.Kind == xpath.UseType || u.Kind == xpath.UseNodeType) && isKnown:
 					uri = known
 				case u.Prefix == "xml" || inForwardsCompatScope(el):
 					continue
@@ -88,6 +90,12 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 		case xpath.UseType:
 			if uri != xsNS && schemaForElement(el) == nil && !inForwardsCompatScope(el) {
 				return errAt(el, "err:XPST0051: there is no type %s", u)
+			}
+		case xpath.UseNodeType:
+			if schemaForElement(el) == nil && !inForwardsCompatScope(el) {
+				if err := xpath.NodeTypeError(u, uri); err != nil {
+					return errAt(el, "%v", err)
+				}
 			}
 		case xpath.UseVar:
 			if uri == NS || uri == tcErrNS {

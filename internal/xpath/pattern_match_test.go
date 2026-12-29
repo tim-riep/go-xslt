@@ -191,7 +191,7 @@ func TestSpPatternSyntaxErrors(t *testing.T) {
 	for _, c := range coded {
 		_, err := ParsePattern(c)
 		if err == nil || !strings.Contains(err.Error(), "XTSE0340") {
-			t.Errorf("ParsePattern(%q) = %v, want XTSE0340", c, err)
+			t.Errorf("ParsePattern(%q) succeeded", c)
 		}
 	}
 	// Rejected, but this package reports these without the code (the XSLT
@@ -210,17 +210,16 @@ func TestSpPatternSyntaxErrors(t *testing.T) {
 func TestSpPatternCheckGrammar(t *testing.T) {
 	ok := []string{
 		`key('k', 42)//a`, `key('k', $v)/a`, `id('x')`, `fn:id('x')/a`,
-		`element-with-id('x')`, `doc('x.xml')//a`, `root($v)/a`, `a[f(1 + 2)]`,
-		`a | id('x')`,
+		`element-with-id('x')`, `doc('x.xml')//a`, `root()/a`, `a[f(1 + 2)]`,
+		`a | id('x')`, `Q{http://www.w3.org/2005/xpath-functions}key('k', 1)`, `id('x', $d)[2]//b/(c|d)[1]`,
+		`(a|b)[1]/c`, `a union b`, `union union union`, `a except (b | c/d)`, `(a intersect b) | (c)`, `/ | //a`,
+		`a//(b/c)`, `.`, `.[. = '|']`, `$v`, `$v[1]//b`, `$x:v/a`, `Q{u}*/Q{u}a`, `Q{u}* except a`, `*:a/p:*`, `self::a/@*`,
+		`namespace::p`, `attribute::attribute(a)`, `/document-node(element(a))`, `a[")"]`, `(: | :) a`,
+		`child::div`, `div/mod`, `processing-instruction('a')`,
 	}
 	for _, c := range ok {
-		p, err := ParsePattern(c)
-		if err != nil {
+		if _, err := ParsePattern(c); err != nil {
 			t.Errorf("ParsePattern(%q): %v", c, err)
-			continue
-		}
-		if err := p.CheckGrammar(); err != nil {
-			t.Errorf("CheckGrammar(%q) = %v, want nil", c, err)
 		}
 	}
 	bad := []string{
@@ -229,22 +228,18 @@ func TestSpPatternCheckGrammar(t *testing.T) {
 		`/key('k', 42)//a`,  // a function call that is not the leading primary
 		`x:f()//a`,          // a prefixed, non-fn function
 		`count(a)`,
+		`root($v)/a`, `a/$v/b`, `a/.`, `./a`, `a/..`, `(a||b)`, `x/(a||b)`, `a/(b, c)`, `(a, b)`, `()`, `a/()`,
+		`?a`, `.?a`, `a/id('x')`, `id('a')()`, `id(.)`, `$v()`, `(.)`, `. | a`, `a | .[1]`, `(.[1])/a`, `'a'[1]/b`,
+		`1`, `a ! b`, `a => id()`, `ancestor::a/b`, `$v/parent::a`, `(a/parent::b)`, `a union`, `| a`, `a | | b`,
+		`map{}`, `[a]`, `id#1`, `a/last()`, `//`, `//.`,
 	}
 	for _, c := range bad {
-		p, err := ParsePattern(c)
-		if err != nil {
-			if strings.Contains(err.Error(), "XTSE0340") {
-				continue
-			}
-			t.Errorf("ParsePattern(%q): %v", c, err)
-			continue
-		}
-		if err := p.CheckGrammar(); err == nil || !strings.Contains(err.Error(), "XTSE0340") {
-			t.Errorf("CheckGrammar(%q) = %v, want XTSE0340", c, err)
+		if _, err := ParsePattern(c); err == nil {
+			t.Errorf("ParsePattern(%q) succeeded", c)
 		}
 	}
 	var nilPat *Pattern
-	if nilPat.CheckGrammar() != nil || nilPat.UsesFunction("x") || nilPat.FunctionCalls() != nil {
+	if nilPat.UsesFunction("x") || nilPat.FunctionCalls() != nil {
 		t.Error("nil pattern must report nothing")
 	}
 }
@@ -310,6 +305,10 @@ func TestSpPatternAlternatives(t *testing.T) {
 		{`(a)[1] | (b)`, []string{`(a)[1]`, `b`}},
 		{`(a) | (b)[1]`, []string{`a`, `(b)[1]`}},
 		{`(:c:) a`, []string{`(:c:) a`}},
+		{`a union b`, []string{`a`, `b`}},
+		{`union union union/a`, []string{`union`, `union/a`}},
+		{`a[. = '|'] | b[") union ("]`, []string{`a[. = '|']`, `b[") union ("]`}},
+		{`Q{a|b}c | d (: | :)`, []string{`Q{a|b}c`, `d (: | :)`}},
 	}
 	for _, c := range cases {
 		if got := PatternAlternatives(c.src); !reflect.DeepEqual(got, c.want) {

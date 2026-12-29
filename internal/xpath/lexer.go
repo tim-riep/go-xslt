@@ -520,8 +520,8 @@ func (l *lexer) precededByOperand() bool {
 		return false
 	}
 	last := l.tokens[len(l.tokens)-1]
-	if last.kind == tName && strings.HasSuffix(last.text, ":") {
-		// An incomplete QName ("xsl:") is the PREFIX of a wildcard, so
+	if last.kind == tName && last.text != "" && (last.text[len(last.text)-1] == ':' || last.text[len(last.text)-1] == '}') {
+		// An incomplete QName ("xsl:", "Q{uri}") is the PREFIX of a wildcard, so
 		// the '*' that follows is a wildcard name test, not multiplication
 		// (catalog-012: "self::xsl:* except self::xsl:output").
 		return false

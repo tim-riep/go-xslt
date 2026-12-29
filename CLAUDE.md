@@ -2372,6 +2372,26 @@ Desktop GUI (**run from `desktop/`**):
   step counts (`enterInstr`), so an endless one ends with the budget. Tests:
   `TestTailCalls`, which compares both ways. In internal/xsd, `upaSets` keeps
   nullability and first/last sets per group for one check of a content model.
+- **Round 65's rules** (what is accepted, and what patterns match). *The grammar of
+  patterns* is `patternGrammar` (internal/xpath/patterngrammar.go, XSLT 3.0 §5.5.2):
+  the XPath parser takes more, so `parsePatternAlt` asks it for everything that is not
+  a plain path of axis steps; `appendTopLevelUnion` is THE splitter into rules (`|`
+  and the operator `union`, §6.4). *The meaning of patterns* (§5.5.3) is checked
+  against the definition, root(.)//(EE), by `TestPatternsMatchTheirDefinition`
+  (`PATTERN_GEN=60000 PATTERN_SEED=n`, seconds): run it after any change to pattern.go,
+  patternpos.go or `Context.PatternTop`. Only the first step of a relative path, inside
+  parentheses too, is on child-or-top, attribute-or-top or namespace-or-top
+  (`onOrTop`); the top node is a list of its own with position 1. The path matcher
+  takes only what it can walk back one parent at a time (`hasInnerPostfixStep`,
+  `spansLevels`, `relativeStart`); the rest is evaluated from the ancestors, or from
+  the whole tree where `anchorsOf` says that another node may select it
+  (`//b except b`, `a//($v)`). A written `descendant-or-self::node()` is no "//"
+  (`isConnectorStep`). In a pattern "/" needs a document node (RootlessTree).
+  A type in `element(*, T)` that nothing declares is XPST0008 (`UseNodeType`).
+  An unprefixed attribute called "id" is an ID only by its type (`isIDAttr`). The 1.0
+  comparison rules are `generalComparisonBC10Op` (XPath 3.1 §3.7.2). In syntax errors
+  a token is named by `p.found()`. Both XML readers make no text node of an empty
+  CDATA section and one space of a CR LF in an attribute value.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

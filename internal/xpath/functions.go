@@ -1797,21 +1797,18 @@ func idTokenSet(a []Object) map[string]bool {
 }
 
 // isIDAttr reports whether an attribute is of type ID: declared ID in the DTD,
-// annotated xs:ID by schema validation, the reserved xml:id, or (as a lenient
-// fallback for schema-less documents) an unprefixed attribute literally named
-// "id".
+// annotated xs:ID by schema validation, or the reserved xml:id (XDM 3.1 §5.5,
+// §6.3.3). An attribute that is only called "id" is none.
 func isIDAttr(at *xmltree.Node) bool {
 	return at.IDKind() == xmltree.IDKindID || isIDTyped(at) ||
-		(at.Space() == "http://www.w3.org/XML/1998/namespace" && at.Local() == "id") ||
-		(at.Space() == "" && at.Local() == "id")
+		(at.Space() == "http://www.w3.org/XML/1998/namespace" && at.Local() == "id")
 }
 
 // isIDTyped reports whether schema validation annotated this node with xs:ID
 // (or a type derived from it). XSD gives an ID value to an ELEMENT as readily
 // as to an attribute — `<xs:element name="id-elem-only" type="xs:ID"/>` — and
 // only a type annotation can say so, since nothing in the node's name or the
-// DTD marks it (match-212's my:id attribute is namespaced, so even the lenient
-// "an attribute called id" fallback above cannot see it).
+// DTD marks it (match-212).
 //
 // Inert without an annotation, which is every node in a non-schema-aware run.
 func isIDTyped(n *xmltree.Node) bool {

@@ -220,7 +220,8 @@ func TestStreamedRandomSheetsMatch(t *testing.T) {
 		if err != nil {
 			return "", "compile: " + err.Error(), false
 		}
-		res, err := ss.TransformEntry("", Entry{Template: "main"}, dir)
+		// (Some of the templates call themselves for ever: few steps are enough.)
+		res, err := ss.TransformEntry("", Entry{Template: "main", Limits: Limits{MaxSteps: 100_000}}, dir)
 		streamed := strbStreamedRuns.Load() > before
 		if err != nil {
 			return "", err.Error(), streamed

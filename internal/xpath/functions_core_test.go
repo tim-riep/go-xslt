@@ -292,6 +292,17 @@ func TestCoreLang(t *testing.T) {
 	})
 }
 
+// TestIDNeedsType: an attribute is an ID because its DTD or a schema says so,
+// or as xml:id, not because it is called "id" (XDM 3.1 §5.5).
+func TestIDNeedsType(t *testing.T) {
+	coreRun(t, `<!DOCTYPE r [<!ATTLIST a id ID #IMPLIED>]><r><a id="x"/><b id="x"/><b id="y"/><c xml:id="z" id="y"/></r>`, nil, []coreCase{
+		{expr: `id('x')/name()`, want: "a"},
+		{expr: `id('y')`, want: "()"},
+		{expr: `id('z')/name()`, want: "c"},
+	})
+	coreRun(t, `<r><a id="x"/></r>`, nil, []coreCase{{expr: `id('x')`, want: "()"}, {expr: `element-with-id('x')`, want: "()"}})
+}
+
 // TestCoreIDFunctions covers fn:id, fn:element-with-id and fn:idref (F&O
 // 3.1 §14.5.1-§14.5.3) on a document whose ID/IDREF(S) attributes are typed by
 // its DTD (the attribute is deliberately not called "id").

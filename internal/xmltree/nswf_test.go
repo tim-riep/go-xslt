@@ -56,6 +56,11 @@ func TestNamespaceWellFormed(t *testing.T) {
 		// names
 		{"<a: />", "a: is no qualified name", 1, 1},
 		{"<a><b :c=''/></a>", ":c is no qualified name", 1, 4},
+		{"<a xmlns:p='u'><p:-b/></a>", "p:-b is no qualified name", 1, 16},
+		{"<a xmlns:p='u' p:1=''/>", "p:1 is no qualified name", 1, 1},
+		{"<a xmlns:p='u'><p:\u0300b/></a>", "is no qualified name", 1, 16},
+		{"<a xmlns:.p='u'/>", "xmlns:.p is no qualified name", 1, 1},
+		{"<a xmlns:_p='u' _p:_='' _p:é=''/>", "", 0, 0},
 		{"<a>\n<?p:q r?></a>", "target p:q contains a colon", 2, 1},
 		{"<a>\n<?p r?><?q a:b?></a>", "", 0, 0},
 		// Unique Att Spec, Attributes Unique

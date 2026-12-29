@@ -155,7 +155,7 @@ func (e *staticEnv) checkNames(uses []xpath.NameUse) error {
 			uri = "http://www.w3.org/XML/1998/namespace"
 		default:
 			var ok bool
-			if uri, ok = e.el.LookupPrefix(u.Prefix); !ok && (u.Kind == xpath.UseFunc || u.Kind == xpath.UseType) {
+			if uri, ok = e.el.LookupPrefix(u.Prefix); !ok && (u.Kind == xpath.UseFunc || u.Kind == xpath.UseType || u.Kind == xpath.UseNodeType) {
 				uri, ok = xpath.FunctionNamespace(u.Prefix)
 			}
 			if !ok {
@@ -163,6 +163,13 @@ func (e *staticEnv) checkNames(uses []xpath.NameUse) error {
 			}
 		}
 		switch u.Kind {
+		case xpath.UseNodeType:
+			if u.Prefix == "" {
+				uri = xpathDefaultNS(e.el)
+			}
+			if err := xpath.NodeTypeError(u, uri); err != nil {
+				return err
+			}
 		case xpath.UseType:
 			if uri != xsNS {
 				return fmt.Errorf("err:XPST0051: there is no type %s in a static expression", u)

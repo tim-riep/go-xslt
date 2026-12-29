@@ -81,7 +81,7 @@ func parseCommon(src string, staticTyping bool) (*Parsed, error) {
 		return nil, syntaxError(src, err)
 	}
 	if p.cur().kind != tEOF {
-		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
+		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected %s behind the expression", src, p.found())
 	}
 	if staticTyping {
 		if err := checkStaticEmptyPaths(e); err != nil {
@@ -111,7 +111,7 @@ func parseWithNames(src string, sn SchemaNameLookup, names *NameUses) (*Parsed, 
 		return nil, syntaxError(src, err)
 	}
 	if p.cur().kind != tEOF {
-		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
+		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected %s behind the expression", src, p.found())
 	}
 	return &Parsed{root: e, text: src}, nil
 }
@@ -142,9 +142,44 @@ func (p *parser) cur() token        { return p.toks[p.pos] }
 func (p *parser) next() token       { t := p.toks[p.pos]; p.pos++; return t }
 func (p *parser) is(k tokKind) bool { return p.cur().kind == k }
 
+// tokenText is a kind of token as a message names it.
+func tokenText(k tokKind) string {
+	switch k {
+	case tLParen:
+		return `"("`
+	case tRParen:
+		return `")"`
+	case tLBracket:
+		return `"["`
+	case tRBracket:
+		return `"]"`
+	case tLBrace:
+		return `"{"`
+	case tRBrace:
+		return `"}"`
+	case tComma:
+		return `","`
+	case tDollar:
+		return "a variable"
+	case tAssign:
+		return `":="`
+	case tNumber:
+		return "a number"
+	}
+	return "a name"
+}
+
+// found is the current token as a message shows it.
+func (p *parser) found() string {
+	if p.cur().kind == tEOF {
+		return "the end of the expression"
+	}
+	return strconv.Quote(p.cur().text)
+}
+
 func (p *parser) expect(k tokKind) (token, error) {
 	if p.cur().kind != k {
-		return token{}, fmt.Errorf("expected token %d, got %q", k, p.cur().text)
+		return token{}, fmt.Errorf("expected %s, got %s", tokenText(k), p.found())
 	}
 	return p.next(), nil
 }
@@ -236,7 +271,7 @@ func (p *parser) parseBindings(useAssign bool) ([]VarBind, error) {
 			}
 		} else {
 			if !p.isKeyword("in") {
-				return nil, fmt.Errorf("expected 'in', got %q", p.cur().text)
+				return nil, fmt.Errorf("expected 'in', got %s", p.found())
 			}
 			p.next()
 		}
@@ -934,8 +969,12 @@ func (p *parser) parseStep() (*Step, error) {
 	}
 	step.AxisExplicit = explicitAxis
 
+	at := p.pos
 	test, err := p.parseNodeTest()
 	if err != nil {
+		if !explicitAxis && p.pos == at {
+			err = fmt.Errorf("expected an expression, got %s", p.found()) // nothing begins here
+		}
 		return nil, err
 	}
 	step.Test = test
@@ -1011,7 +1050,7 @@ func (p *parser) parseNodeTest() (NodeTest, error) {
 		}
 		return NodeTest{Kind: testName, Prefix: prefix, Local: local}, nil
 	}
-	return NodeTest{}, fmt.Errorf("expected node test, got %q", p.cur().text)
+	return NodeTest{}, fmt.Errorf("expected a node test, got %s", p.found())
 }
 
 func isKindTestName(name string) bool {
@@ -1118,11 +1157,13 @@ func (p *parser) parseElemAttrTestBody(nt *NodeTest) error {
 			nt.Prefix, nt.Local = prefix, local
 			p.usePrefix(prefix)
 		}
+	} else {
+		return fmt.Errorf("err:XPST0003: expected a name or \"*\", got %s", p.found())
 	}
 	if p.cur().kind == tComma {
 		p.next()
 		if p.cur().kind != tName {
-			return fmt.Errorf("err:XPST0003: expected a type name, got %q", p.cur().text)
+			return fmt.Errorf("err:XPST0003: expected a type name, got %s", p.found())
 		} else {
 			nt.TypeName = p.next().text
 			if isXSDName(nt.TypeName) && !kindTestTypeKnown(localOfEQName(nt.TypeName)) {
@@ -1142,6 +1183,9 @@ func (p *parser) parseElemAttrTestBody(nt *NodeTest) error {
 				if st, ok := p.schema.LookupSchemaType(nt.TypeName); ok {
 					nt.SchemaType = &st
 				}
+			}
+			if nt.SchemaType == nil && !isXSDName(nt.TypeName) {
+				p.useType(nt.TypeName, UseNodeType)
 			}
 		}
 		if p.cur().kind == tQuestion {
@@ -1301,7 +1345,7 @@ func (p *parser) parseFilter() (Expr, error) {
 				// KeySpecifier admits only an IntegerLiteral — ?1.0 / ?2.2 is
 				// a grammar error (Lookup-018, UnaryLookup-018/047).
 				if strings.ContainsAny(p.cur().text, ".eE") {
-					return nil, fmt.Errorf("err:XPST0003: lookup key must be an integer literal, got %q", p.cur().text)
+					return nil, fmt.Errorf("err:XPST0003: lookup key must be an integer literal, got %s", p.found())
 				}
 				f, _ := strconv.ParseFloat(p.next().text, 64)
 				lk.Key = &LiteralExpr{Val: f}
@@ -1324,7 +1368,7 @@ func (p *parser) parseFilter() (Expr, error) {
 				}
 				lk.Key = e
 			default:
-				return nil, fmt.Errorf("expected lookup key after '?', got %q", p.cur().text)
+				return nil, fmt.Errorf("expected lookup key after '?', got %s", p.found())
 			}
 			prim = lk
 		case tLParen:
@@ -1384,7 +1428,7 @@ func (p *parser) parseMapConstructor() (Expr, error) {
 				return nil, err
 			}
 			if p.cur().kind != tColon {
-				return nil, fmt.Errorf("expected ':' in map entry, got %q", p.cur().text)
+				return nil, fmt.Errorf("expected ':' in map entry, got %s", p.found())
 			}
 			p.next()
 			v, err := p.parseExprSingle()
@@ -1624,7 +1668,7 @@ func (p *parser) parsePrimary() (Expr, error) {
 		p.useFunc(prefix, local, len(args))
 		return newFuncCall(prefix, local, args), nil
 	}
-	return nil, fmt.Errorf("expected primary expression, got %q", p.cur().text)
+	return nil, fmt.Errorf("expected an expression, got %s", p.found())
 }
 
 // numericLiteral classifies a numeric literal token into a typed atomic.

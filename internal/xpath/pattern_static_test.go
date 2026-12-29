@@ -99,11 +99,11 @@ func TestNeedsOnlyDefaultNS(t *testing.T) {
 		"node()", "@*|node()", "text()", "comment()", "processing-instruction()",
 		"processing-instruction('pi')", "*", "@*", "order", "@id", "order/order",
 		"r//order", "/", "/r", "//order", "*:order", "Q{urn:p}order", "Q{urn:p}*",
-		"Q{}order", "child::order", "attribute::*", "descendant-or-self::node()/order",
+		"Q{}order", "child::order", "attribute::*",
 		"order | text()", ".",
 	}
 	notStatic := []string{
-		"p:order", "p:*", "@p:b", "order[1]", "order[@id]", "element()", "element(order)",
+		"descendant-or-self::node()/order", "p:order", "p:*", "@p:b", "order[1]", "order[@id]", "element()", "element(order)",
 		"attribute(id)", "document-node()", "namespace-node()", ".[. = 't']",
 		"$v", "key('k', 'v')", "id('o1')", "order | p:order", "(order|text())[1]",
 	}

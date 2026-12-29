@@ -330,7 +330,7 @@ func (eng *engine) evCheckNames(n *evEvaluate, uses []xpath.NameUse, nsEl *xmltr
 			if uri, ok = nsEl.LookupPrefix(u.Prefix); ok || u.Prefix == "xml" {
 				break
 			}
-			if u.Kind == xpath.UseFunc || u.Kind == xpath.UseType {
+			if u.Kind == xpath.UseFunc || u.Kind == xpath.UseType || u.Kind == xpath.UseNodeType {
 				uri, ok = xpath.FunctionNamespace(u.Prefix)
 			}
 			if !ok {
@@ -338,6 +338,13 @@ func (eng *engine) evCheckNames(n *evEvaluate, uses []xpath.NameUse, nsEl *xmltr
 			}
 		}
 		switch u.Kind {
+		case xpath.UseNodeType:
+			if u.Prefix == "" {
+				uri = xpathDefaultNS(nsEl)
+			}
+			if err := xpath.NodeTypeError(u, uri); err != nil && !schemaAware {
+				return errAt(n.el, "%v", err)
+			}
 		case xpath.UseType:
 			if uri != xsNS && !schemaAware {
 				return errAt(n.el, "err:XPST0051: there is no type %s", u)

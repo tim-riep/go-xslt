@@ -584,6 +584,9 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd, mem *ParseMemory
 		} else {
 			s = internText(&pendingBuf, &wsRuns)
 		}
+		if s == "" {
+			return // <![CDATA[]]>: no text node is empty (XDM 3.1 §6.7)
+		}
 		top := open[len(open)-1].node
 		// Whitespace outside the document element (prolog/epilog "Misc") is
 		// not character data in the infoset: a document node has no
@@ -874,7 +877,7 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd, mem *ParseMemory
 				flushPending()
 			}
 			line, col := 1+nl, startOff-ls+1
-			c := &Node{Kind: KindComment, Value: tz.str, Line: int32(line), Col: int32(col)}
+			c := &Node{Kind: KindComment, Value: normalizeLineEnds(tz.str), Line: int32(line), Col: int32(col)}
 			stamp(c)
 			addChild(open[len(open)-1].node, c)
 
@@ -889,7 +892,7 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd, mem *ParseMemory
 			if msg := checkTarget(tz.target); msg != "" {
 				return nil, &ParseError{Line: line, Col: col, Msg: msg}
 			}
-			pi := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: tz.str, Line: int32(line), Col: int32(col)}
+			pi := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: normalizeLineEnds(tz.str), Line: int32(line), Col: int32(col)}
 			stamp(pi)
 			addChild(open[len(open)-1].node, pi)
 		}

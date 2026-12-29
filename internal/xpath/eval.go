@@ -2308,15 +2308,22 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 		cur, nxt = bufs.takeNodes(), bufs.takeNodes()
 	}
 	inScratch := false // current is built in cur
+	var patternTop *xmltree.Node
+	if ctx != nil {
+		patternTop = ctx.PatternTop
+	}
 	var oneNode [1]*xmltree.Node
 	for i := firstStep; i < len(n.Steps); i++ {
 		step := n.Steps[i]
-		if step.Fuse != nil && ctx.PatternTop == nil {
+		if patternTop != nil && step.Postfix == nil && (i > 0 || n.Absolute || n.Start != nil) {
+			// Only the first step of a relative path is on the axes of a
+			// pattern (XSLT 3.0 §5.5.3), those written in parentheses
+			// included.
+			ctx = plainAxes(ctx)
+		}
+		if step.Fuse != nil {
 			// "//name": one descendant:: step in place of descendant-or-self::
-			// node() followed by child:: (see fuseSlashSlash). Not under a
-			// PatternTop: the child-or-top rule in evalStep adds the pattern's
-			// own top node as an extra child candidate, which only the literal
-			// two-step form can express.
+			// node() followed by child:: (see fuseSlashSlash).
 			step = step.Fuse
 			i++
 		}
@@ -2416,6 +2423,9 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 				} else {
 					sub.reuseFrom(ctx)
 					sub.Node, sub.CtxItem, sub.Pos = cn, cn, idx+1
+				}
+				if patternTop != nil {
+					sub.PatternTop = patternTop
 				}
 				pv, err := evalExpr(step.Postfix, sub)
 				if err != nil {
@@ -2965,6 +2975,61 @@ func appendMatches(dst, candidates NodeSet, step *Step, ctx *Context, pc *prefix
 	return dst, nil
 }
 
+// onOrTop reports whether axis, as child-or-top, attribute-or-top or
+// namespace-or-top of a pattern (XSLT 3.0 §5.5.3), selects a parentless context
+// node of kind k (see Context.PatternTop).
+func onOrTop(axis string, k xmltree.Kind) bool {
+	switch k {
+	case xmltree.KindElement, xmltree.KindText, xmltree.KindComment, xmltree.KindPI:
+		return axis == "child"
+	case xmltree.KindAttribute:
+		return axis == "attribute"
+	case xmltree.KindNamespace:
+		return axis == "namespace"
+	}
+	return false
+}
+
+// plainAxes is ctx with the axes of an ordinary path.
+func plainAxes(ctx *Context) *Context {
+	if ctx.PatternTop == nil {
+		return ctx
+	}
+	plain := *ctx
+	plain.PatternTop = nil
+	return &plain
+}
+
+// evalPatternStep answers for a step on the axes of a pattern where they differ
+// from those of a path (XSLT 3.0 §5.5.3); done is false where they do not.
+func evalPatternStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (ns NodeSet, done bool, err error) {
+	keep := len(step.Preds) > 0 && step.firstShape(ctx) == predOther
+	if step.Axis == "child" && !step.AxisExplicit && step.Test.Kind == testDocument {
+		// document-node() without an axis is on the self axis.
+		if ns, err = appendMatches(nil, NodeSet{cn}, step, ctx, pc); err == nil {
+			ns, err = finishStep(step, ns, step.Preds, ctx, keep)
+		}
+		return ns, true, err
+	}
+	if cn != ctx.PatternTop || !onOrTop(step.Axis, cn.Kind) {
+		return nil, false, nil
+	}
+	// child-or-top and the like: the node itself, whose position is 1
+	// ("para[1]" matches a para without a parent). The step gives its children
+	// too, as "node()" matches every element, "whether or not it has a parent".
+	top, err := appendMatches(nil, NodeSet{cn}, step, ctx, pc)
+	if err == nil {
+		top, err = finishStep(step, top, step.Preds, ctx, false)
+	}
+	if err != nil || len(top) == 0 {
+		return nil, false, err
+	}
+	if ns, err = appendMatches(nil, axisNodes(step.Axis, cn), step, ctx, pc); err == nil {
+		ns, err = finishStep(step, ns, step.Preds, ctx, keep)
+	}
+	return append(top, ns...), true, err
+}
+
 // evalStep produces the nodes selected by step from context node cn.
 func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (NodeSet, error) {
 	var matched NodeSet
@@ -2980,6 +3045,11 @@ func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (Node
 				return nil, nil
 			}
 			return finishStep(step, lazy, preds[done:], ctx, false)
+		}
+	}
+	if ctx != nil && ctx.PatternTop != nil {
+		if ns, done, err := evalPatternStep(step, cn, ctx, pc); done || err != nil {
+			return ns, err
 		}
 	}
 	switch step.Axis {
@@ -3007,11 +3077,6 @@ func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (Node
 			candidates = namespaceNodes(cn, ctxNSScope(ctx))
 		} else {
 			candidates = axisNodes(step.Axis, cn)
-		}
-		if ctx != nil && ctx.PatternTop != nil && cn == ctx.PatternTop &&
-			(step.Axis == "child" || step.Axis == "attribute") {
-			// child-or-top / attribute-or-top (see Context.PatternTop).
-			candidates = append(NodeSet{cn}, candidates...)
 		}
 		var err error
 		if matched, err = appendMatches(nil, candidates, step, ctx, pc); err != nil {
