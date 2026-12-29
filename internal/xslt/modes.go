@@ -219,6 +219,9 @@ func checkModeNames(r *xmltree.Node, known func(name string) bool) error {
 	}
 	var walk func(el *xmltree.Node) error
 	walk = func(el *xmltree.Node) error {
+		if el.Kind == xmltree.KindElement && isDataElement(el) {
+			return nil
+		}
 		if el.Kind == xmltree.KindElement && el.Space() == NS {
 			// @default-mode names a mode as well, used or not.
 			if m, ok := el.AttrLocal("default-mode"); ok && xmltree.TrimSpace(m) != "#unnamed" {
@@ -827,7 +830,7 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 	case "fail":
 		// XTDE0555 — spelled out so xsl:catch errors="err:XTDE0555" can select
 		// it (mode-1425 catches exactly this error and recovers).
-		return errAt(nil, "err:XTDE0555: no template rule matches %s and the mode's on-no-match is fail", node.Local())
+		return errAt(nil, "err:XTDE0555: no template rule matches %s, and on-no-match=\"fail\" is set for %s", xpath.DescribeValue(xpath.NodeSet{node}), modeLabel(mode))
 	case "shallow-skip":
 		if node.Kind == xmltree.KindElement || node.Kind == xmltree.KindDocument {
 			// Attributes are also visited (a matching rule can transform them).

@@ -1,6 +1,7 @@
 package xpath
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -24,9 +25,21 @@ func (r *rsResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 	return d, ok
 }
 
-func (r *rsResolver) ResolveCollection(uri string) ([]*xmltree.Node, bool) {
+func (r *rsResolver) ResolveCollection(uri string) ([]*xmltree.Node, error) {
 	c, ok := r.colls[uri]
-	return c, ok
+	if !ok {
+		return nil, errors.New("unknown")
+	}
+	return c, nil
+}
+
+func (r *rsResolver) CollectionURIs(uri string) ([]string, error) {
+	docs, err := r.ResolveCollection(uri)
+	var out []string
+	for _, d := range docs {
+		out = append(out, d.Base())
+	}
+	return out, err
 }
 
 // rsTextOnly implements ResourceResolver but NOT CollectionResolver.

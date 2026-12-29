@@ -61,7 +61,7 @@ func runTo(ctx context.Context, w io.Writer, req Request) Result {
 	}
 	ss, err := xslt.CompileWith(req.Stylesheet, req.BaseDir, opts)
 	if err != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "compile")}}
+		return Result{Diagnostics: compileDiags(err)}
 	}
 
 	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, Fetcher: req.Security.fetcher(), Files: files, Limits: req.Limits.internal(), Context: ctx, EncodeOutput: req.EncodeOutput}

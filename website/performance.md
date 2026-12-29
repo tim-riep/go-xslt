@@ -2385,8 +2385,12 @@ libxslt's time to where it is now:
   recursion takes one item after the other from it: the rules for electronic
   invoices (EN 16931) compile in 5 seconds instead of 80. Reading numbers is a
   little faster, too.
+- an eightieth round is about messages, not speed: all errors of a stylesheet, a
+  schema or an instance are reported at once, with better places and hints. The
+  others are looked for only after a first one was found, so nothing that is valid
+  takes longer.
 
-The sixth to seventy-ninth rounds were each measured on Linux (a 4-core x86-64
+The sixth to eightieth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

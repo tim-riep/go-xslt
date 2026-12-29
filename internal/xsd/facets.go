@@ -257,7 +257,7 @@ func (f *facetSet) checkPatternEnumIn(v string, prim xpath.AtomType, at *xmltree
 			}
 		}
 		if !ok {
-			return invalidf("cvc-pattern-valid", "value %q does not match the required pattern", v)
+			return errPattern(group, v)
 		}
 	}
 	if f.hasEnum {
@@ -285,7 +285,7 @@ func (f *facetSet) checkPatternEnumIn(v string, prim xpath.AtomType, at *xmltree
 			}
 		}
 		if !ok {
-			return invalidf("cvc-enumeration-valid", "value %q is not in the enumeration", v)
+			return errEnumeration(f, v)
 		}
 	}
 	return nil
@@ -316,13 +316,13 @@ func (f *facetSet) checkLength(v string, prim xpath.AtomType) error {
 	}
 	n := valueLength(v, prim)
 	if f.hasLength && n != f.length {
-		return invalidf("cvc-length-valid", "length %d != %d", n, f.length)
+		return invalidf("cvc-length-valid", "length %d != %d%s", n, f.length, valueOf(v))
 	}
 	if f.hasMinLength && n < f.minLength {
-		return invalidf("cvc-minLength-valid", "length %d < %d", n, f.minLength)
+		return invalidf("cvc-minLength-valid", "length %d < %d%s", n, f.minLength, valueOf(v))
 	}
 	if f.hasMaxLength && n > f.maxLength {
-		return invalidf("cvc-maxLength-valid", "length %d > %d", n, f.maxLength)
+		return invalidf("cvc-maxLength-valid", "length %d > %d%s", n, f.maxLength, valueOf(v))
 	}
 	return nil
 }
@@ -464,10 +464,10 @@ func (f *facetSet) checkDigits(v string) error {
 	}
 	total, frac := countDigits(v)
 	if f.hasTotalDigits && total > f.totalDigits {
-		return invalidf("cvc-totalDigits-valid", "%d total digits > %d", total, f.totalDigits)
+		return invalidf("cvc-totalDigits-valid", "%d total digits > %d%s", total, f.totalDigits, valueOf(v))
 	}
 	if f.hasFractionDigits && frac > f.fractionDigits {
-		return invalidf("cvc-fractionDigits-valid", "%d fraction digits > %d", frac, f.fractionDigits)
+		return invalidf("cvc-fractionDigits-valid", "%d fraction digits > %d%s", frac, f.fractionDigits, valueOf(v))
 	}
 	return nil
 }

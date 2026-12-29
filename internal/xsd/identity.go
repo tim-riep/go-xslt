@@ -129,10 +129,16 @@ func (c *compiler) checkKeyrefs() error {
 		}
 		ref, ok := byName[ic.refer]
 		if !ok || ref.kind == "keyref" {
-			return invalidAt(c.madeBy[ic], "c-props-correct.1", "keyref %s refers to %s, which is not a key or unique", ic.name, ic.refer)
+			if err := invalidAt(c.madeBy[ic], "c-props-correct.1", "keyref %s refers to %s, which is not a key or unique", ic.name, ic.refer); !c.goOn(err) {
+				return err
+			}
+			continue
 		}
 		if len(ref.fields) != len(ic.fields) {
-			return invalidAt(c.madeBy[ic], "c-props-correct.2", "keyref %s has %d fields but %s has %d", ic.name, len(ic.fields), ic.refer, len(ref.fields))
+			if err := invalidAt(c.madeBy[ic], "c-props-correct.2", "keyref %s has %d fields but %s has %d", ic.name, len(ic.fields), ic.refer, len(ref.fields)); !c.goOn(err) {
+				return err
+			}
+			continue
 		}
 		ref.referred = true
 	}
@@ -737,24 +743,40 @@ func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTa
 	tbl := &keyTable{tuples: make(map[string]bool, len(targets)), room: len(targets)}
 	for _, t := range targets {
 		tuple, state, err := s.tupleFor(ic, t)
-		if err != nil {
-			return nil, err
-		}
-		if state != tupleComplete {
-			if ic.kind == "key" {
-				if state == tupleNilled {
-					return nil, invalidf("cvc-identity-constraint.4.2.3", "key %s: a field selects a nilled element", ic.name)
-				}
-				return nil, invalidf("cvc-identity-constraint.4.2.1", "key %s: a field is missing or nilled", ic.name)
+		switch {
+		case err != nil:
+		case state == tupleComplete:
+			if !tbl.tuples[string(tuple)] { // a lookup: no string is built
+				tbl.tuples[tbl.intern(tuple)] = true
+				continue
 			}
+			err = invalidf("cvc-identity-constraint.4.1", "duplicate key/unique value for %s%s", ic.name, s.tupleText(ic, t))
+		case ic.kind != "key":
 			continue // unique: a tuple without all its values equals no other
+		case state == tupleNilled:
+			err = invalidf("cvc-identity-constraint.4.2.3", "key %s: a field selects a nilled element", ic.name)
+		default:
+			err = invalidf("cvc-identity-constraint.4.2.1", "key %s: a field is missing or nilled", ic.name)
 		}
-		if tbl.tuples[string(tuple)] { // a lookup: no string is built
-			return nil, invalidf("cvc-identity-constraint.4.1", "duplicate key/unique value for %s", ic.name)
+		if cont, ret := s.soft(err, t); !cont {
+			return nil, ret
 		}
-		tbl.tuples[tbl.intern(tuple)] = true
 	}
 	return tbl, nil
+}
+
+// tupleText is ": " and what the fields of ic select below target, for a message.
+func (s *Schema) tupleText(ic *identityConstraint, target *xmltree.Node) string {
+	var b strings.Builder
+	for i, f := range ic.fields {
+		nodes, err := s.evalNodes(ic, f, target, ic.fieldNS[i], true)
+		if err != nil || len(nodes) != 1 {
+			return ""
+		}
+		b.WriteString([]string{", ", ": "}[max(0, 1-i)])
+		b.WriteString(xpath.ShortText(nodeStringValue(nodes[0])))
+	}
+	return b.String()
 }
 
 // checkKeyref verifies that each complete keyref tuple exists in a node table
@@ -771,7 +793,10 @@ func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own map[x
 	for _, t := range targets {
 		tuple, state, err := s.tupleFor(ic, t)
 		if err != nil {
-			return err
+			if cont, ret := s.soft(err, t); !cont {
+				return ret
+			}
+			continue
 		}
 		if state == tupleMissing {
 			continue
@@ -789,7 +814,10 @@ func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own map[x
 		}
 		// A nilled field (1.0) leaves the target in the qualified node set
 		// with a key-sequence that no entry of the table equals.
-		return invalidf("cvc-identity-constraint.4.3", "keyref %s has no matching key", ic.name)
+		err = invalidf("cvc-identity-constraint.4.3", "keyref %s has no matching key%s", ic.name, s.tupleText(ic, t))
+		if cont, ret := s.soft(err, t); !cont {
+			return ret
+		}
 	}
 	return nil
 }

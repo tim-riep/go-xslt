@@ -683,7 +683,11 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 				}
 				return NewDuration(dt, tot), nil
 			}
-			return nil, fmt.Errorf("err:FORG0006: %s of non-numeric values", op)
+			for _, a := range atoms {
+				if !a.IsNumeric() {
+					return nil, fmt.Errorf("err:FORG0006: %s of values that are not all numbers, or durations of one type: %s", op, describeItem(a))
+				}
+			}
 		}
 		// min/max need an ORDERED type — the matrix the lt operator applies:
 		// plain xs:duration, QName and the gregorians are not ordered, and the

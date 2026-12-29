@@ -233,7 +233,7 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 			}
 			err := s.facets.checkPatternEnumIn(v, xpath.XSstring, at)
 			if err == nil && s.facets.enumScope != nil && at != nil && !s.facets.listEnumMatch(items, st.item, at) {
-				err = invalidf("cvc-enumeration-valid", "value %q is not in the enumeration", v)
+				err = errEnumeration(&s.facets, v)
 			}
 			if err != nil {
 				// The patterns passed (they are checked first); the
@@ -299,7 +299,7 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 					err = nil
 				}
 			} else if s.facets.enumScope != nil && at != nil && !s.unionEnumMatch(v, acc, at) {
-				err = invalidf("cvc-enumeration-valid", "value %q is not in the enumeration", v)
+				err = errEnumeration(&s.facets, v)
 			}
 			if err != nil {
 				return err

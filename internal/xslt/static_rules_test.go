@@ -115,3 +115,25 @@ func TestCopyDocumentWithoutNamespaces(t *testing.T) {
 		t.Fatalf("%v %+v", err, r)
 	}
 }
+
+// Messages name what was probably meant (suggest.go).
+func TestNearestNames(t *testing.T) {
+	const ns = ` xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:f="urn:f"`
+	for _, c := range []struct{ body, want string }{
+		{`<xsl:template match="/"><xsl:valu-of select="1"/></xsl:template>`, `(did you mean "value-of"?)`},
+		{`<xsl:template match="/"><xsl:value-of selct="1"/></xsl:template>`, `(did you mean "select"?)`},
+		{`<xsl:template match="/"><xsl:call-template name="mian"/></xsl:template><xsl:template name="main"/>`, `(did you mean "main"?)`},
+		{`<xsl:param name="language"/><xsl:template match="/"><xsl:value-of select="$langauge"/></xsl:template>`, `(did you mean "language"?)`},
+		{`<xsl:template match="/"><xsl:variable name="total" select="1"/><xsl:value-of select="$totl"/></xsl:template>`, `(did you mean "total"?)`},
+		{`<xsl:template match="/"><xsl:variable name="total" select="1"/></xsl:template><xsl:template match="a"><xsl:value-of select="$totl"/></xsl:template>`, `the variable $totl is not declared`},
+		{`<xsl:function name="f:price"><xsl:param name="a"/></xsl:function><xsl:template match="/"><xsl:value-of select="f:prcie(1)"/></xsl:template>`, `(did you mean "price"?)`},
+		{`<xsl:function name="f:price"><xsl:param name="a"/></xsl:function><xsl:template match="/"><xsl:value-of select="f:price(1, 2)"/></xsl:template>`, `(there is one with 1)`},
+		{`<xsl:template match="/"><xsl:value-of select="format-numbr(1, '0')"/></xsl:template>`, `(did you mean "format-number"?)`},
+		{`<xsl:template match="/"><xsl:value-of select="let $a = 1 return 2"/></xsl:template>`, `bad select "let $a = 1 return 2": err:XPST0003: expected ":=", got "=" at character 8`},
+	} {
+		_, err := Compile(`<xsl:stylesheet version="3.0" xmlns:xsl="` + NS + `"` + ns + `>` + c.body + `</xsl:stylesheet>`)
+		if err == nil || !strings.HasSuffix(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %s", c.body, err, c.want)
+		}
+	}
+}

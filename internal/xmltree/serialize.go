@@ -1096,6 +1096,9 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// suite treats its results as definitive where the spec's HTML wording is
 	// unclear (output-0602a's own description; 0602b/0603a likewise).
 	normalizePfx := htmlish && s.html5
+	// The name of such an element takes the default namespace, whatever the
+	// element itself has as its default.
+	bare := normalizePfx && n.Space() != "" && htmlFamilyNS[n.Space()]
 
 	// Explicitly-declared namespace nodes (e.g. from xsl:namespace or copied
 	// namespaces) own their prefixes; declare them first.
@@ -1107,7 +1110,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		if normalizePfx && ns.Local() != "" && htmlFamilyNS[ns.Value] {
 			continue // prefixed binding for XHTML/SVG/MathML: removed
 		}
-		if ns.Local() == "" && ns.Value != "" && n.foreignDefault(ns.Value) {
+		if ns.Local() == "" && ns.Value != "" && (n.foreignDefault(ns.Value) || bare && ns.Value != n.Space()) {
 			// The name declares or undeclares the default namespace below:
 			// the two would be the same attribute twice.
 			continue
@@ -1153,7 +1156,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 					continue
 				}
 				seen[pfx] = true
-				if ns.Value == "" || cur.NSBarrier() || pfx == "xml" || pfx == "" && n.foreignDefault(ns.Value) || (normalizePfx && pfx != "" && htmlFamilyNS[ns.Value]) {
+				if ns.Value == "" || cur.NSBarrier() || pfx == "xml" || pfx == "" && (n.foreignDefault(ns.Value) || bare && ns.Value != n.Space()) || (normalizePfx && pfx != "" && htmlFamilyNS[ns.Value]) {
 					continue
 				}
 				if cur, ok := s.prefixes[pfx]; ok && cur == ns.Value {
@@ -1179,7 +1182,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// written without a prefix binds it to that element's namespace — emitting
 	// xmlns="" first would then produce two xmlns attributes on one element
 	// (element-0306).
-	if n.NSBarrier() && n.Space() != "" && n.Prefix() != "" {
+	if n.NSBarrier() && n.Space() != "" && n.Prefix() != "" && !bare {
 		if def, _ := n.LookupPrefix(""); s.defOK && s.defURI != def {
 			decls.WriteString(s.declare("", def, &saves))
 		}
@@ -1200,7 +1203,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		if s.defOK && s.defURI != "" {
 			decls.WriteString(s.declare("", "", &saves))
 		}
-	} else if normalizePfx && htmlFamilyNS[n.Space()] {
+	} else if bare {
 		// Prefix normalization: the name is written bare and its namespace
 		// becomes the default one here (declared only when it is not already
 		// the default in scope, so a run of sibling XHTML elements declares it

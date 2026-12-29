@@ -706,7 +706,7 @@ func valueComparisonAtoms(op string, la Item, ln int, ra Item, rn int, ctx *Cont
 		return emptySeq, nil
 	}
 	if ln > 1 || rn > 1 {
-		return nil, fmt.Errorf("err:XPTY0004: value comparison operand is not a singleton")
+		return nil, fmt.Errorf("err:XPTY0004: an operand of %q is a sequence of %d items", op, max(ln, rn))
 	}
 	a0, b0 := la.(*Atomic), ra.(*Atomic)
 	if err := cmpTypeError(valueOpToSym(op), a0, b0); err != nil {

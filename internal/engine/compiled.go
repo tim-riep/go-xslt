@@ -94,7 +94,7 @@ func Compile(req Request) (sheet *Stylesheet, diags []Diagnostic) {
 	}
 	ss, err := xslt.CompileWith(req.Stylesheet, req.BaseDir, compileOptions(req))
 	if err != nil {
-		return nil, []Diagnostic{diagFromErr(err, "compile")}
+		return nil, compileDiags(err)
 	}
 	return &Stylesheet{ss: ss, src: req.Stylesheet, baseDir: req.BaseDir}, nil
 }

@@ -768,9 +768,10 @@ func (eng *engine) mrgAnchors(src *mrgSource, r rt) ([]rt, error) {
 			if eng.resolver == nil {
 				return nil, errAt(src.el, "err:FODC0002: cannot retrieve document %q", href)
 			}
-			doc, ok := eng.resolverAt(src.el).ResolveDoc(href)
+			res := eng.resolverAt(src.el)
+			doc, ok := res.ResolveDoc(href)
 			if !ok {
-				return nil, errAt(src.el, "err:FODC0002: cannot retrieve document %q", href)
+				return nil, errAt(src.el, "err:FODC0002: cannot retrieve document %q%s", href, xpath.WhyMissing(res))
 			}
 			if verr := eng.applyValidation(src.val, doc); verr != nil {
 				return nil, verr

@@ -26,7 +26,20 @@ var boolAttrs = map[string]bool{"abstract": true, "nillable": true, "mixed": tru
 // validateAttrValues walks every XSD-namespace element under el and rejects
 // invalid boolean- and enumeration-valued attributes (e.g. abstract="False",
 // form="foo"). It only inspects unprefixed attributes (the XSD attributes).
-func validateAttrValues(el *xmltree.Node, seenIDs map[string]bool, ver Version) (err error) {
+func validateAttrValues(el *xmltree.Node, seenIDs map[string]bool, ver Version) error {
+	if err := checkAttrValues(el, seenIDs, ver); err != nil {
+		return err
+	}
+	for _, ch := range el.Children {
+		if err := validateAttrValues(ch, seenIDs, ver); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkAttrValues is validateAttrValues for the element el alone.
+func checkAttrValues(el *xmltree.Node, seenIDs map[string]bool, ver Version) (err error) {
 	defer locate(&err, el)
 	if el.Kind == xmltree.KindElement && el.Space() == xsNS {
 		for _, a := range el.Attrs {
@@ -65,11 +78,6 @@ func validateAttrValues(el *xmltree.Node, seenIDs map[string]bool, ver Version) 
 					return invalidf(attInvalid, "invalid value %q for @%s", a.Value, a.Local())
 				}
 			}
-		}
-	}
-	for _, ch := range el.Children {
-		if err := validateAttrValues(ch, seenIDs, ver); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -512,7 +520,9 @@ func (c *compiler) checkFinalDerivation() error {
 			continue
 		}
 		if base, ok := ct.baseType.(*ComplexType); ok && base.final[ct.derivation] {
-			return invalidAt(c.madeBy[ct], finalRule(ct.derivation), "derivation by %s from a final base type is not allowed", ct.derivation)
+			if err := invalidAt(c.madeBy[ct], finalRule(ct.derivation), "derivation by %s from a final base type is not allowed", ct.derivation); !c.goOn(err) {
+				return err
+			}
 		}
 	}
 	return nil
@@ -964,6 +974,9 @@ func (c *compiler) parseModelGroup(node *xmltree.Node) (_ *modelGroup, err error
 		case "element", "group", "sequence", "choice", "any":
 			p, err := c.parseParticle(ch)
 			if err != nil {
+				if c.goOn(err) {
+					continue
+				}
 				return nil, err
 			}
 			if p.max != 0 {
@@ -1359,7 +1372,9 @@ func isAllParticle(p *particle) bool {
 func (c *compiler) checkAllRestrictions() error {
 	for _, ct := range c.allCTs { // named AND anonymous complex types
 		if err := c.checkDerivedContent(ct); err != nil {
-			return locateSchemaError(err, c.madeBy[ct])
+			if err = locateSchemaError(err, c.madeBy[ct]); !c.goOn(err) {
+				return err
+			}
 		}
 	}
 	return nil
@@ -2236,23 +2251,35 @@ func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcar
 		case isXS(ch, "attribute"):
 			u, err := c.parseAttrUse(ch)
 			if err != nil {
+				if c.goOn(err) {
+					continue
+				}
 				return nil, nil, err
 			}
 			if u != nil {
 				if seen.has(u.decl.name) {
-					return nil, nil, invalidf("ct-props-correct.4", "duplicate attribute %s", u.decl.name)
+					if err := invalidAt(ch, "ct-props-correct.4", "duplicate attribute %s", u.decl.name); !c.goOn(err) {
+						return nil, nil, err
+					}
+					continue
 				}
 				seen.add(u)
 			}
 		case isXS(ch, "attributeGroup"):
 			ref, ok := ch.AttrLocal("ref")
 			if !ok {
-				return nil, nil, invalidf(attMustAppear, "attributeGroup without a ref")
+				if err := invalidAt(ch, attMustAppear, "attributeGroup without a ref"); !c.goOn(err) {
+					return nil, nil, err
+				}
+				continue
 			}
 			agn := resolveQName(ch, ref)
 			ag, ok := c.attrGroups[agn]
 			if ok && !c.reachableNS(agn.Space) {
-				return nil, nil, invalidf("src-resolve", "attributeGroup %s is in a namespace this schema does not import", agn)
+				if err := invalidAt(ch, "src-resolve", "attributeGroup %s is in a namespace this schema does not import", agn); !c.goOn(err) {
+					return nil, nil, err
+				}
+				continue
 			}
 			if orig, isRedef := c.redefineAttrGroup[agn]; isRedef {
 				if comp := redefinedAround(ch); comp != nil && comp.Local() == "attributeGroup" && c.isRedefinition(comp, agn) {
@@ -2260,7 +2287,10 @@ func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcar
 				}
 			}
 			if !ok {
-				return nil, nil, invalidf("src-resolve", "unresolved attributeGroup ref %s", ref)
+				if err := invalidAt(ch, "src-resolve", "unresolved attributeGroup ref %s", ref); !c.goOn(err) {
+					return nil, nil, err
+				}
+				continue
 			}
 			// ct-props-correct.4: two attribute uses of the same name, however they
 			// are reached, are an error — a referenced group may not reintroduce a
@@ -2271,7 +2301,10 @@ func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcar
 					if slices.Contains(seen.uses, gu) {
 						continue // the same use, of a group reached twice: {attribute uses} is a set
 					}
-					return nil, nil, invalidf("ct-props-correct.4", "duplicate attribute %s", gu.decl.name)
+					if err := invalidAt(ch, "ct-props-correct.4", "duplicate attribute %s", gu.decl.name); !c.goOn(err) {
+						return nil, nil, err
+					}
+					continue
 				}
 				seen.add(gu)
 			}
@@ -2663,8 +2696,11 @@ func (c *compiler) checkSubstitutionGroups() error {
 			}
 			// e-props-correct.4
 			if !derivesFrom(m.typ, h.typ) {
-				return invalidAt(c.madeBy[m], "e-props-correct.4",
-					"element %s: type is not derived from the type of substitution-group head %s", m.name, head)
+				if err := invalidAt(c.madeBy[m], "e-props-correct.4",
+					"element %s: type is not derived from the type of substitution-group head %s", m.name, head); !c.goOn(err) {
+					return err
+				}
+				continue
 			}
 			methods := derivationMethodsTo(m.typ, h.typ)
 			for meth := range methods {

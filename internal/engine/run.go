@@ -30,7 +30,7 @@ func run(ctx context.Context, req Request) Result {
 	}
 	ss, err := xslt.CompileWith(req.Stylesheet, req.BaseDir, opts)
 	if err != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "compile")}}
+		return Result{Diagnostics: compileDiags(err)}
 	}
 
 	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, Fetcher: req.Security.fetcher(), Files: files, Limits: req.Limits.internal(), Context: ctx}
@@ -71,12 +71,27 @@ func useEmbeddedStylesheet(req *Request, opts xslt.CompileOptions) (Diagnostic, 
 	return Diagnostic{Severity: SeverityError, Code: "XTSE0010", Phase: "parse", Message: "empty stylesheet"}, false
 }
 
+// compileDiags are the static errors of a stylesheet, first the one that ended the
+// compile.
+func compileDiags(err error) []Diagnostic {
+	diags := []Diagnostic{diagFromErr(err, "compile")}
+	if ce, ok := err.(*xslt.CompileError); ok {
+		for _, e := range ce.More() {
+			diags = append(diags, diagFromErr(e, "compile"))
+		}
+	}
+	return diags
+}
+
 // diagFromErr converts an xslt/xpath error into a Diagnostic, extracting
 // line/column when available.
 func diagFromErr(err error, phase string) Diagnostic {
 	d := Diagnostic{Severity: SeverityError, Phase: phase, Message: err.Error(), Code: errCode(err.Error())}
 	if ce, ok := err.(*xslt.CompileError); ok {
 		d.Line, d.Col, d.Document = ce.Line, ce.Col, ce.Module()
+	}
+	if xslt.OfSource(err) {
+		d.Phase = "parse"
 	}
 	return d
 }

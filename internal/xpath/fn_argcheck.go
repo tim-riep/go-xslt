@@ -981,19 +981,7 @@ func (p *argSpec) checkCount(fname string, idx int, a Object, n int) error {
 // mismatch is the XPTY0004 for argument idx.
 func (p *argSpec) mismatch(fname string, idx int, a Object) error {
 	return fmt.Errorf("err:XPTY0004: %s(): argument %d ($%s) must be %s, got %s",
-		fname, idx+1, p.name, p.text, describeArg(a))
-}
-
-// describeArg words an argument for an error message.
-func describeArg(a Object) string {
-	switch n := itemCount(a); n {
-	case 0:
-		return "the empty sequence"
-	case 1:
-		return "a " + itemKind(itemAt(a, 0))
-	default:
-		return fmt.Sprintf("a sequence of %d items starting with a %s", n, itemKind(itemAt(a, 0)))
-	}
+		fname, idx+1, p.name, p.text, DescribeValue(a))
 }
 
 // itemKind names an item's type for messages.

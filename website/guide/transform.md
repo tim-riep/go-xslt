@@ -76,6 +76,13 @@ through `engine.EncodeText`, as above; for UTF-8 it changes nothing. With
 `TransformTo`, set `EncodeOutput: true` in the request, and the writer receives
 the encoded bytes.
 
+## Indentation
+
+The result is indented only if the stylesheet asks for it with `indent="yes"`, for
+the `html` and `xhtml` output methods too. XSLT 3.0 has `yes` as their default, which
+allows a processor to add white space and does not require it. Other processors
+do, so with them the same stylesheet may give an HTML page with more line breaks.
+
 ## Reading the source from a stream
 
 If the source document is already an `io.Reader` (a file, an HTTP body), use

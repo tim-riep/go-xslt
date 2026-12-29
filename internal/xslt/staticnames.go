@@ -110,7 +110,7 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 			}
 		case xpath.UseFunc:
 			u.Rebind(uri)
-			standard, known, arityOK := xpath.StandardFunction(uri, u.Local, u.Arity)
+			standard, _, arityOK := xpath.StandardFunction(uri, u.Local, u.Arity)
 			if !standard {
 				if uri != NS {
 					c.openNames = append(c.openNames, openName{el, uri, u})
@@ -128,15 +128,11 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 				if ok || xsltFuncs[u.Local] != nil && !k {
 					continue
 				}
-				known = known || k
 			}
 			if inForwardsCompatScope(el) {
 				continue
 			}
-			if known {
-				return errAt(el, "err:XPST0017: %s() does not accept %d arguments", u, u.Arity)
-			}
-			return errAt(el, "err:XPST0017: there is no function %s()", u)
+			return errAt(el, "%v", xpath.NoSuchFunction(u, uri, xsltSigs))
 		}
 	}
 	return nil
@@ -216,7 +212,10 @@ func (c *compiler) checkOpenNames(ss *Stylesheet) error {
 				continue
 			}
 			if declAround(o.el, o.uri, o.name.Local) == nil {
-				return errAt(o.el, "err:XPST0008: the variable $%s is not declared", o.name)
+				err := errAt(o.el, "err:XPST0008: the variable $%s is not declared%s", o.name, c.nearVar(o, ss))
+				if !c.found.openName(o, err) {
+					return err
+				}
 			}
 			continue
 		}
@@ -237,7 +236,10 @@ func (c *compiler) checkOpenNames(ss *Stylesheet) error {
 			// imported type is looked for then, too.
 			continue
 		}
-		return errAt(o.el, "err:XPST0017: there is no function %s() with %d arguments", o.name, o.name.Arity)
+		err := errAt(o.el, "err:XPST0017: there is no function %s() with %d arguments%s", o.name, o.name.Arity, nearFunc(o, ss))
+		if !c.found.openName(o, err) {
+			return err
+		}
 	}
 	return nil
 }

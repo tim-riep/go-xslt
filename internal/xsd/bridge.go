@@ -404,11 +404,9 @@ type NodeValidateOptions struct {
 	// Type, when non-nil, validates against this NAMED type directly
 	// ([xsl:]type="...") instead of a matching top-level declaration.
 	Type *xmltree.SchemaTypeName
-	// LenientEntities drops the XSD-1.1-only rule that an xs:ENTITY value must
-	// name an unparsed entity. An XSLT host compiles every imported schema as
-	// 1.1, including ones written against 1.0 where that rule does not exist,
-	// and has no way to tell the two apart — so it asks for the 1.0 reading
-	// rather than inventing an error the schema's own version never defined.
+	// LenientEntities drops the rule that an xs:ENTITY value must name an
+	// unparsed entity (Structures §3.14.4): the W3C XSLT suite has documents
+	// valid whose entity is an internal parsed one (as-3301, match-208).
 	// Deliberately an OPTION rather than a property of ValidateNode, so the
 	// Validate/ValidateNode differential keeps comparing like with like.
 	LenientEntities bool
@@ -604,7 +602,7 @@ func (s *Schema) validateCloned(el *xmltree.Node, opts NodeValidateOptions) erro
 		// assessing any DESCENDANT that does have a declaration; skipping the
 		// subtree wholesale under-annotates but never mis-annotates.
 		if opts.Strict {
-			return invalidf("cvc-elt.1", "element %s is not declared", name)
+			return s.errNotDeclared(name)
 		}
 		return nil
 	}

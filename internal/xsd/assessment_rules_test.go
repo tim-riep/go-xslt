@@ -106,14 +106,16 @@ func TestIDRules(t *testing.T) {
 		{"union-with-id", verBoth, item("t:NumID", id), "", []string{`+<t:r><i id="a">12</i><i>12</i></t:r>`, `-cvc-id.2 <t:r><i id="x">1</i><i>x</i></t:r>`}},
 	})
 	for _, tc := range []struct{ typ, val string }{{"xs:ENTITY", "pic"}, {"xs:ENTITIES", "pic pic"}, {"t:Ent", "pic"}} {
-		s, err := Compile([]string{ruleSchema("t", item(tc.typ, ""))}, "", Version11)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for val, valid := range map[string]bool{tc.val: true, "txt": false, "none": false} {
-			res, err := s.Validate(dtd + `<t:r xmlns:t="t"><i>` + val + `</i></t:r>`)
-			if err != nil || res.Valid != valid {
-				t.Errorf("%s %q: %v %v", tc.typ, val, res, err)
+		for _, v := range []Version{Version10, Version11} { // String Valid, clause 2 (1.0 §3.14.4, 1.1 §3.16.4)
+			s, err := Compile([]string{ruleSchema("t", item(tc.typ, ""))}, "", v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for val, valid := range map[string]bool{tc.val: true, "txt": false, "none": false} {
+				res, err := s.Validate(dtd + `<t:r xmlns:t="t"><i>` + val + `</i></t:r>`)
+				if err != nil || res.Valid != valid {
+					t.Errorf("%s %q: %v %v", tc.typ, val, res, err)
+				}
 			}
 		}
 	}

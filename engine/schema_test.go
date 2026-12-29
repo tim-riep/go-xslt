@@ -353,7 +353,7 @@ func TestCompileSchemaErrors(t *testing.T) {
 		t.Fatalf("got %v %+v", schema, diags)
 	}
 	d := diags[0]
-	if d.Phase != "compile" || d.Severity != engine.SeverityError || d.Line != 2 || d.Col != 3 {
+	if d.Phase != "compile" || d.Severity != engine.SeverityError || d.Line != 3 || d.Col != 5 {
 		t.Errorf("got %+v", d)
 	}
 	// engine.Validate says the same, with the position in the text.

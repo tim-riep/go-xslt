@@ -1230,7 +1230,7 @@ func fnJSJSONDoc(ctx *Context, args []Object) (Object, error) {
 	}
 	s, ok := ctx.Resolver.ResolveText(uri)
 	if !ok {
-		return nil, fmt.Errorf("err:FOUT1170: cannot retrieve %q", uri)
+		return nil, fmt.Errorf("err:FOUT1170: cannot retrieve %q%s", uri, WhyMissing(ctx.Resolver))
 	}
 	opts, err := jsReadOptions(arg(args, 1))
 	if err != nil {

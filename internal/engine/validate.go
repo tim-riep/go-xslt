@@ -74,7 +74,11 @@ func ValidateContext(ctx context.Context, req ValidateRequest) (res ValidateResu
 	defer finishValidate(&res, start)
 	s, err := compileSchema(req)
 	if err != nil {
-		return failedValidate(err)
+		var diags []Diagnostic
+		for _, e := range moreSchemaErrors(err, req.Schemas, req.BaseDir, req.Version == XSD11, req.Security) {
+			diags = append(diags, failedValidate(e).Diagnostics...)
+		}
+		return ValidateResult{Diagnostics: diags}
 	}
 	return s.validate(ctx, InstanceRequest{Instance: req.Instance, Language: req.Language, MaxErrors: req.MaxErrors})
 }
@@ -158,9 +162,27 @@ func CompileSchema(req ValidateRequest) (schema *Schema, diags []Diagnostic) {
 	}()
 	s, err := compileSchema(req)
 	if err != nil {
-		return nil, []Diagnostic{SchemaDiagnostic(err)}
+		return nil, SchemaDiagnostics(err, req.Schemas, req.BaseDir, req.Version == XSD11, req.Security)
 	}
 	return s, nil
+}
+
+// SchemaDiagnostics describes schema documents that do not compile: first err, with
+// which that ended, then the other errors they have.
+func SchemaDiagnostics(err error, schemas []string, baseDir string, xsd11 bool, sec Security) []Diagnostic {
+	var diags []Diagnostic
+	for _, e := range moreSchemaErrors(err, schemas, baseDir, xsd11, sec) {
+		diags = append(diags, SchemaDiagnostic(e))
+	}
+	return diags
+}
+
+func moreSchemaErrors(err error, schemas []string, baseDir string, xsd11 bool, sec Security) []error {
+	v := xsd.Version10
+	if xsd11 {
+		v = xsd.Version11
+	}
+	return xsd.MoreErrors(err, schemas, baseDir, v, FileGuard(sec, baseDir))
 }
 
 // SchemaDiagnostic describes a schema that does not compile. Unlike in a

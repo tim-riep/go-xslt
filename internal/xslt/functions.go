@@ -454,9 +454,10 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			if eng.resolver == nil {
 				return nil, true, errAt(nil, "err:FODC0002: document(%q) could not be retrieved", uri)
 			}
-			d, ok := eng.resolverAt(env.el).ResolveDoc(resolved)
+			res := eng.resolverAt(env.el)
+			d, ok := res.ResolveDoc(resolved)
 			if !ok {
-				return nil, true, errAt(nil, "err:FODC0002: document(%q) could not be retrieved", uri)
+				return nil, true, errAt(nil, "err:FODC0002: document(%q) could not be retrieved%s", uri, xpath.WhyMissing(res))
 			}
 			if err := checkXMLFragment(frag); err != nil {
 				return nil, true, err
@@ -915,7 +916,7 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 		if ok {
 			result = cv
 		} else {
-			return nil, true, errAt(fd.el, "err:XTTE0780: result of function %s does not match declared return type %q", fd.name.Local, fd.as)
+			return nil, true, errAt(fd.el, "err:XTTE0780: result of function %s does not match declared return type %q: it is %s", funcLabel(fd), fd.as, xpath.DescribeValue(result))
 		}
 	}
 	if memoOK {
@@ -947,7 +948,7 @@ func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
 			cv, ok := eng.coerceAs(p.as, v, p.el)
 			if !ok {
 				err := xpath.DeclaredTypeError(p.as, v, asTypeCtx(p.el),
-					fmt.Sprintf("supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as))
+					fmt.Sprintf("supplied value of parameter $%s does not match declared type %q: it is %s", p.name.Local, p.as, xpath.DescribeValue(v)))
 				return errAt(p.el, "%v", err)
 			}
 			v = cv

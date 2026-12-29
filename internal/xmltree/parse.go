@@ -32,6 +32,14 @@ type StripSpaceHook func(name Name) bool
 
 func (e *ParseError) Error() string { return e.Msg }
 
+// Placed is err with its place in front, for a message that has no other place for it.
+func Placed(err error) error {
+	if pe, ok := err.(*ParseError); ok && pe.Line > 0 {
+		return fmt.Errorf("line %d, column %d: %w", pe.Line, pe.Col, err)
+	}
+	return err
+}
+
 // MaxDepth is how deeply elements may nest in a parsed document. Copying,
 // serializing and validating a tree recurse once per level, and far deeper
 // input (a few megabytes of "<a><a><a>…") would overflow the Go stack, a

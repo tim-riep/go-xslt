@@ -783,10 +783,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	} else if xmltree.TrimSpace(srcXML) != "" {
 		d, err := xmltree.ParseIn(e.SourceMemory, srcXML, baseDir, e.filesOr(ss), ss.space.hook(ss.feat.SchemaAware))
 		if err != nil {
-			if pe, ok := err.(*xmltree.ParseError); ok {
-				return nil, nil, &CompileError{Line: pe.Line, Col: pe.Col, Msg: "source: " + pe.Msg}
-			}
-			return nil, nil, err
+			return nil, nil, SourceError(err, e.SourceURI)
 		}
 		if e.SourceURI != "" {
 			d.SetBase(e.SourceURI)
@@ -1301,10 +1298,7 @@ func autoMethod(root *xmltree.Node) string {
 func (ss *Stylesheet) transformInto(srcXML string, params map[string]string, baseDir string, tgt ...*outTarget) (*engine, *xmltree.Node, error) {
 	doc, err := xmltree.ParseLenient11WithBaseStripSpaceFS(srcXML, baseDir, ss.files, ss.space.hook(ss.feat.SchemaAware))
 	if err != nil {
-		if pe, ok := err.(*xmltree.ParseError); ok {
-			return nil, nil, &CompileError{Line: pe.Line, Col: pe.Col, Msg: "source: " + pe.Msg}
-		}
-		return nil, nil, err
+		return nil, nil, SourceError(err, "")
 	}
 	ss.space.apply(doc)
 
@@ -3127,7 +3121,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 		if vd.as != "" {
 			cv, ok := eng.coerceAs(vd.as, v, vd.el)
 			if !ok {
-				return nil, errAt(vd.el, "err:XTTE0570: supplied value of $%s does not match declared type %q", vd.name.Local, vd.as)
+				return nil, errAt(vd.el, "err:XTTE0570: supplied value of $%s does not match declared type %q: it is %s", vd.name.Local, vd.as, xpath.DescribeValue(v))
 			}
 			return cv, nil
 		}
@@ -3168,7 +3162,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 		}
 		cv, ok := eng.coerceAs(vd.as, v, vd.el)
 		if !ok {
-			return nil, errAt(vd.el, "err:XTTE0570: supplied value of $%s does not match declared type %q", vd.name.Local, vd.as)
+			return nil, errAt(vd.el, "err:XTTE0570: supplied value of $%s does not match declared type %q: it is %s", vd.name.Local, vd.as, xpath.DescribeValue(v))
 		}
 		return cv, nil
 	}
@@ -3180,7 +3174,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 			}
 			cv, ok := eng.coerceAs(vd.as, v, vd.el)
 			if !ok {
-				return nil, errAt(vd.el, "err:XTTE0570: supplied value of $%s does not match declared type %q", vd.name.Local, vd.as)
+				return nil, errAt(vd.el, "err:XTTE0570: supplied value of $%s does not match declared type %q: it is %s", vd.name.Local, vd.as, xpath.DescribeValue(v))
 			}
 			return cv, nil
 		}
@@ -3257,7 +3251,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 		seq := eng.joinValue(frag, long, after)
 		cv, ok := eng.coerceAs(vd.as, seq, vd.el)
 		if !ok {
-			return nil, errAt(vd.el, "err:XTTE0570: supplied value of $%s does not match declared type %q", vd.name.Local, vd.as)
+			return nil, errAt(vd.el, "err:XTTE0570: supplied value of $%s does not match declared type %q: it is %s", vd.name.Local, vd.as, xpath.DescribeValue(seq))
 		}
 		return cv, nil
 	}
@@ -4766,7 +4760,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 					// downstream $t1 declared as="node()").
 					cv, ok := eng.coerceAs(p.as, tv, p.el)
 					if !ok {
-						return nil, errAt(p.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
+						return nil, errAt(p.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q: it is %s", p.name.Local, p.as, xpath.DescribeValue(tv))
 					}
 					tv = cv
 				}
@@ -4804,7 +4798,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 				// supplied for a param declared as="xs:integer").
 				cv, ok := eng.coerceSupplied(p, cp, val)
 				if !ok {
-					return nil, errAt(cp.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
+					return nil, errAt(cp.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q: it is %s", p.name.Local, p.as, xpath.DescribeValue(val))
 				}
 				val = cv
 			}
@@ -4833,7 +4827,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 			}
 			cv, ok := eng.coerceAs(tmpl.as, v, tmpl.el)
 			if !ok {
-				return nil, errAt(tmpl.el, "err:XTTE0505: result of template %s does not match declared type %q", templateLabel(tmpl), tmpl.as)
+				return nil, errAt(tmpl.el, "err:XTTE0505: result of template %s does not match declared type %q: it is %s", templateLabel(tmpl), tmpl.as, xpath.DescribeValue(v))
 			}
 			eng.noteEntryValue(cv)
 			if out == nil {
@@ -4853,7 +4847,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 	}
 	cv, ok := eng.coerceAs(tmpl.as, seq, tmpl.el)
 	if !ok {
-		return nil, errAt(tmpl.el, "err:XTTE0505: result of template %s does not match declared type %q", templateLabel(tmpl), tmpl.as)
+		return nil, errAt(tmpl.el, "err:XTTE0505: result of template %s does not match declared type %q: it is %s", templateLabel(tmpl), tmpl.as, xpath.DescribeValue(seq))
 	}
 	eng.noteEntryValue(cv)
 	if out == nil {

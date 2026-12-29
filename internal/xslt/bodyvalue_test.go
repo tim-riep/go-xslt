@@ -103,7 +103,8 @@ func TestBodyValueMatchesTree(t *testing.T) {
 				run := func() string {
 					out, _, err := ss.Transform(src.String(), nil)
 					if err != nil {
-						return "error " + err.Error()
+						msg, _, _ := strings.Cut(err.Error(), ": it is ") // (a text or its node)
+						return "error " + msg
 					}
 					return out
 				}

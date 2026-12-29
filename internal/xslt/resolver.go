@@ -3,6 +3,7 @@ package xslt
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"io"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/netfetch"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
+	"github.com/tim-riep/go-xslt/internal/xpath"
 )
 
 // fileResolver implements xpath.ResourceResolver against the local filesystem,
@@ -42,7 +44,14 @@ type fileResolver struct {
 	net *netfetch.Fetcher
 	// files checks every local file this resolver reads; nil checks nothing.
 	files *fsaccess.Guard
+	// why says why the resource asked for last was not there.
+	why error
 }
+
+// LastResourceError implements xpath.ResourceErrors.
+func (r *fileResolver) LastResourceError() error { return r.why }
+
+var errNoRoot = errors.New("not a well-formed document: it needs one element at the top and no text beside it")
 
 func newFileResolver(baseDir string, ss *Stylesheet) *fileResolver {
 	// Normalized to an absolute path up front so it always agrees with the
@@ -131,12 +140,14 @@ func (r *fileResolver) ResolveText(uri string) (string, bool) {
 	if netfetch.IsNetworkURI(uri) {
 		resp, err := r.net.Fetch(uri)
 		if err != nil {
+			r.why = err
 			return "", false
 		}
 		return xmltree.DecodeRetrievedTextAs(resp.Body, resp.Charset), true
 	}
 	b, err := r.files.ReadFile(r.path(uri))
 	if err != nil {
+		r.why = fsaccess.Reason(err)
 		return "", false
 	}
 	// A byte-order mark identifies the resource's encoding and is not part of
@@ -184,10 +195,14 @@ func (r *fileResolver) docKey(uri string) string {
 func (r *fileResolver) resolveNetDoc(key string) (*xmltree.Node, bool) {
 	resp, err := r.net.Fetch(key)
 	if err != nil {
+		r.why = err
 		return nil, false
 	}
 	doc, err := xmltree.ParseLenient11WithBaseStripSpace(string(resp.Body), "", r.stripHook())
-	if err != nil || !hasDocumentElement(doc) {
+	if r.why = err; err == nil && !hasDocumentElement(doc) {
+		r.why = errNoRoot
+	}
+	if r.why != nil {
 		return nil, false
 	}
 	r.space.apply(doc)
@@ -242,6 +257,7 @@ func (r *fileResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 func (r *fileResolver) readDoc(p string, files *fsaccess.Guard) (*xmltree.Node, bool) {
 	text, err := files.ReadText(p)
 	if err != nil {
+		r.why = fsaccess.Reason(err)
 		if r.main != nil {
 			// A document the host supplied (the source, under its URI).
 			d, ok := r.main.docs[p]
@@ -259,7 +275,10 @@ func (r *fileResolver) readDoc(p string, files *fsaccess.Guard) (*xmltree.Node, 
 	// input (document-1502), so this parse gets the same early skip
 	// transformEntryInto's own source-document parse does.
 	doc, err := xmltree.ParseLenient11WithBaseStripSpaceFS(text, filepath.Dir(p), files, r.stripHook())
-	if err != nil || !hasDocumentElement(doc) {
+	if r.why = err; err == nil && !hasDocumentElement(doc) {
+		r.why = errNoRoot
+	}
+	if r.why != nil {
 		return nil, false
 	}
 	// Validation first, whitespace stripping second — the same order (and for
@@ -272,6 +291,7 @@ func (r *fileResolver) readDoc(p string, files *fsaccess.Guard) (*xmltree.Node, 
 				// error, and fn:doc has no way to report one from here; the
 				// resource is reported unavailable instead, which is what
 				// every other failure in this function does.
+				r.why = verr
 				return nil, false
 			}
 		}
@@ -318,44 +338,52 @@ func (r *fileResolver) ResolveStream(uri string) (io.ReadCloser, bool) {
 	return f, true
 }
 
-// globCollection resolves a directory collection URI of the widely used
-// "dir?select=pattern" form (a common convention the suite itself relies on —
-// merge-097's uri-collection($dir || '?select=merge-097-*.xml')): the
-// documents in dir whose file names match the glob, in name order. Any other
-// query parameter (recurse=, on-error=, …) is ignored. Not a collection this
-// host knows about otherwise.
-func (r *fileResolver) globCollection(uri string) ([]*xmltree.Node, bool) {
-	q := strings.IndexByte(uri, '?')
-	if q < 0 {
-		return nil, false
+// dirCollection lists the files a directory collection URI names ("dir?select=*.xml",
+// see fsaccess.Collection).
+func dirCollection(files *fsaccess.Guard, path func(string) string, uri string) (*fsaccess.Collection, error) {
+	if uri == "" {
+		return nil, errors.New("there is no default collection")
 	}
-	pattern := ""
-	for _, kv := range strings.FieldsFunc(uri[q+1:], func(c rune) bool { return c == ';' || c == '&' }) {
-		if v, ok := strings.CutPrefix(kv, "select="); ok {
-			pattern = v
-		}
+	if netfetch.IsNetworkURI(uri) {
+		return nil, errors.New("only a directory can be read as a collection")
 	}
-	if pattern == "" {
-		return nil, false
-	}
-	dir := r.path(uri[:q])
-	entries, err := r.files.ReadDir(dir)
+	dir, query, _ := strings.Cut(uri, "?")
+	c, err := files.Collection(path(dir), query)
 	if err != nil {
-		return nil, false
+		return nil, fsaccess.Reason(err)
 	}
-	var out []*xmltree.Node
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		if ok, _ := filepath.Match(pattern, e.Name()); !ok {
-			continue
-		}
-		if doc, ok := r.ResolveDoc(filepath.Join(dir, e.Name())); ok {
+	return c, nil
+}
+
+// ReadCollection reads the documents of a directory collection with r.
+func ReadCollection(r xpath.ResourceResolver, files *fsaccess.Guard, path func(string) string, uri string) ([]*xmltree.Node, error) {
+	c, err := dirCollection(files, path, uri)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*xmltree.Node, 0, len(c.Files))
+	for _, f := range c.Files {
+		// (As a URI: a name may hold what has a meaning there, "#" or "%".)
+		if doc, ok := r.ResolveDoc(fileuri.EscapedFromPath(f)); ok {
 			out = append(out, doc)
+		} else if !c.SkipBad {
+			return nil, fmt.Errorf("%s%s", f, xpath.WhyMissing(r))
 		}
 	}
-	return out, true
+	return out, nil
+}
+
+// ListCollection gives the URIs of a directory collection's files.
+func ListCollection(files *fsaccess.Guard, path func(string) string, uri string) ([]string, error) {
+	c, err := dirCollection(files, path, uri)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(c.Files))
+	for i, f := range c.Files {
+		out[i] = fileuri.EscapedFromPath(f)
+	}
+	return out, nil
 }
 
 // setCollections records the host's fn:collection() bindings, keyed by the
@@ -379,14 +407,14 @@ func (r *fileResolver) setCollections(m map[string][]string) {
 // named collection is retrieved (and stripped) exactly like a document()
 // result, and a fragment identifier selects the element it identifies inside
 // that document rather than the document node itself (collection-004).
-func (r *fileResolver) ResolveCollection(uri string) ([]*xmltree.Node, bool) {
+func (r *fileResolver) ResolveCollection(uri string) ([]*xmltree.Node, error) {
 	key := uri
 	if key != "" {
 		key = r.path(uri)
 	}
 	hrefs, ok := r.collections[key]
 	if !ok {
-		return r.globCollection(uri)
+		return ReadCollection(r, r.files, r.path, uri)
 	}
 	out := make([]*xmltree.Node, 0, len(hrefs))
 	for _, href := range hrefs {
@@ -406,7 +434,26 @@ func (r *fileResolver) ResolveCollection(uri string) ([]*xmltree.Node, bool) {
 			out = append(out, el)
 		}
 	}
-	return out, true
+	return out, nil
+}
+
+// CollectionURIs implements xpath.CollectionResolver.
+func (r *fileResolver) CollectionURIs(uri string) ([]string, error) {
+	key := uri
+	if key != "" {
+		key = r.path(uri)
+	}
+	hrefs, ok := r.collections[key]
+	if !ok {
+		return ListCollection(r.files, r.path, uri)
+	}
+	out := make([]string, len(hrefs))
+	for i, href := range hrefs {
+		if out[i] = r.docKey(href); !netfetch.IsNetworkURI(href) {
+			out[i] = fileURI(out[i])
+		}
+	}
+	return out, nil
 }
 
 // elementByID finds the element identified by an ID within doc: an xml:id

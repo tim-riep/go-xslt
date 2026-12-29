@@ -103,13 +103,12 @@ func TestCardinalityDiagnostics(t *testing.T) {
 	}
 }
 
-// A model the explainer does not cover (xs:all) keeps the generic diagnostic:
-// still invalid, still the same code, just without a Kind.
-func TestCardinalityFallbackForAll(t *testing.T) {
+// The members of an xs:all are named like those of a sequence.
+func TestCardinalityOfAll(t *testing.T) {
 	const sch = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="r"><xs:complexType><xs:all>
 	  <xs:element name="a"/><xs:element name="b"/></xs:all></xs:complexType></xs:element></xs:schema>`
 	r := engine.Validate(engine.ValidateRequest{Schemas: []string{sch}, Instance: `<r><a/></r>`, Version: engine.XSD11})
-	if r.Valid || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "cvc-complex-type.2.4" || r.Diagnostics[0].Kind != "" {
+	if r.Valid || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "cvc-complex-type.2.4" || r.Diagnostics[0].Kind != "missing" || r.Diagnostics[0].Particle != "b" {
 		t.Errorf("%+v", r)
 	}
 }

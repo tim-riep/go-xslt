@@ -32,7 +32,10 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 		}
 		if !ok {
 			if wc == nil || !wildcardMatches(wc, an) {
-				return invalidf("cvc-complex-type.3.2.2", "attribute %s is not allowed", an)
+				if err := s.attrError(errAttrNotAllowed(an, uses), el); err != nil {
+					return err
+				}
+				continue
 			}
 			// Permitted by the wildcard — but a strict/lax wildcard still has the
 			// attribute ASSESSED against its global declaration, which is how an
@@ -47,43 +50,70 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 				// schema for is routine and must not be an error (attgD034, ctL021,
 				// ns5_1, tns5).
 				if wc.process == "strict" {
-					return invalidf("cvc-assess-attr", "attribute %s has no declaration to assess it against", an)
+					if err := s.attrError(invalidf("cvc-assess-attr", "attribute %s has no declaration to assess it against", an), el); err != nil {
+						return err
+					}
+					continue
 				}
 				continue
 			}
 			if gd.typ != nil {
 				if err := s.yearZeroOKSimple(gd.typ, a.Value); err != nil {
-					return err
+					if err := s.attrError(ofAttr(an, err), el); err != nil {
+						return err
+					}
+					continue
 				}
 				if err := gd.typ.validateIn(a.Value, a); err != nil {
-					return err
+					if err := s.attrError(ofAttr(an, err), el); err != nil {
+						return err
+					}
+					continue
 				}
 				if err := s.noteIDValues(gd.typ, a.Value, el, a); err != nil {
-					return err
+					if err := s.attrError(ofAttr(an, err), el); err != nil {
+						return err
+					}
+					continue
 				}
 				s.annotateAssertType(a, gd.typ)
 				s.noteNodeType(a, gd.typ) // wildcard-assessed: the global declaration governs
 				if s.version == Version10 && gd.typ.resolvePrim() == xpath.XSid {
 					if nID++; nID > 1 {
-						return invalidf("cvc-complex-type.5.1", "an element may carry at most one ID-typed attribute")
+						if err := s.attrError(invalidf("cvc-complex-type.5.1", "an element may carry at most one ID-typed attribute"), el); err != nil {
+							return err
+						}
+						continue
 					}
 				}
 			}
 			if gd.hasFixed && !fixedAttrEqual(gd.typ, a.Value, gd.fixed, el, gd.vcScope) {
-				return errFixedAttr(an, gd.fixed)
+				if err := s.attrError(errFixedAttr(an, gd.fixed), el); err != nil {
+					return err
+				}
+				continue
 			}
 			continue
 		}
 		ix.markPresent(an, ui)
 		if u.decl.typ != nil {
 			if err := s.yearZeroOKSimple(u.decl.typ, a.Value); err != nil {
-				return err
+				if err := s.attrError(ofAttr(an, err), el); err != nil {
+					return err
+				}
+				continue
 			}
 			if err := u.decl.typ.validateIn(a.Value, a); err != nil {
-				return err
+				if err := s.attrError(ofAttr(an, err), el); err != nil {
+					return err
+				}
+				continue
 			}
 			if err := s.noteIDValues(u.decl.typ, a.Value, el, a); err != nil {
-				return err
+				if err := s.attrError(ofAttr(an, err), el); err != nil {
+					return err
+				}
+				continue
 			}
 			s.annotateAssertType(a, u.decl.typ)
 			s.noteNodeType(a, u.decl.typ) // a named attribute use governs
@@ -92,12 +122,18 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 			// bind several ID values).
 			if s.version == Version10 && u.decl.typ.resolvePrim() == xpath.XSid {
 				if nID++; nID > 1 {
-					return invalidf("cvc-complex-type.5.1", "an element may carry at most one ID-typed attribute")
+					if err := s.attrError(invalidf("cvc-complex-type.5.1", "an element may carry at most one ID-typed attribute"), el); err != nil {
+						return err
+					}
+					continue
 				}
 			}
 		}
 		if u.hasFixed && !fixedAttrEqual(u.decl.typ, a.Value, u.fixed, el, u.vcScope) {
-			return errFixedAttr(an, u.fixed)
+			if err := s.attrError(errFixedAttr(an, u.fixed), el); err != nil {
+				return err
+			}
+			continue
 		}
 	}
 	for i, u := range uses {
@@ -145,6 +181,15 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 				s.noteDefaultAttr(el, u.decl.name, u.fixed, u.decl.typ)
 			}
 		}
+	}
+	return nil
+}
+
+// attrError records what is wrong with one attribute of el. The others are still
+// looked at when it returns nil.
+func (s *Schema) attrError(err error, el *xmltree.Node) error {
+	if cont, ret := s.soft(err, el); !cont {
+		return ret
 	}
 	return nil
 }

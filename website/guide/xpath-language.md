@@ -38,6 +38,28 @@ The Functions and Operators 3.1 catalog:
 | Higher-order | `function-lookup`, `apply`, `filter`, `for-each` |
 | Other | `fn:transform`, `random-number-generator`, `collation-key` |
 
+### Collections
+
+`collection()` reads the documents of a directory, and `uri-collection()` lists
+their URIs without reading them:
+
+```xpath
+collection('invoices')
+collection('invoices?select=2026-*.xml')
+collection('docs?select=*.(xml|svg);recurse=yes;on-error=ignore')
+```
+
+| Parameter | Meaning |
+|---|---|
+| `select` | A pattern for the file name with `*`, `?`, `[…]` and alternatives `(a\|b)`; default `*.xml` |
+| `recurse` | `yes` includes the directories below |
+| `on-error` | What becomes of a file that is not a well-formed document: `fail` (default) raises `FODC0002` with the file and the reason, `ignore` and `warning` leave it out |
+
+The files come in the order of their names. The rules for
+[local files](/guide/security#local-files) apply.
+
+### Transformations
+
 `fn:transform` runs a real XSLT transformation, also when called from a
 standalone XPath expression.
 

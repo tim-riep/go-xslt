@@ -38,7 +38,11 @@ var xslStylesheetTypes = map[string]bool{
 func EmbeddedStylesheet(source, baseDir string, files *fsaccess.Guard) (string, error) {
 	doc, err := xmltree.ParseLenient11WithBaseFS(source, baseDir, files)
 	if err != nil {
-		return "", fmt.Errorf("err:XTSE0010: the source is not well-formed: %v", err)
+		ce := &CompileError{Msg: fmt.Sprintf("err:XTSE0010: the source is not well-formed: %v", err)}
+		if pe, ok := err.(*xmltree.ParseError); ok {
+			ce.Line, ce.Col = pe.Line, pe.Col
+		}
+		return "", ce
 	}
 	for _, c := range doc.Children {
 		if c.Kind == xmltree.KindElement {

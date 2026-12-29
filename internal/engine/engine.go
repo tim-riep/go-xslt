@@ -256,9 +256,10 @@ func compileOptions(req Request) xslt.CompileOptions {
 		pkgs = append(pkgs, xslt.PackageSource{Name: p.Name, Version: p.Version, Path: p.Path})
 	}
 	return xslt.CompileOptions{
-		Files:    FileGuard(req.Security, req.BaseDir),
-		Packages: pkgs,
-		URI:      sourceURIOf(req.StylesheetURI),
+		Files:     FileGuard(req.Security, req.BaseDir),
+		Packages:  pkgs,
+		AllErrors: true,
+		URI:       sourceURIOf(req.StylesheetURI),
 		Features: &xslt.Features{
 			SchemaAware:         feat.SchemaAware,
 			BackwardsCompatible: feat.BackwardsCompatible,
@@ -326,7 +327,8 @@ type Diagnostic struct {
 	// error of a schema set that is not in its first document: the path it was
 	// read from, relative to BaseDir, or "Schemas[n]" for the n-th supplied as
 	// text (from 0). For an error in a stylesheet module that is not the first
-	// one: the path of its file. Empty otherwise.
+	// one: the path of its file. For a source document that cannot be parsed: its
+	// SourceURI, or "Source" without one. Empty otherwise.
 	Document string `json:"document,omitempty"`
 }
 

@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -60,10 +61,16 @@ func noOperand(ctx *Context) Object {
 func evalArith(ctx *Context, op string, l, r Object) (Object, error) {
 	la, err := arithOperand(ctx, l)
 	if err != nil {
+		if besideNothing(err, r) {
+			return emptySeq, nil
+		}
 		return nil, err
 	}
 	ra, err := arithOperand(ctx, r)
 	if err != nil {
+		if la == nil && besideNothing(err, l) {
+			return emptySeq, nil
+		}
 		return nil, err
 	}
 	if la == nil || ra == nil {
@@ -85,6 +92,18 @@ func evalArith(ctx *Context, op string, l, r Object) (Object, error) {
 		}
 	}
 	return dateDurationArith(op, la, ra)
+}
+
+// besideNothing: err is a text that is no number, and the other operand is empty.
+// The result is the empty sequence then, for the text need not be looked at
+// (XPath 3.1 §3.5): `discount * price` without a discount is
+// no error where the price is "n/a".
+func besideNothing(err error, other Object) bool {
+	if !strings.Contains(err.Error(), "FORG0001") {
+		return false
+	}
+	_, n, e := atomizeOperand(other)
+	return e == nil && n == 0
 }
 
 // arithOperand atomizes a value to a single atomic (untyped → double), or nil

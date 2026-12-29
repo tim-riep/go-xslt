@@ -75,7 +75,7 @@ func parseCommon(src string, staticTyping bool) (*Parsed, error) {
 	}
 	defer releaseTokens(tp)
 	toks := *tp
-	p := &parser{toks: toks}
+	p := &parser{toks: toks, src: src}
 	e, err := p.parseExpr()
 	if err != nil {
 		return nil, syntaxError(src, err)
@@ -105,7 +105,7 @@ func parseWithNames(src string, sn SchemaNameLookup, names *NameUses) (*Parsed, 
 	}
 	defer releaseTokens(tp)
 	toks := *tp
-	p := &parser{toks: toks, schema: sn, names: names}
+	p := &parser{toks: toks, src: src, schema: sn, names: names}
 	e, err := p.parseExpr()
 	if err != nil {
 		return nil, syntaxError(src, err)
@@ -126,6 +126,7 @@ func parseWithNames(src string, sn SchemaNameLookup, names *NameUses) (*Parsed, 
 type parser struct {
 	toks []token
 	pos  int
+	src  string // for the places in messages; may be empty
 	// depth is the nesting of ExprSingle being parsed (parentheses,
 	// arguments, predicates, …), bounded by maxParseDepth.
 	depth int
@@ -174,14 +175,6 @@ func tokenText(k tokKind) string {
 		return "a number"
 	}
 	return "a name"
-}
-
-// found is the current token as a message shows it.
-func (p *parser) found() string {
-	if p.cur().kind == tEOF {
-		return "the end of the expression"
-	}
-	return strconv.Quote(p.cur().text)
 }
 
 func (p *parser) expect(k tokKind) (token, error) {
@@ -304,7 +297,7 @@ func (p *parser) parseFor() (Expr, error) {
 		return nil, err
 	}
 	if !p.isKeyword("return") {
-		return nil, fmt.Errorf("expected 'return' in for expression")
+		return nil, fmt.Errorf("expected 'return' in for expression, got %s", p.found())
 	}
 	p.next()
 	body, err := p.parseExprSingle()
@@ -323,7 +316,7 @@ func (p *parser) parseLet() (Expr, error) {
 		return nil, err
 	}
 	if !p.isKeyword("return") {
-		return nil, fmt.Errorf("expected 'return' in let expression")
+		return nil, fmt.Errorf("expected 'return' in let expression, got %s", p.found())
 	}
 	p.next()
 	body, err := p.parseExprSingle()
@@ -343,7 +336,7 @@ func (p *parser) parseQuantified() (Expr, error) {
 		return nil, err
 	}
 	if !p.isKeyword("satisfies") {
-		return nil, fmt.Errorf("expected 'satisfies'")
+		return nil, fmt.Errorf("expected 'satisfies', got %s", p.found())
 	}
 	p.next()
 	test, err := p.parseExprSingle()
@@ -367,7 +360,7 @@ func (p *parser) parseIf() (Expr, error) {
 		return nil, err
 	}
 	if !p.isKeyword("then") {
-		return nil, fmt.Errorf("expected 'then'")
+		return nil, fmt.Errorf("expected 'then', got %s", p.found())
 	}
 	p.next()
 	thenE, err := p.parseExprSingle()
@@ -375,7 +368,7 @@ func (p *parser) parseIf() (Expr, error) {
 		return nil, err
 	}
 	if !p.isKeyword("else") {
-		return nil, fmt.Errorf("expected 'else'")
+		return nil, fmt.Errorf("expected 'else', got %s", p.found())
 	}
 	p.next()
 	elseE, err := p.parseExprSingle()
@@ -615,7 +608,7 @@ func (p *parser) parseInstanceof() (Expr, error) {
 	if p.kwOp("cast") {
 		p.next()
 		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'cast'")
+			return nil, fmt.Errorf("expected 'as' after 'cast', got %s", p.found())
 		}
 		p.next()
 		st, err := p.parseSingleType()
@@ -627,7 +620,7 @@ func (p *parser) parseInstanceof() (Expr, error) {
 	if p.kwOp("castable") {
 		p.next()
 		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'castable'")
+			return nil, fmt.Errorf("expected 'as' after 'castable', got %s", p.found())
 		}
 		p.next()
 		st, err := p.parseSingleType()
@@ -639,7 +632,7 @@ func (p *parser) parseInstanceof() (Expr, error) {
 	if p.kwOp("treat") {
 		p.next()
 		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'treat'")
+			return nil, fmt.Errorf("expected 'as' after 'treat', got %s", p.found())
 		}
 		p.next()
 		st, err := p.parseSequenceType()
@@ -651,7 +644,7 @@ func (p *parser) parseInstanceof() (Expr, error) {
 	if p.kwOp("instance") {
 		p.next()
 		if !p.isKeyword("of") {
-			return nil, fmt.Errorf("expected 'of' after 'instance'")
+			return nil, fmt.Errorf("expected 'of' after 'instance', got %s", p.found())
 		}
 		p.next()
 		st, err := p.parseSequenceType()
@@ -706,7 +699,7 @@ func (p *parser) parseArrow() (Expr, error) {
 			}
 			step.Spec = e
 		default:
-			return nil, fmt.Errorf("expected function specifier after '=>'")
+			return nil, fmt.Errorf("expected function specifier after '=>', got %s", p.found())
 		}
 		args, err := p.parseArgList()
 		if err != nil {

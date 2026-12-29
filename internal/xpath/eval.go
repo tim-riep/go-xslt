@@ -428,9 +428,25 @@ type ResourceResolver interface {
 // unavailable (and the default collection empty).
 type CollectionResolver interface {
 	// ResolveCollection returns the nodes of the collection named by uri
-	// (already resolved against the static base URI) and whether such a
-	// collection exists.
-	ResolveCollection(uri string) ([]*xmltree.Node, bool)
+	// (already resolved against the static base URI), or why there are none.
+	ResolveCollection(uri string) ([]*xmltree.Node, error)
+	// CollectionURIs returns the URIs of the resources in that collection,
+	// which it does not read.
+	CollectionURIs(uri string) ([]string, error)
+}
+
+// ResourceErrors is the optional extension of a ResourceResolver that can say why
+// the resource asked for last was not there.
+type ResourceErrors interface{ LastResourceError() error }
+
+// WhyMissing is ": " and the reason why r had no answer, "" if it does not say.
+func WhyMissing(r ResourceResolver) string {
+	if re, ok := r.(ResourceErrors); ok {
+		if err := re.LastResourceError(); err != nil {
+			return ": " + xmltree.Placed(err).Error()
+		}
+	}
+	return ""
 }
 
 // SchemaTypeResolver answers schema-type derivation questions a schema-aware
@@ -3657,7 +3673,7 @@ func evalCast(n *CastExpr, ctx *Context) (Object, error) {
 			if n.Castable {
 				return false, nil
 			}
-			return nil, fmt.Errorf("err:XPTY0004: cast operand is not a singleton")
+			return nil, fmt.Errorf("err:XPTY0004: the operand of a cast is a sequence of %d items", len(items))
 		}
 		v, err := castToNamedSchemaType(items[0], *st, ctx)
 		if n.Castable {
@@ -3695,7 +3711,7 @@ func evalCast(n *CastExpr, ctx *Context) (Object, error) {
 		return nil, fmt.Errorf("err:XPTY0004: cannot cast empty sequence")
 	}
 	if len(items) != 1 {
-		return nil, fmt.Errorf("err:XPTY0004: cast operand is not a singleton")
+		return nil, fmt.Errorf("err:XPTY0004: the operand of a cast is a sequence of %d items", len(items))
 	}
 	if n.Type.List {
 		return castToXSList(items[0], target)

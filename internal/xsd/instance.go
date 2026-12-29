@@ -446,9 +446,9 @@ func (s *Schema) noteIDValuesSlow(st *SimpleType, value string, bind, src *xmltr
 		case xpath.XSidref:
 			s.ids.addRef(v)
 		case xpath.XSentity:
-			// §3.3.11 (enforced under 1.1): an ENTITY value must name an
-			// unparsed entity declared in the instance's DTD (id017/019/020).
-			if s.version == Version11 && !s.lenientEntities && !s.unparsed[v] {
+			// Structures 1.0 §3.14.4 clause 2.1 (1.1: §3.16.4), String Valid: an
+			// ENTITY value names an unparsed entity of the instance's DTD.
+			if !s.lenientEntities && !s.unparsed[v] {
 				return invalidf("cvc-datatype-valid", "%q does not name an unparsed entity", v)
 			}
 		}
@@ -736,6 +736,10 @@ func stampLoc(err *error, el *xmltree.Node, c *collector) {
 		if e.Path == "" {
 			e.Path = c.path(el)
 		}
+		if e.more != nil {
+			e.Message += e.more()
+			e.more = nil
+		}
 	}
 }
 
@@ -762,7 +766,7 @@ func (s *Schema) validateElement(el *xmltree.Node) (err error) {
 			}
 			return s.validateAgainstType(t, el, map[xname]*keyTable{}, nil)
 		}
-		return invalidf("cvc-elt.1", "element %s is not declared", name)
+		return s.errNotDeclared(name)
 	}
 	if err := errAbstractElement(decl); err != nil {
 		return err
@@ -892,7 +896,14 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		// element has no value, not that it has no type.
 		s.noteNodeNilled(el)
 	} else if err := s.validateAgainstType(typ, el, childScopes, decl); err != nil {
-		return err
+		if own == nil {
+			return err
+		}
+		// The keyrefs of the element are checked all the same.
+		if cont, ret := s.soft(err, el); !cont {
+			return ret
+		}
+		return s.closeScope(decl, el, own)
 	}
 
 	// cvc-elt.5.2.2.2: an element with a fixed value constraint and simple content
@@ -1065,7 +1076,10 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 			if isInstanceAttr(a.Space(), a.Local()) {
 				continue
 			}
-			return invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Local())
+			err := invalidf("cvc-type.3.1.1", "attribute %s not allowed on a simple-typed element", a.Local())
+			if cont, ret := s.soft(err, el); !cont {
+				return ret
+			}
 		}
 		if hasChildElements(el) {
 			return invalidf("cvc-type.3.1.2", "simple-typed element must not have child elements")
@@ -1261,7 +1275,9 @@ func (s *Schema) setAssertAnno(el *xmltree.Node, a assertAnno) {
 // per type, and this element's validation looked it up three times.
 func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scopes map[xname]*keyTable, decl *ElementDecl, cm *childModel) error {
 	if ct.abstract {
-		return invalidf("cvc-type.2", "type is abstract and cannot be used directly")
+		if cont, ret := s.soft(invalidf("cvc-type.2", "type is abstract and cannot be used directly"), el); !cont {
+			return ret
+		}
 	}
 	if err := s.validateAttributes(ct, el); err != nil {
 		if cont, ret := s.soft(err, el); !cont {
@@ -1277,7 +1293,10 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 		// children (s3_4_1v01, open009-013); character data stays forbidden.
 		if s.effectiveOpenContent(ct) != nil {
 			if nonWS {
-				return invalidf("cvc-complex-type.2.1", "open empty content admits no character data")
+				err := invalidf("cvc-complex-type.2.1", "open empty content admits no character data")
+				if cont, ret := s.soft(err, el); !cont {
+					return ret
+				}
 			}
 			if err := s.validateChildrenIn(ct, el, kids, scopes, cm); err != nil {
 				return s.afterModelError(err, ct, el, kids, scopes)
@@ -1313,13 +1332,16 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 		}
 	case contentElementOnly:
 		if nonWS {
-			return invalidf("cvc-complex-type.2.3", "element-only content must not contain character data")
+			err := invalidf("cvc-complex-type.2.3", "element-only content must not contain character data")
+			if cont, ret := s.soft(err, el); !cont {
+				return ret
+			}
 		}
 		// A model such as <xs:sequence/> IS the empty {content type} per the
 		// mapping rules, so white space is not allowed there either
 		// (open012.n3: "Invalid, even whitespace is not allowed"). With element
 		// children the model itself says no.
-		if len(kids) == 0 && elementHasContent(el) &&
+		if len(kids) == 0 && !nonWS && elementHasContent(el) &&
 			s.effectiveOpenContent(ct) == nil && s.emptyContentType(ct) {
 			return invalidf("cvc-complex-type.2.1", "empty content admits no character data at all")
 		}
@@ -1683,26 +1705,21 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 		return ErrUnsupported // pathological content model — no verdict
 	}
 	if !matched {
-		e := invalidf("cvc-complex-type.2.4", "element %s: content does not match its content model (%s; allowed child elements: %s)",
-			nameOf(el), describeChildren(kids), s.describeAllowedNames(p))
-		e.Line, e.Col = int(el.Line), int(el.Col)
 		if s.coll == nil {
-			return e
+			return s.errContentModel(el, p, kids)
 		}
 		// Collecting: say precisely what is wrong when that can be worked out
-		// (no open content, a model the explainer can express); the generic
-		// message above is the fallback.
-		if oc == nil {
-			if cards := s.cardinalityErrors(el, p, kids); len(cards) > 0 {
-				for _, ce := range cards {
-					if cont, ret := s.soft(ce, el); !cont {
-						return ret
-					}
+		// (a model the explainer can express); the generic message is
+		// the fallback.
+		if cards := s.cardinalityErrors(el, p, kids, oc); len(cards) > 0 {
+			for _, ce := range cards {
+				if cont, ret := s.soft(ce, el); !cont {
+					return ret
 				}
-				return errModelMismatch
 			}
+			return errModelMismatch
 		}
-		if cont, ret := s.soft(e, el); !cont {
+		if cont, ret := s.soft(s.errContentModel(el, p, kids), el); !cont {
 			return ret
 		}
 		return errModelMismatch
@@ -1886,15 +1903,31 @@ func (s *Schema) laxAssessSubtree(n *xmltree.Node, scopes map[xname]*keyTable) e
 	return nil
 }
 
+// errContentModel says of el that its children do not match p, without the
+// particulars.
+func (s *Schema) errContentModel(el *xmltree.Node, p *particle, kids []*xmltree.Node) *Error {
+	e := invalidf("cvc-complex-type.2.4", "element %s: content does not match its content model (%s; allowed child elements: %s)",
+		nameOf(el), describeChildren(kids), s.describeAllowedNames(p))
+	e.Line, e.Col = int(el.Line), int(el.Col)
+	return e
+}
+
+// describedMost is the number of names that a message lists.
+const describedMost = 40
+
 // describeChildren renders the actual child element sequence for a
 // cvc-complex-type.2.4 diagnostic ("found: a, b, c" / "found: (none)").
 func describeChildren(kids []*xmltree.Node) string {
 	if len(kids) == 0 {
 		return "found: (none)"
 	}
-	names := make([]string, len(kids))
+	var names []string
 	for i, k := range kids {
-		names[i] = nameOf(k).String()
+		if i == describedMost {
+			names = append(names, "…")
+			break
+		}
+		names = append(names, nameOf(k).String())
 	}
 	return "found: " + strings.Join(names, ", ")
 }
@@ -1914,6 +1947,9 @@ func (s *Schema) describeAllowedNames(p *particle) string {
 		names = append(names, n.String())
 	}
 	sort.Strings(names)
+	if len(names) > describedMost {
+		names = append(names[:describedMost], "…")
+	}
 	return strings.Join(names, ", ")
 }
 

@@ -96,7 +96,7 @@ func retrieveText(c *Context, uri string) (string, error) {
 	}
 	s, ok := c.Resolver.ResolveText(uri)
 	if !ok {
-		return "", fmt.Errorf("err:FOUT1170: cannot retrieve unparsed text %q", uri)
+		return "", fmt.Errorf("err:FOUT1170: cannot retrieve unparsed text %q%s", uri, WhyMissing(c.Resolver))
 	}
 	if !utf8.ValidString(s) {
 		return "", fmt.Errorf("err:FOUT1200: resource %q cannot be decoded as text", uri)
@@ -251,7 +251,7 @@ func fnDoc(c *Context, a []Object) (Object, error) {
 			return NodeSet{d}, nil
 		}
 	}
-	return nil, fmt.Errorf("err:FODC0002: cannot retrieve document %q", uri)
+	return nil, fmt.Errorf("err:FODC0002: cannot retrieve document %q%s", uri, WhyMissing(c.Resolver))
 }
 
 func fnDocAvailable(c *Context, a []Object) (Object, error) {
@@ -277,7 +277,7 @@ func fnParseXML(c *Context, a []Object) (Object, error) {
 	}
 	doc, err := xmltree.Parse(ToString(in))
 	if err != nil {
-		return nil, fmt.Errorf("err:FODC0006: not a well-formed document: %v", err)
+		return nil, fmt.Errorf("err:FODC0006: not a well-formed document: %v", xmltree.Placed(err))
 	}
 	// fn:parse-xml's result has no document-uri property (XDM 3.1 §6.2.1) —
 	// it was never retrieved from anywhere, unlike an fn:doc() result. Marked
@@ -350,28 +350,33 @@ func collectionURI(c *Context, a []Object) string {
 // empty (a conforming choice) and any named collection is FODC0002.
 func fnCollection(c *Context, a []Object) (Object, error) {
 	uri := collectionURI(c, a)
-	if cr, ok := c.Resolver.(CollectionResolver); ok {
-		if nodes, ok := cr.ResolveCollection(uri); ok {
-			out := make(NodeSet, 0, len(nodes))
-			out = append(out, nodes...)
-			return out, nil
-		}
+	cr, ok := c.Resolver.(CollectionResolver)
+	if !ok {
+		return nil, fmt.Errorf("err:FODC0002: cannot retrieve collection %q", uri)
 	}
-	return nil, fmt.Errorf("err:FODC0002: cannot retrieve collection %q", uri)
+	nodes, err := cr.ResolveCollection(uri)
+	if err != nil {
+		return nil, fmt.Errorf("err:FODC0002: cannot retrieve collection %q: %v", uri, err)
+	}
+	out := make(NodeSet, 0, len(nodes))
+	return append(out, nodes...), nil
 }
 
-// fnURICollection implements fn:uri-collection: the document URIs of the
-// nodes a collection contains.
+// fnURICollection implements fn:uri-collection: the URIs of a collection's
+// resources, which are not read for it (F&O 3.1 §14.6.4).
 func fnURICollection(c *Context, a []Object) (Object, error) {
-	v, err := fnCollection(c, a)
-	if err != nil {
-		return nil, err
+	uri := collectionURI(c, a)
+	cr, ok := c.Resolver.(CollectionResolver)
+	if !ok {
+		return nil, fmt.Errorf("err:FODC0002: cannot retrieve collection %q", uri)
 	}
-	var items []Item
-	for _, it := range Items(v) {
-		if nd, ok := it.(*xmltree.Node); ok {
-			items = append(items, NewAnyURI(nd.Base()))
-		}
+	uris, err := cr.CollectionURIs(uri)
+	if err != nil {
+		return nil, fmt.Errorf("err:FODC0002: cannot retrieve collection %q: %v", uri, err)
+	}
+	items := make([]Item, len(uris))
+	for i, u := range uris {
+		items[i] = NewAnyURI(u)
 	}
 	return FromItems(items), nil
 }

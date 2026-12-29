@@ -124,7 +124,7 @@ export function TransformRunView({ tab, run }: { tab: RunTab; run: SavedRun }) {
     void actions.upsertRun(tab.projectId, { ...run, params: next });
   };
 
-  const styDiags: Diagnostic[] = (result?.diagnostics ?? []).filter((d) => d.phase === "parse" || d.phase === "compile");
+  const styDiags: Diagnostic[] = (result?.diagnostics ?? []).filter((d) => !d.document && (d.phase === "parse" || d.phase === "compile"));
 
   const panes: DockPane[] = [
     {

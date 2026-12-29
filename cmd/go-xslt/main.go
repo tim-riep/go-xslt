@@ -270,6 +270,11 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	for _, m := range res.Messages {
 		fmt.Fprintln(stderr, m)
 	}
+	for i := range res.Diagnostics {
+		if d := &res.Diagnostics[i]; d.Document == "Source" || d.Document != "" && strings.HasSuffix(d.Document, req.SourceURI) && req.SourceURI != "" {
+			d.Document = sourceName // as it was written
+		}
+	}
 	report(stderr, styleName, res.Diagnostics)
 	if res.HasErrors() {
 		return 1

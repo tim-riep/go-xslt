@@ -61,6 +61,7 @@ type Error struct {
 
 	at   *xmltree.Node // the element Line and Col are of, while a schema is compiled
 	msgs []assertMsg   // candidate messages of a failed assertion
+	more func() string // the rest of Message, worked out by stampLoc (hints.go)
 }
 
 func (e Error) Error() string { return e.Message }

@@ -187,3 +187,34 @@ func TestCLIPackage(t *testing.T) {
 		t.Errorf("without the package: exit %d, %s", code, se.String())
 	}
 }
+
+// A source document that is not well-formed is named with the place in it, not the
+// stylesheet; one that doc() reads, in the message.
+func TestCLISourceErrors(t *testing.T) {
+	dir := t.TempDir()
+	style, src := filepath.Join(dir, "t.xsl"), filepath.Join(dir, "in.xml")
+	const bad = "<a>\n  <b x=1/>\n</a>"
+	for p, text := range map[string]string{
+		style: `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/" name="xsl:initial-template"><x><xsl:value-of select="doc('in.xml')"/></x></xsl:template></xsl:stylesheet>`,
+		src:   bad,
+	} {
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-s", style, src}, src + ":2:9: error: source: "},
+		{[]string{"-s", style, "-"}, "-:2:9: error: source: "},
+		{[]string{src}, src + ":2:9: error: err:XTSE0010: "},
+		{[]string{"-s", src}, src + ":2:9: error: "},
+		{[]string{"-s", style}, "in.xml\": line 2, column 9: "},
+	} {
+		var so, se bytes.Buffer
+		if code := run(append([]string{"transform"}, c.args...), strings.NewReader(bad), &so, &se); code != 1 || !strings.Contains(se.String(), c.want) {
+			t.Errorf("%v: exit %d, %q, want %q", c.args, code, se.String(), c.want)
+		}
+	}
+}

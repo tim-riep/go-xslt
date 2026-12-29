@@ -220,6 +220,9 @@ func checkStaticRefs(ss *Stylesheet, mods []modChildren) error {
 	}
 	for _, mod := range mods {
 		for _, child := range mod.children {
+			if isDataElement(child) {
+				continue
+			}
 			if err := walk(child); err != nil {
 				return err
 			}
@@ -293,7 +296,7 @@ func checkOneCallTemplate(ss *Stylesheet, el *xmltree.Node, name string) error {
 		if key == clark(NS, "original") {
 			return nil // the template an xsl:override replaces, bound where the call is compiled
 		}
-		return errAt(el, "err:XTSE0650: no template named %q", name)
+		return errAt(el, "err:XTSE0650: no template named %q%s", name, nearTemplate(ss, name))
 	}
 	for _, p := range tmpl.params {
 		if p.requiredParam && !p.tunnel && xsltBool(attrOr(p.el, "required", "no")) && !suppliesParam(el, p.name) {

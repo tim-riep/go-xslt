@@ -19,6 +19,7 @@ import (
 type FacetPattern struct {
 	re   *Regex
 	src  string // translated
+	pat  string // as CompileFacetPattern got it
 	uses atomic.Int32
 	dfa  atomic.Pointer[patternDFA]
 }
@@ -39,7 +40,7 @@ func CompileFacetPattern(pattern string) (*FacetPattern, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &FacetPattern{src: src}
+	p := &FacetPattern{src: src, pat: pattern}
 	if re, err := regexp.Compile(`\A(?:` + src + `)\z`); err == nil {
 		p.re = &Regex{re: re}
 	} else if !beyondRE2(err) {
@@ -53,6 +54,12 @@ func CompileFacetPattern(pattern string) (*FacetPattern, error) {
 	}
 	patternCache.Store(k, p)
 	return p, nil
+}
+
+// Pattern is the pattern as a schema has it (a "^" or "$" written with a backslash
+// comes without).
+func (p *FacetPattern) Pattern() string {
+	return strings.NewReplacer(`\\`, `\\`, `\^`, `^`, `\$`, `$`).Replace(p.pat)
 }
 
 var (

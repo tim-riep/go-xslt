@@ -401,15 +401,10 @@ type Schema struct {
 	anon *anonReg
 
 	unparsed map[string]bool
-	// lenientEntities drops the XSD-1.1-only "an xs:ENTITY value must name an
-	// unparsed entity" rule. Set ONLY by ValidateNode (the XSLT bridge), never
-	// on the string Validate path, so the XSD conformance floors cannot move.
-	//
-	// The bridge compiles every schema as 1.1 regardless of the version the
-	// host asked for, which turns that 1.1-only rule on for schemas written
-	// against 1.0 — as-3301/3401 and match-208/209 supply a 1.0
-	// source-reference schema over an instance whose &ENTITY; is an ordinary
-	// internal PARSED entity, which 1.0 never constrained.
+	// lenientEntities drops the rule that an xs:ENTITY value must name an
+	// unparsed entity. Set ONLY by ValidateNode (the XSLT bridge), never on the
+	// string Validate path: as-3301/3401 and match-208/209 of the XSLT suite want
+	// a document valid whose entity is an internal parsed one.
 	lenientEntities bool
 	// unassessed marks instance subtree roots absorbed by a skip wildcard —
 	// identity-constraint selectors must not see into them (1.1 §3.11.4,

@@ -17,7 +17,10 @@ type Diagnostic struct {
 	Path     string // e.g. /Doc[1]/Item[2]
 	Particle string // {namespace}local of a content-model error
 	Kind     string // "missing", "too-many", "unexpected" or "order"
-	Document string // schema document of Line and Col, if not the first one
+
+	// The file Line and Col are a place in, if it is not the stylesheet or schema
+	// handed in: an imported module, another schema document, the source document.
+	Document string
 }
 ```
 
@@ -25,11 +28,27 @@ type Diagnostic struct {
 values. `Result.HasErrors()` and `XPathResult.HasErrors()` tell whether any
 diagnostic is an error.
 
+## How many there are
+
+- A stylesheet that cannot be compiled is reported with all static errors that
+  can be found (up to about fifty), one for each element. The first diagnostic is
+  the error that ended the compile, the others follow in the order of the text.
+  An error in a static expression (`use-when`, a static variable) or a module that
+  cannot be read is reported alone.
+- A schema that does not compile is reported in the same way, one error for each
+  element or component. What only follows from another error is left out: nothing is
+  said of a type derived from one that is wrong itself, and rules about the schema
+  as a whole (derivation, deterministic content models, keys) are looked at only when
+  every component is right by itself.
+- A run ends with its first error.
+- Validation reports every error of the instance, see
+  [Validation](./validation#all-errors-not-only-the-first).
+
 ## Where Line and Col point
 
 | Phase | Position |
 |---|---|
-| `parse` | In the document that could not be parsed. |
+| `parse` | In the document that could not be parsed. If that is the source document of a transformation, `Document` is its `SourceURI`, or `Source` if none was given. |
 | `compile` | In the stylesheet. |
 | `run` | At the innermost stylesheet instruction the error passed through. |
 | validation | In the instance document. An error in the schema itself has its position in the message. |

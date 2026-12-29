@@ -132,6 +132,12 @@ func (s *Schema) assessDeclaredChildren(ct *ComplexType, kids []*xmltree.Node, s
 		}
 		if !ok {
 			all = false
+			// What a wildcard would take is assessed as if it had.
+			if g := s.elements[nn]; g != nil && (matchesAnyWildcard(cm.laxWc, nn) || matchesAnyWildcard(cm.strictWc, nn)) {
+				if cont, ret := s.soft(s.validateElementAgainst(g, kid, scopes), kid); !cont && ret != nil {
+					return false, ret
+				}
+			}
 			continue
 		}
 		if e := s.validateElementAgainst(d, kid, scopes, fixed[nn]...); e != nil {

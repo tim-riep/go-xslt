@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -1024,10 +1025,10 @@ func newFotsResolver(env fotsEnv) *fotsResolver {
 // ResolveCollection implements xpath.CollectionResolver over the
 // environment's <collection> declarations. Member documents go through the
 // same fn:doc cache, so a collection is stable across repeated calls.
-func (r *fotsResolver) ResolveCollection(uri string) ([]*xmltree.Node, bool) {
+func (r *fotsResolver) ResolveCollection(uri string) ([]*xmltree.Node, error) {
 	paths, ok := r.collections[uri]
 	if !ok {
-		return nil, false
+		return nil, errors.New("not declared")
 	}
 	out := make([]*xmltree.Node, 0, len(paths))
 	for _, p := range paths {
@@ -1035,7 +1036,17 @@ func (r *fotsResolver) ResolveCollection(uri string) ([]*xmltree.Node, bool) {
 			out = append(out, d)
 		}
 	}
-	return out, true
+	return out, nil
+}
+
+// CollectionURIs implements xpath.CollectionResolver.
+func (r *fotsResolver) CollectionURIs(uri string) ([]string, error) {
+	docs, err := r.ResolveCollection(uri)
+	out := make([]string, len(docs))
+	for i, d := range docs {
+		out[i] = d.Base()
+	}
+	return out, err
 }
 
 // TransformBaseDir implements the optional hint internal/xslt's fn:transform

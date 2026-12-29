@@ -21,6 +21,12 @@ const scheme = "file://"
 // FromPath returns the "file:" URI of an absolute filesystem path.
 func FromPath(p string) string { return fromPath(p, runtime.GOOS == "windows") }
 
+// EscapedFromPath is FromPath with the characters escaped that mean something in a URI:
+// what reads the URI again finds the file whatever its name is.
+func EscapedFromPath(p string) string { return FromPath(uriMarks.Replace(p)) }
+
+var uriMarks = strings.NewReplacer("%", "%25", "#", "%23", "?", "%3F")
+
 // ToPath returns the filesystem path a "file:" URI denotes (percent-escapes
 // decoded). ok is false when uri is not a parseable file URI with a path.
 func ToPath(uri string) (path string, ok bool) { return toPath(uri, runtime.GOOS == "windows") }

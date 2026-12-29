@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"iter"
 	"strings"
 	"time"
 
@@ -96,6 +97,17 @@ func (m nsBindings) expandName(name string) string {
 type varBindings struct {
 	ns   nsBindings
 	vals map[string]xpath.Object
+}
+
+// names yields the local names of the variables.
+func (b varBindings) names() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for k := range b.vals {
+			if !yield(k[strings.LastIndexByte(k, '}')+1:]) {
+				return
+			}
+		}
+	}
 }
 
 func (b varBindings) ResolveVar(prefix, local string) (xpath.Object, bool) {
@@ -225,7 +237,9 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 	} else if f := req.Security.fetcher(); f != nil {
 		// No directory, but the network is allowed: absolute http(s) URIs
 		// still resolve, and nothing is ever read from disk.
-		ctx.Resolver = &standaloneResolver{net: f, noDisk: true}
+		r := newStandaloneResolver("")
+		r.net, r.noDisk = f, true
+		ctx.Resolver = r
 	}
 	vars := varBindings{ns: ns, vals: map[string]xpath.Object{}}
 	if len(req.Variables) > 0 || len(req.VariableExprs) > 0 {
@@ -294,16 +308,13 @@ func checkNames(names []xpath.NameUse, vars varBindings) error {
 		switch u.Kind {
 		case xpath.UseVar:
 			if _, ok := vars.ResolveVar(u.Prefix, u.Local); !ok {
-				return fmt.Errorf("err:XPST0008: the variable $%s is not declared", u)
+				return fmt.Errorf("err:XPST0008: the variable $%s is not declared%s", u, xpath.DidYouMean(u.Local, vars.names()))
 			}
 		case xpath.UseFunc:
 			u.Rebind(uri)
 			_, known, arityOK := xpath.StandardFunction(uri, u.Local, u.Arity)
-			if known && !arityOK {
-				return fmt.Errorf("err:XPST0017: %s() does not accept %d arguments", u, u.Arity)
-			}
-			if !known {
-				return fmt.Errorf("err:XPST0017: there is no function %s()", u)
+			if !known || !arityOK {
+				return xpath.NoSuchFunction(u, uri, nil)
 			}
 		case xpath.UseNodeType:
 			if err := xpath.NodeTypeError(u, uri); err != nil {

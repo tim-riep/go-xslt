@@ -162,9 +162,10 @@ func (n *sdSourceDocument) run(eng *engine, r rt, out *xmltree.Node) error {
 			}
 		}
 	}
-	doc, ok := eng.resolverAt(n.el).ResolveDoc(href)
+	res := eng.resolverAt(n.el)
+	doc, ok := res.ResolveDoc(href)
 	if !ok {
-		return fmt.Errorf("err:FODC0002: cannot retrieve document %q", href)
+		return fmt.Errorf("err:FODC0002: cannot retrieve document %q%s", href, xpath.WhyMissing(res))
 	}
 	// §24.4: the retrieved document is validated as a document node before it
 	// is processed. Applied ONLY when the stylesheet asked explicitly (n.val

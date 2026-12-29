@@ -201,9 +201,10 @@ dragging in the GUI's Wails/CGo dependencies:
   running, a small position automaton (unrolled occurrence bounds, shortest
   insertion path) replays the children and names each defect — `Kind`
   missing/too-many/unexpected/order, `Particle`, own `msg:message` (`on=`) from
-  the element declaration or enclosing choice. Never decides validity; `xs:all`,
-  open content and huge bounds fall back to the generic message (~11% of the
-  suite's content-model errors). A child that would start one more iteration of
+  the element declaration or enclosing choice. Never decides validity. The members
+  of an `xs:all` are counted (`explainAll`), what open content takes is passed over,
+  a large maxOccurs is counted beside the automaton (`nfaLabel.counted`); only huge
+  minOccurs and huge models fall back to the generic message. A child that would start one more iteration of
   a non-root group that has used up its occurrences (a choice's second
   alternative) is `too-many` of that GROUP (`exhaustedGroup`), with the group's
   messages. Missing required attributes take `on="missing"` messages from the
@@ -2756,6 +2757,41 @@ Desktop GUI (**run from `desktop/`**):
   identifiers and not read supplies its 248 characters (XML 1.0 §4.2.2); entities are looked
   up with `dtd.lookup`, never in the map. Tests: numberlex_test.go, sortmemo_test.go,
   anyuri_test.go, xhtmlents_test.go, `TestBodyValueMatchesTree`, engine/remoterefs_test.go.
+- **Round 80's rules** (output, resources). *Prefix normalization* (html and xhtml with
+  html-version 5): an element of the XHTML, SVG or MathML namespace is written without a
+  prefix, so its own declaration of a default namespace must go (`bare`, serialize.go), or
+  there are two `xmlns`. `TestSerializedNamesSurvive` parses what is written for random trees.
+  *Arithmetic*: an empty operand gives the empty sequence, whatever text is beside it
+  (`besideNothing`; XPath 3.1 §3.5). *Resources*: a resolver that has no answer says why
+  (`xpath.ResourceErrors`, `WhyMissing`): whoever reports FODC0002 or FOUT1170 adds it; a new
+  place in a resolver that gives up sets `why`, through `fsaccess.Reason` (no path of a file
+  the guard refuses, the same words on every system). `Guard.Collection` is THE reader of
+  "dir?select=…;recurse=…;on-error=…", for stylesheets and XPath alike; a file that is no
+  document is an error unless on-error says otherwise, never left out in silence.
+  `uri-collection` reads no document. In a standalone expression too, one URI is one node.
+  *Whose error it is*: a source document that cannot be parsed goes through `xslt.SourceError`
+  (phase "parse", `Diagnostic.Document` its URI or "Source"), never under the stylesheet's
+  name. *What a message says beyond the defect* (`internal/xpath/messages.go`,
+  `internal/xslt/suggest.go`, `internal/xsd/hints.go`: the value that did not fit, the place in
+  the expression, "did you mean", the values allowed) is worked out only for an error that is
+  reported: in internal/xsd it is `Error.more`, which `stampLoc` asks, for many an error of a
+  union's member is never seen; no path that succeeds may pay for it. *All errors*: in the
+  validator one defect does not hide another, so a check that fails goes through `soft` and
+  the next one follows (attributes, keys and keyrefs, text beside children), unless what
+  follows would only be a consequence of it. `TestEveryDefectIsReported`,
+  `TestInstanceMessages`, `TestCLISourceErrors`, messages_test.go. *All static errors* of a
+  stylesheet come from a SECOND compile, made only after one has failed
+  (internal/xslt/allerrors.go; `CompileOptions.AllErrors`, which the facade sets):
+  `compiler.found` is nil in the first one, which alone decides whether there is an error and
+  which. A new check may return its error as ever; where going on makes sense it asks
+  `c.found.add`. `TestAllStaticErrors`. A schema has the same (internal/xsd/schemaerrors.go,
+  `MoreErrors`, called by the facades): a check of the schema as a whole that can go on after an
+  error asks `c.goOn(err)`, which is false in the compile that counts; `startComponent` and
+  `endComponent` keep quiet about components that refer to wrong ones. An error about a child is
+  `invalidAt(ch, …)`, never the place of its parent. `TestAllSchemaErrors`.
+  *User-defined data elements* (`isDataElement`; §3.7.3), EXSLT's func:function among them, are
+  ignored with all they hold: a new walk over the modules leaves them out.
+  `TestDataElementsAreIgnored`.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

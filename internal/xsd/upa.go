@@ -17,7 +17,9 @@ func (c *compiler) checkAllUPA() error {
 	u := newUPACheck(c.sch)
 	for _, ct := range c.allCTs { // named AND anonymous complex types
 		if err := u.check(c.sch.effectiveParticle(ct)); err != nil {
-			return locateSchemaError(err, c.madeBy[ct])
+			if err = locateSchemaError(err, c.madeBy[ct]); !c.goOn(err) {
+				return err
+			}
 		}
 	}
 	return nil

@@ -431,7 +431,7 @@ func (p *parser) parseFunctionTest() (ItemType, error) {
 		return ItemType{}, err
 	}
 	if !p.isKeyword("as") {
-		return ItemType{}, fmt.Errorf("expected 'as' in function type")
+		return ItemType{}, fmt.Errorf("expected 'as' in function type, got %s", p.found())
 	}
 	p.next()
 	rt, err := p.parseSequenceType()

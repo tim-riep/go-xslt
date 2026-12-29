@@ -93,7 +93,12 @@ func (c *compiler) textID(text string) string {
 
 // compile is every Compile. prior holds schema documents read before, by path,
 // which are taken instead of the files (nil: none; it is not written to).
-func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc) (_ *Schema, err error) {
+func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc) (*Schema, error) {
+	return compileWith(docs, baseDir, v, keepDocs, files, prior, nil)
+}
+
+// compileWith is compile, or with found the second one of MoreErrors.
+func compileWith(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc, found *schemaErrors) (_ *Schema, err error) {
 	if len(docs) == 0 {
 		// No schema documents: only the built-in components, and whatever the
 		// instance's xsi:schemaLocation hints or xsi:type name (the msMeta
@@ -135,6 +140,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		}
 	}
 	c := &compiler{
+		found:      found,
 		trees:      &trees,
 		notations:  map[xname]bool{},
 		madeBy:     map[any]*xmltree.Node{},
@@ -199,6 +205,12 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		}
 	}
 	for _, sd := range collected {
+		if found != nil {
+			if err := c.checkGrammar(sd.el, map[string]bool{}); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if err := validateAttrValues(sd.el, map[string]bool{}, sch.version); err != nil {
 			return nil, err
 		}
@@ -239,16 +251,25 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 				}
 				nk := xname{sd.tns, nm}
 				if c.notations[nk] {
-					return nil, invalidAt(ch, "sch-props-correct.2", "duplicate notation %s", nk)
+					if err := invalidAt(ch, "sch-props-correct.2", "duplicate notation %s", nk); !c.goOn(err) {
+						return nil, err
+					}
+					continue
 				}
 				c.notations[nk] = true
 			case "simpleType", "complexType":
 				k, err := named()
 				if err != nil {
+					if c.goOn(err) {
+						continue
+					}
 					return nil, err
 				}
 				if _, dup := sch.types[k]; dup {
-					return nil, invalidAt(ch, "sch-props-correct.2", "duplicate type definition %s", k)
+					if err := invalidAt(ch, "sch-props-correct.2", "duplicate type definition %s", k); !c.goOn(err) {
+						return nil, err
+					}
+					continue
 				}
 				if ch.Local() == "simpleType" {
 					sch.types[k] = &SimpleType{name: k}
@@ -260,10 +281,16 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			case "element":
 				k, err := named()
 				if err != nil {
+					if c.goOn(err) {
+						continue
+					}
 					return nil, err
 				}
 				if _, dup := sch.elements[k]; dup {
-					return nil, invalidAt(ch, "sch-props-correct.2", "duplicate element declaration %s", k)
+					if err := invalidAt(ch, "sch-props-correct.2", "duplicate element declaration %s", k); !c.goOn(err) {
+						return nil, err
+					}
+					continue
 				}
 				decl := c.mem.newElement(ElementDecl{name: k})
 				sch.elements[k] = decl
@@ -273,6 +300,9 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			case "attribute":
 				k, err := named()
 				if err != nil {
+					if c.goOn(err) {
+						continue
+					}
 					return nil, err
 				}
 				if k.Space == xsiNS {
@@ -281,17 +311,26 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 					return nil, invalidAt(ch, "no-xsi", "an attribute declaration cannot target the XSI namespace")
 				}
 				if _, dup := sch.attributes[k]; dup {
-					return nil, invalidAt(ch, "sch-props-correct.2", "duplicate attribute declaration %s", k)
+					if err := invalidAt(ch, "sch-props-correct.2", "duplicate attribute declaration %s", k); !c.goOn(err) {
+						return nil, err
+					}
+					continue
 				}
 				sch.attributes[k] = &AttributeDecl{name: k}
 				attrW = append(attrW, work{sd, ch})
 			case "group":
 				k, err := named()
 				if err != nil {
+					if c.goOn(err) {
+						continue
+					}
 					return nil, err
 				}
 				if _, dup := c.groups[k]; dup {
-					return nil, invalidAt(ch, "sch-props-correct.2", "duplicate group definition %s", k)
+					if err := invalidAt(ch, "sch-props-correct.2", "duplicate group definition %s", k); !c.goOn(err) {
+						return nil, err
+					}
+					continue
 				}
 				c.groups[k] = &modelGroup{}
 				c.madeBy[c.groups[k]] = ch
@@ -299,10 +338,16 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			case "attributeGroup":
 				k, err := named()
 				if err != nil {
+					if c.goOn(err) {
+						continue
+					}
 					return nil, err
 				}
 				if _, dup := c.attrGroups[k]; dup {
-					return nil, invalidAt(ch, "sch-props-correct.2", "duplicate attributeGroup definition %s", k)
+					if err := invalidAt(ch, "sch-props-correct.2", "duplicate attributeGroup definition %s", k); !c.goOn(err) {
+						return nil, err
+					}
+					continue
 				}
 				c.attrGroups[k] = &attrGroupDef{}
 				agW = append(agW, work{sd, ch})
@@ -439,7 +484,8 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		c.setDoc(w.sd)
 		name := xname{w.sd.tns, declName(w.node)}
 		st := sch.types[name].(*SimpleType) // made in pass 1
-		if err := c.parseSimpleTypeInto(st, w.node); err != nil {
+		c.startComponent(w.node)
+		if err := c.parseSimpleTypeInto(st, w.node); !c.endComponent(name, err) {
 			return nil, err
 		}
 		if err := redefined(&typeRedefs, "simpleType", name); err != nil {
@@ -448,16 +494,21 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	}
 	for _, w := range attrW {
 		c.setDoc(w.sd)
-		if err := c.parseGlobalAttribute(w.node); err != nil {
+		c.startComponent(w.node)
+		if err := c.parseGlobalAttribute(w.node); !c.endComponent(xname{w.sd.tns, declName(w.node)}, err) {
 			return nil, err
 		}
 	}
 	for _, w := range groupW {
 		c.setDoc(w.sd)
 		name := declName(w.node)
+		c.startComponent(w.node)
 		g, err := c.parseGroupBody(w.node)
-		if err != nil {
+		if !c.endComponent(xname{w.sd.tns, name}, err) {
 			return nil, err
+		}
+		if g == nil {
+			continue
 		}
 		*c.groups[xname{w.sd.tns, name}] = *g
 	}
@@ -511,9 +562,13 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	for _, w := range agOrder {
 		c.setDoc(w.sd)
 		name := declName(w.node)
+		c.startComponent(w.node)
 		ag, err := c.parseAttrGroupBody(w.node)
-		if err != nil {
+		if !c.endComponent(xname{w.sd.tns, name}, err) {
 			return nil, err
+		}
+		if ag == nil {
+			continue
 		}
 		*c.attrGroups[xname{w.sd.tns, name}] = *ag
 		if err := redefined(&groupRedefs, "attributeGroup", xname{w.sd.tns, name}); err != nil {
@@ -598,7 +653,8 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		c.setDoc(w.sd)
 		name := xname{w.sd.tns, declName(w.node)}
 		ct := sch.types[name].(*ComplexType) // made in pass 1
-		if err := c.parseComplexTypeInto(ct, w.node); err != nil {
+		c.startComponent(w.node)
+		if err := c.parseComplexTypeInto(ct, w.node); !c.endComponent(name, err) {
 			return nil, err
 		}
 		if err := redefined(&typeRedefs, "complexType", name); err != nil {
@@ -607,9 +663,13 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	}
 	for _, w := range elemW {
 		c.setDoc(w.sd)
-		if err := c.parseGlobalElement(w.node); err != nil {
+		c.startComponent(w.node)
+		if err := c.parseGlobalElement(w.node); !c.endComponent(xname{w.sd.tns, declName(w.node)}, err) {
 			return nil, err
 		}
+	}
+	if found != nil && len(found.errs) > 0 {
+		return nil, errStopSchema // the checks below would report consequences
 	}
 	if err := c.applyRedefinitions(typeRedefs); err != nil { // those of no type
 		return nil, err
@@ -623,35 +683,21 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	if err := c.checkTypeCycles(); err != nil {
 		return nil, err
 	}
-	if err := c.checkElementValues(); err != nil {
-		return nil, err
-	}
-	if err := c.checkIDAttributeUses(); err != nil {
-		return nil, err
-	}
-	if err := c.checkDuplicateConstraints(); err != nil {
-		return nil, err
-	}
-	if err := c.checkRedefinedGroups(); err != nil {
-		return nil, err
-	}
-	if err := c.checkAllRestrictions(); err != nil {
-		return nil, err
-	}
-	if err := c.checkKeyrefs(); err != nil {
-		return nil, err
-	}
-	if err := c.checkSubstitutionGroups(); err != nil {
-		return nil, err
-	}
-	if err := c.checkFinalDerivation(); err != nil {
-		return nil, err
-	}
-	if err := c.checkAttrDerivation(); err != nil {
-		return nil, err
-	}
-	if err := c.checkAllUPA(); err != nil {
-		return nil, err
+	for _, check := range []func() error{
+		c.checkElementValues,
+		c.checkIDAttributeUses,
+		c.checkDuplicateConstraints,
+		c.checkRedefinedGroups,
+		c.checkAllRestrictions,
+		c.checkKeyrefs,
+		c.checkSubstitutionGroups,
+		c.checkFinalDerivation,
+		c.checkAttrDerivation,
+		c.checkAllUPA,
+	} {
+		if err := check(); err != nil && !c.goOn(err) {
+			return nil, err
+		}
 	}
 	// Element Declaration Properties Correct 7 (1.1): every type alternative's
 	// {type definition} is xs:error or derived from the declaration's own.
@@ -670,6 +716,9 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 			}
 		}
 	}
+	if found != nil {
+		return nil, errStopSchema
+	}
 	sch.cacheSimpleTypes()
 	sch.memory = new(sync.Pool)
 	trees.release()
@@ -677,6 +726,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 }
 
 type compiler struct {
+	found    *schemaErrors // the errors of a compile that goes on after one; else nil
 	trees    *schemaTrees
 	mem      schemaMemory
 	texts    map[string]string               // see textID
@@ -1401,7 +1451,10 @@ func (c *compiler) checkElementValues() error {
 	}
 	for _, v := range c.valued {
 		if err := checkValueConstraint(v.decl.typ, v.node, c.sch.version); err != nil {
-			return locateSchemaError(err, v.node)
+			if err = locateSchemaError(err, v.node); !c.goOn(err) {
+				return err
+			}
+			continue
 		}
 		// cos-valid-default 2.2.2: the content that the value stands for has no
 		// elements, so the mixed content model must admit that.

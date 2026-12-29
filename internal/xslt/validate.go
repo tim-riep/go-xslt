@@ -566,6 +566,9 @@ func validateElement(el *xmltree.Node, spec, parent *vSpec, specs *specCache) er
 			// known but out of place (forwards-005 xsl:value-of, forwards-006
 			// xsl:transform, forwards-007 xsl:when, forwards-011 xsl:expose).
 			chSpec := specs.of(ch)
+			if isSheet && chSpec == notXSLT && ch.Space() != "" {
+				continue // a data element: see isDataElement
+			}
 			if isSheet && chSpec != notXSLT && !validTopLevelDecls[ch.Local()] && inForwardsCompatScope(ch) {
 				continue
 			}
@@ -575,6 +578,20 @@ func validateElement(el *xmltree.Node, spec, parent *vSpec, specs *specCache) er
 		}
 	}
 	return nil
+}
+
+// isDataElement reports whether el is a user-defined data element (XSLT 3.0 §3.7.3):
+// a child of xsl:stylesheet in a namespace of its own. The namespaces of those being
+// unknown here, they are ignored with all they hold, "without giving an error".
+func isDataElement(el *xmltree.Node) bool {
+	if el.Space() == NS || el.Space() == "" || el.Parent == nil || el.Parent.Space() != NS {
+		return false
+	}
+	switch el.Parent.Local() {
+	case "stylesheet", "transform", "package":
+		return true
+	}
+	return false
 }
 
 // validateLREAttrs checks the XSLT attributes of a literal result element.
@@ -992,7 +1009,7 @@ func validateXSLTElement(el *xmltree.Node, spec, parent *vSpec, specs *specCache
 			case a.Space() == NS:
 				return errAt(el, "err:XTSE0090: XSLT-namespace attribute %q is not allowed on xsl:%s", a.Local(), local)
 			case a.Space() == "" && !forwards && spec.bit(a.Local()) == 0 && !vStdAttrs[a.Local()] && !strings.HasPrefix(a.Local(), "_"):
-				return errAt(el, "err:XTSE0090: attribute %q is not allowed on xsl:%s", a.Local(), local)
+				return errAt(el, "err:XTSE0090: attribute %q is not allowed on xsl:%s%s", a.Local(), local, xpath.DidYouMean(a.Local(), slices.Values(spec.attrList)))
 			}
 		}
 	}

@@ -11,9 +11,11 @@ package xsd
 // always the cheapest one — fewest missing elements (a shortest path through
 // the automaton) — so that independent defects are reported independently.
 //
-// Nothing here decides validity. A model it cannot express (xs:all, open
-// content, huge occurrence bounds) yields no explanation, and the caller keeps
-// the generic diagnostic.
+// The members of an xs:all are counted instead (explainAll), and what open content
+// takes is passed over.
+//
+// Nothing here decides validity. A model it cannot express (huge occurrence bounds)
+// yields no explanation, and the caller keeps the generic diagnostic.
 
 import (
 	"sort"
@@ -27,6 +29,7 @@ const (
 	nfaMaxStates = 60000 // beyond this the model is not explained
 	nfaMaxUnroll = 120   // largest min / (max-min) that is unrolled copy by copy
 	nfaMaxErrors = 100   // defects reported per parent
+	nfaMaxKids   = 100000
 )
 
 type nfaLabel struct {
@@ -34,6 +37,9 @@ type nfaLabel struct {
 	wc   *wildcard
 	part *particle  // the element/wildcard particle (its occurrence bounds)
 	anc  []ancEntry // enclosing groups, innermost first
+	// counted: the automaton lets part repeat without a bound, although it has one
+	// (too large to be unrolled); the walk counts what it takes.
+	counted bool
 }
 
 // ancEntry is an enclosing group together with the particle that holds it (the
@@ -105,7 +111,7 @@ func (b *nfaBuilder) particle(p *particle) (in, out int) {
 		b.epsEdge(cur, ti)
 		cur = to
 	}
-	if p.max == unbounded {
+	if p.max == unbounded || p.max-p.min > nfaMaxUnroll {
 		hub := b.state()
 		b.epsEdge(cur, hub)
 		ti, to := b.term(p)
@@ -113,13 +119,8 @@ func (b *nfaBuilder) particle(p *particle) (in, out int) {
 		b.epsEdge(to, hub)
 		return in, hub
 	}
-	opt := p.max - p.min
-	if opt > nfaMaxUnroll {
-		b.fail = true
-		return in, in
-	}
 	exit := b.state()
-	for i := 0; i < opt && !b.fail; i++ {
+	for i := p.min; i < p.max && !b.fail; i++ {
 		b.epsEdge(cur, exit)
 		ti, to := b.term(p)
 		b.epsEdge(cur, ti)
@@ -137,7 +138,7 @@ func (b *nfaBuilder) term(p *particle) (in, out int) {
 	}
 	switch t := p.term.(type) {
 	case *ElementDecl:
-		b.edge(in, out, &nfaLabel{decl: t, part: p, anc: b.anc})
+		b.edge(in, out, &nfaLabel{decl: t, part: p, anc: b.anc, counted: p.max != unbounded && p.max-p.min > nfaMaxUnroll && b.once()})
 	case *wildcard:
 		b.edge(in, out, &nfaLabel{wc: t, part: p, anc: b.anc})
 	case *modelGroup:
@@ -169,6 +170,16 @@ func (b *nfaBuilder) term(p *particle) (in, out int) {
 		b.fail = true
 	}
 	return
+}
+
+// once reports whether the groups around the particle being built occur once.
+func (b *nfaBuilder) once() bool {
+	for _, a := range b.anc {
+		if a.p.max != 1 {
+			return false
+		}
+	}
+	return true
 }
 
 func buildNFA(p *particle) (*nfa, bool) { return (&nfaBuilder{n: &nfa{}}).build(p) }
@@ -344,9 +355,16 @@ type cardDefect struct {
 // explainContent names what keeps kids from satisfying p, or returns nil when
 // it cannot (an unsupported model, or the automaton accepts what the matcher
 // refused — in both cases the caller reports the generic mismatch).
-func (s *Schema) explainContent(p *particle, kids []*xmltree.Node) []cardDefect {
-	if p == nil || len(kids) > 5000 {
+func (s *Schema) explainContent(p *particle, kids []*xmltree.Node, oc *openContent) []cardDefect {
+	if p == nil || len(kids) > nfaMaxKids {
 		return nil
+	}
+	var open *wildcard
+	if oc != nil && oc.mode != "none" {
+		open = oc.wc
+	}
+	if g, ok := p.term.(*modelGroup); ok && g.compositor == cAll && p.max == 1 {
+		return s.explainAll(g, kids, oc, open)
 	}
 	n := s.nfaOf(p, p)
 	if n == nil {
@@ -362,7 +380,9 @@ func (s *Schema) explainContent(p *particle, kids []*xmltree.Node) []cardDefect 
 		}
 	}
 	cur := n.closure(map[int]bool{n.start: true})
+	suffix := false // open content of this mode has begun: nothing else may follow
 	var consumed []*nfaLabel
+	var taken map[*particle]int     // of the counted labels
 	var lastLabs []*nfaLabel        // the labels the previous child was matched by
 	moved := map[*ElementDecl]int{} // elements reported as misplaced, expected to turn up later
 	insert := func(steps [][]*nfaLabel) {
@@ -376,9 +396,26 @@ func (s *Schema) explainContent(p *particle, kids []*xmltree.Node) []cardDefect 
 		}
 		nn := nameOf(kid)
 		if next, labs := n.step(s, cur, nn); len(next) > 0 {
+			if suffix && !wildcardMatches(open, nn) {
+				defects = append(defects, cardDefect{kind: "order", kid: kid})
+			}
 			cur = next
 			consumed = append(consumed, labs...)
 			lastLabs = labs
+			if len(labs) == 1 && labs[0].counted {
+				if taken == nil {
+					taken = map[*particle]int{}
+				}
+				if l := labs[0]; taken[l.part] < l.part.max {
+					taken[l.part]++
+				} else {
+					defects = append(defects, cardDefect{kind: "too-many", kid: kid, prev: l})
+				}
+			}
+			continue
+		}
+		if open != nil && wildcardMatches(open, nn) {
+			suffix = oc.mode == "suffix"
 			continue
 		}
 		// a misplaced element reported earlier turns up where it belongs
@@ -476,6 +513,71 @@ func (s *Schema) explainContent(p *particle, kids []*xmltree.Node) []cardDefect 
 		dist := n.distToGoal(func(q int) bool { return q == n.accept })
 		steps, _ := n.insertions(cur, dist)
 		insert(steps)
+	}
+	return defects
+}
+
+// explainAll is explainContent for the members of an xs:all, in any order.
+func (s *Schema) explainAll(g *modelGroup, kids []*xmltree.Node, oc *openContent, open *wildcard) []cardDefect {
+	var labs []*nfaLabel
+	var gather func(g *modelGroup, anc []ancEntry, depth int) bool
+	gather = func(g *modelGroup, anc []ancEntry, depth int) bool {
+		for _, p := range g.particles {
+			switch t := p.term.(type) {
+			case *ElementDecl:
+				labs = append(labs, &nfaLabel{decl: t, part: p, anc: anc})
+			case *wildcard:
+				labs = append(labs, &nfaLabel{wc: t, part: p, anc: anc})
+			case *modelGroup: // 1.1: a reference to another xs:all, once
+				if t.compositor != cAll || p.min != 1 || p.max != 1 || depth > 100 ||
+					!gather(t, append([]ancEntry{{t, p}}, anc...), depth+1) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if !gather(g, []ancEntry{{g: g}}, 0) || len(labs) > 5000 {
+		return nil
+	}
+	count := make([]int, len(labs))
+	var defects []cardDefect
+	suffix := false
+	for _, kid := range kids {
+		if len(defects) >= nfaMaxErrors {
+			return defects
+		}
+		nn := nameOf(kid)
+		// An element particle comes before a wildcard, both before open content.
+		taken, full := -1, -1
+		for i, l := range labs {
+			if (taken < 0 || l.decl != nil && labs[taken].decl == nil) && s.labelMatches(l, nn) {
+				if l.part.max == unbounded || count[i] < l.part.max {
+					taken = i
+				} else if full < 0 || l.decl != nil {
+					full = i
+				}
+			}
+		}
+		inOpen := open != nil && wildcardMatches(open, nn)
+		switch {
+		case taken >= 0:
+			count[taken]++
+			if suffix && !inOpen {
+				defects = append(defects, cardDefect{kind: "order", kid: kid})
+			}
+		case inOpen:
+			suffix = oc.mode == "suffix"
+		case full >= 0:
+			defects = append(defects, cardDefect{kind: "too-many", kid: kid, prev: labs[full]})
+		default:
+			defects = append(defects, cardDefect{kind: "unexpected", kid: kid})
+		}
+	}
+	for i, l := range labs {
+		for n := count[i]; n < l.part.min && len(defects) < nfaMaxErrors; n++ {
+			defects = append(defects, cardDefect{kind: "missing", alts: []*nfaLabel{l}})
+		}
 	}
 	return defects
 }
@@ -611,8 +713,8 @@ func clark(n xname) string {
 
 // cardinalityErrors turns the findings for the children kids of el into
 // diagnostics, or nil if there is nothing to report.
-func (s *Schema) cardinalityErrors(el *xmltree.Node, p *particle, kids []*xmltree.Node) []*Error {
-	defects := s.explainContent(p, kids)
+func (s *Schema) cardinalityErrors(el *xmltree.Node, p *particle, kids []*xmltree.Node, oc *openContent) []*Error {
+	defects := s.explainContent(p, kids, oc)
 	if len(defects) == 0 {
 		return nil
 	}
@@ -657,7 +759,7 @@ func (s *Schema) cardinalityErrors(el *xmltree.Node, p *particle, kids []*xmltre
 			k := d.kid
 			e.Line, e.Col, e.Path = int(k.Line), int(k.Col), s.coll.path(k)
 			e.Particle = clark(nameOf(k))
-			e.Message = "element " + displayName(el, nameOf(k)) + " is not allowed in " + parent
+			e.Message = "element " + displayName(el, nameOf(k)) + " is not allowed in " + parent + s.childHint(p, k)
 		case "order":
 			k := d.kid
 			e.Line, e.Col, e.Path = int(k.Line), int(k.Col), s.coll.path(k)

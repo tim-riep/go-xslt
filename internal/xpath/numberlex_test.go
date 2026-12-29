@@ -1,6 +1,7 @@
 package xpath
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"slices"
@@ -171,6 +172,24 @@ func TestPictureBrackets(t *testing.T) {
 		v, err := evalWithVar(t, "format-date(xs:date('2020-01-02'), $s)", s)
 		if want == "" && (err == nil || !strings.Contains(err.Error(), "FOFD1340")) || want != "" && (err != nil || ToString(v) != want) {
 			t.Errorf("%q: %v, %v, want %q", s, v, err, want)
+		}
+	}
+}
+
+// TestArithmeticBesideNothing: an operand need not be looked at when the other
+// one is empty (XPath 3.1 §3.5); a text that is no number is an error otherwise.
+func TestArithmeticBesideNothing(t *testing.T) {
+	for _, op := range []string{"+", "-", "*", "div", "idiv", "mod"} {
+		for _, e := range []string{"() %s xs:untypedAtomic($s)", "xs:untypedAtomic($s) %s ()"} {
+			v, err := evalWithVar(t, fmt.Sprintf(e, op), "n/a")
+			if err != nil || len(Items(v)) != 0 {
+				t.Errorf(e+": %v, %v", op, v, err)
+			}
+		}
+		for _, e := range []string{"1 %s xs:untypedAtomic($s)", "xs:untypedAtomic($s) %s 1", "xs:untypedAtomic($s) %s xs:untypedAtomic($s)"} {
+			if v, err := evalWithVar(t, fmt.Sprintf(e, op), "n/a"); err == nil || !strings.Contains(err.Error(), "FORG0001") {
+				t.Errorf(e+": %v, %v", op, v, err)
+			}
 		}
 	}
 }

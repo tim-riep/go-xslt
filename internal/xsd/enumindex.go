@@ -82,7 +82,7 @@ func (x *enumIndex) check(f *facetSet, v string, at *xmltree.Node) error {
 			}
 		}
 	}
-	return invalidf("cvc-enumeration-valid", "value %q is not in the enumeration", v)
+	return errEnumeration(f, v)
 }
 
 func (x *enumIndex) has(a *xpath.Atomic, list []*xpath.Atomic) bool {

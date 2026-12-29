@@ -537,7 +537,7 @@ func ParseWithheldSchema(src string, u *NameUses) (*Parsed, error) {
 	}
 	defer releaseTokens(tp)
 	toks := *tp
-	p := &parser{toks: toks, schemaWithheld: true, names: u}
+	p := &parser{toks: toks, src: src, schemaWithheld: true, names: u}
 	e, err := p.parseExpr()
 	if err != nil {
 		return nil, syntaxError(src, err)

@@ -1,22 +1,22 @@
 package engine
 
 import (
-	"github.com/tim-riep/go-xslt/internal/fileuri"
+	"errors"
 	"path/filepath"
 	"strings"
 
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/netfetch"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
+	"github.com/tim-riep/go-xslt/internal/xslt"
 )
 
 // standaloneResolver implements xpath.ResourceResolver (+ CollectionResolver)
 // for the standalone XPath playground (EvalXPath): fn:doc/fn:unparsed-text/
 // fn:collection resolve relative URIs against BaseDir, exactly as the XSLT
 // engine's own resolver does (see internal/xslt/resolver.go), but without
-// that resolver's stylesheet-aware strip-space/node-identity-cache concerns
-// — a bare expression has no stylesheet and evaluates once, so there is
-// nothing to cache across calls.
+// that resolver's stylesheet-aware strip-space concerns.
 type standaloneResolver struct {
 	baseDir string
 	// net retrieves http(s) URIs; nil means no network access.
@@ -25,13 +25,17 @@ type standaloneResolver struct {
 	noDisk bool
 	// files checks every local file read; nil checks nothing.
 	files *fsaccess.Guard
+	// docs are the documents read: one URI is one node (F&O 3.1 §14.6.1).
+	docs map[string]*xmltree.Node
+	// why says why the resource asked for last was not there.
+	why error
 }
 
 func newStandaloneResolver(baseDir string) *standaloneResolver {
 	if abs, err := filepath.Abs(baseDir); err == nil {
 		baseDir = abs
 	}
-	return &standaloneResolver{baseDir: baseDir}
+	return &standaloneResolver{baseDir: baseDir, docs: map[string]*xmltree.Node{}}
 }
 
 // baseDirURI turns baseDir into the "file:" directory URI used as
@@ -94,15 +98,18 @@ func (r *standaloneResolver) ResolveText(uri string) (string, bool) {
 	if netfetch.IsNetworkURI(uri) {
 		resp, err := r.net.Fetch(uri)
 		if err != nil {
+			r.why = err
 			return "", false
 		}
 		return xmltree.DecodeRetrievedTextAs(resp.Body, resp.Charset), true
 	}
 	if r.noDisk {
+		r.why = errNoBaseDir
 		return "", false
 	}
 	b, err := r.files.ReadFile(r.path(uri))
 	if err != nil {
+		r.why = fsaccess.Reason(err)
 		return "", false
 	}
 	return xmltree.DecodeRetrievedText(b), true
@@ -110,72 +117,66 @@ func (r *standaloneResolver) ResolveText(uri string) (string, bool) {
 
 func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 	if netfetch.IsNetworkURI(uri) {
+		key, _, _ := strings.Cut(strings.TrimSpace(uri), "#")
+		if d := r.docs[key]; d != nil {
+			return d, true
+		}
 		resp, err := r.net.Fetch(uri)
 		if err != nil {
+			r.why = err
 			return nil, false
 		}
 		// No base directory: a remote DOCTYPE never reads a local file.
 		doc, err := xmltree.ParseLenient11WithBase(string(resp.Body), "")
 		if err != nil {
+			r.why = err
 			return nil, false
 		}
-		doc.SetBase(strings.TrimSpace(uri))
+		doc.SetBase(key)
+		r.docs[key] = doc
 		return doc, true
 	}
 	if r.noDisk {
+		r.why = errNoBaseDir
 		return nil, false
 	}
 	p := r.path(uri)
+	if d := r.docs[p]; d != nil {
+		return d, true
+	}
 	text, err := r.files.ReadText(p)
 	if err != nil {
+		r.why = fsaccess.Reason(err)
 		return nil, false
 	}
 	doc, err := xmltree.ParseLenient11WithBaseFS(text, filepath.Dir(p), r.files)
 	if err != nil {
+		r.why = err
 		return nil, false
 	}
 	doc.SetBase(fileuri.FromPath(p))
+	r.docs[p] = doc
 	return doc, true
 }
 
-// ResolveCollection supports the "dir?select=pattern" glob convention (the
-// same one internal/xslt's resolver honors): the documents in dir whose
-// names match pattern, in name order. Any other collection URI is
-// unavailable — there is no host-supplied collection binding in the
-// standalone playground.
-func (r *standaloneResolver) ResolveCollection(uri string) ([]*xmltree.Node, bool) {
+// ResolveCollection reads a directory as a collection, like the resolver of
+// internal/xslt; a standalone expression has no collections named by the host.
+func (r *standaloneResolver) ResolveCollection(uri string) ([]*xmltree.Node, error) {
 	if r.noDisk {
-		return nil, false
+		return nil, errNoBaseDir
 	}
-	q := strings.IndexByte(uri, '?')
-	if q < 0 {
-		return nil, false
-	}
-	pattern := ""
-	for _, kv := range strings.FieldsFunc(uri[q+1:], func(c rune) bool { return c == ';' || c == '&' }) {
-		if v, ok := strings.CutPrefix(kv, "select="); ok {
-			pattern = v
-		}
-	}
-	if pattern == "" {
-		return nil, false
-	}
-	dir := r.path(uri[:q])
-	entries, err := r.files.ReadDir(dir)
-	if err != nil {
-		return nil, false
-	}
-	var out []*xmltree.Node
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		if ok, _ := filepath.Match(pattern, e.Name()); !ok {
-			continue
-		}
-		if doc, ok := r.ResolveDoc(filepath.Join(dir, e.Name())); ok {
-			out = append(out, doc)
-		}
-	}
-	return out, true
+	return xslt.ReadCollection(r, r.files, r.path, uri)
 }
+
+// CollectionURIs implements xpath.CollectionResolver.
+func (r *standaloneResolver) CollectionURIs(uri string) ([]string, error) {
+	if r.noDisk {
+		return nil, errNoBaseDir
+	}
+	return xslt.ListCollection(r.files, r.path, uri)
+}
+
+var errNoBaseDir = errors.New("no file is read without a base directory")
+
+// LastResourceError implements xpath.ResourceErrors.
+func (r *standaloneResolver) LastResourceError() error { return r.why }
