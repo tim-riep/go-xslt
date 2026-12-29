@@ -1553,8 +1553,6 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 		return "", nil
 	}
 
-	// Obtain the integer value as a big.Int where possible.
-	bi := numToBigInt(val)
 	picture := ToString(arg(a, 1))
 
 	if picture == "" {
@@ -1577,17 +1575,34 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 
-	neg := bi.Sign() < 0
-	abs := new(big.Int).Abs(bi)
-	sign := ""
-	if neg {
-		sign = "-"
+	// abs is the number without its sign where that is no int64.
+	var abs *big.Int
+	var n64 int64
+	sign, fits := "", false
+	if a, ok := val.(*Atomic); ok && isIntegerType(a.T) {
+		if n64, fits = a.intFast(); n64 < 0 {
+			sign, n64 = "-", -n64
+			fits = n64 > 0 // (the smallest one has no opposite)
+		}
+	}
+	if !fits {
+		bi := numToBigInt(val)
+		if sign = ""; bi.Sign() < 0 {
+			sign = "-"
+		}
+		abs = new(big.Int).Abs(bi)
+		n64, fits = numInt64(abs)
+	}
+	digitsOf := func() string {
+		if fits {
+			return strconv.FormatInt(n64, 10)
+		}
+		return abs.String()
 	}
 
 	// Sequences keyed by a single letter token (Roman / alphabetic / words) only
 	// make sense for values that fit an int64 and are non-zero; otherwise fall
 	// back to decimal.
-	n64, fits := numInt64(abs)
 	switch primary {
 	case "I", "i":
 		if fits && n64 > 0 && n64 < 5000 {
@@ -1622,8 +1637,8 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 			return strResult(c, sign+v), nil
 		}
 	}
-	if dp, ok := parseDigitPattern(primary); ok {
-		digits := abs.String()
+	if dp, ok := digitPatternOf(c, primary); ok {
+		digits := digitsOf()
 		if len(digits) < dp.mandatory {
 			digits = strings.Repeat("0", dp.mandatory-len(digits)) + digits
 		}
@@ -1640,7 +1655,7 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 	}
 	// Any other token is formatted as if the picture were "1" (bug 19004:
 	// '#a' → 1500000, '()Ww;o' → 1234th; format-integer-026/038).
-	out := abs.String()
+	out := digitsOf()
 	if ordinal && fits {
 		out += ordinalSuffix(n64)
 	}
@@ -1698,6 +1713,7 @@ type digitPattern struct {
 	mandatory int          // count of mandatory digit positions
 	zero      rune         // family zero ('0' for ASCII)
 	seps      map[int]rune // grouping separators keyed by position-from-right
+	picture   string       // it was made of (digitPatternOf)
 	regular   int          // regular grouping interval (0 = none)
 	regRune   rune         // the separator for a regular interval
 }
@@ -1837,6 +1853,23 @@ func parseDigitPattern(p string) (digitPattern, bool) {
 	return dp, true
 }
 
+// digitPatternOf is parseDigitPattern, which remembers the last picture that was one.
+func digitPatternOf(c *Context, p string) (digitPattern, bool) {
+	if c == nil || c.ArgStack == nil || asciiDigits(p) {
+		return parseDigitPattern(p)
+	}
+	s := c.ArgStack
+	if s.digits == nil || s.digits.picture != p {
+		dp, ok := parseDigitPattern(p)
+		if !ok {
+			return dp, false
+		}
+		dp.picture = p
+		s.digits = &dp
+	}
+	return *s.digits, true
+}
+
 // asciiDigits reports whether p is one or more ASCII digits and nothing else.
 func asciiDigits(p string) bool {
 	if p == "" {
@@ -1855,20 +1888,18 @@ func (dp digitPattern) render(ascii string) string {
 	if dp.zero == '0' && len(dp.seps) == 0 && dp.regular == 0 {
 		return ascii // nothing to insert or to map
 	}
-	fam := mapDigitsToFamily(ascii, dp.zero)
-	famRunes := []rune(fam)
-	n := len(famRunes)
-	var out []rune
-	for i, r := range famRunes {
-		posFromRight := n - i
+	var room [64]byte
+	out := room[:0]
+	for i := range len(ascii) {
+		posFromRight := len(ascii) - i
 		if i > 0 {
 			if sep, ok := dp.seps[posFromRight]; ok {
-				out = append(out, sep)
+				out = utf8.AppendRune(out, sep)
 			} else if dp.regular > 0 && posFromRight%dp.regular == 0 {
-				out = append(out, dp.regRune)
+				out = utf8.AppendRune(out, dp.regRune)
 			}
 		}
-		out = append(out, r)
+		out = utf8.AppendRune(out, dp.zero+rune(ascii[i]-'0'))
 	}
 	return string(out)
 }

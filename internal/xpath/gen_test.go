@@ -327,6 +327,9 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 				}
 				var out strings.Builder
 				for _, it := range Items(v) {
+					if s, ok := it.(string); ok {
+						it = NewString(s) // (two forms of one value)
+					}
 					switch it := it.(type) {
 					case *xmltree.Node:
 						fmt.Fprintf(&out, "%p|", it)

@@ -657,9 +657,15 @@ Desktop GUI (**run from `desktop/`**):
   (F&O "external encoding information"), and parses a remote document with
   an EMPTY base dir — every external DTD/entity read in `xmltree` is skipped
   then, so a remote DOCTYPE cannot read local files (tested with a positive
-  control in `engine/network_test.go`). Not covered yet: `xsl:import`/
-  `xsl:include`/`xsl:import-schema`/`xs:import` locations and static
-  (use-when) evaluation stay local-only. The harnesses go online only with
+  control in `engine/network_test.go`). Modules, schema documents and hints of an
+  instance are read through the file guard, which holds the Fetcher
+  (`Guard.WithNetwork`, set by `engine.FileGuard`): `Guard.Resolve(dir, ref)` says what a
+  reference denotes (a URI if the document is from the network, a file if a catalog has
+  one), `ReadFile`/`ReadText` fetch it, and a path that may be a URI goes through
+  `fileuri.Dir`/`Abs`/`Clean`, never those of filepath. What outlives a call (a compiled
+  Stylesheet or Schema) keeps `Guard.Fresh()`, without the answers of the call. Reads at
+  run time go through the guard of the RUN (`fileResolver.files`), not the compile's.
+  `engine/network_modules_test.go`. The harnesses go online only with
   `XSLT30_NETWORK=1` / `QT3_NETWORK=1`; the floors are measured offline.
 - **Third-party licenses have ONE source**: the dependency manifests
   (`go list -deps` per release target for both modules, the production tree of
@@ -2867,6 +2873,36 @@ Desktop GUI (**run from `desktop/`**):
   the variables of a run. *Desktop*: `internal/runs` runs what a tab describes; references start at the file they are
   written in, and at the project directory only if something is missing there (projects written
   before). Tests: runs_test.go.
+- **Round 83's rules** (sixteen everyday programs: breadth-first search, Huffman codes,
+  parsers, spreadsheets, Markdown; compared with another processor). *A lookup of one key*
+  (`lookupOne`: `$map?key`, `$array?1`) hands out the stored value itself, its capacity cut:
+  read only, like every value handed out; a computed xs:double is no position. *Small
+  arrays* come from `newArray` (members and array in one allocation), to be filled before
+  anybody sees them. *Gathering items*: `ArgStack.takeItems` lends an array, `itemsValue` or
+  `keepItems` gives a copy of the final size and takes it back; the lent one never leaves
+  (`evalForOver`, `evalSequenceFrom`, predicates; one that keeps every item hands out its
+  input). A loop's variable is bound in a scope of `takeScope`, given back by `giveBinding`
+  while no context was captured. *Arguments on the ArgStack*: `argStackSafeOf` for map: and
+  array:, all of math:; the rule of `argStackSafe` holds. A range between literals
+  (`RangeExpr.fixed`), `fixedRange`, and one ASCII character (`asciiStrings`) are shared values.
+  *Grouping keys* that are numbers are filed by `NumericGroupingKey`, never as text; it and
+  `dvBucketClass` file by the same `numericKey`. The nodes that stand for a population of
+  values come in blocks (`xmltree.ItemTexts`), since a population is used as one.
+  *xsl:message and xsl:assert* are parts of a `listShape` without a value, and
+  xsl:for-each-group is one (`fegInstr.shape`); simple content (`sequenceFromBody`: xsl:value-of,
+  xsl:attribute) is gathered the same way where `shapeOf` knows the body. The signature of a
+  function item made of an xsl:function is worked out once per declaration (`FuncDef.signature`).
+  *Strings*: fn:tokenize gives atoms made in blocks (`stringAtoms`), `joinValue` takes strings and
+  atoms as they are, one printable ASCII character is a shared atom (`strResult`): a function's
+  string is a Go string or an xs:string atom, two forms of one value, which tests must not tell
+  apart. *format-integer* reads an integer of 64 bits without big.Int and keeps its last picture
+  (`digitPatternOf`). *Two equal global xsl:param* of one module are XTSE0630, settled by a
+  declaration of higher import precedence; XTSE0580 is for the parameters of one component.
+  *Merge keys* follow xsl:sort (§15.5): several values, counted after atomization, are
+  XTTE1020, under 1.0 behavior the first one counts (`mrgValueKey`). *Messages*: an element whose
+  type is xs:error, and a content model that needs one member of an empty xs:choice, say so.
+  Tests: lookupone_test.go, group_numbers_test.go, formatinteger_test.go,
+  static_rules_test.go, `TestBodyValueMatchesTree`.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

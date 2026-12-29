@@ -36,6 +36,9 @@ func strResult(c *Context, s string) Object {
 			return o
 		}
 	}
+	if len(s) == 1 && s[0] >= ' ' && s[0] < 0x7F {
+		return &asciiStrings[s[0]]
+	}
 	return s
 }
 

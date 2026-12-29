@@ -10,9 +10,9 @@ import (
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/fileuri"
+	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
-	"path/filepath"
 )
 
 const xmlNS = "http://www.w3.org/XML/1998/namespace"
@@ -301,12 +301,13 @@ func hintBelow(el *xmltree.Node) bool {
 // hinted documents themselves. A hinted document's own relative references are
 // resolved against its directory, not against baseDir (sourceDoc.dir).
 func (s *Schema) withHints(root *xmltree.Node) *Schema {
-	hinted := slices.DeleteFunc(s.hintDocs(root), s.holdsDoc)
+	files := s.files.Fresh() // (a compiled Schema outlives the call)
+	hinted := slices.DeleteFunc(s.hintDocs(root, files), s.holdsDoc)
 	if len(hinted) == 0 {
 		return s
 	}
 	merged := slices.Concat(s.sourceDocs, hinted)
-	ms, err := compile(merged, s.baseDir, s.version, false, s.files, s.loaded)
+	ms, err := compile(merged, s.baseDir, s.version, false, files, s.loaded)
 	if err != nil {
 		return s
 	}
@@ -325,17 +326,17 @@ func (s *Schema) holdsDoc(doc sourceDoc) bool {
 	if d, ok := s.loaded[doc.path]; ok && d.err == nil {
 		return true
 	}
-	dir := filepath.Dir(doc.path)
+	dir := fileuri.Dir(doc.path)
 	// The attribute's name stands in the text of every document that refers
 	// to another one by location.
 	noRefs := !strings.Contains(xmltree.DecodeBOM(doc.text), "schemaLocation")
 	for _, d := range s.sourceDocs {
-		if d.text == doc.text && (noRefs || filepath.Clean(d.dir(s.baseDir)) == dir) {
+		if d.text == doc.text && (noRefs || fileuri.Clean(d.dir(s.baseDir)) == dir) {
 			return true
 		}
 	}
 	for path, d := range s.loaded {
-		if d.err == nil && d.text == doc.text && (noRefs || filepath.Dir(path) == dir) {
+		if d.err == nil && d.text == doc.text && (noRefs || fileuri.Dir(path) == dir) {
 			return true
 		}
 	}
@@ -346,8 +347,8 @@ func (s *Schema) holdsDoc(doc sourceDoc) bool {
 // xsi:schemaLocation / xsi:noNamespaceSchemaLocation whose namespaces the
 // schema does not already hold components for, with their paths. Unreadable
 // hints are ignored.
-func (s *Schema) hintDocs(root *xmltree.Node) []sourceDoc {
-	if s.baseDir == "" {
+func (s *Schema) hintDocs(root *xmltree.Node, files *fsaccess.Guard) []sourceDoc {
+	if s.baseDir == "" && files.Network() == nil {
 		return nil
 	}
 	var locs []string
@@ -362,16 +363,15 @@ func (s *Schema) hintDocs(root *xmltree.Node) []sourceDoc {
 	}
 	var out []sourceDoc
 	for _, loc := range locs {
-		loc = s.files.Locate(loc)
-		if fileuri.IsRemote(loc) {
+		path := fileuri.Clean(files.Resolve(s.baseDir, loc))
+		if files.Unread(path) || s.baseDir == "" && !fileuri.IsRemote(path) {
 			continue
 		}
-		path := filepath.Clean(fileuri.Join(s.baseDir, loc))
 		if d, ok := s.loaded[path]; ok && d.err == nil {
 			out = append(out, sourceDoc{d.text, path}) // part of the compiled set
 			continue
 		}
-		data, err := s.files.ReadText(path)
+		data, err := files.ReadText(path)
 		if err != nil {
 			continue // hints are hints
 		}
@@ -1073,6 +1073,9 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 	s.noteNodeType(el, typ)
 	switch t := typ.(type) {
 	case *SimpleType:
+		if t == xsErrorType {
+			return invalidf("cvc-type", "element %s must not occur like this: its type is xs:error, for which nothing is valid", el.Local())
+		}
 		for _, a := range el.Attrs {
 			if isInstanceAttr(a.Space(), a.Local()) {
 				continue
@@ -1907,10 +1910,27 @@ func (s *Schema) laxAssessSubtree(n *xmltree.Node, scopes map[xname]*keyTable) e
 // errContentModel says of el that its children do not match p, without the
 // particulars.
 func (s *Schema) errContentModel(el *xmltree.Node, p *particle, kids []*xmltree.Node) *Error {
+	allowed := s.describeAllowedNames(p)
 	e := invalidf("cvc-complex-type.2.4", "element %s: content does not match its content model (%s; allowed child elements: %s)",
-		nameOf(el), describeChildren(kids), s.describeAllowedNames(p))
+		nameOf(el), describeChildren(kids), allowed)
+	if len(kids) == 0 && allowed == "(none)" && !takesAny(p) {
+		// (minOccurs="0" is what makes a choice of nothing optional.)
+		e = invalidf("cvc-complex-type.2.4", "element %s can never be valid: its content model requires one member of an xs:choice that has none", nameOf(el))
+	}
 	e.Line, e.Col = int(el.Line), int(el.Col)
 	return e
+}
+
+// takesAny reports whether an element particle or a wildcard is anywhere in p.
+func takesAny(p *particle) bool {
+	if p == nil {
+		return false
+	}
+	g, ok := p.term.(*modelGroup)
+	if !ok {
+		return true
+	}
+	return slices.ContainsFunc(g.particles, takesAny) // (no group contains itself)
 }
 
 // describedMost is the number of names that a message lists.

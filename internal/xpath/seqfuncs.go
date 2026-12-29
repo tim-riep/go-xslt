@@ -15,8 +15,9 @@ import (
 // stringsToSeq wraps a []string as a Sequence Object.
 func stringsToSeq(ss []string) Object {
 	items := make([]Item, len(ss))
+	var atoms stringAtoms
 	for i, s := range ss {
-		items[i] = s
+		items[i] = atoms.of(s, len(ss)-i)
 	}
 	return stringItems(items)
 }
@@ -33,18 +34,33 @@ func stringItems(items []Item) Object {
 	return Sequence(items)
 }
 
+// stringAtoms makes the atoms of a list of strings in blocks (atomBlock).
+type stringAtoms []Atomic
+
+// of is the atom of s, one of the left ones that are still to come.
+func (b *stringAtoms) of(s string, left int) *Atomic {
+	if len(*b) == 0 {
+		*b = make([]Atomic, min(left, atomBlock))
+	}
+	a := &(*b)[0]
+	*b = (*b)[1:]
+	a.T, a.s = XSstring, s
+	return a
+}
+
 // splitToSeq is stringsToSeq(strings.Split(s, sep)) for a non-empty sep,
 // the tokens written straight into the item slice instead of into a string
 // slice copied once more.
 func splitToSeq(s, sep string) Object {
 	n := strings.Count(s, sep) + 1
 	items := make([]Item, n)
+	var atoms stringAtoms
 	for i := 0; i < n-1; i++ {
 		j := strings.Index(s, sep)
-		items[i] = s[:j]
+		items[i] = atoms.of(s[:j], n-i)
 		s = s[j+len(sep):]
 	}
-	items[n-1] = s
+	items[n-1] = atoms.of(s, 1)
 	return stringItems(items)
 }
 
@@ -66,11 +82,12 @@ func fieldsToSeq(s string) Object {
 		return emptySeq
 	}
 	items := make([]Item, 0, n)
+	var atoms stringAtoms
 	start := -1
 	for i := 0; i < len(s); i++ {
 		if isXMLSpaceByte(s[i]) {
 			if start >= 0 {
-				items = append(items, s[start:i])
+				items = append(items, atoms.of(s[start:i], n-len(items)))
 				start = -1
 			}
 		} else if start < 0 {
@@ -78,7 +95,7 @@ func fieldsToSeq(s string) Object {
 		}
 	}
 	if start >= 0 {
-		items = append(items, s[start:])
+		items = append(items, atoms.of(s[start:], 1))
 	}
 	return stringItems(items)
 }
@@ -350,6 +367,16 @@ next:
 // compared value is an xs:float (see fnDistinctValues).
 func GroupingBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class byte, key string, ok bool) {
 	return dvBucketClass(x, coll, narrow)
+}
+
+// NumericGroupingKey is GroupingBucketClass for a number, without its text: the key of
+// two numbers is the same exactly when their bucket is.
+func NumericGroupingKey(x *Atomic, narrow bool) uint64 {
+	f, isNaN := numericKey(x, narrow)
+	if isNaN {
+		return math.Float64bits(math.NaN())
+	}
+	return math.Float64bits(f)
 }
 
 // SameGroupingKey reports whether two atomic values count as "the same" for

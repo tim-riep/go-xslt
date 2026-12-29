@@ -64,9 +64,6 @@ func TestCatalogs(t *testing.T) {
 				{"system", sheet(``, `r, r/@a`), `<!DOCTYPE r SYSTEM "` + http + `only.dtd"><r>&e;</r>`, "entity default"},
 				{"streamed", xsl + `<xsl:output method="text"/><xsl:template match="/"><xsl:source-document streamable="yes" href="` + http + `common/data.xml"><xsl:value-of select="d"/></xsl:source-document></xsl:template></xsl:stylesheet>`, "<a/>", "data"},
 			} {
-				if base == "" && strings.HasPrefix(c.name, "xsl:") {
-					continue // (no module is read without a base directory)
-				}
 				res := engine.Transform(engine.Request{BaseDir: base, Security: sec, Source: c.source, Stylesheet: c.sheet})
 				if strings.TrimSpace(res.Output) != c.want {
 					t.Errorf("%s (base %q): %q %v", c.name, base, res.Output, res.Diagnostics)

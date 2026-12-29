@@ -60,3 +60,38 @@ func TestStripFile(t *testing.T) {
 		}
 	}
 }
+
+func TestRemote(t *testing.T) {
+	for _, c := range []struct{ dir, ref, expect string }{
+		{"/x", "http://h/a.xsl", "http://h/a.xsl"},
+		{"http://h/a", "b.xsl", "http://h/a/b.xsl"},
+		{"http://h/a", "../b.xsl", "http://h/b.xsl"},
+		{"http://h/a", "../../../b.xsl", "http://h/b.xsl"},
+		{"http://h/a", "/b.xsl", "http://h/b.xsl"},
+		{"http://h/a", "//k/b.xsl", "http://k/b.xsl"},
+		{"https://h", "b.xsl?x=/y/", "https://h/b.xsl?x=/y/"},
+		{"http://h/a", "a b.xsl", "http://h/a/a%20b.xsl"},
+		{"http://h/a", "a%20b.xsl", "http://h/a/a%20b.xsl"},
+	} {
+		if got := Join(c.dir, c.ref); got != c.expect {
+			t.Errorf("Join(%q, %q) = %q, want %q", c.dir, c.ref, got, c.expect)
+		}
+	}
+	if got := Join("http://h/a", "file:///etc/x"); IsRemote(got) {
+		t.Errorf("a file URI became %q", got)
+	}
+	for in, expect := range map[string]string{
+		"http://h/a/b.xsl": "http://h/a", "http://h/b.xsl": "http://h", "http://h": "http://h",
+		"http://h/": "http://h", "http://h/a/b?c=/d/e": "http://h/a", "https://h/a/#/x": "https://h/a", "/x/y": "/x",
+	} {
+		if got := Dir(in); got != expect && in != "/x/y" {
+			t.Errorf("Dir(%q) = %q, want %q", in, got, expect)
+		}
+	}
+	if got := Clean("http://h//a/../b"); got != "http://h//a/../b" {
+		t.Error(got)
+	}
+	if got, err := Abs("http://h/a"); got != "http://h/a" || err != nil {
+		t.Error(got, err)
+	}
+}

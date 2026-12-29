@@ -64,7 +64,7 @@ func runTo(ctx context.Context, w io.Writer, req Request) Result {
 		return Result{Diagnostics: compileDiags(err)}
 	}
 
-	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, Fetcher: req.Security.fetcher(), Files: files, Limits: req.Limits.internal(), Context: ctx, EncodeOutput: req.EncodeOutput}
+	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, Fetcher: files.Network(), Files: files, Limits: req.Limits.internal(), Context: ctx, EncodeOutput: req.EncodeOutput}
 	lw := &limitWriter{w: w, max: math.MaxInt64}
 	if req.Limits.MaxOutputBytes > 0 {
 		lw.max = req.Limits.MaxOutputBytes

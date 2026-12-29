@@ -2,7 +2,9 @@ package xpath
 
 import (
 	"fmt"
+	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"golang.org/x/text/unicode/norm"
@@ -96,17 +98,41 @@ func fnStringToCodepoints(c *Context, a []Object) (Object, error) {
 	if s == "" {
 		return strEmptySeq(), nil
 	}
-	runes := []rune(s)
-	items := make([]Item, len(runes))
-	for i, r := range runes {
-		items[i] = NewInteger(int64(r))
+	items := make([]Item, 0, utf8.RuneCountInString(s))
+	var atoms []Atomic
+	for _, r := range s {
+		if r < 1024 {
+			items = append(items, newIntFast(int64(r)))
+			continue
+		}
+		if len(atoms) == 0 {
+			atoms = make([]Atomic, min(cap(items)-len(items), atomBlock))
+		}
+		a := &atoms[0]
+		atoms = atoms[1:]
+		a.T, a.f = XSinteger, math.Float64frombits(uint64(r))
+		items = append(items, a)
 	}
 	return FromItems(items), nil
 }
 
+// asciiStrings are the strings of one printable character of ASCII, by its code: shared,
+// never changed.
+var asciiStrings = func() (as [0x7F]Atomic) {
+	for i := ' '; i < rune(len(as)); i++ {
+		as[i] = *NewString(string(i))
+	}
+	return
+}()
+
 // fnCodepointsToString implements fn:codepoints-to-string. It builds an
 // xs:string from a sequence of integer code points.
 func fnCodepointsToString(c *Context, a []Object) (Object, error) {
+	if one, ok := arg(a, 0).(*Atomic); ok && one.T == XSinteger {
+		if n, ok := one.intFast(); ok && n >= ' ' && n < 0x7F {
+			return &asciiStrings[n], nil
+		}
+	}
 	items := Items(arg(a, 0))
 	var b strings.Builder
 	b.Grow(len(items))

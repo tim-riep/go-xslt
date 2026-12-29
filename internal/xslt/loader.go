@@ -89,10 +89,10 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 				// directory, not the enclosing module's (include-0101:
 				// xinc01c.xsl's own <xsl:import href="xinc01d.xsl"/> must find
 				// x/xinc01d.xsl, not a sibling of the outer include-0101b.xsl).
-				hrefBase = filepath.Dir(fileuri.StripFile(ownBase))
+				hrefBase = fileuri.Dir(fileuri.StripFile(ownBase))
 			}
-			if hrefBase != "" {
-				hrefBase = embeddedBaseDir(child, hrefBase) // (include-0103)
+			if hrefBase != "" || c.files.Network() != nil {
+				hrefBase = embeddedBaseDir(child, hrefBase, c.files.Network() != nil) // (include-0103)
 			}
 			subRoot, subBase, abs, err := c.loadFile(href, hrefBase, seen)
 			if err != nil {
@@ -343,8 +343,9 @@ func otherScheme(u string) bool {
 // embeddedBaseDir applies the xml:base attributes in scope on an element of a
 // stylesheet module (outermost first) to the directory of the document,
 // following relative-reference semantics: a base that does not end in "/"
-// contributes only its directory part.
-func embeddedBaseDir(el *xmltree.Node, dir string) string {
+// contributes only its directory part. A base on the network counts if remote says that
+// it can be read.
+func embeddedBaseDir(el *xmltree.Node, dir string, remote bool) string {
 	var chain []string
 	for cur := el; cur != nil; cur = cur.Parent {
 		if cur.Kind != xmltree.KindElement {
@@ -359,15 +360,21 @@ func embeddedBaseDir(el *xmltree.Node, dir string) string {
 	}
 	for i := len(chain) - 1; i >= 0; i-- {
 		b := chain[i]
+		if remote && (fileuri.IsRemote(b) || fileuri.IsRemote(dir) && !otherScheme(b)) {
+			dir = fileuri.Dir(fileuri.Join(dir, b))
+			continue
+		}
 		if j := strings.LastIndexByte(b, '/'); j >= 0 {
 			b = b[:j]
 		} else {
 			b = ""
 		}
 		if b == "" || otherScheme(b) {
-			continue // (what is read is always a file)
+			continue // (what is read is a file)
 		}
-		dir = fileuri.Join(dir, b)
+		if b = fileuri.Join(dir, b); dir != "" || filepath.IsAbs(b) {
+			dir = b
+		}
 	}
 	return dir
 }
@@ -392,14 +399,21 @@ func moduleErrCode(child *xmltree.Node, err error) string {
 	return "XTSE0180"
 }
 
+// parseModule parses the module at path. One from the network reads no DTD or entity
+// (an empty base directory), as every document from there.
+func (c *compiler) parseModule(text, path string) (*xmltree.Node, error) {
+	dir := ""
+	if !fileuri.IsRemote(path) {
+		dir = filepath.Dir(path)
+	}
+	return xmltree.ParseLenient11WithBaseFS(text, dir, c.files)
+}
+
 // loadFile resolves href against baseDir, reads + parses the stylesheet, and
 // returns its root element, the directory to resolve nested references, and
 // its own resolved absolute path (for the caller to un-mark in seen once the
 // subtree rooted at it has been fully gathered — see gatherModules).
 func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltree.Node, string, string, error) {
-	if baseDir == "" {
-		return nil, "", "", errAt(nil, "cannot resolve %q: no workspace directory", href)
-	}
 	// An href of the form "doc.xml#id" selects an EMBEDDED stylesheet module:
 	// the element in that document whose ID-typed attribute has that value
 	// (XSLT §3.10 — include-0102/0103).
@@ -407,12 +421,14 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 	if i := strings.IndexByte(path, '#'); i >= 0 {
 		path, fragment = path[:i], path[i+1:]
 	}
-	path = c.files.Locate(path)
-	if fileuri.IsRemote(path) {
+	if baseDir == "" && c.files.NoFile(path) {
+		return nil, "", "", errAt(nil, "cannot resolve %q: no workspace directory", href)
+	}
+	path = c.files.Resolve(baseDir, xmltree.TrimSpace(path))
+	if c.files.Unread(path) {
 		return nil, "", "", fmt.Errorf("cannot read %s: %w", path, c.files.Remote())
 	}
-	path = fileuri.Join(baseDir, xmltree.TrimSpace(path))
-	abs, err := filepath.Abs(path)
+	abs, err := fileuri.Abs(path)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -430,7 +446,7 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 		if err != nil {
 			return nil, "", "", err
 		}
-		doc, err = xmltree.ParseLenient11WithBaseFS(data, filepath.Dir(abs), c.files)
+		doc, err = c.parseModule(data, abs)
 		if err != nil {
 			return nil, "", "", err
 		}
@@ -453,7 +469,7 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 			return nil, "", "", err
 		}
 		c.exclSeen = true // the module's root lies deeper than elsewhere
-		return el, filepath.Dir(abs), abs, nil
+		return el, fileuri.Dir(abs), abs, nil
 	}
 	root := xmltree.RootElement(doc)
 	if root == nil {
@@ -471,5 +487,5 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 	if err := c.applyStatic(root, false); err != nil {
 		return nil, "", "", err
 	}
-	return root, filepath.Dir(abs), abs, nil
+	return root, fileuri.Dir(abs), abs, nil
 }

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
@@ -2982,33 +2983,42 @@ func (eng *engine) resolveFunctionAs(env *evalEnv, lookup bool) func(ns, local s
 			v, _, err := eng.callUserFunc(fd, args, env)
 			return v, err
 		}}
-		// An xsl:function declares the types of its parameters and result, so
-		// the function item carries that signature and a typed function test
-		// judges it by the XPath 3.1 subtype rules rather than by arity alone
-		// (higher-order-functions-032/033/034). A parameter or result with no
-		// @as is item()*, spelled as a nil entry.
-		params := make([]*xpath.SeqType, arity)
-		typed := true
+		if sig := fd.signature(); sig.typed && len(sig.params) == arity {
+			fn.Typed, fn.Params, fn.Ret = true, sig.params, sig.ret
+		}
+		return fn, true
+	}
+}
+
+// funcSig is what a function item made of an xsl:function says of its types.
+type funcSig struct {
+	once   sync.Once
+	typed  bool
+	params []*xpath.SeqType
+	ret    *xpath.SeqType
+}
+
+// signature are the types an xsl:function declares, which a function item of it carries:
+// a typed function test judges it by the XPath 3.1 subtype rules rather than by arity
+// alone (higher-order-functions-032/033/034). A parameter or result with no @as is
+// item()*, spelled as a nil entry. Never changed: every run of the stylesheet shares it.
+func (fd *FuncDef) signature() *funcSig {
+	fd.sig.once.Do(func() {
+		params := make([]*xpath.SeqType, len(fd.params))
 		for i, p := range fd.params {
-			if i >= arity {
-				break
-			}
 			st, err := xpath.ParseSeqTypeStringSchemaAware(p.as, schemaLookupFor(p.el))
 			if err != nil {
-				typed = false
-				break
+				return
 			}
 			params[i] = st
 		}
 		ret, err := xpath.ParseSeqTypeStringSchemaAware(fd.as, schemaLookupFor(fd.el))
 		if err != nil {
-			typed = false
+			return
 		}
-		if typed {
-			fn.Typed, fn.Params, fn.Ret = true, params, ret
-		}
-		return fn, true
-	}
+		fd.sig.typed, fd.sig.params, fd.sig.ret = true, params, ret
+	})
+	return &fd.sig
 }
 
 // staticBaseFor computes the static base URI of a stylesheet element: its
@@ -7509,6 +7519,27 @@ func (eng *engine) stringFromBody(body []instruction, r rt, sep string) (string,
 // adjacent atomic values must be joined by the instruction's separator, not
 // pre-merged with the single space that building element content would use.
 func (eng *engine) sequenceFromBody(body []instruction, r rt) ([]xpath.Item, error) {
+	if !disableValueBody && shapeOf(body) != listNone {
+		v, err := eng.listValue(body, r, false)
+		if err != nil {
+			return nil, err
+		}
+		items := xpath.Items(v)
+		for i, it := range items {
+			switch it.(type) {
+			case *xpath.Array, *xpath.Map, *xpath.Function:
+				items = xpath.Flatten(items)
+				for _, it := range items[i:] {
+					switch it.(type) {
+					case *xpath.Map, *xpath.Function:
+						return nil, errAt(nil, "err:FOTY0013: a map or function item cannot be part of a string value")
+					}
+				}
+				return items, nil
+			}
+		}
+		return items, nil
+	}
 	frag := newValueFrag()
 	if err := eng.execSequence(body, r, frag); err != nil {
 		return nil, err

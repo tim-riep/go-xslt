@@ -70,7 +70,7 @@ func newFileResolver(baseDir string, ss *Stylesheet) *fileResolver {
 	}
 	r := &fileResolver{baseDir: baseDir, docs: map[string]*xmltree.Node{}, ss: ss, space: keepAllSpace}
 	if ss != nil {
-		r.files = ss.files
+		r.files, r.net = ss.files, ss.files.Network()
 		r.space = &ss.space
 	}
 	return r

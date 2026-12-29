@@ -100,9 +100,17 @@ To the stylesheet, a refused file looks like a missing one:
 - A document fetched over the network is parsed without reading external DTDs
   or entity files, so a remote `DOCTYPE` cannot pull in local files.
 
-::: warning Not covered by AllowNetwork
-The locations of `xsl:import`, `xsl:include`, `xsl:import-schema` and
-`xs:import` always stay local, as does static evaluation in `use-when`.
+With `AllowNetwork`, stylesheet modules and schema documents may come from the
+network as well: `xsl:import`, `xsl:include`, `xsl:import-schema`, `xs:include`,
+`xs:import`, `xs:redefine`, `xs:override` and `xsi:schemaLocation`. A relative
+reference in such a document is resolved against the document's own address. A
+`file:` reference in it is subject to the same rules as everywhere else.
+
+::: warning A module from the network is code
+A stylesheet imported from `https://example.com` runs with the same rights as your
+own: it can read the files under `BaseDir` and send what it reads to any host it may
+reach. Import only from hosts you trust, name them in `AllowedHosts`, or keep local
+copies and find them with a [catalog](#catalogs).
 :::
 
 ## Writing files

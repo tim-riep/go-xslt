@@ -26,6 +26,7 @@ import (
 	"unsafe"
 
 	"github.com/tim-riep/go-xslt/internal/fileuri"
+	"github.com/tim-riep/go-xslt/internal/netfetch"
 )
 
 // ErrOutsideRoots reports a read the guard refuses.
@@ -37,6 +38,8 @@ type Guard struct {
 	all   bool     // every file: what a nil Guard says
 	log   *Log     // told of every read, when set
 	cat   Catalog  // says which file stands for a URI, when set
+
+	net *netfetch.Fetcher // retrieves http and https URIs, when they may be read
 }
 
 // Catalog is a set of XML catalogs (internal/catalog).
@@ -53,7 +56,69 @@ func (g *Guard) WithCatalog(c Catalog) *Guard {
 		return &Guard{all: true, cat: c}
 	}
 	roots := append(slices.Clip(g.roots), New(c.Files()...).roots...)
-	return &Guard{roots: roots, all: g.all, log: g.log, cat: c}
+	return &Guard{roots: roots, all: g.all, log: g.log, cat: c, net: g.net}
+}
+
+// WithNetwork returns a Guard that allows what g does and what f retrieves, if that is
+// not nil: a path may be an http or https URI then.
+func (g *Guard) WithNetwork(f *netfetch.Fetcher) *Guard {
+	if f == nil {
+		return g
+	}
+	if g == nil {
+		return &Guard{all: true, net: f}
+	}
+	c := *g
+	c.net = f
+	return &c
+}
+
+// Fresh returns a Guard that allows what g does and has retrieved nothing from the
+// network yet (netfetch.Fetcher.Fresh).
+func (g *Guard) Fresh() *Guard {
+	if g.Network() == nil {
+		return g
+	}
+	return g.WithNetwork(g.net.Fresh())
+}
+
+// All returns a Guard that allows every file, as a nil one does.
+func All() *Guard { return &Guard{all: true} }
+
+// Network is what retrieves the URIs of the network, nil if they are not read.
+func (g *Guard) Network() *netfetch.Fetcher {
+	if g == nil {
+		return nil
+	}
+	return g.net
+}
+
+// Unread reports whether path is on the network, where nothing may be read: Remote says
+// why.
+func (g *Guard) Unread(path string) bool { return fileuri.IsRemote(path) && g.Network() == nil }
+
+// Resolve returns what is to be read for the reference ref written in a document of the
+// directory dir (fileuri.Join), or the file a catalog has for it: for the reference as it
+// is written, or for the URI on the network that it denotes.
+func (g *Guard) Resolve(dir, ref string) string {
+	path := fileuri.Join(dir, g.Locate(ref))
+	if fileuri.IsRemote(path) {
+		if loc := g.Locate(path); loc != path {
+			return fileuri.Join("", loc)
+		}
+	}
+	return path
+}
+
+// FindsURIs reports whether something can be read by its URI alone, without a directory:
+// from the network, or because a catalog has it.
+func (g *Guard) FindsURIs() bool { return g != nil && (g.net != nil || g.cat != nil) }
+
+// NoFile reports whether the reference ref denotes nothing without a directory to look
+// in: it is no URI.
+func (g *Guard) NoFile(ref string) bool {
+	loc := g.Locate(ref)
+	return fileuri.Local(loc) == loc && !fileuri.IsRemote(loc)
 }
 
 // Locate returns the file URI of the file that a catalog has for the URI reference
@@ -112,7 +177,7 @@ func (g *Guard) Logged(l *Log) *Guard {
 	if g == nil {
 		return &Guard{all: true, log: l}
 	}
-	return &Guard{roots: g.roots, all: g.all, log: l, cat: g.cat}
+	return &Guard{roots: g.roots, all: g.all, log: l, cat: g.cat, net: g.net}
 }
 
 // Close ends the notes: what is read later is not in them.
@@ -140,8 +205,11 @@ func (l *Log) other() {
 	l.mu.Unlock()
 }
 
-// Same reports whether g and h allow the same files.
+// Same reports whether g and h allow the same.
 func (g *Guard) Same(h *Guard) bool {
+	if !g.Network().Same(h.Network()) {
+		return false
+	}
 	if g == nil || h == nil {
 		return (g == nil || g.all && g.cat == nil) && (h == nil || h.all && h.cat == nil)
 	}
@@ -196,6 +264,9 @@ func (g *Guard) Allowed(path string) bool { return g.Check(path) == nil }
 
 // ReadFile is os.ReadFile behind Check.
 func (g *Guard) ReadFile(path string) ([]byte, error) {
+	if fileuri.IsRemote(path) {
+		return g.fetch(path)
+	}
 	if err := g.Check(path); err != nil {
 		return nil, err
 	}
@@ -203,6 +274,21 @@ func (g *Guard) ReadFile(path string) ([]byte, error) {
 		return g.log.readFile(path)
 	}
 	return os.ReadFile(path)
+}
+
+// fetch is the resource at an http or https URI, as it was sent.
+func (g *Guard) fetch(uri string) ([]byte, error) {
+	if g.Network() == nil {
+		return nil, g.Remote()
+	}
+	if g.log != nil {
+		g.log.other()
+	}
+	r, err := g.net.Fetch(uri)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(r.Body), nil // (the fetcher keeps it, and ReadText's text is its bytes)
 }
 
 // ReadText is ReadFile giving the text, without a copy of it.

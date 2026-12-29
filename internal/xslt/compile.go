@@ -559,6 +559,7 @@ type FuncDef struct {
 	// unnamed is the key of the unnamed mode of its package, the current mode
 	// of its body (modeKey).
 	unnamed string
+	sig     funcSig // made for the first function item
 }
 
 // instruction is one compiled template-body item.
@@ -874,7 +875,7 @@ func (o CompileOptions) features() Features {
 // static base URI (fn:static-base-uri, and the base for relative hrefs) —
 // more precise than CompileFrom's directory-only base (use-when-0119).
 func CompileAt(src, selfPath string) (*Stylesheet, error) {
-	return compileModule(src, filepath.Dir(selfPath), selfPath, nil, nil, nil, CompileOptions{})
+	return compileModule(src, fileuri.Dir(selfPath), selfPath, nil, nil, nil, CompileOptions{})
 }
 
 // CompileAtWithStatic is CompileAt plus HOST-SUPPLIED STATIC PARAMETERS
@@ -891,7 +892,7 @@ func CompileAt(src, selfPath string) (*Stylesheet, error) {
 // stylesheets must include the supplied static parameters in its cache key;
 // the same source with different static parameters is a different Stylesheet.
 func CompileAtWithStatic(src, selfPath string, static map[string]string) (*Stylesheet, error) {
-	return compileModule(src, filepath.Dir(selfPath), selfPath, static, nil, nil, CompileOptions{})
+	return compileModule(src, fileuri.Dir(selfPath), selfPath, static, nil, nil, CompileOptions{})
 }
 
 // CompileAtWithPackages is CompileAtWithStatic plus the set of LIBRARY
@@ -901,7 +902,7 @@ func CompileAtWithStatic(src, selfPath string, static map[string]string) (*Style
 // from the host. A package whose PackageSource leaves Name/Version empty takes
 // them from its own xsl:package/@name and @package-version.
 func CompileAtWithPackages(src, selfPath string, static map[string]string, pkgs []PackageSource) (*Stylesheet, error) {
-	return compileModule(src, filepath.Dir(selfPath), selfPath, static, pkgs, nil, CompileOptions{})
+	return compileModule(src, fileuri.Dir(selfPath), selfPath, static, pkgs, nil, CompileOptions{})
 }
 
 // SchemaSource is a schema document the HOST makes available to
@@ -927,7 +928,7 @@ type SchemaSource struct {
 // @schema-location resolves to nothing, so a stylesheet whose hint works keeps
 // using it.
 func CompileAtWithSchemas(src, selfPath string, static map[string]string, pkgs []PackageSource, schemas []SchemaSource) (*Stylesheet, error) {
-	return compileModule(src, filepath.Dir(selfPath), selfPath, static, pkgs, schemas, CompileOptions{})
+	return compileModule(src, fileuri.Dir(selfPath), selfPath, static, pkgs, schemas, CompileOptions{})
 }
 
 func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, pkgs []PackageSource, hostSchemas []SchemaSource, o CompileOptions) (*Stylesheet, error) {
@@ -983,10 +984,10 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	c := &compiler{baseDir: baseDir, hostStatic: hostStatic, packages: pkgs, hostSchemas: hostSchemas, files: files, feat: feat, found: o.found}
 	c.names.Memory = &c.mem.exprs
 	ss := newStylesheet()
-	ss.files = files
+	ss.files = files.Fresh()
 	ss.feat = feat
 	ss.packages = pkgs
-	if baseDir != "" || selfPath != "" {
+	if baseDir != "" || selfPath != "" || files.FindsURIs() {
 		// A module base (xmltree.Node.Base, set above and — per module — in
 		// gatherModules/loadFile below) means every eval() now needs its
 		// per-node static-base walk (staticBaseFor), not just when an
@@ -1436,7 +1437,7 @@ func ensureTrailingSlash(dir string) string {
 // into resolve-uri()). fileResolver.path already strips a "file:" prefix back
 // off before touching the filesystem, so this round-trips cleanly.
 func fileURI(absPath string) string {
-	if absPath == "" || strings.HasPrefix(absPath, "file:") {
+	if absPath == "" || strings.HasPrefix(absPath, "file:") || fileuri.IsRemote(absPath) {
 		return absPath
 	}
 	return fileuri.FromPath(absPath)
@@ -1950,7 +1951,7 @@ func loadParameterDocument(o *Output, el *xmltree.Node, baseDir, href string, fi
 	// module (output-0722).
 	base := xpath.NodeBaseURI(el, "")
 	res := newFileResolver(baseDir, nil)
-	res.files = files
+	res.files, res.net = files, files.Network()
 	target := xmltree.TrimSpace(href)
 	if base != "" {
 		if abs, err := xpath.ResolveURIRef(target, base); err == nil && abs != "" {

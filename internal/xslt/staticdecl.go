@@ -3,7 +3,6 @@ package xslt
 import (
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
-	"path/filepath"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -332,22 +331,24 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 	}
 	hrefBase := baseDir
 	if ent := el.EntityBase(); ent != "" { // as gatherModules
-		hrefBase = filepath.Dir(fileuri.StripFile(ent))
+		hrefBase = fileuri.Dir(fileuri.StripFile(ent))
 	}
 	path := href
 	if strings.IndexByte(path, '#') >= 0 {
 		// An embedded module addressed by fragment; left to loadFile.
 		return nil, "", "", false
 	}
-	if hrefBase == "" {
+	if hrefBase != "" || c.files.Network() != nil {
+		hrefBase = embeddedBaseDir(el, hrefBase, c.files.Network() != nil)
+	}
+	if hrefBase == "" && c.files.NoFile(path) {
 		return nil, "", "", false
 	}
-	path = c.files.Locate(path)
-	if fileuri.IsRemote(path) {
+	path = c.files.Resolve(hrefBase, xmltree.TrimSpace(path))
+	if c.files.Unread(path) {
 		return nil, "", "", false // loadFile reports it
 	}
-	path = fileuri.Join(embeddedBaseDir(el, hrefBase), xmltree.TrimSpace(path))
-	abs, err := filepath.Abs(path)
+	abs, err := fileuri.Abs(path)
 	if err != nil {
 		return nil, "", "", false
 	}
@@ -358,7 +359,7 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 	if err != nil {
 		return nil, "", "", false
 	}
-	doc, err := xmltree.ParseLenient11WithBaseFS(data, filepath.Dir(abs), c.files)
+	doc, err := c.parseModule(data, abs)
 	if err != nil {
 		return nil, "", "", false
 	}
@@ -378,7 +379,7 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 		c.staticParsed = map[string][]*xmltree.Node{}
 	}
 	c.staticParsed[abs] = append(c.staticParsed[abs], doc)
-	return sub, filepath.Dir(abs), abs, true
+	return sub, fileuri.Dir(abs), abs, true
 }
 
 // hasSecondaryModules reports whether root has any xsl:include/xsl:import

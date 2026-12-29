@@ -15,14 +15,6 @@ import (
 // range is an implementation limit (XPDY0130), which XPath 3.1 allows.
 const rangeMaterializeLimit = 10_000_000
 
-// rangeOperandFast is rangeOperand of one integer within int64.
-func rangeOperandFast(o Object) (int64, bool) {
-	if a, ok := o.(*Atomic); ok && isIntegerType(a.T) {
-		return a.intFast()
-	}
-	return 0, false
-}
-
 // rangeOperand atomizes an operand of the `to` operator: () → absent (the range
 // is empty — K-RangeExpr-5), a single xs:integer (an untypedAtomic is cast to
 // one) → its value, and anything else — decimals and doubles included — is
@@ -247,8 +239,8 @@ type ArgStack struct {
 	// predicate or postfix step evaluated meanwhile takes others, so a set
 	// being read is never written over.
 	nodeBufs []NodeSet
-	// items is a free array for the items a predicate keeps (applyPredicateToItems).
-	items []Item
+	// itemBufs are free arrays to gather items in (takeItems).
+	itemBufs [][]Item
 	// captures counts the captures (Context.capture) of every context
 	// sharing this stack: a loop that lends one local binding to every
 	// item (evalFor) keeps the binding only while the count stands still.
@@ -309,6 +301,8 @@ type ArgStack struct {
 	held   valueID
 	// pics are the last two pictures fn:format-number was called with.
 	pics [2]*numPicture
+	// digits is the last picture of fn:format-integer (digitPatternOf).
+	digits *digitPattern
 	// text is the index of the long string characters were taken from last.
 	text *textIndex
 	// child is the last lists of children x[$i] picked from, pathSibs the
@@ -366,6 +360,15 @@ func (s *ArgStack) giveScope(l *localScope) {
 	l.parent, s.freeScope = s.freeScope, l
 }
 
+// giveBinding gives back what a loop bound its variable with, the scratch context and the
+// scope: this one only if no context was captured (captures) since the last item began, gen.
+func (s *ArgStack) giveBinding(sub *Context, ls *localScope, gen uint32) {
+	s.giveCtx(sub)
+	if s != nil && s.captures == gen {
+		s.giveScope(ls)
+	}
+}
+
 // scratchCtx is a scratch context for a per-item loop: lent by the stack
 // when there is one, else new.
 func scratchCtx(ctx *Context) *Context {
@@ -379,31 +382,44 @@ func scratchCtx(ctx *Context) *Context {
 // has its set allocated, as before, and leaves nothing behind.
 const maxNodeBuf = 4096
 
-// takeItems lends the free item array, nil if there is none.
+// itemRoom is the size of a new item array to lend, maxItemBufs how many are kept.
+const (
+	itemRoom    = 16
+	maxItemBufs = 8
+)
+
+// takeItems lends an array to gather items in (keepItems, dropItems), nil without a stack.
 func (s *ArgStack) takeItems() []Item {
 	if s == nil {
 		return nil
 	}
-	b := s.items
-	s.items = nil
-	return b
+	if k := len(s.itemBufs); k > 0 {
+		b := s.itemBufs[k-1]
+		s.itemBufs = s.itemBufs[:k-1]
+		return b
+	}
+	return make([]Item, 0, itemRoom)
+}
+
+// dropItems takes the array back of which nothing is wanted.
+func (s *ArgStack) dropItems(b []Item) {
+	if s != nil && cap(b) <= maxNodeBuf && len(s.itemBufs) < maxItemBufs {
+		clear(b)
+		s.itemBufs = append(s.itemBufs, b[:0])
+	}
 }
 
 // keepItems returns what was gathered in b, an array takeItems lent or one grown from
-// it, in a list of its size, and takes the array back. A long one is the list itself.
+// it: a copy of its size, and the array is free again.
 func (s *ArgStack) keepItems(b []Item) []Item {
-	switch {
-	case s == nil || cap(b) == 0 || len(b) > maxNodeBuf:
+	if s == nil || len(b) > maxNodeBuf {
 		return b
-	case len(b) == 0:
-		s.items = b
-		return nil
 	}
-	out := append(make([]Item, 0, len(b)), b...)
-	clear(b)
-	if cap(b) <= maxNodeBuf {
-		s.items = b[:0]
+	var out []Item
+	if len(b) > 0 {
+		out = append(make([]Item, 0, len(b)), b...)
 	}
+	s.dropItems(b)
 	return out
 }
 
@@ -1434,13 +1450,12 @@ func evalForOver(binds []VarBind, i int, seqV Object, ctx *Context, body Expr) (
 	key := varKey(ctx, binds[i].Prefix, binds[i].Local)
 	var out []Item
 	// The items are read in place (itemAt; Items copied a node set), and the
-	// result starts with room for one item per input item, up to a small
-	// cap: most loops are a few items long and yield one item each, so that
-	// is one allocation in place of append's doubling, while a long loop
-	// that yields little does not reserve the length of its input.
+	// result is gathered in a lent array (takeItems).
 	n := itemCount(seqV)
 	if n > 1 {
-		out = make([]Item, 0, min(n, 16))
+		if out = ctx.ArgStack.takeItems(); out == nil {
+			out = make([]Item, 0, min(n, 16))
+		}
 		if n >= callMemoMin && ctx.ArgStack != nil {
 			ctx.ArgStack.loopNode = ctx.Node
 		}
@@ -1467,7 +1482,8 @@ func evalForOver(binds []VarBind, i int, seqV Object, ctx *Context, body Expr) (
 		sub.copyOf(ctx)
 		sub.captured = false
 		if ls == nil || stack == nil || stack.captures != gen {
-			ls = &localScope{parent: ctx.locals, key: key}
+			ls = stack.takeScope()
+			ls.parent, ls.key = ctx.locals, key
 		}
 		ls.val = singleItem(it)
 		sub.locals = ls
@@ -1481,13 +1497,19 @@ func evalForOver(binds []VarBind, i int, seqV Object, ctx *Context, body Expr) (
 		out = appendItems(out, r)
 	}
 	if sub != nil {
-		stack.giveCtx(sub)
+		stack.giveBinding(sub, ls, gen)
+	}
+	if n > 1 {
+		return stack.itemsValue(out), nil
 	}
 	return FromItems(out), nil
 }
 
 // evalRange is "a to b".
 func evalRange(n *RangeExpr, ctx *Context) (Object, error) {
+	if n.fixed != nil && (ctx == nil || !ctx.BC10) {
+		return n.fixed, nil
+	}
 	var from, to number
 	if err := evalNumber(n.From, ctx, &from); err != nil {
 		return nil, err
@@ -1549,6 +1571,26 @@ func longRange(fromV, toV Object, ctx *Context) (Object, error) {
 		}
 	}
 	return FromItems(items), nil
+}
+
+// fixedRange is the value of a range between two literals, "-1 to 1", if it is one of
+// smallRange's; else nil.
+func fixedRange(r *RangeExpr) Object {
+	literal := func(e Expr) bool {
+		if u, ok := e.(*UnaryExpr); ok {
+			e = u.X
+		}
+		_, ok := e.(*LiteralExpr)
+		return ok
+	}
+	if !literal(r.From) || !literal(r.To) {
+		return nil
+	}
+	v, err := evalRange(r, &Context{})
+	if err != nil || itemCount(v) > rangeMemoMin {
+		return nil
+	}
+	return v
 }
 
 // smallRange is the n integers from lo on, their atoms in one allocation.
@@ -1634,7 +1676,8 @@ func evalQuantOver(every bool, binds []VarBind, i int, seqV Object, ctx *Context
 		sub.copyOf(ctx)
 		sub.captured = false
 		if ls == nil || stack == nil || stack.captures != gen {
-			ls = &localScope{parent: ctx.locals, key: key}
+			ls = stack.takeScope()
+			ls.parent, ls.key = ctx.locals, key
 		}
 		ls.val = singleItem(it)
 		sub.locals = ls
@@ -1645,17 +1688,13 @@ func evalQuantOver(every bool, binds []VarBind, i int, seqV Object, ctx *Context
 		if err != nil {
 			return false, err
 		}
-		if every && !ok {
-			stack.giveCtx(sub)
-			return false, nil
-		}
-		if !every && ok {
-			stack.giveCtx(sub)
-			return true, nil
+		if ok != every {
+			stack.giveBinding(sub, ls, gen)
+			return ok, nil
 		}
 	}
 	if sub != nil {
-		stack.giveCtx(sub)
+		stack.giveBinding(sub, ls, gen)
 	}
 	return every, nil
 }
@@ -1669,20 +1708,20 @@ func evalArray(n *ArrayExpr, ctx *Context) (Object, error) {
 				return nil, err
 			}
 			for _, it := range Items(v) {
-				members = append(members, FromItems([]Item{it}))
+				members = append(members, singleItem(it))
 			}
 		}
 		return NewArray(members), nil
 	}
-	members := make([]Object, len(n.Items))
+	a := newArray(len(n.Items))
 	for i, e := range n.Items {
 		v, err := evalExpr(e, ctx)
 		if err != nil {
 			return nil, err
 		}
-		members[i] = v
+		a.members[i] = v
 	}
-	return NewArray(members), nil
+	return a, nil
 }
 
 // Captured reports whether a function item retained a pointer to c (see the
@@ -1992,7 +2031,13 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, lit := n.Key.(*LiteralExpr); lit { // ?name, ?N: a plain string or number
+		_, lit := n.Key.(*LiteralExpr)
+		if _, num := kv.(float64); lit || !num { // (a computed double is no position)
+			if v, ok := lookupOne(baseV, kv); ok {
+				return v, nil
+			}
+		}
+		if lit { // ?name, ?N: a plain string or number
 			keys = Items(kv)
 		} else if keys, err = Atomize(kv); err != nil { // XPath 3.1 §3.11.3.2: fn:data(KS)
 			return nil, err
@@ -2070,6 +2115,60 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 		}
 	}
 	return FromItems(out), nil
+}
+
+// lookupOne is the value of one map or array for one key, as it is stored: what is in a
+// map never changes. ok is false for everything that is not that simple, errors included.
+func lookupOne(base, key Object) (_ Object, ok bool) {
+	switch key.(type) {
+	case *Atomic, string, float64:
+	default:
+		return nil, false
+	}
+	var v Object
+	switch b := base.(type) {
+	case *Map:
+		v = b.Get(key)
+	case *Array:
+		i, err := arrayPosition("array lookup", key)
+		if err != nil || i < 1 || i > b.Size() {
+			return nil, false
+		}
+		v = b.Get(i)
+	default:
+		return nil, false
+	}
+	switch s := v.(type) {
+	case nil:
+		return emptySeq, true
+	case *Atomic, string, float64, bool, *Map, *Array, *Function:
+		return v, true
+	case Sequence:
+		if len(s) == 0 {
+			return emptySeq, true
+		}
+		if _, node := s[0].(*xmltree.Node); node || len(s) == 1 {
+			return nil, false // (it may be a set of nodes)
+		}
+		if cap(s) == len(s) {
+			return v, true
+		}
+		return s[:len(s):len(s)], true
+	case NodeSet:
+		for _, n := range s {
+			if n == nil || n.RealItem() != nil {
+				return nil, false
+			}
+		}
+		switch {
+		case len(s) == 0:
+			return emptySeq, true
+		case cap(s) == len(s):
+			return v, true
+		}
+		return s[:len(s):len(s)], true
+	}
+	return nil, false
 }
 
 func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
@@ -2264,9 +2363,9 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context, want int) ([]I
 		} else {
 			sub.Node, sub.CtxItem, sub.Pos = nil, nil, pos
 		}
-		switch it.(type) {
+		switch nd := it.(type) {
 		case *xmltree.Node:
-			sub.Node = it.(*xmltree.Node)
+			sub.Node = nd
 		default:
 			// A non-node context item stays ITSELF — the old synthetic text
 			// node made atomics answer node questions (root()/local-name()
@@ -2328,6 +2427,10 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context, want int) ([]I
 	}
 	ctx.ArgStack.giveLoop(test)
 	ctx.ArgStack.giveCtx(sub)
+	if len(out) == size { // all of them: the list itself, which nobody writes to
+		ctx.ArgStack.dropItems(out)
+		return items[:size:size], nil
+	}
 	return ctx.ArgStack.keepItems(out), nil
 }
 
@@ -4262,9 +4365,14 @@ func carrierIn(ns NodeSet) bool {
 // evalSequenceFrom is evalSequence from part i, whose value is v, after the
 // nodes front.
 func evalSequenceFrom(n *SequenceExpr, i int, front NodeSet, v Object, ctx *Context) (Object, error) {
-	// Room for one item per part: a part that is itself a sequence
-	// grows it as before.
-	items := make([]Item, 0, len(front)+len(n.Items)-i)
+	var stack *ArgStack
+	if ctx != nil {
+		stack = ctx.ArgStack
+	}
+	items := stack.takeItems()
+	if items == nil {
+		items = make([]Item, 0, len(front)+len(n.Items)-i)
+	}
 	for _, nd := range front {
 		items = append(items, nd)
 	}
@@ -4273,25 +4381,58 @@ func evalSequenceFrom(n *SequenceExpr, i int, front NodeSet, v Object, ctx *Cont
 		case nil:
 		case Sequence:
 			if len(x) >= growMin {
-				return evalLongSequence(n, i, items, v, ctx)
+				return evalLongSequence(n, i, stack.keepItems(items), v, ctx)
 			}
 			items = append(items, x...)
 		case NodeSet:
 			if len(x) >= growMin {
-				return evalLongSequence(n, i, items, v, ctx)
+				return evalLongSequence(n, i, stack.keepItems(items), v, ctx)
 			}
 			items = appendItems(items, v)
 		default:
 			items = append(items, v)
 		}
 		if i++; i == len(n.Items) {
-			return FromItems(items), nil
+			return stack.itemsValue(items), nil
 		}
 		var err error
 		if v, err = evalExpr(n.Items[i], ctx); err != nil {
 			return nil, err
 		}
 	}
+}
+
+// itemsValue is FromItems of the items gathered in b, an array takeItems lent or one grown
+// from it, which is free again.
+func (s *ArgStack) itemsValue(b []Item) Object {
+	if s == nil || len(b) == 0 {
+		s.dropItems(b)
+		return FromItems(b)
+	}
+	var v Object
+	if len(b) == 1 {
+		v = singleItem(b[0])
+	} else if ns := nodesOf(b); ns != nil {
+		v = ns
+	} else {
+		return Sequence(s.keepItems(b))
+	}
+	s.dropItems(b)
+	return v
+}
+
+// nodesOf is items as a node set, nil if one of them is no node.
+func nodesOf(items []Item) NodeSet {
+	for _, it := range items {
+		if _, ok := it.(*xmltree.Node); !ok {
+			return nil
+		}
+	}
+	ns := make(NodeSet, len(items))
+	for i, it := range items {
+		ns[i] = it.(*xmltree.Node)
+	}
+	return ns
 }
 
 // evalLongSequence goes on with evalSequence from part i, whose value long

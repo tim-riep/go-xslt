@@ -303,10 +303,10 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	if own := el.Base(); own == "" {
 		own = el.EntityBase()
 		if own != "" {
-			dir = filepath.Dir(fileuri.StripFile(own))
+			dir = fileuri.Dir(fileuri.StripFile(own))
 		}
 	} else {
-		dir = filepath.Dir(fileuri.StripFile(own))
+		dir = fileuri.Dir(fileuri.StripFile(own))
 	}
 	// §3.16: "The base URI of the xs:import element is the same as the base
 	// URI of the xsl:import-schema declaration" — so an xml:base written on
@@ -315,7 +315,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	// xs:include resolution, which is exactly what import-schema-081 tests
 	// ("Test use of base URI in an inline schema": xml:base="dir/" with a
 	// nested xs:import of schema091a.xsd that only exists under dir/).
-	dir = embeddedBaseDir(el, dir)
+	dir = embeddedBaseDir(el, dir, c.files.Network() != nil)
 	if inline != nil {
 		// XTSE0215, both halves: an inline schema rules out @schema-location
 		// outright, and @namespace may only repeat the inline schema's own
@@ -348,13 +348,9 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	if !hasLoc || loc == "" {
 		return c.hostSchemaFor(ns)
 	}
-	loc = c.files.Locate(loc)
-	if fileuri.IsRemote(loc) {
+	path := c.files.Resolve(dir, loc)
+	if c.files.Unread(path) {
 		return c.hostSchemaFor(ns)
-	}
-	path := loc
-	if dir != "" || path != "" && fileuri.Local(path) != path {
-		path = fileuri.Join(dir, path)
 	}
 	data, rerr := c.files.ReadText(path)
 	if rerr != nil {
@@ -386,7 +382,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 		return "", "", errAt(el, "err:XTSE0220: xsl:import-schema names namespace %q but %s has target namespace %q",
 			xmltree.TrimSpace(ns), loc, xmltree.TrimSpace(tns))
 	}
-	return data, filepath.Dir(path), nil
+	return data, fileuri.Dir(path), nil
 }
 
 // hostSchemaFor returns the host-offered schema document for namespace ns, if

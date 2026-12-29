@@ -399,28 +399,41 @@ func (eng *engine) mrgKeyValueOf(k *mrgKey, node *xmltree.Node, orig xpath.Item)
 		if isNodes {
 			kv = ns
 		}
-		return mrgValueKey(k, kv, node, orig)
+		return eng.mrgValueKey(k, kv, node, orig)
 	case k.body != nil:
 		kv, err := eng.keyBody(k.body, k.el, r)
 		if err != nil {
 			return mrgKeyVal{}, err
 		}
-		return mrgValueKey(k, kv, node, orig)
+		return eng.mrgValueKey(k, kv, node, orig)
 	default:
 		return mrgNodeKey(node, node, orig)
 	}
 }
 
-// mrgValueKey is the merge key a value gives. It must be a SINGLETON (XSLT 3.0
-// §15.1): a value of several items is a type error rather than silently its first
-// item (merge-038's select="country" picks five elements).
-func mrgValueKey(k *mrgKey, kv xpath.Object, node *xmltree.Node, orig xpath.Item) (mrgKeyVal, error) {
+// mrgValueKey is the merge key a value gives. The rules are those of xsl:sort
+// (XSLT 3.0 §15.5, §13.1.2): several values, counted after atomization, are a type
+// error (merge-038's select="country" picks five elements), but with 1.0 behavior
+// the first of them is the key.
+func (eng *engine) mrgValueKey(k *mrgKey, kv xpath.Object, node *xmltree.Node, orig xpath.Item) (mrgKeyVal, error) {
 	if a, ok := kv.(*xpath.Atomic); ok && a != nil {
 		return mrgItemKey(a, xpath.ToString(a))
 	}
 	its := xpath.Items(kv)
-	if n := len(its); n > 1 {
-		return mrgKeyVal{}, errAt(k.el, "err:XTTE2230: xsl:merge-key selects %d items, but a merge key must be a single atomic value", n)
+	if len(its) > 1 && eng.bc10At(k.el) {
+		its = its[:1]
+		kv = xpath.FromItems(its)
+	}
+	if len(its) > 1 {
+		atoms, err := xpath.Atomize(kv)
+		if err != nil {
+			return mrgKeyVal{}, err
+		}
+		if len(atoms) > 1 {
+			return mrgKeyVal{}, errAt(k.el, "err:XTTE1020: xsl:merge-key selects %d values, but a merge key must be a single one", len(atoms))
+		}
+		its = atoms // ([], 1)
+		kv = xpath.FromItems(its)
 	}
 	if len(its) == 0 {
 		return mrgKeyVal{s: xpath.ToString(kv)}, nil
@@ -458,7 +471,7 @@ func mrgItemKey(it xpath.Item, s string) (mrgKeyVal, error) {
 			return mrgKeyVal{s: s}, nil
 		}
 		if len(atoms) > 1 {
-			return mrgKeyVal{}, errAt(nil, "err:XTTE2230: xsl:merge-key selects an item of %d atomic values, but a merge key must be a single one", len(atoms))
+			return mrgKeyVal{}, errAt(nil, "err:XTTE1020: xsl:merge-key selects an item of %d atomic values, but a merge key must be a single one", len(atoms))
 		}
 		if a, err = xpath.AtomicFromItem(atoms[0]); err != nil {
 			return mrgKeyVal{}, err

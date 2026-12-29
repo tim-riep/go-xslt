@@ -61,10 +61,19 @@ func TestBodyValueMatchesTree(t *testing.T) {
 		`<xsl:iterate select="1 to 3"><xsl:on-completion select="position()"/><xsl:sequence select="."/></xsl:iterate>`,
 		`<xsl:sequence select="map{'a': 1}"/><xsl:sequence select="$n, [1, 2]"/><xsl:sequence select="$many[1]/@id"/>`,
 		`<xsl:sequence select="$many/a/text()"/><xsl:sequence select="$many[2]/a/text()"/>`,
+		`<xsl:for-each-group select="$many" group-by="@id mod 3"><xsl:sort select="current-grouping-key()" order="descending"/><xsl:variable name="k" select="current-grouping-key()"/><xsl:sequence select="$k, current-group()[last()], count(current-group())"/></xsl:for-each-group>`,
+		`<xsl:for-each-group select="1 to 9" group-adjacent=". idiv 4"><xsl:sequence select="current-group()[1]"/><xsl:if test="position() = $n">x<xsl:value-of select="."/></xsl:if></xsl:for-each-group>`,
+		`<xsl:for-each-group select="'a', 'a', 1, 1.0, 'b', [2, 3]" group-adjacent="string(.[not(. instance of array(*))])"><xsl:sequence select="current-group()"/></xsl:for-each-group>`,
+		`<xsl:for-each-group select="$many" group-starting-with="*[@id mod 9 = 0]"><xsl:sequence select="current-group()/a/text()[1]"/></xsl:for-each-group>`,
+		`<xsl:message>at <xsl:value-of select="$n"/></xsl:message><xsl:sequence select="$many[1], $n"/><xsl:message select="1 div 0"/>`,
+		`<xsl:choose><xsl:when test="$n = 2"><xsl:message terminate="yes">no <b/></xsl:message></xsl:when><xsl:otherwise><xsl:sequence select="$n"/></xsl:otherwise></xsl:choose>`,
+		`<xsl:for-each select="1 to 3"><xsl:assert test=". ne $n" select="'at', ."/><xsl:sequence select=". + 1"/></xsl:for-each>`,
 	}
 	types := []string{"item()*", "xs:string", "xs:string?", "node()*", "element()*", "xs:string*", "xs:integer*", "xs:anyAtomicType*", "element()?", ""}
 	holders := map[string]string{
 		"map entry": `<xsl:variable name="m" as="map(*)"><xsl:map><xsl:map-entry key="1">BODY</xsl:map-entry></xsl:map></xsl:variable><xsl:variable name="r" select="$m(1)"/>`,
+		"content":   `<xsl:variable name="r"><x n="{$n}"><xsl:value-of separator="-">BODY</xsl:value-of></x></xsl:variable>`,
+		"attribute": `<xsl:variable name="r"><xsl:attribute name="q" separator="-">BODY</xsl:attribute></xsl:variable>`,
 		"variable":  `<xsl:variable name="r"%s>BODY</xsl:variable>`,
 		"function":  `<xsl:variable name="r" select="f:f(., $n, $many)"/>`,
 		"template":  `<xsl:variable name="r" as="item()*"><xsl:call-template name="t"><xsl:with-param name="n" select="$n"/><xsl:with-param name="many" select="$many"/></xsl:call-template></xsl:variable>`,

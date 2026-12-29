@@ -3,7 +3,6 @@ package xsd
 import (
 	"errors"
 	"io/fs"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -226,7 +225,7 @@ func vcTypeAvailable(name xname, ver Version) bool {
 // instance's hints starts from the record of the compiled schema, a failed
 // read included: the documents of the compiled set are not read again.
 func (c *compiler) readSchema(loc, path string) (string, error) {
-	if fileuri.IsRemote(loc) {
+	if c.sch.files.Unread(path) {
 		return "", c.sch.files.Remote()
 	}
 	if d, ok := c.sch.loaded[path]; ok {
@@ -283,6 +282,8 @@ func (d unreadDoc) why() string {
 		why = "it is outside of the allowed directories"
 	case errors.Is(d.err, fs.ErrNotExist):
 		why = "it does not exist"
+	case fileuri.IsRemote(d.loc):
+		why = d.err.Error()
 	}
 	return " (the schema document " + strconv.Quote(xmltree.TrimSpace(d.loc)) + " was not used: " + why + ")"
 }
@@ -362,11 +363,10 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				// schemaLocation is optional only on xs:import (schB3).
 				return invalidAt(ch, attMustAppear, "xs:%s requires a schemaLocation", ch.Local())
 			}
-			loc = c.sch.files.Locate(loc)
-			if !ok || baseDir == "" && fileuri.Local(loc) == loc {
+			if !ok || baseDir == "" && c.sch.files.NoFile(loc) {
 				continue // import with no location: components simply unavailable
 			}
-			path := filepath.Clean(fileuri.Join(baseDir, xmltree.TrimSpace(loc)))
+			path := fileuri.Clean(c.sch.files.Resolve(baseDir, xmltree.TrimSpace(loc)))
 			if ch.Local() == "override" && c.sch.version == Version11 {
 				// src-override: distinct {kind, name} among one override's
 				// children (over021).
@@ -500,14 +500,14 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				continue
 			}
 			visited["c:"+c.textID(data)], visited[ckey] = true, true
-			visited[c.followedKey(filepath.Dir(path), data)] = true
+			visited[c.followedKey(fileuri.Dir(path), data)] = true
 			// (moved) An include/redefine/override of a no-namespace schema adopts this
 			// document's target namespace (chameleon); an import keeps its own.
 			subAdopt := ""
 			if ch.Local() != "import" {
 				subAdopt = sd.tns
 			}
-			if err := c.collect(sub, filepath.Dir(path), path, out, visited, subAdopt); err != nil {
+			if err := c.collect(sub, fileuri.Dir(path), path, out, visited, subAdopt); err != nil {
 				return err
 			}
 		}
@@ -565,13 +565,13 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	// role="overridden") contributes only its TRANSFORMED self, never its
 	// plain components alongside (s3_4_2_4ii08/ii10).
 	visited["overridden:"+c.textID(data)] = true
-	visited[c.followedKey(filepath.Dir(path), data)] = true
+	visited[c.followedKey(fileuri.Dir(path), data)] = true
 	if sd.tns != "" {
 		adoptNamespace(sub, sd.tns) // before the override: its children are not of sub
 	}
 	transformed := applyOverride(sub, ch, c.moved)
 	mark := len(*out)
-	if err := c.collect(transformed, filepath.Dir(path), path, out, visited, sd.tns); err != nil {
+	if err := c.collect(transformed, fileuri.Dir(path), path, out, visited, sd.tns); err != nil {
 		return err
 	}
 	// Bug 17574: QName references inside the transplanted override children

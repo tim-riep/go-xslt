@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -108,6 +109,24 @@ func New(p Policy) *Fetcher {
 		},
 	}
 	return f
+}
+
+// Fresh returns a Fetcher with the policy of f that has retrieved nothing yet: what is
+// kept for many runs must not keep the answers of one.
+func (f *Fetcher) Fresh() *Fetcher {
+	if f == nil {
+		return nil
+	}
+	return New(f.policy)
+}
+
+// Same reports whether f and g retrieve the same.
+func (f *Fetcher) Same(g *Fetcher) bool {
+	if f == nil || g == nil {
+		return f == g
+	}
+	return f.policy.Timeout == g.policy.Timeout && f.policy.MaxBytes == g.policy.MaxBytes &&
+		slices.Equal(f.policy.AllowedHosts, g.policy.AllowedHosts)
 }
 
 // check applies the policy to one URL.

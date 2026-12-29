@@ -256,7 +256,10 @@ func (n *SequenceExpr) literalList() Object {
 }
 
 // RangeExpr is the integer range operator: from to to.
-type RangeExpr struct{ From, To Expr }
+type RangeExpr struct {
+	From, To Expr
+	fixed    Object // the value of a short range between two literals (fixedRange)
+}
 
 // VarBind binds a variable to a sequence (for/let/quantified clauses).
 type VarBind struct {

@@ -244,7 +244,11 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 			return cfg, err
 		}
 		if xmltree.TrimSpace(pd) != "" {
-			if err := loadParameterDocument(&cfg, n.el, eng.baseDir, pd, eng.sheet.files); err != nil {
+			files := eng.sheet.files
+			if fr, ok := eng.resolver.(*fileResolver); ok {
+				files = fr.files
+			}
+			if err := loadParameterDocument(&cfg, n.el, eng.baseDir, pd, files); err != nil {
 				return cfg, err
 			}
 		}

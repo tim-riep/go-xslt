@@ -262,7 +262,7 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	e.Files = host.files
 	e.budget, e.startDepth = host.budget, host.depth
 	runDir := filepath.Dir(selfPath)
-	if runDir == "." || runDir == "" {
+	if runDir == "." || runDir == "" || fileuri.IsRemote(selfPath) {
 		runDir = host.baseDir
 	}
 	// The first of these that applies says how the stylesheet is invoked.

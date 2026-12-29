@@ -505,7 +505,9 @@ func (p *parser) parseRange() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &RangeExpr{From: left, To: right}, nil
+		r := &RangeExpr{From: left, To: right}
+		r.fixed = fixedRange(r)
+		return r, nil
 	}
 	return left, nil
 }

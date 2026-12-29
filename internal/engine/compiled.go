@@ -116,7 +116,8 @@ func (s *Stylesheet) TransformContext(ctx context.Context, tr TransformRequest) 
 	if d := checkParamExprs(tr.ParamExprs); len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: tr.Security.fetcher(), Files: FileGuard(tr.Security, s.baseDir), Limits: tr.Limits.internal(), Context: ctx, ResultDocument: tr.ResultDocument, OutputAndDocument: tr.OutputAndDocument}
+	files := FileGuard(tr.Security, s.baseDir)
+	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: files.Network(), Files: files, Limits: tr.Limits.internal(), Context: ctx, ResultDocument: tr.ResultDocument, OutputAndDocument: tr.OutputAndDocument}
 	tr.documents(&entry)
 	if !tr.ResultDocument && !tr.OutputAndDocument { // a document shares names with the source
 		entry.SourceMemory = xmltree.NewParseMemory()
@@ -154,7 +155,8 @@ func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr Tra
 	if d := checkParamExprs(tr.ParamExprs); len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: tr.Security.fetcher(), Files: FileGuard(tr.Security, s.baseDir), Limits: tr.Limits.internal(), Context: ctx, EncodeOutput: tr.EncodeOutput}
+	files := FileGuard(tr.Security, s.baseDir)
+	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: files.Network(), Files: files, Limits: tr.Limits.internal(), Context: ctx, EncodeOutput: tr.EncodeOutput}
 	tr.documents(&entry)
 	lw := &limitWriter{w: w, max: math.MaxInt64}
 	if tr.Limits.MaxOutputBytes > 0 {

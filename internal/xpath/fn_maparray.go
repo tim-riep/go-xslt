@@ -106,6 +106,14 @@ func maArrayRemove(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
 	m := ar.Members()
 	drop := map[int]bool{}
+	if one, ok := arg(a, 1).(*Atomic); ok {
+		if p := sqToInt(one); p >= 1 && p <= len(m) {
+			out := newArray(len(m) - 1)
+			copy(out.members, m[:p-1])
+			copy(out.members[p-1:], m[p:])
+			return out, nil
+		}
+	}
 	for _, it := range Items(arg(a, 1)) {
 		p := sqToInt(it)
 		if p < 1 || p > len(m) {
@@ -132,10 +140,10 @@ func maArrayPut(c *Context, a []Object) (Object, error) {
 	if p < 1 || p > len(m) {
 		return nil, fmt.Errorf("err:FOAY0001: put position %d out of bounds (1..%d)", p, len(m))
 	}
-	out := make([]Object, len(m))
-	copy(out, m)
-	out[p-1] = arg(a, 2)
-	return NewArray(out), nil
+	out := newArray(len(m))
+	copy(out.members, m)
+	out.members[p-1] = arg(a, 2)
+	return out, nil
 }
 
 // maArrayInsertBefore implements array:insert-before($a, $position, $member).
@@ -150,11 +158,11 @@ func maArrayInsertBefore(c *Context, a []Object) (Object, error) {
 	if pos == len(m)+1 {
 		return ar.Append(arg(a, 2)), nil
 	}
-	out := make([]Object, 0, len(m)+1)
-	out = append(out, m[:pos-1]...)
-	out = append(out, arg(a, 2))
-	out = append(out, m[pos-1:]...)
-	return NewArray(out), nil
+	out := newArray(len(m) + 1)
+	copy(out.members, m[:pos-1])
+	out.members[pos-1] = arg(a, 2)
+	copy(out.members[pos:], m[pos-1:])
+	return out, nil
 }
 
 // maArrayHead implements array:head($a) -> the first member.
@@ -180,11 +188,11 @@ func maArrayTail(c *Context, a []Object) (Object, error) {
 func maArrayReverse(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
 	m := ar.Members()
-	out := make([]Object, len(m))
+	out := newArray(len(m))
 	for i := range m {
-		out[len(m)-1-i] = m[i]
+		out.members[len(m)-1-i] = m[i]
 	}
-	return NewArray(out), nil
+	return out, nil
 }
 
 // maArrayFilter implements array:filter($a, $f) keeping members for which the

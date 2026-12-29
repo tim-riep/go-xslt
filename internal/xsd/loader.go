@@ -2,6 +2,7 @@ package xsd
 
 import (
 	"errors"
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"maps"
 	"path/filepath"
@@ -66,7 +67,7 @@ func suppliedDocs(texts []string) []sourceDoc {
 // carries them): its own, or baseDir for a document without a path.
 func (d sourceDoc) dir(baseDir string) string {
 	if d.path != "" {
-		return filepath.Dir(d.path)
+		return fileuri.Dir(d.path)
 	}
 	return baseDir
 }
@@ -74,7 +75,7 @@ func (d sourceDoc) dir(baseDir string) string {
 // followedKey is the mark in compile's visited set that the references of the
 // schema document text have been followed from the directory dir.
 func (c *compiler) followedKey(dir, text string) string {
-	return "d:" + filepath.Clean(dir) + "\x00" + c.textID(text)
+	return "d:" + fileuri.Clean(dir) + "\x00" + c.textID(text)
 }
 
 // textID stands for the text of a schema document in the keys of compile's
@@ -721,6 +722,7 @@ func compileWith(docs []sourceDoc, baseDir string, v Version, keepDocs bool, fil
 	}
 	sch.cacheSimpleTypes()
 	sch.memory = new(sync.Pool)
+	sch.files = files.Fresh()
 	trees.release()
 	return sch, nil
 }
@@ -835,6 +837,9 @@ func badDocument(document, code, format string, args ...any) error {
 // documentName is the path a schema document was read from as an error gives
 // it: relative to the base directory of the schema set.
 func (c *compiler) documentName(path string) string {
+	if fileuri.IsRemote(path) {
+		return path
+	}
 	if c.sch.baseDir != "" {
 		if rel, err := filepath.Rel(c.sch.baseDir, path); err == nil {
 			path = rel

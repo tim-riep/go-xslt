@@ -230,8 +230,8 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 	ctx.DefaultElemNS = req.DefaultElementNamespace
 	if strings.TrimSpace(req.BaseDir) != "" {
 		r := newStandaloneResolver(req.BaseDir)
-		r.net = req.Security.fetcher()
 		r.files = FileGuard(req.Security, req.BaseDir)
+		r.net = r.files.Network()
 		ctx.Resolver = r
 		ctx.BaseURI = baseDirURI(req.BaseDir)
 	} else if f := req.Security.fetcher(); f != nil || len(req.Security.Catalogs) > 0 {

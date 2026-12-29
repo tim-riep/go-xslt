@@ -38,7 +38,11 @@ type Security struct {
 	AllowAllFiles bool `json:"allowAllFiles,omitempty"`
 	// AllowNetwork lets document(), fn:doc, fn:doc-available,
 	// fn:unparsed-text(-lines/-available), fn:collection members and
-	// xsl:source-document retrieve http and https URIs. Off by default, in
+	// xsl:source-document retrieve http and https URIs, and the modules of a
+	// stylesheet and the documents of a schema be read from there (xsl:import,
+	// xsl:include, xsl:import-schema, xs:import, xs:include,
+	// xsi:schemaLocation). What a document from the network refers to by a
+	// relative reference is looked for on the network, too. Off by default, in
 	// which case such a URI is an unavailable resource. A document retrieved
 	// over the network is parsed without reading any external DTD or entity
 	// files.
@@ -58,18 +62,19 @@ type Security struct {
 
 // FileGuard is the file guard for a run of s rooted at baseDir: reads are
 // confined to baseDir and s.AllowedDirs (no BaseDir and no AllowedDirs: no
-// file reads at all), unless s.AllowAllFiles, which returns nil (no check).
+// file reads at all), unless s.AllowAllFiles, and what is on the network is read only
+// with s.AllowNetwork.
 // It is a function rather than a method so it does not show up on the public
 // engine.Security / xsd.Security alias.
 func FileGuard(s Security, baseDir string) *fsaccess.Guard {
-	var g *fsaccess.Guard
+	g := fsaccess.All()
 	if !s.AllowAllFiles {
 		g = fsaccess.New(append([]string{baseDir}, s.AllowedDirs...)...)
 	}
 	if len(s.Catalogs) > 0 {
 		g = g.WithCatalog(catalog.Load(s.Catalogs))
 	}
-	return g
+	return g.WithNetwork(s.fetcher())
 }
 
 // fetcher is the per-run retriever for s, nil when s allows no network access.

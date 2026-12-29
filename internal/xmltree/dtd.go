@@ -427,7 +427,9 @@ func (r *dtdReader) path(dir, public, sys string) string {
 // entityPath is the file a system identifier written in dir means. It becomes
 // the entity's base URI (applyEntityBases), so it has to be absolute.
 func entityPath(dir, sys string) string {
-	sys = fileuri.Join(dir, sys)
+	if sys = fileuri.Join(dir, sys); fileuri.IsRemote(sys) {
+		return "" // (not read, whatever else may be)
+	}
 	if abs, err := filepath.Abs(sys); err == nil {
 		return abs
 	}

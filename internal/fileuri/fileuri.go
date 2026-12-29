@@ -50,13 +50,64 @@ func Local(ref string) string {
 
 // Join returns the file that the URI reference ref, written in a document of the
 // directory dir, denotes: an absolute path or file URI is taken for itself, and the
-// escapes of a relative reference (a%20b.xsl) for what they stand for.
+// escapes of a relative reference (a%20b.xsl) for what they stand for. An http or https
+// URI is itself, and what a reference written in a document from the network denotes
+// (dir is a URI then, see Dir) is on the network, too, but for a file URI.
 func Join(dir, ref string) string {
 	p := Local(ref)
+	if IsRemote(ref) {
+		return strings.Trim(ref, " \t\r\n")
+	}
+	if IsRemote(dir) && p == ref {
+		return resolve(dir, ref)
+	}
 	if filepath.IsAbs(p) {
 		return p
 	}
 	return filepath.Join(dir, Unescape(p))
+}
+
+// resolve is the reference ref written in a document of the directory dir, a URI.
+func resolve(dir, ref string) string {
+	base, err := url.Parse(dir + "/")
+	if err != nil {
+		return dir + "/" + ref
+	}
+	u, err := base.Parse(ref)
+	if err != nil {
+		return dir + "/" + ref
+	}
+	return u.String()
+}
+
+// Dir is the directory of a file, or of a document at an http or https URI: what the
+// references written in it are resolved against (Join).
+func Dir(path string) string {
+	if !IsRemote(path) {
+		return filepath.Dir(path)
+	}
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	if i := strings.LastIndexByte(path, '/'); i > strings.Index(path, "://")+2 {
+		return path[:i]
+	}
+	return path // (a host alone)
+}
+
+// Clean is filepath.Clean, and Abs filepath.Abs, for a file; a URI stays as it is.
+func Clean(path string) string {
+	if IsRemote(path) {
+		return path
+	}
+	return filepath.Clean(path)
+}
+
+func Abs(path string) (string, error) {
+	if IsRemote(path) {
+		return path, nil
+	}
+	return filepath.Abs(path)
 }
 
 // Unescape decodes the escapes of a part of a URI, or returns it as it is where they
@@ -71,7 +122,8 @@ func Unescape(s string) string {
 }
 
 // ErrRemote is the error of a reference to something on the network where only files
-// are read: the modules of a stylesheet, the documents of a schema.
+// are read: the modules of a stylesheet and the documents of a schema, unless the host
+// allows network access.
 var ErrRemote = errors.New("only files are read here, not http or https URIs; use a local copy or an XML catalog")
 
 // IsRemote reports whether ref is an http or https URI.

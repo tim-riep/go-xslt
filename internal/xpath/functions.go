@@ -380,6 +380,16 @@ var argStackSafe = map[string]bool{
 	"root": true, "base-uri": true, "document-uri": true, "path": true, "node-name": true, "has-children": true,
 }
 
+// argStackSafeOf is argStackSafe for the functions of map: and array:, by the usual prefix;
+// all of math: are.
+var argStackSafeOf = map[string]bool{
+	"map:get": true, "map:contains": true, "map:size": true, "map:keys": true, "map:put": true,
+	"map:remove": true, "map:entry": true, "map:merge": true,
+	"array:size": true, "array:get": true, "array:append": true, "array:flatten": true, "array:join": true,
+	"array:put": true, "array:head": true, "array:tail": true, "array:subarray": true, "array:remove": true,
+	"array:insert-before": true, "array:reverse": true,
+}
+
 // The bits of FuncCall.plan.
 const (
 	planDecided   uint32 = 1 << iota // the plan has been computed
@@ -416,7 +426,13 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 			plan |= planMade
 		}
 		switch n.Prefix {
-		case "xs", "map", "array", "math":
+		case "map", "array", "math":
+			// (Bound to another namespace, the arguments go to a function of the
+			// host, which reads them during the call only: hostArgsOnStack.)
+			if len(n.Args) > 0 && (n.Prefix == "math" || argStackSafeOf[n.Prefix+":"+n.Local]) {
+				plan |= planStackArgs
+			}
+		case "xs":
 			// The conventional prefixes, as written: bound to their own
 			// namespaces, the resolution would say no; bound to another,
 			// the call keeps its heap slice. (Deciding this per call cost

@@ -14,6 +14,7 @@ func TestStaticRulesOfModules(t *testing.T) {
 	dup := `<xsl:function name="f:x" as="xs:integer"><xsl:sequence select="1"/></xsl:function>`
 	tmpl := `<xsl:template name="t">1</xsl:template>`
 	glob := `<xsl:variable name="g" select="1"/>`
+	param := `<xsl:param name="g" select="1"/>`
 	cmap := `<xsl:character-map name="m"><xsl:output-character character="x" string="1"/></xsl:character-map>`
 	for _, c := range []struct{ name, main, mod, want string }{
 		// Duplicates of one precedence are settled by a declaration of higher precedence.
@@ -23,6 +24,8 @@ func TestStaticRulesOfModules(t *testing.T) {
 		{"template settled", `<xsl:import href="m.xsl"/><xsl:template name="t">2</xsl:template><xsl:template match="/"><xsl:call-template name="t"/></xsl:template>`, tmpl + tmpl, "2"},
 		{"template", `<xsl:import href="m.xsl"/><xsl:template match="/"><xsl:call-template name="t"/></xsl:template>`, tmpl + tmpl, "XTSE0660"},
 		{"variable settled", `<xsl:import href="m.xsl"/><xsl:variable name="g" select="2"/><xsl:template match="/"><xsl:value-of select="$g"/></xsl:template>`, glob + glob, "2"},
+		{"parameter settled", `<xsl:import href="m.xsl"/><xsl:param name="g" select="2"/><xsl:template match="/"><xsl:value-of select="$g"/></xsl:template>`, param + param, "2"},
+		{"parameter", `<xsl:import href="m.xsl"/><xsl:template match="/"><xsl:value-of select="$g"/></xsl:template>`, param + param, "XTSE0630"},
 		{"variable", `<xsl:import href="m.xsl"/><xsl:template match="/"><xsl:value-of select="$g"/></xsl:template>`, glob + glob, "XTSE0630"},
 		{"variable and parameter", `<xsl:include href="m.xsl"/><xsl:param name="g" select="2"/>`, glob, "XTSE0630"},
 		{"character map settled", `<xsl:import href="m.xsl"/><xsl:output use-character-maps="m"/><xsl:character-map name="m"><xsl:output-character character="x" string="2"/></xsl:character-map><xsl:template match="/">x</xsl:template>`, cmap + cmap, "2"},

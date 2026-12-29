@@ -38,7 +38,7 @@ func TestInsMerge(t *testing.T) {
 		{"for-each-source not there", insOne(`<xsl:merge><xsl:merge-source for-each-source="'zz.xml'" select="l/e"><xsl:merge-key select="@k"/></xsl:merge-source><xsl:merge-action>1</xsl:merge-action></xsl:merge>`), "", "", "FODC0002"},
 		{"for-each-source no string", insOne(`<xsl:merge><xsl:merge-source for-each-source="1 to 5" select="l/e"><xsl:merge-key select="@k"/></xsl:merge-source><xsl:merge-action>1</xsl:merge-action></xsl:merge>`), "", "", "XPTY0004"},
 		{"for-each-source a map", insOne(`<xsl:merge><xsl:merge-source for-each-source="map{}" select="l/e"><xsl:merge-key select="@k"/></xsl:merge-source><xsl:merge-action>1</xsl:merge-action></xsl:merge>`), "", "", "FOTY0013"},
-		{"key of two items", merge(`select="., ."`, `select="."`, "1", "2", show), "", "", "XTTE2230"},
+		{"key of two items", merge(`select="., ."`, `select="."`, "1", "2", show), "", "", "XTTE1020"},
 		{"key is a map", merge(`select="map{}"`, `select="."`, "1", "2", show), "", "", "FOTY0013"},
 		{"keys of two types", merge(`select="."`, `select="string(.)"`, "1", "2", show), "", "", "XTTE2230"},
 		{"empty key beside keys of two types", merge(`select="xs:integer(.[. gt 1])"`, `select="string(.)"`, "1, 2", "2", show), "", "", "XTTE2230"},

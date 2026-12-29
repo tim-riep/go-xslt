@@ -13,6 +13,9 @@ func growShow(v Object) string {
 	if a, ok := v.(*Array); ok {
 		return fmt.Sprintf("[%d]%v", a.Size(), growShow(FromItems(flatMembers(a))))
 	}
+	if s, ok := v.(string); ok {
+		v = NewString(s) // (two forms of one value)
+	}
 	out := fmt.Sprintf("%T:", v)
 	for _, it := range Items(v) {
 		if n, ok := it.(*xmltree.Node); ok {

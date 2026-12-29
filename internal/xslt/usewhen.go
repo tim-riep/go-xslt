@@ -616,7 +616,7 @@ func (c *compiler) evalStaticAVT(el *xmltree.Node, value string) (result string,
 func (c *compiler) staticResolver() xpath.ResourceResolver {
 	if c.staticRes == nil {
 		r := newFileResolver(c.baseDir, nil)
-		r.files = c.files
+		r.files, r.net = c.files, c.files.Network()
 		c.staticRes = r
 	}
 	return c.staticRes

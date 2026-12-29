@@ -186,6 +186,42 @@ type Array struct {
 // NewArray builds an array from members.
 func NewArray(members []Object) *Array { return &Array{members: members} }
 
+// newArray makes an array of n members for the caller to fill in before anybody sees it: a
+// small one with them in one allocation (a size class of the allocator each).
+func newArray(n int) *Array {
+	switch n {
+	case 1:
+		b := new(struct {
+			a Array
+			m [1]Object
+		})
+		b.a.members = b.m[:]
+		return &b.a
+	case 2:
+		b := new(struct {
+			a Array
+			m [2]Object
+		})
+		b.a.members = b.m[:]
+		return &b.a
+	case 3:
+		b := new(struct {
+			a Array
+			m [3]Object
+		})
+		b.a.members = b.m[:]
+		return &b.a
+	case 4:
+		b := new(struct {
+			a Array
+			m [4]Object
+		})
+		b.a.members = b.m[:]
+		return &b.a
+	}
+	return &Array{members: make([]Object, n)}
+}
+
 // Size returns the number of members.
 func (a *Array) Size() int { return len(a.members) }
 
@@ -213,6 +249,12 @@ func (a *Array) Append(m Object) *Array {
 			return &Array{members: ms, claim: c}
 		}
 		c.mu.Unlock()
+	}
+	if n < 4 {
+		out := newArray(n + 1)
+		copy(out.members, a.members)
+		out.members[n] = m
+		return out
 	}
 	ms := make([]Object, n+1, n+1+n/2+4)
 	copy(ms, a.members)

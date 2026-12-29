@@ -2403,8 +2403,14 @@ libxslt's time to where it is now:
   place in a stylesheet share their namespaces. Making the stylesheet itself takes a third
   less time and 45 % less memory: what one template with a declared type hands to the
   next is no longer copied each time.
+- an eighty-third round took sixteen small programs written in XSLT: searches in graphs,
+  Huffman codes, parsers, a Markdown converter. A parser that keeps its tokens in a map runs
+  over 30 times faster, for `$map?tokens` no longer copies the list; sorting a graph
+  topologically takes a quarter of the objects, grouping numbers a tenth; loops, short
+  arrays and calls of the `map:` and `array:` functions make fewer. `format-integer`,
+  `tokenize` and grouping by a computed text make a third to a half of the objects.
 
-The sixth to eighty-second rounds were each measured on Linux (a 4-core x86-64
+The sixth to eighty-third rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

@@ -1166,8 +1166,9 @@ func validateXSLTElement(el *xmltree.Node, spec, parent *vSpec, specs *specCache
 	}
 
 	// Duplicate sibling xsl:with-param names (XTSE0670) and duplicate
-	// xsl:param declarations (XTSE0580).
-	if params > 1 {
+	// xsl:param declarations (XTSE0580); those of global parameters are
+	// checkDupGlobal's (XTSE0630), a declaration of higher precedence settles them.
+	if params > 1 && spec != overrideSpec && el.Parent != nil && el.Parent.Kind == xmltree.KindElement {
 		if err := checkDuplicateParams(el, specs); err != nil {
 			return err
 		}
@@ -1512,7 +1513,7 @@ func checkDuplicateParams(el *xmltree.Node, specs *specCache) error {
 	return nil
 }
 
-var paramSpec, withParamSpec = xsltElemSpecs["param"], xsltElemSpecs["with-param"]
+var paramSpec, withParamSpec, overrideSpec = xsltElemSpecs["param"], xsltElemSpecs["with-param"], xsltElemSpecs["override"]
 
 // validateModeList checks xsl:template/@mode (XTSE0550: tokens must be valid,
 // non-duplicate, and #all must appear alone).

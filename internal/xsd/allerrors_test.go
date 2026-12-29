@@ -112,3 +112,40 @@ func TestInstanceMessages(t *testing.T) {
 		}
 	}
 }
+
+// An element whose type alternative is xs:error is reported as that, whatever
+// attributes and content it has.
+func TestErrorTypeMessage(t *testing.T) {
+	s, err := Compile([]string{ruleSchema("t", `<element name="r"><complexType><sequence><element name="i" maxOccurs="9"><complexType><attribute name="bad"/></complexType><alternative test="@bad" type="xs:error"/></element></sequence></complexType></element>`)}, "", Version11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range []string{`<t:r><i/><i bad="1"/></t:r>`, `<t:r><i/><i bad="1">x<y/></i></t:r>`} {
+		res, err := s.ValidateOpts(ruleInstance(doc), "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Message, "element i must not occur like this: its type is xs:error") {
+			t.Errorf("%s: %v", doc, res.Errors)
+		}
+	}
+}
+
+func TestEmptyChoiceMessage(t *testing.T) {
+	for _, v := range []Version{Version10, Version11} {
+		s, err := Compile([]string{ruleSchema("t", `<element name="r"><complexType><choice/></complexType></element><element name="q"><complexType><choice minOccurs="0"/></complexType></element><element name="w"><complexType><sequence><any processContents="lax"/></sequence></complexType></element>`)}, "", v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.ValidateOpts(ruleInstance(`<t:r/>`), "", 0)
+		if err != nil || len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Message, "an xs:choice that has none") {
+			t.Errorf("%v: %v %v", v, res, err)
+		}
+		if res, err = s.ValidateOpts(ruleInstance(`<t:q/>`), "", 0); err != nil || !res.Valid {
+			t.Errorf("%v, optional: %v %v", v, res, err)
+		}
+		if res, err = s.ValidateOpts(ruleInstance(`<t:w/>`), "", 0); err != nil || res.Valid || strings.Contains(res.Errors[0].Message, "never") {
+			t.Errorf("%v, any element: %v %v", v, res, err)
+		}
+	}
+}

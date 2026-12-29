@@ -107,6 +107,10 @@ func (p *parser) parseSingleType() (*SeqType, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.cur().kind == tLParen {
+		// SingleType is a name (XPath 3.1 [100]): "cast as element()" is no expression.
+		return nil, fmt.Errorf("a cast is to the name of an atomic type, not to %s(), got %s", name.text, p.found())
+	}
 	// A PREFIXED name the imported schema really defines wins over
 	// atomTypeForEQName's prefix-blind local-part reading (see
 	// schemaTypeOverride) — `cast as xsl:QName` must mean the XSLT schema's

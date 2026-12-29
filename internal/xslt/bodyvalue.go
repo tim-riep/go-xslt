@@ -353,15 +353,16 @@ const (
 	listText                    // yes, and there are text nodes among them
 )
 
-// shapeOf is the shape of body: every part of it is a variable, an xsl:sequence with a
-// select, one instruction that makes a text node, or an xsl:if, xsl:choose, xsl:for-each
-// or xsl:iterate of such parts.
+// shapeOf is the shape of body: every part of it is a variable, an xsl:message or
+// xsl:assert, an xsl:sequence with a
+// select, one instruction that makes a text node, or an xsl:if, xsl:choose, xsl:for-each,
+// xsl:for-each-group or xsl:iterate of such parts.
 func shapeOf(body []instruction) listShape {
 	shape := listValues
 	for _, in := range body {
 		s := listNone
 		switch n := in.(type) {
-		case *localVar, *itrNextInstr:
+		case *localVar, *itrNextInstr, *msgMessage, *msgAssert:
 			s = listValues
 		case *sequenceInstr:
 			if n.sel != nil {
@@ -380,6 +381,8 @@ func shapeOf(body []instruction) listShape {
 		case *forEach:
 			s = n.shape
 		case *itrIterate:
+			s = n.shape
+		case *fegInstr:
 			s = n.shape
 		case *itrBreakInstr:
 			s = listValues
@@ -421,7 +424,7 @@ func (eng *engine) listValue(body []instruction, r rt, str bool) (xpath.Object, 
 func (eng *engine) gather(body []instruction, r rt, l *valueList) error {
 	for _, in := range body {
 		switch in.(type) {
-		case *localVar, *itrNextInstr:
+		case *localVar, *itrNextInstr, *msgMessage, *msgAssert: // (they write nothing)
 			if err := eng.execInstr(in, r, nil); err != nil {
 				return err
 			}
@@ -473,6 +476,8 @@ func (eng *engine) gatherInstr(in instruction, r rt, l *valueList) error {
 	case *forEach:
 		return eng.execForEach(n, r, nil, l)
 	case *itrIterate:
+		return n.carryOut(eng, r, nil, l)
+	case *fegInstr:
 		return n.carryOut(eng, r, nil, l)
 	case *itrBreakInstr:
 		if n.sel == nil {

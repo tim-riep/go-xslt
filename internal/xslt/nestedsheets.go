@@ -2,11 +2,11 @@ package xslt
 
 import (
 	"bytes"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 )
 
@@ -68,7 +68,7 @@ func (n *nestedSheets) keep(e *nestedSheet) {
 func (host *xfHost) compile(src, selfPath string, statics map[string]string, cache bool) (*Stylesheet, error) {
 	o := CompileOptions{Files: host.files, Features: host.feat}
 	if !cache || host.nested == nil || readsClock([]byte(src)) {
-		return compileModule(src, filepath.Dir(selfPath), selfPath, statics, host.packages, nil, o)
+		return compileModule(src, fileuri.Dir(selfPath), selfPath, statics, host.packages, nil, o)
 	}
 	key := ""
 	if len(statics) > 0 {
@@ -98,7 +98,7 @@ func (host *xfHost) compile(src, selfPath string, statics map[string]string, cac
 		Read: func(b []byte) { clock = clock || readsClock(b) },
 	}
 	o.Files = host.files.Logged(log)
-	ss, err := compileModule(src, filepath.Dir(selfPath), selfPath, statics, host.packages, nil, o)
+	ss, err := compileModule(src, fileuri.Dir(selfPath), selfPath, statics, host.packages, nil, o)
 	log.Close()
 	if err != nil {
 		return nil, err

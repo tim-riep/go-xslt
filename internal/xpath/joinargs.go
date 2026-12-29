@@ -162,7 +162,20 @@ func (s *ArgStack) joinValue(v Object) error {
 	case NodeSet:
 		return s.joinTexts(v)
 	case Sequence:
-		if len(v) == 0 {
+		from := len(s.parts)
+		for _, it := range v {
+			switch it := it.(type) {
+			case *Atomic:
+				s.parts = append(s.parts, it.Lexical())
+				continue
+			case string:
+				s.parts = append(s.parts, it)
+				continue
+			}
+			s.parts = s.parts[:from]
+			break
+		}
+		if len(s.parts) == from+len(v) {
 			return nil
 		}
 	}
@@ -235,7 +248,8 @@ func (s *ArgStack) joinForOver(binds []VarBind, i int, over Object, ctx *Context
 		sub.copyOf(ctx)
 		sub.captured = false
 		if ls == nil || s.captures != gen {
-			ls = &localScope{parent: ctx.locals, key: key}
+			ls = s.takeScope()
+			ls.parent, ls.key = ctx.locals, key
 		}
 		ls.val = singleItem(it)
 		sub.locals = ls
@@ -255,7 +269,7 @@ func (s *ArgStack) joinForOver(binds []VarBind, i int, over Object, ctx *Context
 		}
 	}
 	if sub != nil {
-		s.giveCtx(sub)
+		s.giveBinding(sub, ls, gen)
 	}
 	return nil
 }

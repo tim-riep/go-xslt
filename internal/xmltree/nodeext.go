@@ -285,6 +285,31 @@ func NewItemText(value string, typeAnno int32, item interface{}, synth bool) *No
 	return &t.n
 }
 
+// ItemTexts makes nodes like NewItemText in blocks, for a list of items that is used as
+// one: a node of a block keeps all of it.
+type ItemTexts struct {
+	block []itemText
+	left  int // how many more are wanted
+}
+
+// NewItemTexts returns an ItemTexts for n nodes.
+func NewItemTexts(n int) ItemTexts { return ItemTexts{left: n} }
+
+const itemTextBlock = 34 // (8,160 bytes: with the allocator's header one of 8,192)
+
+// New is NewItemText, for a synthetic context item.
+func (b *ItemTexts) New(value string, typeAnno int32, item interface{}) *Node {
+	if len(b.block) == 0 {
+		b.block = make([]itemText, max(1, min(b.left, itemTextBlock)))
+	}
+	t := &b.block[0]
+	b.block = b.block[1:]
+	b.left--
+	t.n.Kind, t.n.Value, t.n.extPtr, t.n.flags = KindText, value, &t.e, nodeFlagAtomic
+	t.e.TypeAnno, t.e.RealItem, t.e.SynthCtx = typeAnno, item, true
+	return &t.n
+}
+
 // ResetItemText makes t, a node of NewItemText that nobody holds any more, the
 // one of another value.
 func ResetItemText(t *Node, value string, typeAnno int32, item interface{}) {
