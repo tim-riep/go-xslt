@@ -2657,6 +2657,49 @@ Desktop GUI (**run from `desktop/`**):
   processor that the text settles: current-merge-group#0 has no value, `current()` in an
   inline function is the item of the expression. Tests: itemkinds_test.go, norule_test.go,
   withparam_test.go, numberseq_test.go, valueorder_test.go, valuepairs_test.go.
+- **Round 77's rules** (stylesheets from the field: DocBook, SchXslt, the rules for
+  electronic invoices, compared with another processor). *Host values*: one that does
+  not fit the type of its parameter is XTTE0590 (`givenParam`), an expression that does
+  not evaluate an error. *Global variables*: one nobody refers to (`VarDef.unread`,
+  `markUnread`; by any name in any module) is not evaluated; one that fails with an error
+  about its value (`ofValue`) is an error for whoever reads it, and no xsl:try catches it (`ofGlobal`; `eng.globalErrs`, which
+  also marks those being evaluated), and none in a pattern (§2.14, §5.5.4: `matchPattern`
+  drops the pending error). `A or B`, `A and B` with such an error in A take B where it decides
+  (`decidedByRight`; XPath §3.8), but not under 1.0 behavior. `ValueError` lists the codes:
+  never limits, cancellation, fn:error. *generate-id*: `d<tree>n<order>`, trees numbered in
+  the order met (`TreeIDs`, treeid.go, shared with nested fn:transform), never an address.
+  *fn:serialize* has all parameters of its methods (`serParams`, `serNode`); sercheck.go
+  holds the checks shared with the host.
+  *Patterns*: `maySelect` asks the last step's node test before an expression pattern is
+  evaluated, `LastNames` files such patterns by name too, and one `anchorsOf` calls
+  `anchorsAll` is evaluated once, from the top. A new kind of expression says "may" and
+  has no names. Contexts there are lent (`scratchCtx`/`giveCtx`). `posNumber`: a predicate
+  that may be a number depends on the position.
+  *Names*: `NameUse.Rebind` writes the namespace of a prefix into the name test when the
+  stylesheet is compiled (`inStep`; `fuseSlashSlash` copies a step, so it notes the copy).
+  `ArgStack.names` (nameindex.go) lists the elements and attributes of one document by
+  name after twelve walks of `//name`; read only, for finished trees whose root is a
+  document. *White space*: a stylesheet module's tree is not copied for a run any more
+  (`Context.HomeDoc` is asked for by `ReadHomeDoc`); long strip lists are looked up
+  (`spaceIndex`, which must keep the order of precedence of the scan). `NewBool` hands out
+  shared atoms: never changed. `parseAVTWith` and `onlyCommentsBetween` walk once.
+  *Files*: `fileuri.Join(dir, ref)` is THE way from a reference written in a document to a
+  file (file: URIs in every form, absolute paths, `%20` in relative ones): never
+  filepath.Join. `xml:base` counts for xsl:import and xsl:include (`embeddedBaseDir`, from
+  the element up to the entity it is written in; another scheme than file is passed over).
+  *Places*: a `CompileError` made with `errAt` knows its element, and `Module()` the file
+  of an element outside the first module (`registerModule`: every reader of a module
+  registers it with its path); it becomes `Diagnostic.Document`. An error out of a
+  stylesheet that fn:transform ran goes through `inNested`. *Kept between the runs of one Stylesheet*: the stylesheets fn:transform compiled
+  (`nested`, nestedsheets.go) and, from the second run that reads one on, the documents of
+  doc() (`kept`, keptdocs.go; not under schema awareness, which writes types into them).
+  Both hold only while every file that was read is unchanged (`settledStamps`: a file
+  changed within the last seconds is not trusted), and for a run whose guard allows them
+  all; `fsaccess.Log` says what a compile or a parse has read, so a new way to read a file
+  goes through the guard. Nobody writes to a kept document.
+  Tests: unreadglobal_test.go, logicerr_test.go, treeid_test.go,
+  engine/filerefs_test.go, nestedsheets_test.go, keptdocs_test.go, serialize_params_test.go,
+  nameindex_test.go, spaceindex_test.go, homedoc_test.go, textmerge_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

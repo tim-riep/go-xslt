@@ -211,7 +211,7 @@ func (u *upPath) climb(n *PathExpr, cn *xmltree.Node, ctx *Context) *xmltree.Nod
 func (n *PathExpr) pathMemoUse(ctx *Context) uint32 {
 	u := n.memoUseOf(ctx)
 	for _, s := range n.Steps {
-		if s.Test.Prefix != "" || s.Test.Braced {
+		if s.Test.Prefix != "" || s.Test.Braced && s.Test.URI == nsXMLNS {
 			u |= memoPrefix
 			break
 		}

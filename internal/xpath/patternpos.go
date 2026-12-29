@@ -13,15 +13,16 @@ import (
 // sibling's is counted on.
 
 // posUse says which parts of the focus's position a predicate may read.
-type posUse uint8
+type posUse uint16
 
 const (
-	posKnown posUse = 1 << iota // decided (Step.predUse holds an answer)
-	posReads                    // position()
-	posLast                     // last()
-	posOnly                     // the predicates read the focus alone (focusOnly)
+	posKnown  posUse = 1 << iota // decided (Step.predUse holds an answer)
+	posReads                     // position()
+	posLast                      // last()
+	posOnly                      // the predicates read the focus alone (focusOnly)
+	posNumber                    // a predicate may be a number, and so a position
 
-	posShape = 4 // the first predicate's predShape, from this bit on
+	posShape = 5 // the first predicate's predShape, from this bit on
 )
 
 // firstShape is predShapeOf the step's first predicate, remembered.
@@ -45,6 +46,9 @@ func (s *Step) predPosUse(ctx *Context) posUse {
 	for _, pr := range s.Preds {
 		u |= exprPosUse(pr)
 		pure = pure && focusOnly(pr)
+		if !yesNo(pr) {
+			u |= posNumber
+		}
 	}
 	if pure {
 		u |= posOnly

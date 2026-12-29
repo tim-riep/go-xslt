@@ -104,6 +104,12 @@ func collectDescendants(n *xmltree.Node, out *NodeSet) {
 func collectDescendantsFiltered(n *xmltree.Node, test *NodeTest, axis string, ctx *Context, pc *prefixCache, out *NodeSet) error {
 	if test.Kind == testName && !test.TypedElem {
 		if pn, err := decidePlainName(test, axis, ctx, pc); err == nil {
+			if n.Parent == nil && axis == "descendant" && ctx != nil {
+				if ns, ok := ctx.ArgStack.below(n, &pn); ok {
+					*out = append(*out, ns...)
+					return nil
+				}
+			}
 			collectDescendantsPlain(n, &pn, out)
 			return nil
 		}

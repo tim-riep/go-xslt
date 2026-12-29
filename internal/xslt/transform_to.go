@@ -113,7 +113,7 @@ func (ss *Stylesheet) outSink(w io.Writer) *xmltree.ChunkWriter {
 	// condition is the same one there: the xml method below version 1.1.
 	if so.Method == "xml" && xmltree.TrimSpace(so.XMLVersion) != "1.1" {
 		cw.Validate = func(n *xmltree.Node) error {
-			if c, bad := firstIllegalXML10Char(n); bad {
+			if c, bad := xmltree.IllegalXML10Char(n); bad {
 				return fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
 			}
 			return nil

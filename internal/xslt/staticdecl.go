@@ -342,9 +342,7 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 	if hrefBase == "" {
 		return nil, "", "", false
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(hrefBase, path)
-	}
+	path = fileuri.Join(embeddedBaseDir(el, hrefBase), xmltree.TrimSpace(path))
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, "", "", false
@@ -352,15 +350,15 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 	if seen[abs] {
 		return nil, "", "", false
 	}
-	data, err := c.files.ReadFile(abs)
+	data, err := c.files.ReadText(abs)
 	if err != nil {
 		return nil, "", "", false
 	}
-	doc, err := xmltree.ParseLenient11WithBaseFS(string(data), filepath.Dir(abs), c.files)
+	doc, err := xmltree.ParseLenient11WithBaseFS(data, filepath.Dir(abs), c.files)
 	if err != nil {
 		return nil, "", "", false
 	}
-	registerFeatures(doc, c.feat)
+	registerModule(doc, c.feat, abs)
 	doc.SetBase(fileURI(abs))
 	sub := xmltree.RootElement(doc)
 	if sub == nil || sub.Space() != NS {

@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -986,6 +987,8 @@ func sourceSchema(paths []string) *xsd.Schema {
 
 var sourceSchemaCache sync.Map // joined paths -> stampedSchema
 
+const stampAge = 3 * time.Second
+
 type stampedSchema struct {
 	stamp  string      // fileStamps of the documents when they were read
 	schema *xsd.Schema // nil when it would not compile
@@ -995,16 +998,26 @@ type stampedSchema struct {
 // time of change: a cache kept for the life of a process must not answer with
 // a file that was replaced since.
 func fileStamps(paths []string) string {
+	s, _ := settledStamps(paths)
+	return s
+}
+
+// settledStamps is fileStamps; settled reports whether none of the files was changed
+// so recently that a further change might leave the stamp as it is, for the clock of
+// a file system does not tick often.
+func settledStamps(paths []string) (stamps string, settled bool) {
+	settled = true
 	var b []byte
 	for _, p := range paths {
 		if fi, err := os.Stat(p); err == nil {
 			b = strconv.AppendInt(b, fi.Size(), 36)
 			b = append(b, '@')
 			b = strconv.AppendInt(b, fi.ModTime().UnixNano(), 36)
+			settled = settled && time.Since(fi.ModTime()) > stampAge
 		}
 		b = append(b, ' ')
 	}
-	return string(b)
+	return string(b), settled
 }
 
 // markUnassessed gives xs:anyType to every element a successful validation

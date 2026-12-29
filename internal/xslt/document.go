@@ -39,14 +39,8 @@ func (eng *engine) suppliedValue(vd *VarDef) (v xpath.Object, ok bool, err error
 		}
 		v = xpath.NodeSet{doc.Root()}
 	}
-	if vd.as != "" {
-		cv, fits := eng.coerceAs(vd.as, v, vd.el)
-		if !fits {
-			return nil, true, errAt(vd.el, "err:XTTE0590: the value supplied for parameter $%s does not match the required type %q", vd.name.Local, vd.as)
-		}
-		v = cv
-	}
-	return v, true, nil
+	v, err = eng.givenParam(vd, v)
+	return v, true, err
 }
 
 // suppliedParams are the parameters the host gave as XPath expressions
@@ -86,7 +80,7 @@ func (ss *Stylesheet) finishDocument(eng *engine, root *xmltree.Node) (*RunResul
 		out, c0 := xmltree.SerializeChecking(root, xmltree.SerializeOptions{Method: "xml", OmitXMLDeclaration: true,
 			SeparateItems: cfg.HasItemSeparator, ItemSeparator: cfg.ItemSeparator})
 		if c0 {
-			if c, bad := firstIllegalXML10Char(root); bad {
+			if c, bad := xmltree.IllegalXML10Char(root); bad {
 				return nil, fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
 			}
 		}

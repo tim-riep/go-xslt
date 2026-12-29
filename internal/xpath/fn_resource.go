@@ -220,6 +220,14 @@ func allValidXMLChars(s string) bool {
 	return true
 }
 
+// HomeDocReader is implemented by a FuncResolver whose modules, read as source
+// documents, are not the trees they were compiled from (xsl:strip-space).
+// Context.HomeDoc is then only the module, and the document is made when
+// doc(”) asks for it.
+type HomeDocReader interface {
+	ReadHomeDoc(module *xmltree.Node) *xmltree.Node
+}
+
 func fnDoc(c *Context, a []Object) (Object, error) {
 	href, ok := hrefArg(a)
 	if !ok {
@@ -233,6 +241,9 @@ func fnDoc(c *Context, a []Object) (Object, error) {
 		// module's own location; an xml:base override in scope at the call
 		// site can redirect an EMPTY href elsewhere entirely (base-uri-050),
 		// in which case this falls through to a real resolver lookup below.
+		if h, ok := c.Funcs.(HomeDocReader); ok {
+			return NodeSet{h.ReadHomeDoc(c.HomeDoc)}, nil
+		}
 		return NodeSet{c.HomeDoc}, nil
 	}
 	if c.Resolver != nil {

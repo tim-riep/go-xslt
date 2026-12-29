@@ -32,8 +32,10 @@ compile can still return warnings.
 ## Concurrency
 
 A `*engine.Stylesheet` is **immutable and safe for concurrent use**. Every run
-builds its own state: variables, key indexes, the document cache and the
-result tree. A server can compile its stylesheets at start-up and share them
+builds its own state: variables, key indexes and the result tree. What the runs
+of one stylesheet share are files that do not change: the documents it reads with
+`doc()` again and again (code lists, translations; up to 4 MB of text) and the
+stylesheets it calls with `fn:transform`. A changed file is read anew. A server can compile its stylesheets at start-up and share them
 between all request handlers.
 
 ```go

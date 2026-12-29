@@ -72,6 +72,9 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		} else {
 			l.v, err = evalExpr(n.L, ctx)
 		}
+	} else if f := textCall(n.L); f != nil && scratch && isStringLiteral(n.R) && strFuncs[f.Local] {
+		// normalize-space(@a) = 'x': the string is read here and dropped.
+		l.v, err = f.evalToSlot(ctx, ctx.ArgStack.textSlot(len(ctx.ArgStack.buf)))
 	} else {
 		l.v, err = evalExpr(n.L, ctx)
 	}
@@ -110,8 +113,8 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		return nodeComparison(n.Op, l.object(), r.object())
 	case compValue:
 		if n.Op == "eq" || n.Op == "ne" {
-			// @k eq 'x': one plain node and a string.
-			if l.isNodes && len(l.nodes) == 1 || r.isNodes && len(r.nodes) == 1 {
+			// @k eq 'x': one plain node and a string, or two strings.
+			if l.isNodes && len(l.nodes) == 1 || r.isNodes && len(r.nodes) == 1 || !l.isNodes && !r.isNodes {
 				if v, ok := plainStringGeneral(valueOpToSym(n.Op), &l, &r, ctx); ok {
 					return v, nil
 				}
@@ -149,8 +152,13 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		if v, ok := plainStringGeneral(n.Op, &l, &r, ctx); ok {
 			return v, nil
 		}
-		if v, ok := plainNumberGeneral(n.Op, &l, &r); ok {
-			return v, nil
+		if l.isNodes != r.isNodes {
+			if v, ok := plainNumberGeneral(n.Op, &l, &r); ok {
+				return v, nil
+			}
+			if v, ok := plainBoolGeneral(n.Op, &l, &r); ok {
+				return v, nil
+			}
 		}
 		n.literalAtoms(&l, &r)
 		if l.count() == 1 && r.count() == 1 {
@@ -200,7 +208,8 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 // codepoint one being a plain comparison of the strings; an empty set makes
 // either operator false. The other operand is a string literal (a plain
 // string), an xs:string or xs:untypedAtomic atom (two untyped operands also
-// compare as strings), alone or as a sequence of one. ok is false for any
+// compare as strings), alone or as a sequence of one. Two such strings are
+// compared here as well. ok is false for any
 // other operands, which the general path then answers, errors included;
 // nothing here can raise one (TestPlainStringGeneralMatchesGeneral).
 func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
@@ -214,8 +223,23 @@ func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
 		nodes, other = l.nodes, r.v
 	case r.isNodes && !l.isNodes:
 		nodes, other = r.nodes, l.v
-	default:
+	case l.isNodes:
 		return nil, false
+	default:
+		// Two strings: name() = 'a'.
+		a, ok := plainStringItem(l.v)
+		if !ok {
+			return nil, false
+		}
+		b, ok := plainStringItem(r.v)
+		if !ok {
+			return nil, false
+		}
+		same := a == b
+		if coll := ctxCollation(ctx); coll != nil {
+			same = coll(a, b) == 0
+		}
+		return same == (op == "="), true
 	}
 	s, ok := plainStringItem(other)
 	if !ok {
@@ -296,6 +320,45 @@ func plainNumberGeneral(op string, l, r *operand) (Object, bool) {
 		}
 	}
 	return false, true
+}
+
+// plainBoolGeneral is plainNumberGeneral for a boolean and = or !=
+// (@charge = true()): the strings are cast to xs:boolean.
+func plainBoolGeneral(op string, l, r *operand) (Object, bool) {
+	nodes := l.nodes
+	b, ok := r.v.(bool)
+	if r.isNodes {
+		nodes = r.nodes
+		b, ok = l.v.(bool)
+	}
+	if !ok || l.isNodes == r.isNodes || op != "=" && op != "!=" {
+		return nil, false
+	}
+	for _, nd := range nodes {
+		if !NodeAtomizesUntyped(nd) {
+			return nil, false
+		}
+		var is bool
+		switch xmltree.TrimSpace(nd.StringValue()) {
+		case "true", "1":
+			is = true
+		case "false", "0":
+		default:
+			return nil, false
+		}
+		if (is == b) == (op == "=") {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+func isStringLiteral(e Expr) bool {
+	lit, ok := e.(*LiteralExpr)
+	if ok {
+		_, ok = lit.Val.(string)
+	}
+	return ok
 }
 
 // plainNumber is the double v, one number, is compared as with an untyped value.

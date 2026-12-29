@@ -705,6 +705,9 @@ func (p *Pattern) Match(n *xmltree.Node, ctx *Context) (bool, error) {
 // xsl:key definition (XTDE0640), which must always propagate as a genuine
 // non-recoverable dynamic error (error-0640a).
 func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
+	if !maySelect(ex, n, ctx) {
+		return false, nil
+	}
 	// The anchor node ranges over n's ancestor-or-self chain UP TO the top of
 	// the tree n really belongs to. effectiveRoot stops at a NoAtomicMerge
 	// sequence collector: in the XSLT data model an element produced by an
@@ -714,11 +717,14 @@ func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
 	// child::a selects nothing, is allowed to be the anchor).
 	top := effectiveRoot(n)
 	memo := !disableLazy && ctx.ArgStack != nil && !top.Streamed() && focusOnly(ex)
-	if anchorsOf(ex) == anchorsAnywhere {
-		return matchFarPattern(ex, n, top, ctx, memo)
-	}
 	first := n
-	if n != top && (n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace) {
+	switch anchorsOf(ex) {
+	case anchorsAnywhere:
+		return matchFarPattern(ex, n, top, ctx, memo)
+	case anchorsAll:
+		first = top // one is enough
+	}
+	if first == n && n != top && (n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace) {
 		first = n.Parent // root(.)// gives no attributes and namespaces
 	}
 	for a := first; a != nil; a = a.Parent {
@@ -735,10 +741,15 @@ func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
 				continue
 			}
 		}
-		v, err := evalExpr(ex, anchorContext(a, top, ctx))
+		sub := anchorContext(a, top, ctx)
+		v, err := evalExpr(ex, sub)
+		ctx.ArgStack.giveCtx(sub)
 		if err != nil {
 			if strings.Contains(err.Error(), "XTDE0640") {
 				return false, err
+			}
+			if a == top {
+				break
 			}
 			continue
 		}
@@ -757,10 +768,41 @@ func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
 	return false, nil
 }
 
+// maySelect says, from the node tests of its last steps alone, whether the
+// expression pattern ex may select n.
+func maySelect(ex Expr, n *xmltree.Node, ctx *Context) bool {
+	switch e := ex.(type) {
+	case *SequenceExpr:
+		if len(e.Items) == 1 {
+			return maySelect(e.Items[0], n, ctx)
+		}
+	case *FilterExpr:
+		return maySelect(e.Primary, n, ctx)
+	case *UnionExpr:
+		return maySelect(e.L, n, ctx) || maySelect(e.R, n, ctx)
+	case *IntersectExceptExpr:
+		return maySelect(e.L, n, ctx)
+	case *PathExpr:
+		if len(e.Steps) == 0 {
+			if e.Start != nil {
+				return maySelect(e.Start, n, ctx)
+			}
+			return n.Kind == xmltree.KindDocument
+		}
+		st := e.Steps[len(e.Steps)-1]
+		if st.Postfix != nil {
+			return maySelect(st.Postfix, n, ctx)
+		}
+		ok, err := matchTest(&st.Test, st.Axis, n, ctx)
+		return ok || err != nil
+	}
+	return true
+}
+
 // anchorContext is the context an expression pattern is evaluated in from a, a
 // node of the tree below top.
 func anchorContext(a, top *xmltree.Node, ctx *Context) *Context {
-	sub := new(Context)
+	sub := scratchCtx(ctx)
 	sub.derive(ctx)
 	sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size, sub.PatternTop = true, a, a.RealItem(), 1, 1, top
 	return sub
@@ -849,7 +891,9 @@ func matchFarPattern(ex Expr, n, top *xmltree.Node, ctx *Context, memo bool) (bo
 	found := false
 	var walk func(a *xmltree.Node) error
 	walk = func(a *xmltree.Node) error {
-		v, err := evalExpr(ex, anchorContext(a, top, ctx))
+		sub := anchorContext(a, top, ctx)
+		v, err := evalExpr(ex, sub)
+		ctx.ArgStack.giveCtx(sub)
 		if err != nil {
 			if strings.Contains(err.Error(), "XTDE0640") {
 				return err
@@ -1081,6 +1125,23 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 			return match, err
 		}
 	}
+	if step.predPosUse(ctx)&(posReads|posLast|posNumber) == 0 {
+		// No predicate asks where the node stands: n is all there is to look at.
+		for _, pred := range step.Preds {
+			sub := scratchCtx(ctx)
+			sub.derive(ctx)
+			sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size = true, n, n.RealItem(), 1, 1
+			v, err := evalExpr(pred, sub)
+			ctx.ArgStack.giveCtx(sub)
+			if err != nil {
+				return false, err
+			}
+			if ok, err := EffectiveBoolErr(v); !ok {
+				return false, err
+			}
+		}
+		return true, nil
+	}
 	// Several predicates: which siblings they keep is remembered per parent
 	// when it depends on the siblings alone (keptMemo).
 	var memo *keptMemo
@@ -1130,10 +1191,11 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	fastOK := len(step.Preds) <= 1 && memo == nil
 	for i := 0; fastOK && i < len(step.Preds); i++ {
 		pred := step.Preds[i]
-		sub := new(Context)
+		sub := scratchCtx(ctx)
 		sub.derive(ctx)
 		sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size = true, n, n.RealItem(), pos, len(cands)
 		v, err := evalExpr(pred, sub)
+		ctx.ArgStack.giveCtx(sub)
 		if err != nil {
 			return false, err
 		}
@@ -1153,10 +1215,11 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 		kept := cands[:0:0]
 		size := len(cands)
 		for i, s := range cands {
-			sub := new(Context)
+			sub := scratchCtx(ctx)
 			sub.derive(ctx)
 			sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size = true, s, s.RealItem(), i+1, size
 			v, err := evalExpr(pred, sub)
+			ctx.ArgStack.giveCtx(sub)
 			if err != nil {
 				return false, err
 			}

@@ -13,28 +13,51 @@ import (
 // alternative of p requires of a node. It returns false, having called
 // yield or not, when some alternative does not require a name.
 func (p *Pattern) LastNames(yield func(kind xmltree.Kind, local string)) bool {
-	if len(p.exprAlts) > 0 || len(p.alts) == 0 {
-		return false
-	}
 	for _, alt := range p.alts {
-		if len(alt.Steps) == 0 {
+		if !lastNames(alt, yield) {
 			return false
 		}
-		st := alt.Steps[len(alt.Steps)-1]
+	}
+	for _, ex := range p.exprAlts {
+		if !lastNames(ex, yield) {
+			return false
+		}
+	}
+	return len(p.alts)+len(p.exprAlts) > 0
+}
+
+func lastNames(ex Expr, yield func(kind xmltree.Kind, local string)) bool {
+	switch e := ex.(type) {
+	case *SequenceExpr:
+		return len(e.Items) == 1 && lastNames(e.Items[0], yield)
+	case *FilterExpr:
+		return lastNames(e.Primary, yield)
+	case *UnionExpr:
+		return lastNames(e.L, yield) && lastNames(e.R, yield)
+	case *IntersectExceptExpr:
+		return lastNames(e.L, yield)
+	case *PathExpr:
+		if len(e.Steps) == 0 {
+			return e.Start != nil && lastNames(e.Start, yield)
+		}
+		st := e.Steps[len(e.Steps)-1]
+		if st.Postfix != nil {
+			return lastNames(st.Postfix, yield)
+		}
 		t := &st.Test
-		if st.Postfix != nil || t.Kind != testName || t.AnyName || t.Local == "" || t.TypedElem || t.SchemaType != nil {
+		if t.Kind != testName || t.AnyName || t.Local == "" || t.TypedElem || t.SchemaType != nil {
 			return false
 		}
 		switch st.Axis {
-		case "child":
+		case "child", "descendant":
 			yield(xmltree.KindElement, t.Local)
+			return true
 		case "attribute":
 			yield(xmltree.KindAttribute, t.Local)
-		default:
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // NeedKey names what a ValueNeed is about: an attribute in no namespace, or a

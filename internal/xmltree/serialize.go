@@ -792,7 +792,7 @@ func (s *serializer) node(n *Node, depth int) {
 		// disable-output-escaping skips markup escaping, but the HTML/XHTML
 		// no-break-space mapping is a character encoding choice that still applies.
 		var v string
-		if len(s.opts.CDATAElements) > 0 && !n.Raw() && n.Parent != nil && nameIn(s.opts.CDATAElements, n.Parent.QName()) &&
+		if len(s.opts.CDATAElements) > 0 && !n.Raw() && depth > 0 && n.Parent != nil && nameIn(s.opts.CDATAElements, n.Parent.QName()) &&
 			(!s.html || s.alien(n.Parent)) {
 			// cdata-section-elements: the text goes out unescaped inside a
 			// CDATA section (never through the character map — output-0115c),
@@ -1564,7 +1564,7 @@ func (s *serializer) element(n *Node, depth int) {
 				s.flushTag(">" + o.meta + "</" + o.qname + ">")
 			case s.html && s.alien(n):
 				s.flushTagEmpty() // an XML island (§7.1)
-			case isHTMLVoidElement(lowerName(n.Local())):
+			case isHTMLVoidElement(lowerName(n.Local())) && (s.html || s.xhtmlNamed(n)):
 				// HTML void element: <br>; XHTML keeps the XML self-close, with the
 				// HTML4-compatibility space before the slash: <br />
 				// (output-0107/0116/0132..0135).

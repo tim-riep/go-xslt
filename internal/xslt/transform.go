@@ -227,6 +227,14 @@ func (ss *Stylesheet) outputValueParams(cfg Output) xpath.OutputParams {
 		ItemSeparator:       cfg.ItemSeparator,
 		HasItemSeparator:    cfg.HasItemSeparator,
 		OmitXMLDeclaration:  cfg.OmitXMLDeclaration,
+		Version:             cfg.Version,
+		Standalone:          cfg.Standalone,
+		DoctypePublic:       cfg.DoctypePublic,
+		DoctypeSystem:       cfg.DoctypeSystem,
+		NormalizationForm:   cfg.NormalizationForm,
+		UndeclarePrefixes:   cfg.UndeclarePrefixes,
+		CDATAElements:       cfg.CDATASectionElements,
+		NotIndented:         cfg.SuppressIndentation,
 	}
 }
 
@@ -355,7 +363,7 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 	// form, so serializing one as version 1.0 is an error rather than an
 	// escaping decision (xml-version-029/030).
 	if scanC0 && isXML && xmltree.TrimSpace(cfg.Version) != "1.1" {
-		if c, bad := firstIllegalXML10Char(root); bad {
+		if c, bad := xmltree.IllegalXML10Char(root); bad {
 			return fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
 		}
 	}
@@ -389,10 +397,10 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 		// html-version is 5. SERE0015 below is NOT version-dependent: no HTML
 		// version can represent ">" inside a processing instruction
 		// (output-0196 declares no version dependency at all).
-		if !htmlVersionAtLeast5(cfg) && hasForbiddenHTMLChar(root) {
+		if !htmlVersionAtLeast5(cfg) && xmltree.HasC1Control(root) {
 			return fmt.Errorf("err:SERE0014: the html output method cannot represent a #x7F-#x9F character")
 		}
-		if scanC0 && piContainsGT(root) {
+		if scanC0 && xmltree.PIContainsGT(root) {
 			return errPIContainsGT()
 		}
 	}
@@ -427,53 +435,8 @@ func serializationTopLevel(n *xmltree.Node) []*xmltree.Node {
 	return []*xmltree.Node{n}
 }
 
-// hasForbiddenHTMLChar reports whether any text or attribute value in the
-// tree contains a character in #x7F-#x9F (DEL plus the C1 controls).
-func hasForbiddenHTMLChar(n *xmltree.Node) bool {
-	inRange := func(s string) bool {
-		for _, r := range s {
-			if r >= 0x7F && r <= 0x9F {
-				return true
-			}
-		}
-		return false
-	}
-	switch n.Kind {
-	case xmltree.KindText:
-		if inRange(n.Value) {
-			return true
-		}
-	case xmltree.KindElement:
-		for _, a := range n.Attrs {
-			if inRange(a.Value) {
-				return true
-			}
-		}
-	}
-	for _, c := range n.Children {
-		if hasForbiddenHTMLChar(c) {
-			return true
-		}
-	}
-	return false
-}
-
 func errPIContainsGT() error {
 	return fmt.Errorf(`err:SERE0015: the html output method cannot represent ">" inside a processing instruction`)
-}
-
-// piContainsGT reports whether any processing instruction in the tree has a
-// ">" in its content (illegal in the html method, which has no PI escaping).
-func piContainsGT(n *xmltree.Node) bool {
-	if n.Kind == xmltree.KindPI && strings.Contains(n.Value, ">") {
-		return true
-	}
-	for _, c := range n.Children {
-		if piContainsGT(c) {
-			return true
-		}
-	}
-	return false
 }
 
 // mergeCharMaps overlays the inline character mappings a serialization
@@ -1471,7 +1434,7 @@ type engine struct {
 	funcMemo       map[string]memoResult // results of xsl:function new-each-time="no" / cache="yes" calls
 	keys           *keyState             // the key indexes built so far and key()'s memos (keyIndexOn)
 	globalDefs     map[string]*VarDef    // global declarations for on-demand evaluation
-	globalBusy     map[string]bool       // globals being evaluated (circularity -> XTDE0640)
+	globalErrs     map[string]error      // globals that failed, errBusy while one is evaluated (circularity -> XTDE0640)
 	paramOverrides map[string]string     // externally-supplied top-level param values, keyed by local name
 	// errSite: where the error currently propagating arose (see execInstr).
 	errSite errSite
@@ -1680,6 +1643,7 @@ type Limits struct {
 // transformation (fn:transform) shares its caller's, so the limits bound the
 // whole request rather than each run within it.
 type budget struct {
+	trees           xpath.TreeIDs // the numbers of generate-id
 	steps, maxSteps int64
 	maxDepth        int
 	// ctx, when set, cancels the run: checked every 1024 instructions and,
@@ -1835,13 +1799,50 @@ func (eng *engine) resolveGlobals(params map[string]string) error {
 			// abstract component nobody overrode, is no error until then.
 			continue
 		}
+		if vd.unread && !eng.paramGiven(vd) {
+			continue
+		}
 		val, err := eng.evalGlobal(key, vd)
 		if err != nil {
+			if !eng.paramGiven(vd) && ofValue(err) {
+				// An error of the value is one for those who read it (XSLT 3.0
+				// §2.14): perhaps nobody does for this document.
+				continue
+			}
 			return err
 		}
 		eng.globals[key] = val
 	}
 	return nil
+}
+
+// givenParam converts a value the host gave for the parameter vd to its type.
+func (eng *engine) givenParam(vd *VarDef, v xpath.Object) (xpath.Object, error) {
+	if vd.as == "" {
+		return v, nil
+	}
+	cv, fits := eng.coerceAs(vd.as, v, vd.el)
+	if !fits {
+		return nil, errAt(vd.el, "err:XTTE0590: the value supplied for parameter $%s does not match the required type %q", vd.name.Local, vd.as)
+	}
+	return cv, nil
+}
+
+// paramGiven reports whether the host gave a value for the parameter vd, which
+// must fit its type whether it is read or not, or had to give one.
+func (eng *engine) paramGiven(vd *VarDef) bool {
+	if !vd.isParam {
+		return false
+	}
+	if vd.requiredParam {
+		return true
+	}
+	if _, ok, _ := eng.suppliedValue(vd); ok {
+		return true
+	}
+	_, sel := eng.paramSelect(vd.name.Local)
+	_, val := eng.paramOverrides[vd.name.Local]
+	return sel || val
 }
 
 // topElement is the root element of the tree el belongs to.
@@ -1870,16 +1871,15 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 			return v, err
 		}
 		if sel, ok := eng.paramSelect(vd.name.Local); ok {
-			if p, perr := xpath.Parse(sel); perr == nil {
-				if v, verr := p.Eval(&xpath.Context{NoFocus: true}); verr == nil {
-					if vd.as != "" {
-						if cv, _ := eng.coerceAs(vd.as, v, vd.el); cv != nil {
-							v = cv
-						}
-					}
-					return v, nil
-				}
+			p, err := xpath.Parse(sel)
+			var v xpath.Object
+			if err == nil {
+				v, err = p.Eval(&xpath.Context{NoFocus: true})
 			}
+			if err != nil {
+				return nil, errAt(vd.el, "%v (the value supplied for parameter $%s)", err, vd.name.Local)
+			}
+			return eng.givenParam(vd, v)
 		}
 		if pv, ok := eng.paramOverrides[vd.name.Local]; ok {
 			// A supplied param arrives as xs:untypedAtomic — exactly like any
@@ -1893,13 +1893,7 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 			// @as it is then coerced to the declared type so typed use
 			// (arithmetic/comparison) sees the right type (static-010a:
 			// xs:integer 541).
-			v := xpath.Object(xpath.NewUntyped(pv))
-			if vd.as != "" {
-				if cv, _ := eng.coerceAs(vd.as, v, vd.el); cv != nil {
-					v = cv
-				}
-			}
-			return v, nil
+			return eng.givenParam(vd, xpath.NewUntyped(pv))
 		}
 	}
 	if vd.isParam {
@@ -1912,14 +1906,16 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 			return nil, errAt(vd.el, "err:XTDE0050: required parameter $%s was not supplied", vd.name.Local)
 		}
 	}
-	if eng.globalBusy == nil {
-		eng.globalBusy = map[string]bool{}
-	}
-	if eng.globalBusy[key] {
+	switch err := eng.globalErrs[key]; {
+	case err == errBusy:
 		return nil, errAt(vd.el, "err:XTDE0640: circular reference to global variable $%s", vd.name.Local)
+	case err != nil:
+		return nil, err
 	}
-	eng.globalBusy[key] = true
-	defer delete(eng.globalBusy, key)
+	if eng.globalErrs == nil {
+		eng.globalErrs = map[string]error{}
+	}
+	eng.globalErrs[key] = errBusy
 	r, unnamed := rt{node: eng.globalCtx, pos: 1, size: 1, noFocus: eng.globalCtx == nil}, ""
 	// A global of a USED library package has no global context item: its
 	// initializer cannot read the source document (package-912, spec 2.3.2).
@@ -1932,8 +1928,33 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 	st := eng.enterInitial(unnamed)
 	v, err := eng.evalVarDef(vd, r)
 	eng.leaveInitial(st)
+	eng.errAtElement(err, vd.el)
+	if err != nil && ofValue(err) {
+		eng.globalErrs[key] = err // for whoever reads it next
+	} else {
+		delete(eng.globalErrs, key)
+	}
 	return v, err
 }
+
+// ofValue reports whether err, of a variable, is about the value it would have.
+func ofValue(err error) bool {
+	return xpath.ValueError(err) || strings.Contains(err.Error(), "err:XTTE0570")
+}
+
+// ofGlobal reports whether err is the one a global variable or parameter failed with.
+func (eng *engine) ofGlobal(err error) bool {
+	for _, e := range eng.globalErrs {
+		for x := err; x != nil; x = errors.Unwrap(x) {
+			if sameErr(x, e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var errBusy = errors.New("being evaluated")
 
 // --- variable scope ---------------------------------------------------------
 
@@ -2684,6 +2705,7 @@ func (eng *engine) newEvalScratch(args *xpath.ArgStack, pattern bool) *evalScrat
 func (eng *engine) args() *xpath.ArgStack {
 	if eng.argStack == nil {
 		eng.argStack = xpath.NewArgStack()
+		eng.argStack.ShareTreeIDs(eng.treeIDs())
 	}
 	return eng.argStack
 }
@@ -2821,7 +2843,7 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 // to be rebuilt whole per evaluation — the 37-field literal, built on the
 // stack and copied, was about half of what an evaluation cost outside the
 // expression itself — and all of this part is a pure function of el and the
-// run: the stylesheet never changes, homeDoc is cached per module, bcScope
+// run: the stylesheet never changes, bcScope
 // per element. Under an override nothing is recorded (sc.el stays nil), so
 // the next evaluation builds the part again; xsl:evaluate may pass a node of
 // a tree still being built.
@@ -2877,7 +2899,7 @@ func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOv
 	}
 	ctx.DecimalFormats = eng.sheet.decimalFormatsFor(el)
 	ctx.BaseURI, ctx.BaseNode = base, baseNode
-	ctx.HomeDoc = eng.homeDoc(root)
+	ctx.HomeDoc = root // doc('') asks ReadHomeDoc for the document it is
 	ctx.Resolver = eng.resolverAt(el)
 	ctx.SchemaTypes = schemaTypes
 	if ov.none() {
@@ -3336,6 +3358,14 @@ func (eng *engine) execInstr(in instruction, r rt, out *xmltree.Node) error {
 type errSite struct {
 	err error
 	in  instruction
+	el  *xmltree.Node // in place of in, for what is no instruction
+}
+
+// errAtElement notes that err arose at el, unless a place is known already.
+func (eng *engine) errAtElement(err error, el *xmltree.Node) {
+	if err != nil && !sameErr(eng.errSite.err, err) {
+		eng.errSite = errSite{err: err, el: el}
+	}
 }
 
 // sameErr compares two errors by identity without panicking on an
@@ -3395,23 +3425,22 @@ func (eng *engine) positionedErr(err error) error {
 	if isCE && ce.Line > 0 {
 		return err
 	}
-	if !sameErr(eng.errSite.err, err) || eng.errSite.in == nil {
+	if !sameErr(eng.errSite.err, err) {
 		return err
 	}
-	sh, ok := eng.errSite.in.(strmShaper)
-	if !ok {
-		return err
+	el := eng.errSite.el
+	if sh, ok := eng.errSite.in.(strmShaper); ok {
+		el = sh.strmShape().el
 	}
-	el := sh.strmShape().el
 	if el == nil {
 		return err
 	}
 	if isCE {
 		cp := *ce
-		cp.Line, cp.Col = int(el.Line), int(el.Col)
+		cp.Line, cp.Col, cp.el = int(el.Line), int(el.Col), el
 		return &cp
 	}
-	return &CompileError{Line: int(el.Line), Col: int(el.Col), Msg: err.Error()}
+	return &CompileError{Line: int(el.Line), Col: int(el.Col), Msg: err.Error(), el: el}
 }
 
 // enterInstr is the bookkeeping of dispatching one instruction: the
@@ -3829,6 +3858,7 @@ func (eng *engine) execChoose(n *chooseInstr, r rt, out *xmltree.Node) error {
 	for _, w := range n.whens {
 		ok, err := eng.evalTest(w.test, w.el, r)
 		if err != nil {
+			eng.errAtElement(err, w.el)
 			return err
 		}
 		if ok {
@@ -4871,6 +4901,7 @@ func (eng *engine) instrValue(in instruction, r rt, str bool) (xpath.Object, err
 		for _, w := range n.whens {
 			ok, err := eng.evalTest(w.test, w.el, r)
 			if err != nil {
+				eng.errAtElement(err, w.el)
 				return nil, err
 			}
 			if ok {
@@ -5961,6 +5992,9 @@ func (eng *engine) restrictAccumulators(root, el *xmltree.Node) func() {
 		}
 	}
 }
+
+// ReadHomeDoc is homeDoc for the XPath library (xpath.HomeDocReader).
+func (e *evalEnv) ReadHomeDoc(module *xmltree.Node) *xmltree.Node { return e.eng.homeDoc(module) }
 
 // homeDoc returns the tree document(”)/fn:doc(”) (or the module's own URI)
 // yields for a stylesheet module: the module read as a SOURCE document, which
@@ -8303,55 +8337,6 @@ func joinItem(it xpath.Item, sep string) string {
 	return xpath.ToString(it)
 }
 
-// firstIllegalXML10Char walks a result tree for the first character that no
-// XML 1.0 document may contain — a C0 control other than tab, LF and CR.
-// (XML 1.1 admits them as character references, which is why the caller only
-// applies this at version 1.0.) Element/attribute NAMES are not checked: the
-// 5th edition of XML 1.0 adopted the 1.1 Name production, so a name legal in
-// 1.1 is legal in 1.0 too (xml-version-029's note).
-func firstIllegalXML10Char(n *xmltree.Node) (rune, bool) {
-	// Every character looked for is ASCII, and in UTF-8 (valid or not) a
-	// byte below 0x80 only ever stands for that ASCII character itself, so a
-	// byte scan finds exactly what decoding rune by rune would.
-	bad := func(s string) (rune, bool) {
-		for i := 0; i < len(s); i++ {
-			if c := s[i]; c >= 0x1 && c <= 0x1F && c != 0x9 && c != 0xA && c != 0xD {
-				return rune(c), true
-			}
-		}
-		return 0, false
-	}
-	switch n.Kind {
-	case xmltree.KindText, xmltree.KindComment, xmltree.KindPI:
-		if r, ok := bad(n.Value); ok {
-			return r, true
-		}
-	}
-	for _, a := range n.Attrs {
-		if r, ok := bad(a.Value); ok {
-			return r, true
-		}
-	}
-	for _, c := range n.Children {
-		// A child that is not an element has nothing below it: its value
-		// is scanned here, without a call per text node (most nodes of a
-		// result tree are text nodes under elements).
-		if c.Kind != xmltree.KindElement {
-			if c.Kind != xmltree.KindText && c.Kind != xmltree.KindComment && c.Kind != xmltree.KindPI {
-				continue
-			}
-			if r, ok := bad(c.Value); ok {
-				return r, true
-			}
-			continue
-		}
-		if r, ok := firstIllegalXML10Char(c); ok {
-			return r, true
-		}
-	}
-	return 0, false
-}
-
 // currentOutputURI returns the URI of the result document currently being
 // written: the innermost enclosing xsl:result-document's resolved href, else
 // the base output URI. It is "" — the empty sequence for fn:current-output-uri
@@ -8445,4 +8430,12 @@ func (eng *engine) noteEntryValue(v xpath.Object) {
 	// raw result is their CONCATENATION, in selection order, not just the
 	// last one to run.
 	eng.entryValue = xpath.FromItems(append(xpath.Items(eng.entryValue), xpath.Items(v)...))
+}
+
+// treeIDs numbers the trees of this run and of those it is part of.
+func (eng *engine) treeIDs() *xpath.TreeIDs {
+	if eng.budget == nil {
+		eng.budget = newBudget(Limits{}, nil)
+	}
+	return &eng.budget.trees
 }

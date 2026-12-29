@@ -51,6 +51,12 @@ type OutputParams struct {
 	// json method never joins items: more than one item is an error there.
 	ItemSeparator    string
 	HasItemSeparator bool
+	// What the adaptive method hands on to the xml method for a node (§10.1).
+	Version, Standalone          string
+	DoctypePublic, DoctypeSystem string
+	NormalizationForm            string
+	UndeclarePrefixes            bool
+	CDATAElements, NotIndented   []xmltree.Name
 }
 
 func (p OutputParams) toSerParams(method string) serParams {
@@ -64,6 +70,15 @@ func (p OutputParams) toSerParams(method string) serParams {
 		itemSeparator: p.ItemSeparator,
 		hasItemSep:    p.HasItemSeparator,
 		omitXMLDecl:   p.OmitXMLDeclaration,
+		indent:        p.Indent,
+		version:       p.Version,
+		standalone:    p.Standalone,
+		doctypePublic: p.DoctypePublic,
+		doctypeSystem: p.DoctypeSystem,
+		normForm:      p.NormalizationForm,
+		undeclarePfx:  p.UndeclarePrefixes,
+		cdataElems:    p.CDATAElements,
+		suppressInd:   p.NotIndented,
 	}
 	if sp.nodeMethod == "" {
 		sp.nodeMethod = "xml"

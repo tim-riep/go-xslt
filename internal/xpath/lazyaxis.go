@@ -171,6 +171,11 @@ func axisRange(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *pref
 	if err != nil {
 		return nil, err
 	}
+	if step.Axis == "descendant" && cn.Parent == nil && m.kind == testName && ctx != nil {
+		if ns, ok := ctx.ArgStack.below(cn, &m.pn); ok {
+			return append(dst, ns[min(lo-1, len(ns)):min(hi, len(ns))]...), nil
+		}
+	}
 	pos := 0
 	// list walks a list of candidates forward; the axes of one list are
 	// written without a visitor, being the common ones.

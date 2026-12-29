@@ -114,15 +114,7 @@ func (r *fileResolver) path(uri string) string {
 	if i := strings.IndexByte(u, '#'); i >= 0 {
 		u = u[:i]
 	}
-	if strings.HasPrefix(u, "file:") {
-		if p, ok := fileuri.ToPath(u); ok {
-			u = p
-		}
-	}
-	if filepath.IsAbs(u) {
-		return u
-	}
-	return filepath.Join(r.baseDir, u)
+	return fileuri.Join(r.baseDir, u)
 }
 
 // missing reports whether there is no local file at uri, as opposed to one
@@ -240,7 +232,15 @@ func (r *fileResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 	if d, ok := r.docs[p]; ok {
 		return d, true
 	}
-	b, err := r.files.ReadFile(p)
+	if r.ss != nil && !r.ss.feat.SchemaAware { // (which writes types into the tree)
+		return r.ss.kept.resolve(r, p)
+	}
+	return r.readDoc(p, r.files)
+}
+
+// readDoc reads and parses the local file p.
+func (r *fileResolver) readDoc(p string, files *fsaccess.Guard) (*xmltree.Node, bool) {
+	text, err := files.ReadText(p)
 	if err != nil {
 		if r.main != nil {
 			// A document the host supplied (the source, under its URI).
@@ -258,7 +258,7 @@ func (r *fileResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 	// document() / fn:doc() result is subject to it exactly like the primary
 	// input (document-1502), so this parse gets the same early skip
 	// transformEntryInto's own source-document parse does.
-	doc, err := xmltree.ParseLenient11WithBaseStripSpaceFS(string(b), filepath.Dir(p), r.files, r.stripHook())
+	doc, err := xmltree.ParseLenient11WithBaseStripSpaceFS(text, filepath.Dir(p), files, r.stripHook())
 	if err != nil || !hasDocumentElement(doc) {
 		return nil, false
 	}

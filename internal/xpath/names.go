@@ -19,12 +19,22 @@ type NameUse struct {
 	// Where the expression keeps the function's prefix, or else the URI of its
 	// namespace (UseFunc).
 	call, uri *string
+	// The test of a step that the prefix is written in (UsePrefix).
+	test *NodeTest
 }
 
-// Rebind tells the expression that the prefix of u, a function written with one of
-// the conventional prefixes, stands for the namespace uri: what is written
+// Rebind tells the expression that the prefix of u stands for the namespace uri. A
+// name test of a step has it for good then. A function written with one of the
+// conventional prefixes is told apart from the standard one: what is written
 // math:sqrt() is no standard function where math is bound to another namespace.
 func (u NameUse) Rebind(uri string) {
+	if t := u.test; t != nil && t.Prefix == u.Prefix && u.Prefix != "xmlns" {
+		// p:name is Q{uri}name from now on, with nothing to look up in a run.
+		t.Prefix, t.URI, t.Braced = "", uri, true
+	}
+	if u.Kind != UseFunc {
+		return
+	}
 	if known, ok := nsForKnownPrefix(u.Prefix); !ok || u.Prefix == "" || known == uri {
 		return
 	}
@@ -246,6 +256,22 @@ func NodeTypeError(u NameUse, uri string) error {
 		return nil
 	}
 	return fmt.Errorf("err:XPST0008: there is no type %s", u)
+}
+
+// inStep connects the prefix in the name test of st, which was read last, with
+// the place the step keeps it.
+func (p *parser) inStep(st *Step) {
+	if p.names == nil || st.Test.Prefix == "" {
+		return
+	}
+	for i := len(p.names.List) - 1; i >= 0; i-- {
+		if u := &p.names.List[i]; u.Kind == UsePrefix {
+			if u.Prefix == st.Test.Prefix && u.test == nil {
+				u.test = &st.Test
+			}
+			return
+		}
+	}
 }
 
 func (p *parser) usePrefix(prefix string) {

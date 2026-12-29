@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 	"path/filepath"
@@ -361,16 +362,16 @@ func (s *Schema) hintDocs(root *xmltree.Node) []sourceDoc {
 	}
 	var out []sourceDoc
 	for _, loc := range locs {
-		path := filepath.Clean(filepath.Join(s.baseDir, loc))
+		path := filepath.Clean(fileuri.Join(s.baseDir, loc))
 		if d, ok := s.loaded[path]; ok && d.err == nil {
 			out = append(out, sourceDoc{d.text, path}) // part of the compiled set
 			continue
 		}
-		data, err := s.files.ReadFile(path)
+		data, err := s.files.ReadText(path)
 		if err != nil {
 			continue // hints are hints
 		}
-		out = append(out, sourceDoc{string(data), path})
+		out = append(out, sourceDoc{data, path})
 	}
 	return out
 }

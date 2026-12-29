@@ -146,7 +146,7 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 		attrGroups: map[xname]*attrGroupDef{},
 	}
 	seedXSIAttributes(sch)
-	defer func() { c.placeError(err) }()
+	defer func() { c.explainUnread(err); c.placeError(err) }()
 
 	// Resolve the include/import graph into a flat list of documents. Seed the
 	// visited set with the primary's content so a cyclic import that resolves
@@ -734,6 +734,7 @@ type compiler struct {
 	// (inline in element declarations) — so whole-schema checks like the
 	// restriction validator see inline derivations too.
 	allCTs []*ComplexType
+	unread []unreadDoc // documents that could not be read
 	// attrGroupRefs is set (XSD 1.1) where some attribute groups refer to each
 	// other in a circle: which groups each refers to.
 	attrGroupRefs map[xname][]xname

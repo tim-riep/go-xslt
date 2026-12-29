@@ -418,8 +418,16 @@ func (t *loopTest) eval(at int8, sub *Context) (bool, error) {
 	switch n.kind {
 	case loopAnd, loopOr:
 		l, err := t.eval(n.l, sub)
-		if err != nil || l == (n.kind == loopOr) {
-			return l, err
+		if err != nil {
+			if ValueError(err) { // as decidedByRight
+				if r, rerr := t.eval(n.r, sub); rerr == nil && r == (n.kind == loopOr) {
+					return r, nil
+				}
+			}
+			return false, err
+		}
+		if l == (n.kind == loopOr) {
+			return l, nil
 		}
 		return t.eval(n.r, sub)
 	case loopNot:

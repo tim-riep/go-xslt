@@ -91,6 +91,9 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 				// x/xinc01d.xsl, not a sibling of the outer include-0101b.xsl).
 				hrefBase = filepath.Dir(fileuri.StripFile(ownBase))
 			}
+			if hrefBase != "" {
+				hrefBase = embeddedBaseDir(child, hrefBase) // (include-0103)
+			}
 			subRoot, subBase, abs, err := c.loadFile(href, hrefBase, seen)
 			if err != nil {
 				return nil, errAt(child, "err:%s: %s", moduleErrCode(child, err), strings.TrimPrefix(err.Error(), "err:XTSE0165: "))
@@ -265,7 +268,7 @@ func (c *compiler) loadPackageRoot(abs string) (*xmltree.Node, error) {
 	if err != nil {
 		return nil, errAt(nil, "err:XTSE3000: package module %q cannot be read: %v", abs, err)
 	}
-	registerFeatures(doc, c.feat)
+	registerModule(doc, c.feat, abs)
 	doc.SetBase(fileURI(abs))
 	root := xmltree.RootElement(doc)
 	if root == nil {
@@ -331,8 +334,14 @@ func findEmbeddedModule(n *xmltree.Node, id string) *xmltree.Node {
 	return nil
 }
 
-// embeddedBaseDir applies the xml:base attributes in scope on an embedded
-// stylesheet module (outermost first) to the containing document's directory,
+// otherScheme reports whether the URI reference u has a scheme other than file.
+func otherScheme(u string) bool {
+	i := strings.IndexByte(u, ':')
+	return i > 1 && !strings.EqualFold(u[:i], "file") && strings.IndexByte(u[:i], '/') < 0
+}
+
+// embeddedBaseDir applies the xml:base attributes in scope on an element of a
+// stylesheet module (outermost first) to the directory of the document,
 // following relative-reference semantics: a base that does not end in "/"
 // contributes only its directory part.
 func embeddedBaseDir(el *xmltree.Node, dir string) string {
@@ -340,6 +349,9 @@ func embeddedBaseDir(el *xmltree.Node, dir string) string {
 	for cur := el; cur != nil; cur = cur.Parent {
 		if cur.Kind != xmltree.KindElement {
 			continue
+		}
+		if cur.EntityBase() != el.EntityBase() {
+			break // outside of the entity el is written in
 		}
 		if v, ok := cur.Attr(xmlURI, "base"); ok {
 			chain = append(chain, v)
@@ -352,14 +364,10 @@ func embeddedBaseDir(el *xmltree.Node, dir string) string {
 		} else {
 			b = ""
 		}
-		if b == "" {
-			continue
+		if b == "" || otherScheme(b) {
+			continue // (what is read is always a file)
 		}
-		if p := filepath.FromSlash(b); filepath.IsAbs(p) {
-			dir = p
-		} else {
-			dir = filepath.Join(dir, p)
-		}
+		dir = fileuri.Join(dir, b)
 	}
 	return dir
 }
@@ -399,9 +407,7 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 	if i := strings.IndexByte(path, '#'); i >= 0 {
 		path, fragment = path[:i], path[i+1:]
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(baseDir, path)
-	}
+	path = fileuri.Join(baseDir, xmltree.TrimSpace(path))
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, "", "", err
@@ -416,16 +422,16 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 		// tree instead of reading and parsing the file a second time.
 		doc, c.staticParsed[abs] = q[0], q[1:]
 	} else {
-		data, err := c.files.ReadFile(abs)
+		data, err := c.files.ReadText(abs)
 		if err != nil {
 			return nil, "", "", err
 		}
-		doc, err = xmltree.ParseLenient11WithBaseFS(string(data), filepath.Dir(abs), c.files)
+		doc, err = xmltree.ParseLenient11WithBaseFS(data, filepath.Dir(abs), c.files)
 		if err != nil {
 			return nil, "", "", err
 		}
 	}
-	registerFeatures(doc, c.feat)
+	registerModule(doc, c.feat, abs)
 	// This module's own retrieval location (its exact file, known here unlike
 	// the primary module's) becomes its intrinsic base-uri: document()/doc()
 	// calls with a relative href in THIS module resolve against ITS OWN
@@ -443,9 +449,7 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 			return nil, "", "", err
 		}
 		c.exclSeen = true // the module's root lies deeper than elsewhere
-		// An embedded module may carry xml:base (include-0103), which governs
-		// how ITS own xsl:include/import hrefs resolve.
-		return el, embeddedBaseDir(el, filepath.Dir(abs)), abs, nil
+		return el, filepath.Dir(abs), abs, nil
 	}
 	root := xmltree.RootElement(doc)
 	if root == nil {

@@ -87,15 +87,7 @@ func (r *standaloneResolver) path(uri string) string {
 	if i := strings.IndexByte(u, '#'); i >= 0 {
 		u = u[:i]
 	}
-	if strings.HasPrefix(u, "file:") {
-		if p, ok := fileuri.ToPath(u); ok {
-			u = p
-		}
-	}
-	if filepath.IsAbs(u) {
-		return u
-	}
-	return filepath.Join(r.baseDir, u)
+	return fileuri.Join(r.baseDir, u)
 }
 
 func (r *standaloneResolver) ResolveText(uri string) (string, bool) {
@@ -134,11 +126,11 @@ func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 		return nil, false
 	}
 	p := r.path(uri)
-	b, err := r.files.ReadFile(p)
+	text, err := r.files.ReadText(p)
 	if err != nil {
 		return nil, false
 	}
-	doc, err := xmltree.ParseLenient11WithBaseFS(string(b), filepath.Dir(p), r.files)
+	doc, err := xmltree.ParseLenient11WithBaseFS(text, filepath.Dir(p), r.files)
 	if err != nil {
 		return nil, false
 	}

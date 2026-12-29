@@ -448,6 +448,7 @@ func (eng *engine) patArgs() *xpath.ArgStack {
 	st := eng.patState()
 	if st.args == nil {
 		st.args = xpath.NewArgStack()
+		st.args.ShareTreeIDs(eng.treeIDs())
 	}
 	return st.args
 }
@@ -763,6 +764,9 @@ func (eng *engine) matchPattern(sc **evalScratch, p *xpath.Pattern, node *xmltre
 	eng.patternDepth++
 	ok, err := p.Match(node, ctx)
 	eng.patternDepth--
+	if eng.pendingErr != nil && ofValue(eng.pendingErr) {
+		eng.pendingErr = nil // of a global variable the pattern reads (§5.5.4)
+	}
 	eng.regexGroups = groups
 	return ok, err
 }

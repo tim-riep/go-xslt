@@ -60,3 +60,52 @@ func TestPlainNumberGeneralMatchesGeneral(t *testing.T) {
 		t.Fatalf("answered only %d comparisons", answered)
 	}
 }
+
+// TestPlainBoolGeneralMatchesGeneral does the same for nodes and a boolean.
+func TestPlainBoolGeneralMatchesGeneral(t *testing.T) {
+	doc, err := xmltree.Parse(`<r><v a="true">false</v><v a=" 1 ">0</v><v a="TRUE">x</v><v a=""><!--true--><?p 1?></v></r>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pool NodeSet
+	for _, c := range doc.Children[0].Children {
+		pool = append(append(pool, c, c.Attrs[0]), c.Children...)
+	}
+	typed := xmltree.NewText("true")
+	typed.SetTypeAnno(int32(XSboolean))
+	pool = append(pool, typed)
+	sets := []NodeSet{nil}
+	for i := range pool {
+		for j := range pool {
+			sets = append(sets, NodeSet{pool[i], pool[j]})
+		}
+		sets = append(sets, NodeSet{pool[i]})
+	}
+	answered := 0
+	for _, ns := range sets {
+		for _, b := range []Object{true, false, "true", nil} {
+			for _, op := range []string{"=", "!=", "<", ">="} {
+				for _, swap := range []bool{false, true} {
+					l, r := operand{nodes: ns, isNodes: true}, operand{v: b}
+					la, _ := atomizeNodes(ns)
+					ra, _ := Atomize(b)
+					if swap {
+						l, r, la, ra = r, l, ra, la
+					}
+					got, ok := plainBoolGeneral(op, &l, &r)
+					if !ok {
+						continue
+					}
+					answered++
+					want, err := generalComparisonItems(op, la, ra, &Context{})
+					if err != nil || got != want {
+						t.Fatalf("%v %s %v (swapped %v): %v, generally %v %v", la, op, ra, swap, got, want, err)
+					}
+				}
+			}
+		}
+	}
+	if answered < 150 {
+		t.Fatalf("answered only %d comparisons", answered)
+	}
+}

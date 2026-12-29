@@ -2362,8 +2362,19 @@ libxslt's time to where it is now:
   selects, and in the context of the instruction they are written in. In a mode with
   a few template rules those for other element names are left out before their
   patterns are looked at: 5 % fewer instructions for a stylesheet with several modes.
+- a seventy-seventh round took stylesheets from the field. The Schematron rules for
+  electronic invoices check an invoice with a third fewer instructions and half the
+  objects (EN 16931: 1.8 ms on the machine below), those of XRechnung in a tenth of
+  the time (0.6 ms instead of 7) and with 1 % of the memory, for their patterns that
+  begin with a parenthesis are no longer evaluated for every node. DocBook to FO takes
+  two thirds of the time and half the memory: the trees of the stylesheet's modules are
+  no longer copied for every run. In a program that uses a compiled stylesheet more
+  than once, the documents it reads with `doc()` and the stylesheets it calls with
+  `fn:transform` are kept while their files do not change, which takes 40 % off a
+  small document with DocBook xslTNG. `//name` is looked up in a list of the names once a
+  stylesheet has asked for a dozen of them.
 
-The sixth to seventy-sixth rounds were each measured on Linux (a 4-core x86-64
+The sixth to seventy-seventh rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

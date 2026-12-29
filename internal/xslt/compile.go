@@ -59,6 +59,36 @@ func isReservedNS(uri string) bool {
 type CompileError struct {
 	Line, Col int
 	Msg       string
+	el        *xmltree.Node // where it arose, if that is known
+	module    string        // of an error in a stylesheet fn:transform ran
+}
+
+// Module returns the file Line and Col are a place in, if it is not the first module
+// of the stylesheet.
+func (e *CompileError) Module() string {
+	if e.module != "" || e.Line == 0 {
+		return e.module
+	}
+	return moduleOf(e.el)
+}
+
+// inNested is an error of a stylesheet that fn:transform ran, whose first module is
+// path: that file is named with the place, and without one the place is dropped, for
+// it is none in the calling stylesheet.
+func inNested(err error, path string) error {
+	ce, ok := err.(*CompileError)
+	if !ok || ce.Line == 0 {
+		return err
+	}
+	cp := *ce
+	if cp.module = ce.Module(); cp.module == "" {
+		cp.module = path
+	}
+	if cp.module == "" {
+		cp.Line, cp.Col = 0, 0
+	}
+	cp.el = nil
+	return &cp
 }
 
 func (e *CompileError) Error() string { return e.Msg }
@@ -66,7 +96,7 @@ func (e *CompileError) Error() string { return e.Msg }
 func errAt(el *xmltree.Node, format string, args ...any) *CompileError {
 	e := &CompileError{Msg: fmt.Sprintf(format, args...)}
 	if el != nil {
-		e.Line, e.Col = int(el.Line), int(el.Col)
+		e.Line, e.Col, e.el = int(el.Line), int(el.Col), el
 	}
 	return e
 }
@@ -226,6 +256,9 @@ type VarDef struct {
 	// (static-027: q="{$p+10}" is 11, not 10).
 	staticVal xpath.Object
 	hasStatic bool
+	// unread: nothing in the stylesheet refers to this global variable, so it
+	// is not evaluated to find out whether that fails (XSLT 3.0 §2.14).
+	unread bool
 }
 
 // Template is a compiled template rule.
@@ -303,6 +336,10 @@ func finishTemplates(ss *Stylesheet) {
 
 // Stylesheet is a compiled stylesheet.
 type Stylesheet struct {
+	// nested are the stylesheets fn:transform compiled for this one.
+	nested nestedSheets
+	// kept are documents its runs have read.
+	kept keptDocs
 	// files is the compile's file guard (see CompileFromFS), nil for none.
 	files *fsaccess.Guard
 	// feat are the optional capabilities the stylesheet was compiled with.
@@ -990,7 +1027,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 		if !c.shadowSeen {
 			break
 		}
-		if err := resolveShadowAttrs(r, c.staticParams); err != nil {
+		if err := resolveShadowAttrs(r, c.staticParams, c.staticResolver()); err != nil {
 			return nil, err
 		}
 	}
@@ -2144,6 +2181,8 @@ func checkStripPreserveConflict(ss *Stylesheet) error {
 	return nil
 }
 
+// checkConflict is asked when every declaration is read, and files the tests of
+// long lists.
 func (s *spaceRules) checkConflict() error {
 	for _, a := range s.strip {
 		for _, b := range s.preserve {
@@ -2153,6 +2192,7 @@ func (s *spaceRules) checkConflict() error {
 			}
 		}
 	}
+	s.stripIdx, s.preserveIdx = indexSpace(s.strip), indexSpace(s.preserve)
 	return nil
 }
 
@@ -4327,16 +4367,21 @@ func mergeTextAcrossComments(nodes []*xmltree.Node) []*xmltree.Node {
 	out := make([]*xmltree.Node, 0, len(nodes))
 	var lastText *xmltree.Node // the merged node currently at the tail of out
 	var lastSrc *xmltree.Node  // the ORIGINAL node it was last extended from
+	at := 0                    // see onlyCommentsBetween
 	for _, n := range nodes {
 		if n.Kind == xmltree.KindComment || n.Kind == xmltree.KindPI {
 			continue // invisible: skipped without breaking an adjacent text run
 		}
-		if n.Kind == xmltree.KindText && lastText != nil && onlyCommentsBetween(lastSrc, n) {
-			merged := xmltree.NewText(lastText.Value + n.Value)
-			merged.Parent = lastText.Parent
-			merged.Line, merged.Col = lastText.Line, lastText.Col
-			out[len(out)-1] = merged
-			lastText, lastSrc = merged, n
+		if n.Kind == xmltree.KindText && lastText != nil && onlyCommentsBetween(lastSrc, n, &at) {
+			if lastText == lastSrc { // of the stylesheet's own tree
+				merged := xmltree.NewText(lastText.Value)
+				merged.Parent = lastText.Parent
+				merged.Line, merged.Col = lastText.Line, lastText.Col
+				out[len(out)-1] = merged
+				lastText = merged
+			}
+			lastText.AppendText(n.Value)
+			lastSrc = n
 			continue
 		}
 		out = append(out, n)
@@ -4353,28 +4398,23 @@ func mergeTextAcrossComments(nodes []*xmltree.Node) []*xmltree.Node {
 // comments and processing instructions between them. Without this check a text
 // node could be merged across a sibling the CALLER filtered out for its own
 // reasons — childNodesForBody drops xsl:param, so two text nodes separated by
-// one must stay separate.
-func onlyCommentsBetween(a, b *xmltree.Node) bool {
+// one must stay separate. a is not among the first *at siblings, and *at is moved
+// to its place: the caller goes through the siblings once.
+func onlyCommentsBetween(a, b *xmltree.Node, at *int) bool {
 	if a == nil || b == nil || a.Parent == nil || a.Parent != b.Parent {
 		return false
 	}
 	sibs := a.Parent.Children
-	ai, bi := -1, -1
-	for i, ch := range sibs {
-		if ch == a {
-			ai = i
-		}
-		if ch == b {
-			bi = i
-		}
+	for *at < len(sibs) && sibs[*at] != a {
+		*at++
 	}
-	if ai < 0 || bi < 0 || bi <= ai {
-		return false
-	}
-	for _, ch := range sibs[ai+1 : bi] {
-		if ch.Kind != xmltree.KindComment && ch.Kind != xmltree.KindPI {
+	for i := *at + 1; i < len(sibs); i++ {
+		if sibs[i] == b {
+			return true
+		}
+		if k := sibs[i].Kind; k != xmltree.KindComment && k != xmltree.KindPI {
 			return false
 		}
 	}
-	return true
+	return false
 }

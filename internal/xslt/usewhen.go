@@ -715,7 +715,7 @@ func (c *compiler) pruneChild(ch *xmltree.Node) (bool, error) {
 // with no document/focus) and in taking raw text rather than a pre-compiled
 // *avt (a shadow attribute's text is read straight off the source tree,
 // before the normal compiler ever sees it).
-func evalStaticAVT(s string, el *xmltree.Node, staticParams map[string]xpath.Object) (string, error) {
+func evalStaticAVT(s string, el *xmltree.Node, staticParams map[string]xpath.Object, res xpath.ResourceResolver) (string, error) {
 	a, err := parseAVTFor(el, s)
 	if err != nil {
 		return "", err
@@ -723,7 +723,7 @@ func evalStaticAVT(s string, el *xmltree.Node, staticParams map[string]xpath.Obj
 	if lit, ok := a.isConstant(); ok {
 		return lit, nil
 	}
-	env := &staticEnv{el: el, params: staticParams}
+	env := &staticEnv{el: el, params: staticParams, resolver: res}
 	var b strings.Builder
 	for _, part := range a.parts {
 		if part.expr == nil {
@@ -734,6 +734,7 @@ func evalStaticAVT(s string, el *xmltree.Node, staticParams map[string]xpath.Obj
 			Vars: env, NS: env, Funcs: env,
 			DefaultElemNS: xpathDefaultNS(el),
 			BaseURI:       xpath.NodeBaseURI(el, ""),
+			Resolver:      res,
 			HomeDoc:       staticHomeDoc(el),
 			NoFocus:       true,
 		})
@@ -765,7 +766,7 @@ func evalStaticAVT(s string, el *xmltree.Node, staticParams map[string]xpath.Obj
 // i.e. compiler.staticParams) are fully populated (every module's own
 // applyStatic call has already run) but BEFORE static validation
 // (validateTree) or normal compilation reads the real attributes.
-func resolveShadowAttrs(node *xmltree.Node, staticParams map[string]xpath.Object) error {
+func resolveShadowAttrs(node *xmltree.Node, staticParams map[string]xpath.Object, res xpath.ResourceResolver) error {
 	// Shadow attributes are an XSLT-INSTRUCTION mechanism only — an
 	// underscore-prefixed attribute on a literal result element is just an
 	// ordinary (if unusually spelled) OUTPUT attribute name, left completely
@@ -794,7 +795,7 @@ func resolveShadowAttrs(node *xmltree.Node, staticParams map[string]xpath.Object
 		}
 		for _, a := range shadows {
 			real := a.Local()[1:]
-			s, err := evalStaticAVT(a.Value, node, staticParams)
+			s, err := evalStaticAVT(a.Value, node, staticParams, res)
 			if err != nil {
 				return errAt(node, "shadow attribute _%s: %v", real, err)
 			}
@@ -805,7 +806,7 @@ func resolveShadowAttrs(node *xmltree.Node, staticParams map[string]xpath.Object
 		if ch.Kind != xmltree.KindElement {
 			continue
 		}
-		if err := resolveShadowAttrs(ch, staticParams); err != nil {
+		if err := resolveShadowAttrs(ch, staticParams, res); err != nil {
 			return err
 		}
 	}

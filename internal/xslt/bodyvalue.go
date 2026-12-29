@@ -194,6 +194,7 @@ func (eng *engine) textOfInstr(in instruction, r rt) (string, error) {
 		for _, w := range n.whens {
 			ok, err := eng.evalTest(w.test, w.el, r)
 			if err != nil {
+				eng.errAtElement(err, w.el)
 				return "", err
 			}
 			if ok {

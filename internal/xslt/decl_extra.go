@@ -327,7 +327,11 @@ func checkOneCallTemplate(ss *Stylesheet, el *xmltree.Node, name string) error {
 			if ss.feat.BackwardsCompatible && inBackwardsCompatScope(el) {
 				continue
 			}
-			return errAt(ch, "err:XTSE0680: xsl:call-template supplies non-tunnel parameter %q, but template %q has no matching non-tunnel xsl:param", pname, name)
+			hint := ""
+			if inBackwardsCompatScope(el) {
+				hint = " (XSLT 1.0 behavior ignores the parameter, but is not enabled: Features.BackwardsCompatible)"
+			}
+			return errAt(ch, "err:XTSE0680: xsl:call-template supplies non-tunnel parameter %q, but template %q has no matching non-tunnel xsl:param%s", pname, name, hint)
 		}
 	}
 	return nil

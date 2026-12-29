@@ -53,8 +53,8 @@ func TestCLIErrors(t *testing.T) {
 		{"transform: nothing to run", []string{"transform"}, 2, "no stylesheet (-s)"},
 		{"transform: output in a missing directory", []string{"transform", "-s", style, "-o", filepath.Join(dir, "no", "out"), src}, 1, "out"},
 		{"transform: a message", []string{"transform", "-s", style, "-d", dir, src}, 0, "note"},
-		{"transform: href climbs out", []string{"transform", "-s", style, "-d", dir, "-p", "href=../x.txt", src}, 1, "only relative paths inside"},
-		{"transform: absolute href", []string{"transform", "-s", style, "-d", dir, "-p", "href=file:///etc/x.txt", src}, 1, "only relative paths inside"},
+		{"transform: href climbs out", []string{"transform", "-s", style, "-d", dir, "-p", "href=../x.txt", src}, 1, "only paths inside"},
+		{"transform: absolute href", []string{"transform", "-s", style, "-d", dir, "-p", "href=file:///etc/x.txt", src}, 1, "only paths inside"},
 		{"transform: output directory is a file", []string{"transform", "-s", style, "-d", taken, src}, 1, "taken"},
 		{"transform: result is a directory", []string{"transform", "-s", style, "-d", filepath.Dir(dir), "-p", "href=" + filepath.Base(dir), src}, 1, filepath.Base(dir)},
 		{"validate: unknown flag", []string{"validate", "-frob"}, 2, "Usage: go-xslt validate"},
@@ -117,6 +117,32 @@ func TestCLIHelpAndVersion(t *testing.T) {
 		var so, se bytes.Buffer
 		if code := run([]string{args}, nil, &so, &se); code != 0 || !strings.HasPrefix(so.String(), want) || se.Len() > 0 {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", args, code, so.String(), se.String())
+		}
+	}
+}
+
+// An href may be a file: URI, as long as it leads into the directory.
+func TestInside(t *testing.T) {
+	dir := t.TempDir()
+	base := "file://" + filepath.ToSlash(dir)
+	for href, want := range map[string]string{
+		"a/b.xml":                  "a/b.xml",
+		"../b.xml":                 "",
+		"":                         "",
+		base + "/b.xml":            "b.xml",
+		"file:" + dir + "/c/b.xml": "c/b.xml",
+		base + "/a%20b.xml":        "a b.xml",
+		base + "/../b.xml":         "",
+		base + "/%2E%2E/b.xml":     "",
+		base + "x/b.xml":           "",
+		base:                       "",
+		"file:///etc/x.txt":        "",
+		"file://host/etc/x.txt":    "",
+		"file:b.xml":               "",
+		"/etc/x.txt":               "",
+	} {
+		if got, ok := inside(dir, href); ok != (want != "") || ok && filepath.ToSlash(got) != want {
+			t.Errorf("inside(%q) = %q %v, want %q", href, got, ok, want)
 		}
 	}
 }

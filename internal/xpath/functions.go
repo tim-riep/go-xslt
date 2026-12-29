@@ -579,11 +579,6 @@ func isSetFunc(local string) bool {
 	return false
 }
 
-// fusedSetFunc answers fn:count, exists, empty, boolean and not of the
-// argument e when that evaluates to a node set — unboxed for a path, or as
-// a NodeSet value — as the implementations do (count counts the items of
-// the set, which it did through a copy of them as a slice; the others take
-// its effective boolean value). Any other value takes the ordinary call.
 // countsBy sets s.counting to the plan of the lookup that e's value is, when
 // that can say how many nodes it finds without finding them.
 func (s *ArgStack) countsBy(e Expr) bool {
@@ -606,6 +601,11 @@ func (s *ArgStack) countsBy(e Expr) bool {
 	return true
 }
 
+// fusedSetFunc answers fn:count, exists, empty, boolean and not of the
+// argument e when that evaluates to a node set — unboxed for a path, or as
+// a NodeSet value — as the implementations do (count counts the items of
+// the set, which it did through a copy of them as a slice; the others take
+// its effective boolean value). Any other value takes the ordinary call.
 func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 	var ns NodeSet
 	var v Object
@@ -655,6 +655,9 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 	if !isPath || v != nil {
 		set, isSet := v.(NodeSet)
 		if !isSet {
+			if b, ok := v.(bool); ok && (local == "not" || local == "boolean") {
+				return b != (local == "not"), nil
+			}
 			return dispatchFunc(prefix, local, []Object{v}, ctx)
 		}
 		ns = set

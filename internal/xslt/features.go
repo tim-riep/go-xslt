@@ -55,6 +55,8 @@ var featureRegistry sync.Map // weak.Pointer[xmltree.Node] -> *featEntry
 type featEntry struct {
 	key weak.Pointer[xmltree.Node]
 	f   Features
+	// module is the file of a module that is not the stylesheet's first one.
+	module string
 }
 
 // lastFeatures is the entry featuresAt found last: a stylesheet's elements
@@ -64,13 +66,16 @@ type featEntry struct {
 var lastFeatures atomic.Pointer[featEntry]
 
 // registerFeatures records f for the stylesheet module whose tree contains n.
-func registerFeatures(n *xmltree.Node, f Features) {
+func registerFeatures(n *xmltree.Node, f Features) { registerModule(n, f, "") }
+
+// registerModule is registerFeatures for the module read from the given file.
+func registerModule(n *xmltree.Node, f Features, file string) {
 	root := rootOfNode(n)
 	if root == nil {
 		return
 	}
 	k := weak.Make(root)
-	weakStore(&featureRegistry, root, &featEntry{key: k, f: f})
+	weakStore(&featureRegistry, root, &featEntry{key: k, f: f, module: file})
 	// A root registered again (the same features, in practice) must not be
 	// answered from the entry it replaced.
 	if e := lastFeatures.Load(); e != nil && e.key == k {
@@ -98,6 +103,17 @@ func featuresAt(el *xmltree.Node) Features {
 		return e.f
 	}
 	return DefaultFeatures()
+}
+
+// moduleOf returns the file of the module el is written in, "" for the first one of a
+// stylesheet, whose place only the host knows.
+func moduleOf(el *xmltree.Node) string {
+	if el != nil {
+		if v, ok := featureRegistry.Load(weak.Make(rootOfNode(el))); ok {
+			return v.(*featEntry).module
+		}
+	}
+	return ""
 }
 
 // weakStore stores v under a weak key for root in m and removes the entry

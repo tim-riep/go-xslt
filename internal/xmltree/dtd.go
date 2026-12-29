@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 )
 
@@ -306,12 +307,12 @@ func (d *dtd) loadFile(path string, files *fsaccess.Guard) (string, bool, error)
 	if d.baseDir == "" {
 		return "", false, nil
 	}
-	data, err := files.ReadFile(path)
+	data, err := files.ReadText(path)
 	if err != nil {
 		return "", false, nil
 	}
 	d.budget.read += len(data)
-	text, err := decodeEntity(string(data))
+	text, err := decodeEntity(data)
 	if d.repair != nil {
 		text = d.repair.Replace(text)
 	}
@@ -410,9 +411,7 @@ func (r *dtdReader) externalSubset(sys string) error {
 // entityPath is the file a system identifier written in dir means. It becomes
 // the entity's base URI (applyEntityBases), so it has to be absolute.
 func entityPath(dir, sys string) string {
-	if !filepath.IsAbs(sys) {
-		sys = filepath.Join(dir, sys)
-	}
+	sys = fileuri.Join(dir, sys)
 	if abs, err := filepath.Abs(sys); err == nil {
 		return abs
 	}

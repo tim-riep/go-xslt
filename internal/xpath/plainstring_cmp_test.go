@@ -77,6 +77,9 @@ func TestPlainStringGeneralMatchesGeneral(t *testing.T) {
 			for _, swap := range []bool{false, true} {
 				l := operand{nodes: ns, isNodes: true}
 				r := operand{v: other}
+				if trial%3 == 0 {
+					l = operand{v: others[trial/3%len(others)]} // no nodes at all
+				}
 				if swap {
 					l, r = r, l
 				}

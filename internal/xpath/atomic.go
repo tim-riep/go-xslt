@@ -234,8 +234,17 @@ func (a *Atomic) withSchemaType(n *xmltree.SchemaTypeName) *Atomic {
 func NewString(s string) *Atomic  { return &Atomic{T: XSstring, s: s} }
 func NewUntyped(s string) *Atomic { return &Atomic{T: XSuntypedAtomic, s: s} }
 func NewAnyURI(s string) *Atomic  { return &Atomic{T: XSanyURI, s: s} }
-func NewBool(b bool) *Atomic      { return &Atomic{T: XSboolean, b: b} }
 func NewDouble(f float64) *Atomic { return &Atomic{T: XSdouble, f: f} }
+
+// NewBool returns one of two atoms that all share (an atom never changes).
+func NewBool(b bool) *Atomic {
+	if b {
+		return &atomTrue
+	}
+	return &atomFalse
+}
+
+var atomTrue, atomFalse = Atomic{T: XSboolean, b: true}, Atomic{T: XSboolean}
 
 // NewFloat rounds to single precision: the xs:float value space is IEEE
 // binary32, so xs:float(1.01) is 1.0099999904632568 and is NOT equal to

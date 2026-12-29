@@ -1,10 +1,14 @@
 package xsd
 
 import (
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/tim-riep/go-xslt/internal/fileuri"
+	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
@@ -225,10 +229,38 @@ func (c *compiler) readSchema(path string) (string, error) {
 	if d, ok := c.sch.loaded[path]; ok {
 		return d.text, d.err
 	}
-	data, err := c.sch.files.ReadFile(path)
-	d := loadedDoc{text: string(data), err: err}
+	data, err := c.sch.files.ReadText(path)
+	d := loadedDoc{text: data, err: err}
 	c.sch.loaded[path] = d
 	return d.text, d.err
+}
+
+// unreadDoc is a schema document for the namespace ns that could not be read. That
+// is no error in itself (Structures 1.1 §4.2.6.2), but why its components are missing.
+type unreadDoc struct {
+	ns, loc string
+	err     error
+}
+
+// explainUnread adds to the error of a name that nothing declares which document of
+// its namespace could not be read, and why.
+func (c *compiler) explainUnread(err error) {
+	e, ok := err.(*Error)
+	if !ok || e.Code != "src-resolve" {
+		return
+	}
+	for _, d := range c.unread {
+		if d.ns != "" && strings.Contains(e.Message, "{"+d.ns+"}") || d.ns == "" && !strings.Contains(e.Message, "{") {
+			why := "it does not exist"
+			if errors.Is(d.err, fsaccess.ErrOutsideRoots) {
+				why = "it is outside of the allowed directories"
+			} else if !errors.Is(d.err, fs.ErrNotExist) {
+				why = "it could not be read"
+			}
+			e.Message += " (the schema document " + strconv.Quote(xmltree.TrimSpace(d.loc)) + " was not used: " + why + ")"
+			return
+		}
+	}
 }
 
 func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*schemaDoc, visited map[string]bool, adoptNs string) error {
@@ -309,7 +341,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			if !ok || baseDir == "" {
 				continue // import with no location: components simply unavailable
 			}
-			path := filepath.Clean(filepath.Join(baseDir, loc))
+			path := filepath.Clean(fileuri.Join(baseDir, xmltree.TrimSpace(loc)))
 			if ch.Local() == "override" && c.sch.version == Version11 {
 				// src-override: distinct {kind, name} among one override's
 				// children (over021).
@@ -397,6 +429,11 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			visited[path] = true
 			data, err := c.readSchema(path)
 			if err != nil {
+				ns, _ := ch.AttrLocal("namespace")
+				if ch.Local() != "import" {
+					ns = sd.tns
+				}
+				c.unread = append(c.unread, unreadDoc{ns, loc, err})
 				continue // unresolvable location — skip
 			}
 			doc, err := c.trees.parse(data)
@@ -465,6 +502,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 	visited[key] = true
 	data, err := c.readSchema(path)
 	if err != nil {
+		c.unread = append(c.unread, unreadDoc{sd.tns, loc, err})
 		return nil // unresolvable location: components simply unavailable
 	}
 	doc, err := c.trees.parse(data)

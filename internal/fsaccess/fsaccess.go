@@ -20,7 +20,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"unsafe"
 )
 
 // ErrOutsideRoots reports a read the guard refuses.
@@ -29,6 +32,60 @@ var ErrOutsideRoots = errors.New("file access outside the allowed directories")
 // Guard confines file reads to its root directories.
 type Guard struct {
 	roots []string // absolute, cleaned, symlinks resolved
+	all   bool     // every file: what a nil Guard says
+	log   *Log     // told of every read, when set
+}
+
+// Log is what was read through a Guard made by Logged.
+type Log struct {
+	mu    sync.Mutex
+	done  bool
+	Other bool // a directory was listed, or a file read as a stream
+	// File is called with the name of every file before it is read, whether it is
+	// there or not; Read with what it holds.
+	File func(path string)
+	Read func(content []byte)
+}
+
+// Logged returns a Guard that allows what g does and notes in l what is read.
+func (g *Guard) Logged(l *Log) *Guard {
+	if g == nil {
+		return &Guard{all: true, log: l}
+	}
+	return &Guard{roots: g.roots, all: g.all, log: l}
+}
+
+// Close ends the notes: what is read later is not in them.
+func (l *Log) Close() {
+	l.mu.Lock()
+	l.done = true
+	l.mu.Unlock()
+}
+
+func (l *Log) readFile(path string) ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.done {
+		return os.ReadFile(path)
+	}
+	l.File(path)
+	b, err := os.ReadFile(path)
+	l.Read(b)
+	return b, err
+}
+
+func (l *Log) other() {
+	l.mu.Lock()
+	l.Other = l.Other || !l.done
+	l.mu.Unlock()
+}
+
+// Same reports whether g and h allow the same files.
+func (g *Guard) Same(h *Guard) bool {
+	if g == nil || h == nil {
+		return (g == nil || g.all) && (h == nil || h.all)
+	}
+	return g.all == h.all && slices.Equal(g.roots, h.roots)
 }
 
 // New returns a Guard that allows reads under the given directories (and
@@ -58,7 +115,7 @@ func New(dirs ...string) *Guard {
 // exist is judged by its nearest existing ancestor, so the caller gets its
 // ordinary "not found" rather than a refusal for a missing file inside a root.
 func (g *Guard) Check(path string) error {
-	if g == nil {
+	if g == nil || g.all {
 		return nil
 	}
 	abs, err := filepath.Abs(path)
@@ -82,13 +139,25 @@ func (g *Guard) ReadFile(path string) ([]byte, error) {
 	if err := g.Check(path); err != nil {
 		return nil, err
 	}
+	if g != nil && g.log != nil {
+		return g.log.readFile(path)
+	}
 	return os.ReadFile(path)
+}
+
+// ReadText is ReadFile giving the text, without a copy of it.
+func (g *Guard) ReadText(path string) (string, error) {
+	b, err := g.ReadFile(path)
+	return unsafe.String(unsafe.SliceData(b), len(b)), err // (nobody else has b)
 }
 
 // Open is os.Open behind Check.
 func (g *Guard) Open(path string) (io.ReadCloser, error) {
 	if err := g.Check(path); err != nil {
 		return nil, err
+	}
+	if g != nil && g.log != nil {
+		g.log.other()
 	}
 	return os.Open(path)
 }
@@ -97,6 +166,9 @@ func (g *Guard) Open(path string) (io.ReadCloser, error) {
 func (g *Guard) ReadDir(path string) ([]fs.DirEntry, error) {
 	if err := g.Check(path); err != nil {
 		return nil, err
+	}
+	if g != nil && g.log != nil {
+		g.log.other()
 	}
 	return os.ReadDir(path)
 }

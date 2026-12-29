@@ -210,6 +210,11 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		return tryErr
 	}
+	if eng.ofGlobal(tryErr) {
+		// It did not arise in the try part, which only reads the variable (§8.3;
+		// try-028).
+		return tryErr
+	}
 	errEl := eng.errEl
 	eng.errEl = savedErrEl
 
@@ -295,10 +300,13 @@ func tcErrorDescription(err error, code xmltree.Name) xpath.Object {
 // what the tests accept.
 func tcErrorLocation(err error, errEl, tryEl *xmltree.Node) (xpath.Object, xpath.Object, xpath.Object) {
 	line, col := 0, 0
+	el, file := errEl, ""
 	if ce, ok := err.(*CompileError); ok {
-		line, col = ce.Line, ce.Col
+		line, col, file = ce.Line, ce.Col, ce.module
+		if line > 0 && ce.el != nil {
+			el = ce.el
+		}
 	}
-	el := errEl
 	if el == nil {
 		el = tryEl
 	}
@@ -306,7 +314,9 @@ func tcErrorLocation(err error, errEl, tryEl *xmltree.Node) (xpath.Object, xpath
 		line, col = int(el.Line), int(el.Col)
 	}
 	var module xpath.Object = xpath.Sequence{}
-	if el != nil {
+	if file != "" {
+		module = xpath.NewString(fileURI(file))
+	} else if el != nil {
 		if base := xpath.NodeBaseURI(el, ""); base != "" {
 			module = xpath.NewString(base)
 		}

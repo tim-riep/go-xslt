@@ -65,7 +65,7 @@ export function Editor({ value, onChange, diagnostics = [], readOnly = false, la
       linter((view): CMDiagnostic[] => {
         const doc = view.state.doc;
         return diagnostics
-          .filter((d) => d.line > 0)
+          .filter((d) => d.line > 0 && !d.document)
           .map((d) => {
             const from = offsetOf(doc as any, d.line, d.col || 1);
             // Highlight to end of the line when no precise column span is known.

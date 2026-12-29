@@ -12,6 +12,51 @@ import (
 type spaceRules struct {
 	strip    []spaceTest // xsl:strip-space element name-tests
 	preserve []spaceTest // xsl:preserve-space element name-tests
+
+	// For a long list: the tests that can match by local name, the wildcards
+	// left. Made by checkConflict, when every declaration is read; nil for a
+	// short list, and for rules made another way, which are searched.
+	stripIdx, preserveIdx *spaceIndex
+}
+
+// spaceIndexMin is the length of a list from which looking a name up is
+// faster than comparing it with every test.
+const spaceIndexMin = 9
+
+// spaceIndex files the name tests of one list.
+type spaceIndex struct {
+	byLocal map[string][]spaceTest // "p:local" and "*:local"
+	wild    []spaceTest            // "*" and "p:*"
+}
+
+func indexSpace(set []spaceTest) *spaceIndex {
+	if len(set) < spaceIndexMin {
+		return nil
+	}
+	x := &spaceIndex{byLocal: make(map[string][]spaceTest, len(set))}
+	for _, t := range set {
+		if t.kind == 2 || t.kind == 1 && t.anyNS {
+			x.byLocal[t.local] = append(x.byLocal[t.local], t)
+		} else {
+			x.wild = append(x.wild, t)
+		}
+	}
+	return x
+}
+
+// bestOf is spaceMatchBest(set, name), by way of the index where there is one.
+func (x *spaceIndex) bestOf(set []spaceTest, name xmltree.Name) (prec, rank int, ok bool) {
+	if x == nil {
+		return spaceMatchBest(set, name)
+	}
+	prec, rank, ok = spaceMatchBest(x.byLocal[name.Local], name)
+	if len(x.wild) > 0 {
+		// A wildcard is less specific than a name, but not than "*:local".
+		if p, r, k := spaceMatchBest(x.wild, name); k && (!ok || p > prec || p == prec && r > rank) {
+			return p, r, true
+		}
+	}
+	return prec, rank, ok
 }
 
 // keepAllSpace are the rules of a package without such declarations.
@@ -154,8 +199,8 @@ func simpleContentTyped(n *xmltree.Node) bool {
 // spaceStripped decides strip vs preserve for an element name: the more
 // specific of the two lists wins (exact name > pre:* > *); preserve wins ties.
 func (s *spaceRules) stripped(name xmltree.Name) bool {
-	sPrec, sRank, sOK := spaceMatchBest(s.strip, name)
-	pPrec, pRank, pOK := spaceMatchBest(s.preserve, name)
+	sPrec, sRank, sOK := s.stripIdx.bestOf(s.strip, name)
+	pPrec, pRank, pOK := s.preserveIdx.bestOf(s.preserve, name)
 	switch {
 	case !sOK:
 		return false

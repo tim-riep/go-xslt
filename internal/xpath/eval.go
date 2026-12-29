@@ -258,6 +258,8 @@ type ArgStack struct {
 	sibs *sibMemos
 	// ids remembers the documents fn:id and fn:idref searched last.
 	ids *idIndexes
+	// trees are the numbers of the trees fn:generate-id has seen.
+	trees *TreeIDs
 	// paths holds the paths evaluated twice from one start (pathMemo),
 	// memoNodes the size of their sets, memoBusy the one being evaluated
 	// for its memo.
@@ -316,6 +318,7 @@ type ArgStack struct {
 	counting    *lookupPlan   // the reader wants to know only how many it picks
 	cut         cutMemo       // runvalues.go
 	holders     [2]holderMemo // pathmemo.go: with children, with element children
+	names       nameIndex     // nameindex.go
 }
 
 // TreesReused tells s that its host builds one tree after another from the
@@ -2409,6 +2412,26 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 				continue
 			}
 		}
+		if step.Axis == "descendant-or-self" && bufs != nil && i+1 < len(n.Steps) && attrsStep(step, n.Steps[i+1], ctx) {
+			cn := one
+			if cn == nil && len(current) == 1 {
+				cn = current[0]
+			}
+			if cn != nil {
+				one = nil
+				i++
+				ns, own, err := bufs.attrsBelow(nxt[:0], n.Steps[i], cn, ctx)
+				if err != nil {
+					bufs.giveNodes(cur, nxt)
+					return nil, nil, false, err
+				}
+				current, inScratch = ns, own
+				if own {
+					cur, nxt = ns[:0], cur
+				}
+				continue
+			}
+		}
 		last := i == len(n.Steps)-1
 		if last && lim != 0 && step.Postfix == nil {
 			from := current
@@ -2711,7 +2734,7 @@ func unionStep(e Expr) *Step {
 	st := p.Steps[0]
 	if st.Postfix != nil || st.Fuse != nil || len(st.Preds) > 0 ||
 		(st.Axis != "child" && st.Axis != "attribute") ||
-		st.Test.Prefix != "" || st.Test.Braced {
+		st.Test.Prefix != "" || st.Test.URI == nsXMLNS {
 		return nil
 	}
 	return st
@@ -2803,12 +2826,31 @@ func evalPathPredicate(p *PathExpr, sub *Context) (ns NodeSet, v Object, err err
 // treat specially (no context node, an atomic one, a PatternTop, the
 // nesting limit its two nested evalExpr calls would reach).
 func evalStepUnion(ls, rs *Step, ctx *Context) (Object, error) {
+	if bufs := argStackOf(ctx); bufs != nil && namesOne(&ls.Test) && namesOne(&rs.Test) {
+		// "a|b" keeps few of the children: built in a lent array, and a set of
+		// its own of the size it comes to.
+		buf := bufs.takeNodes()
+		ns, err := evalStepUnionInto(ls, rs, ctx, buf)
+		if err != nil {
+			bufs.giveNodes(buf, nil)
+			return nil, err
+		}
+		out := detachNodes(ns)
+		if cap(ns) > cap(buf) {
+			buf = ns
+		}
+		bufs.giveNodes(buf, nil)
+		return out, nil
+	}
 	ns, err := evalStepUnionInto(ls, rs, ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	return ns, nil
 }
+
+// namesOne reports whether t is the test for one name.
+func namesOne(t *NodeTest) bool { return t.Kind == testName && !t.AnyName && !t.WildNS }
 
 // evalStepUnionInto is evalStepUnion building its result in buf's array when
 // that has room for every candidate.
@@ -3379,21 +3421,49 @@ func evalBool(e Expr, ctx *Context) (bool, error) {
 	return EffectiveBoolErr(v)
 }
 
+// decidedByRight is the value of an and/or whose left operand failed with err:
+// a right operand that decides the value alone does so (XPath 3.1 §3.8 leaves
+// the choice, but not in 1.0 compatibility mode), any other leaves the error.
+// A rule of a validation, xs:decimal(x) = y or not(x), then has an answer for a
+// document that is wrong elsewhere, in whatever order it was written.
+func decidedByRight(n *BinaryExpr, or bool, err error, ctx *Context) (Object, error) {
+	if !ctx.BC10 && ValueError(err) {
+		if ok, rerr := evalBool(n.R, ctx); rerr == nil && ok == or {
+			return ok, nil
+		}
+	}
+	return nil, err
+}
+
+// ValueError reports whether err is about the values of an expression: not a
+// limit of the processor, a cancellation, an xsl:message that terminates or an
+// error the expression raised on purpose.
+func ValueError(err error) bool {
+	msg := err.Error()
+	i := strings.Index(msg, "err:")
+	if i < 0 {
+		return false
+	}
+	code := msg[i+4:]
+	return strings.HasPrefix(code, "XPTY") || strings.HasPrefix(code, "XPDY0002") ||
+		strings.HasPrefix(code, "FO") && !strings.HasPrefix(code, "FOER")
+}
+
 func evalBinary(n *BinaryExpr, ctx *Context) (Object, error) {
 	if or := n.Op == "or"; or || n.Op == "and" {
 		var ok bool
 		var err error
 		if p, isPath := n.L.(*PathExpr); isPath {
 			if ok, err = evalBool(p, ctx); err != nil {
-				return nil, err
+				return decidedByRight(n, or, err, ctx)
 			}
 		} else {
 			v, err := evalExpr(n.L, ctx)
 			if err != nil {
-				return nil, err
+				return decidedByRight(n, or, err, ctx)
 			}
 			if ok, err = EffectiveBoolErr(v); err != nil {
-				return nil, err
+				return decidedByRight(n, or, err, ctx)
 			}
 		}
 		if ok == or {
@@ -4095,11 +4165,13 @@ func concatPart(part Expr, ctx *Context) (string, error) {
 	return itemString(it), nil
 }
 
+const nsXMLNS = "http://www.w3.org/2000/xmlns/"
+
 // checkStepNames reports a step of path n whose name test cannot be resolved.
 func checkStepNames(n *PathExpr, ctx *Context) error {
 	for _, step := range n.Steps {
 		p := step.Test.Prefix
-		if step.Test.Braced && step.Test.URI == "http://www.w3.org/2000/xmlns/" {
+		if step.Test.Braced && step.Test.URI == nsXMLNS {
 			// The xmlns namespace can never be the namespace of a name test
 			// (eqname-910: XQST0070).
 			return fmt.Errorf("err:XQST0070: the xmlns namespace URI cannot be used in a name")

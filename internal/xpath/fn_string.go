@@ -2,9 +2,7 @@ package xpath
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
-	"unsafe"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"golang.org/x/text/unicode/norm"
@@ -280,31 +278,10 @@ func fnGenerateID(c *Context, a []Object) (Object, error) {
 		}
 		n = nd
 	}
-	// n.Order() is assigned per-tree: xmltree.Parse numbers each parsed
-	// document from 0, and a constructed result-tree fragment (an xsl:variable
-	// holding element content, a document() call, xsl:copy's temp trees, …)
-	// is never renumbered at all, defaulting to 0 throughout. Order() alone
-	// therefore collides across trees — two nodes from different document()
-	// calls, or from different temporary trees, can share the same order
-	// (xslt30 key-042). Fold in the containing tree's identity (its root
-	// node's address, stable for the process's lifetime) so generate-id()
-	// stays unique across every tree reachable in one execution, not just
-	// within one.
-	//
-	// The id is "d", "t" and the root's address as fmt's %p writes it ("0x"
-	// and lowercase hex), "n" and the order — built in one buffer rather
-	// than through Sprintf and three concatenations.
+	// The order is that of the node within its tree, so the tree belongs to the id
+	// (key-042).
 	var buf [48]byte
-	b := append(buf[:0], "dt0x"...)
-	b = strconv.AppendUint(b, uint64(uintptr(unsafe.Pointer(n.Root()))), 16)
-	b = append(b, 'n')
-	b = strconv.AppendInt(b, int64(n.Order()), 10)
-	if n.Kind == xmltree.KindNamespace {
-		// An in-scope namespace node inherited from an ancestor shares its
-		// element's document-order slot (xmltree.NewInheritedNamespace), so the
-		// prefix is needed to keep IDs unique (generate-id-011).
-		b = append(append(b, "ns"...), n.Local()...)
-	}
+	b := c.treeIDs().appendNodeID(buf[:0], n)
 	// The id is returned as the plain string (an xs:string item, as
 	// fn:concat's and fn:string-join's results are), not boxed in an
 	// Atomic of its own.

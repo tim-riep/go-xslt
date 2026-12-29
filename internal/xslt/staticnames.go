@@ -87,6 +87,8 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 			}
 		}
 		switch u.Kind {
+		case xpath.UsePrefix:
+			u.Rebind(uri)
 		case xpath.UseType:
 			if uri != xsNS && schemaForElement(el) == nil && !inForwardsCompatScope(el) {
 				return errAt(el, "err:XPST0051: there is no type %s", u)
@@ -140,9 +142,49 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 	return nil
 }
 
+// markUnread finds the global variables no expression refers to but, perhaps,
+// one in the declaration of another such variable (VarDef.unread).
+func (c *compiler) markUnread(ss *Stylesheet) {
+	if len(ss.globals) == 0 {
+		return
+	}
+	decls := make(map[*xmltree.Node]*VarDef, len(ss.globals))
+	byName := make(map[xmltree.Name][]*VarDef, len(ss.globals))
+	for _, g := range ss.globals {
+		g.unread = true
+		decls[g.el] = g
+		name := xmltree.Name{Space: g.name.Space, Local: g.name.Local}
+		byName[name] = append(byName[name], g)
+	}
+	reads := map[*VarDef][]xmltree.Name{} // by the variables that are unread so far
+	var read func(name xmltree.Name)
+	read = func(name xmltree.Name) {
+		for _, g := range byName[name] {
+			if g.unread {
+				g.unread = false
+				for _, n := range reads[g] {
+					read(n)
+				}
+			}
+		}
+	}
+	for _, o := range c.openNames {
+		if o.name.Kind != xpath.UseVar {
+			continue
+		}
+		name := xmltree.Name{Space: o.uri, Local: o.name.Local}
+		if g := decls[topDecl(o.el)]; g != nil && g.unread {
+			reads[g] = append(reads[g], name)
+		} else {
+			read(name)
+		}
+	}
+}
+
 // checkOpenNames checks the names that were left open, now that every
 // declaration of ss is known.
 func (c *compiler) checkOpenNames(ss *Stylesheet) error {
+	c.markUnread(ss)
 	if len(c.openNames) == 0 {
 		return nil
 	}

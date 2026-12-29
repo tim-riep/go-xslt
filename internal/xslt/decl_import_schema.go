@@ -349,10 +349,10 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 		return c.hostSchemaFor(ns)
 	}
 	path := loc
-	if !filepath.IsAbs(path) && dir != "" {
-		path = filepath.Join(dir, path)
+	if dir != "" {
+		path = fileuri.Join(dir, path)
 	}
-	data, rerr := c.files.ReadFile(path)
+	data, rerr := c.files.ReadText(path)
 	if rerr != nil {
 		// Not an error in itself (§3.16): a hint that leads nowhere simply
 		// contributes no components — but the HOST may still have a schema
@@ -368,7 +368,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	// document with no target namespace. Checked only for a document the
 	// declaration's own @schema-location actually resolved — a host-supplied
 	// one (hostSchemaFor) is already matched on its namespace by construction.
-	if tns := schemaTargetNamespace(string(data)); xmltree.TrimSpace(tns) != xmltree.TrimSpace(ns) {
+	if tns := schemaTargetNamespace(data); xmltree.TrimSpace(tns) != xmltree.TrimSpace(ns) {
 		// @schema-location is only a HINT (§3.16: the processor "is not
 		// required to use" it, and may locate the components "in any way
 		// described by [XML Schema Part 1]"), so a hint pointing at the wrong
@@ -382,7 +382,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 		return "", "", errAt(el, "err:XTSE0220: xsl:import-schema names namespace %q but %s has target namespace %q",
 			xmltree.TrimSpace(ns), loc, xmltree.TrimSpace(tns))
 	}
-	return string(data), filepath.Dir(path), nil
+	return data, filepath.Dir(path), nil
 }
 
 // hostSchemaFor returns the host-offered schema document for namespace ns, if

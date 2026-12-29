@@ -317,19 +317,18 @@ func serAdaptiveItem(it Item, p serParams) (string, error) {
 		// unaffected. The character map is handed to the xml serializer, which
 		// applies it INSTEAD of escaping (a pre-mapped tree would have its
 		// replacement text escaped again: character-map-026's &apos;).
-		var cmap map[rune]string
-		if len(p.charMaps) > 0 {
-			cmap = make(map[rune]string, len(p.charMaps))
-			for k, rep := range p.charMaps {
-				for _, r := range k {
-					cmap[r] = rep
-				}
+		// The other parameters are passed on too, but for the byte order mark
+		// (§10.1).
+		if err := p.conflict(true); err != nil {
+			return "", err
+		}
+		opts := p.options("xml")
+		if p.doctypeSystem != "" || p.standalone != "" {
+			if err := serCheckDocument([]Item{v}, &p); err != nil {
+				return "", err
 			}
 		}
-		return xmltree.Serialize(v, xmltree.SerializeOptions{
-			Method: "xml", Indent: p.indent, OmitXMLDeclaration: p.omitXMLDecl,
-			Encoding: p.encoding, XMLVersion: p.version, CharacterMap: cmap,
-		}), nil
+		return serNode(v, opts)
 	case *Map:
 		var b strings.Builder
 		b.WriteString("map{")
@@ -1261,6 +1260,76 @@ type serParams struct {
 	doctypePublic string
 	doctypeSystem string
 	normForm      string // normalization-form
+	mediaType     string // media-type
+	noEscapeURI   bool   // escape-uri-attributes="no"
+}
+
+// options is what the serializer is told for a method that writes nodes.
+func (p *serParams) options(method string) xmltree.SerializeOptions {
+	o := xmltree.SerializeOptions{
+		Method:              method,
+		Indent:              p.indent,
+		OmitXMLDeclaration:  p.omitXMLDecl,
+		Encoding:            p.encoding,
+		Standalone:          p.standalone,
+		CDATAElements:       p.cdataElems,
+		SuppressIndentation: p.suppressInd,
+		XMLVersion:          p.version,
+		UndeclarePrefixes:   p.undeclarePfx,
+		CharacterMap:        serCharMap(p.charMaps),
+		DoctypePublic:       p.doctypePublic,
+		DoctypeSystem:       p.doctypeSystem,
+		NormalizationForm:   p.normForm,
+	}
+	if method == "html" || method == "xhtml" {
+		o.HTMLVersion = p.htmlVersion
+		o.IncludeContentType = !p.noContentType
+		o.MediaType = p.mediaType
+		o.NoEscapeURIAttributes = p.noEscapeURI
+	}
+	return o
+}
+
+// conflict reports parameters that contradict one another, or that the method
+// cannot follow.
+func (p *serParams) conflict(xmlLike bool) error {
+	if (p.method == "html" || p.method == "text") && p.encoding != "" && !xmltree.OutputEncodingSupported(p.encoding) {
+		return fmt.Errorf("err:SESU0007: unsupported encoding %q", p.encoding) // the xml methods take UTF-8 (§5.1.3)
+	}
+	if !xmlLike {
+		return nil
+	}
+	if p.undeclarePfx && (p.version == "" || p.version == "1.0") { // Serialization 3.1 §5.1.8
+		return fmt.Errorf("err:SEPM0010: undeclare-prefixes=yes requires version 1.1")
+	}
+	if p.omitXMLDecl { // Serialization 3.1 §5.1.7
+		if p.standalone != "" {
+			return fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with standalone=%q", p.standalone)
+		}
+		if p.doctypeSystem != "" && p.version != "" && p.version != "1.0" {
+			return fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with doctype-system at version %q", p.version)
+		}
+	}
+	return nil
+}
+
+// serNode writes one node, or reports what its output method cannot write. The
+// encoding is the caller's to check: it does not apply to the adaptive method
+// (Serialization 3.1 §10.1.3).
+func serNode(n *xmltree.Node, opts xmltree.SerializeOptions) (string, error) {
+	out, seen := xmltree.SerializeChecking(n, opts)
+	if seen {
+		if opts.Method == "html" {
+			if xmltree.PIContainsGT(n) {
+				return "", fmt.Errorf(`err:SERE0015: the html output method cannot represent ">" inside a processing instruction`)
+			}
+		} else if xmltree.TrimSpace(opts.XMLVersion) != "1.1" {
+			if c, bad := xmltree.IllegalXML10Char(n); bad {
+				return "", fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
+			}
+		}
+	}
+	return out, nil
 }
 
 // serBool interprets a serialization-parameter boolean ("yes"/"no"/"true"/"false").
@@ -1315,6 +1384,10 @@ func serApply(p *serParams, name, val string) error {
 			return fmt.Errorf("err:SESU0011: unsupported normalization-form %q", val)
 		}
 		p.normForm = val
+	case "media-type":
+		p.mediaType = val
+	case "escape-uri-attributes":
+		p.noEscapeURI = !serBool(val)
 	}
 	return nil
 }
@@ -1496,6 +1569,12 @@ func serReadParams(o Object) (serParams, error) {
 			}
 			if err := serSetMapValue(&p, name, m.Get(k)); err != nil {
 				return p, err
+			}
+		}
+		if p.htmlVersion == "" { // what the map does not say has a default (F&O 3.1 §14.7.3)
+			p.htmlVersion = "5"
+			if p.method == "html" && p.version != "" {
+				p.htmlVersion = p.version
 			}
 		}
 		return p, nil
@@ -1701,16 +1780,8 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		return nil, err
 	}
 	xmlLike := p.method == "" || p.method == "xml" || p.method == "xhtml"
-	if xmlLike && p.undeclarePfx && (p.version == "" || p.version == "1.0") { // Serialization 3.1 §5.1.8
-		return nil, fmt.Errorf("err:SEPM0010: undeclare-prefixes=yes requires version 1.1")
-	}
-	if xmlLike && p.omitXMLDecl { // Serialization 3.1 §5.1.7
-		if p.standalone != "" {
-			return nil, fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with standalone=%q", p.standalone)
-		}
-		if p.doctypeSystem != "" && p.version != "" && p.version != "1.0" {
-			return nil, fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with doctype-system at version %q", p.version)
-		}
+	if err := p.conflict(xmlLike); err != nil {
+		return nil, err
 	}
 	if jsIsEmpty(in) {
 		if p.method == "json" {
@@ -1737,28 +1808,7 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 	if p.hasItemSep {
 		sep = p.itemSeparator
 	}
-	opts := xmltree.SerializeOptions{
-		Method:              p.method,
-		Indent:              p.indent,
-		OmitXMLDeclaration:  p.omitXMLDecl,
-		Encoding:            p.encoding,
-		Standalone:          p.standalone,
-		CDATAElements:       p.cdataElems,
-		SuppressIndentation: p.suppressInd,
-		XMLVersion:          p.version,
-		UndeclarePrefixes:   p.undeclarePfx,
-		CharacterMap:        serCharMap(p.charMaps),
-		DoctypePublic:       p.doctypePublic,
-		DoctypeSystem:       p.doctypeSystem,
-		NormalizationForm:   p.normForm,
-	}
-	if p.method == "html" {
-		opts.HTMLVersion = p.htmlVersion
-		if opts.HTMLVersion == "" {
-			opts.HTMLVersion = p.version
-		}
-		opts.IncludeContentType = !p.noContentType
-	}
+	opts := p.options(p.method)
 	// SER 3.1 §2 step 1: "Each item in the sequence that is an array is
 	// flattened by calling the function array:flatten() before being
 	// copied."
@@ -1769,8 +1819,16 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		}
 	}
 	var b strings.Builder
+	var bad error
 	write := func(n *xmltree.Node) {
-		b.WriteString(xmltree.Serialize(n, opts))
+		out, err := serNode(n, opts)
+		if err == nil {
+			err = xmltree.CheckOutputEncoding(out, opts.Encoding)
+		}
+		if err != nil && bad == nil {
+			bad = err
+		}
+		b.WriteString(out)
 		opts.OmitXMLDeclaration = true // it stands once, in front
 		if n.Kind == xmltree.KindElement || n.Kind == xmltree.KindDocument {
 			opts.DoctypePublic, opts.DoctypeSystem = "", "" // before the first element
@@ -1813,6 +1871,9 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 	flush()
 	if b.Len() == 0 && xmlLike && !opts.OmitXMLDeclaration {
 		write(xmltree.NewText("")) // the declaration alone
+	}
+	if bad != nil {
+		return nil, bad
 	}
 	return NewString(b.String()), nil
 }

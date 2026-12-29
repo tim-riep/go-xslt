@@ -819,7 +819,7 @@ func (p *parser) parseLocationPath() (Expr, error) {
 		if err := p.parseSteps(path); err != nil {
 			return nil, err
 		}
-		fuseSlashSlash(dos, path.Steps[1])
+		p.fuseSlashSlash(dos, path.Steps[1])
 	default:
 		if err := p.parseSteps(path); err != nil {
 			return nil, err
@@ -849,7 +849,7 @@ func (p *parser) parseRelativeInto(path *PathExpr) error {
 			if err != nil {
 				return err
 			}
-			fuseSlashSlash(dos, step)
+			p.fuseSlashSlash(dos, step)
 			steps = append(steps, step)
 		default:
 			if len(steps) == 0 {
@@ -894,7 +894,7 @@ func (p *parser) parseSteps(path *PathExpr) error {
 // well-known boolean functions — with no position()/last() call anywhere
 // inside it, nested predicates included. Anything else is left unfused and
 // evaluated as the two literal steps, exactly as before.
-func fuseSlashSlash(dos, next *Step) {
+func (p *parser) fuseSlashSlash(dos, next *Step) {
 	if next == nil || next.Postfix != nil || next.Axis != "child" {
 		return
 	}
@@ -904,6 +904,9 @@ func fuseSlashSlash(dos, next *Step) {
 		}
 	}
 	dos.Fuse = &Step{Axis: "descendant", Test: next.Test, Preds: next.Preds}
+	if p.names != nil && next.Test.Prefix != "" {
+		p.names.List = append(p.names.List, NameUse{Kind: UsePrefix, Prefix: next.Test.Prefix, test: &dos.Fuse.Test})
+	}
 }
 
 func focusFreeBoolean(e Expr) bool {
@@ -1009,6 +1012,7 @@ func (p *parser) parseStep() (*Step, error) {
 		return nil, err
 	}
 	step.Test = test
+	p.inStep(step)
 	// XPath 3.0 §3.3.5 abbreviated syntax: with no axis, an attribute()/
 	// schema-attribute() test selects on the attribute axis and a
 	// namespace-node() test on the namespace axis (Axes113: /*/namespace-node()).

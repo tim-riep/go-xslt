@@ -49,6 +49,7 @@ func init() {
 			feat:     &eng.sheet.feat,
 			budget:   eng.budget,
 			depth:    eng.depth,
+			nested:   &eng.sheet.nested,
 		}
 		if fr, ok := eng.resolver.(*fileResolver); ok {
 			host.files = fr.files
@@ -102,6 +103,8 @@ type xfHost struct {
 	// cannot multiply what one request may execute.
 	budget *budget
 	depth  int
+	// nested keeps the stylesheets compiled by earlier calls, nil for none.
+	nested *nestedSheets
 }
 
 // xfOptsArg validates the single map(*) argument shape shared by both call
@@ -240,9 +243,9 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 			statics[xfQNameKey(k)] = lit
 		}
 	}
-	ss, err := compileModule(src, filepath.Dir(selfPath), selfPath, statics, host.packages, nil, CompileOptions{Files: host.files, Features: host.feat})
+	ss, err := host.compile(src, selfPath, statics, !xfHas(opts, "cache") || xpath.ToBool(opts.Get(xpath.NewString("cache"))))
 	if err != nil {
-		return nil, err
+		return nil, inNested(err, selfPath)
 	}
 
 	// --- build the entry point -----------------------------------------------
@@ -337,7 +340,7 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 
 	res, err := ss.TransformEntry("", e, runDir)
 	if err != nil {
-		return nil, err
+		return nil, inNested(err, selfPath)
 	}
 	// The result documents themselves are still as their instructions left
 	// them: what stands side by side in one is one text node (§5.7.1). The
@@ -542,8 +545,8 @@ func xfFetchText(uri string, host xfHost) (string, bool) {
 	}
 	p := xfPathOf(uri)
 	if filepath.IsAbs(p) {
-		if b, err := host.files.ReadFile(p); err == nil {
-			return string(b), true
+		if text, err := host.files.ReadText(p); err == nil {
+			return text, true
 		}
 	}
 	return "", false
@@ -687,14 +690,7 @@ func xfLiteralOf(v xpath.Object) (string, error) {
 
 // xfPathOf maps a file: URI (or a plain path) to a filesystem path.
 func xfPathOf(uri string) string {
-	u := xmltree.TrimSpace(uri)
-	if strings.HasPrefix(u, "file://") {
-		return fileuri.StripFile(u)
-	}
-	if strings.HasPrefix(u, "file:") {
-		return strings.TrimPrefix(u, "file:")
-	}
-	return u
+	return fileuri.Local(xmltree.TrimSpace(uri))
 }
 
 // xfMergeAdjacentText merges text nodes side by side below a result document.

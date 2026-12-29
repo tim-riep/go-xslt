@@ -76,7 +76,7 @@ func useEmbeddedStylesheet(req *Request, opts xslt.CompileOptions) (Diagnostic, 
 func diagFromErr(err error, phase string) Diagnostic {
 	d := Diagnostic{Severity: SeverityError, Phase: phase, Message: err.Error(), Code: errCode(err.Error())}
 	if ce, ok := err.(*xslt.CompileError); ok {
-		d.Line, d.Col = ce.Line, ce.Col
+		d.Line, d.Col, d.Document = ce.Line, ce.Col, ce.Module()
 	}
 	return d
 }

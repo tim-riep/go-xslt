@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -284,15 +285,44 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// inside returns the path below dir an xsl:result-document href means: a
+// relative one, or a file: URI of a place there (a stylesheet that is told where
+// its output goes resolves its hrefs itself).
+func inside(dir, href string) (string, bool) {
+	rel := href
+	if rest, ok := strings.CutPrefix(href, "file:"); ok {
+		if after, ok := strings.CutPrefix(rest, "//"); ok {
+			if rest = after; !strings.HasPrefix(rest, "/") { // a host, or no path
+				return "", false
+			}
+		}
+		if len(rest) > 3 && rest[0] == '/' && rest[2] == ':' {
+			rest = rest[1:] // a Windows drive
+		}
+		if p, err := url.PathUnescape(rest); err == nil {
+			rest = p
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return "", false
+		}
+		if rel, err = filepath.Rel(abs, filepath.FromSlash(rest)); err != nil {
+			return "", false
+		}
+	}
+	rel = filepath.FromSlash(rel)
+	return rel, rel != "" && rel != "." && filepath.IsLocal(rel)
+}
+
 // writeSecondary writes the xsl:result-document outputs under dir. An href
-// that is absolute or climbs out of dir is refused rather than followed.
+// that leads out of dir is refused rather than followed.
 func writeSecondary(dir string, outs []engine.SecondaryOutput) error {
 	for _, o := range outs {
-		rel := strings.TrimPrefix(o.Href, "file://")
-		if rel == "" || filepath.IsAbs(rel) || !filepath.IsLocal(filepath.FromSlash(rel)) {
-			return fmt.Errorf("xsl:result-document href %q: only relative paths inside %s are written", o.Href, dir)
+		rel, ok := inside(dir, o.Href)
+		if !ok {
+			return fmt.Errorf("xsl:result-document href %q: only paths inside %s are written", o.Href, dir)
 		}
-		p := filepath.Join(dir, filepath.FromSlash(rel))
+		p := filepath.Join(dir, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return err
 		}
@@ -465,6 +495,8 @@ func report(w io.Writer, file string, diags []engine.Diagnostic) {
 	for _, d := range diags {
 		var loc string
 		switch {
+		case d.Document != "" && d.Line > 0:
+			loc = fmt.Sprintf("%s:%d:%d: ", d.Document, d.Line, d.Col)
 		case file != "" && d.Line > 0:
 			loc = fmt.Sprintf("%s:%d:%d: ", file, d.Line, d.Col)
 		case file != "":

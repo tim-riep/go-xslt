@@ -10,6 +10,7 @@ package fileuri
 
 import (
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -27,6 +28,34 @@ func ToPath(uri string) (path string, ok bool) { return toPath(uri, runtime.GOOS
 // leaving an OS path — without decoding anything, so a path containing "%"
 // survives. Anything that is not a file URI is returned unchanged.
 func StripFile(uri string) string { return stripFile(uri, runtime.GOOS == "windows") }
+
+// Local returns the path a "file:" URI denotes, in any of its forms (file:/d,
+// file:///d, file://localhost/d); anything else, a path already, as it is.
+func Local(ref string) string {
+	if len(ref) < 5 || !strings.EqualFold(ref[:5], "file:") {
+		return ref
+	}
+	if p, ok := ToPath(ref); ok {
+		return p
+	}
+	return StripFile(ref) // (a path written behind "file://" without escaping it)
+}
+
+// Join returns the file that the URI reference ref, written in a document of the
+// directory dir, denotes: an absolute path or file URI is taken for itself, and the
+// escapes of a relative reference (a%20b.xsl) for what they stand for.
+func Join(dir, ref string) string {
+	p := Local(ref)
+	if filepath.IsAbs(p) {
+		return p
+	}
+	if strings.IndexByte(p, '%') >= 0 {
+		if d, err := url.PathUnescape(p); err == nil {
+			p = d
+		}
+	}
+	return filepath.Join(dir, p)
+}
 
 func fromPath(p string, windows bool) string {
 	if !windows {
