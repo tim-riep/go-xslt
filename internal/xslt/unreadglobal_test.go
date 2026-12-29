@@ -21,6 +21,7 @@ func TestUnreadGlobals(t *testing.T) {
 		{"read by another", `<xsl:variable name="v" select="xs:integer('x')"/><xsl:variable name="w" select="$v + 1"/>`, `<xsl:value-of select="$w"/>`, "", "FORG0001"},
 		{"read within xsl:try", `<xsl:variable name="v" select="xs:integer('x')"/>`, `<xsl:try select="$v + 1"><xsl:catch select="'no'"/></xsl:try>`, "", "FORG0001"},
 		{"the same error within xsl:try", `<xsl:variable name="v" select="xs:integer('x')"/>`, `<xsl:try select="xs:integer('x')"><xsl:catch select="'no'"/></xsl:try>`, "", "no"},
+		{"bc: an unknown extension function, not needed", `<xsl:variable name="v" version="1.0"><xsl:value-of select="f:no()"/></xsl:variable>`, `<xsl:if test="/a/c"><xsl:value-of select="$v"/></xsl:if>ok`, "", "ok"},
 		{"circular", `<xsl:variable name="v" select="$w"/><xsl:variable name="w" select="$v"/>`, `<xsl:value-of select="$w"/>`, "", "XTDE0640"},
 		{"read by a pattern", `<xsl:variable name="v" select="xs:integer('x')"/><xsl:template match="b[$v = 1]">no</xsl:template>`, `<xsl:apply-templates select="a/b"/>`, "", "12"},
 		{"read by the pattern of a key", `<xsl:variable name="v" select="xs:integer('x')"/><xsl:key name="k" match="b[$v = 1]" use="1"/>`, `<xsl:value-of select="count(key('k', 1))"/>`, "", "0"},
@@ -32,9 +33,9 @@ func TestUnreadGlobals(t *testing.T) {
 		{"required", `<xsl:param name="v" required="yes"/>`, `ok`, "", "XTDE0050"},
 		{"a value that does not fit", `<xsl:param name="v" as="xs:integer"/>`, `ok`, "x", "XTTE0590"},
 	} {
-		ss, err := CompileFrom(`<xsl:stylesheet version="3.0" `+ns+` exclude-result-prefixes="#all">
+		ss, err := CompileWith(`<xsl:stylesheet version="3.0" `+ns+` exclude-result-prefixes="#all">
 <xsl:output omit-xml-declaration="yes"/>`+c.decls+`
-<xsl:template match="/">`+c.body+`</xsl:template></xsl:stylesheet>`, "")
+<xsl:template match="/">`+c.body+`</xsl:template></xsl:stylesheet>`, "", CompileOptions{Features: &Features{BackwardsCompatible: strings.HasPrefix(c.name, "bc:")}})
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 			continue

@@ -658,6 +658,17 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 			if b, ok := v.(bool); ok && (local == "not" || local == "boolean") {
 				return b != (local == "not"), nil
 			}
+			switch v.(type) {
+			case Sequence, *Atomic: // (only counted: the call would look at every item)
+				switch local {
+				case "count":
+					return NewInteger(int64(itemCount(v))), nil
+				case "exists":
+					return itemCount(v) > 0, nil
+				case "empty":
+					return itemCount(v) == 0, nil
+				}
+			}
 			return dispatchFunc(prefix, local, []Object{v}, ctx)
 		}
 		ns = set
@@ -2035,9 +2046,13 @@ func fnReplace(c *Context, a []Object) (Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			return re.replaceAll(in, strings.ReplaceAll(replStr, "$", "$$"))
+			out, err := re.replaceAll(in, strings.ReplaceAll(replStr, "$", "$$"))
+			if err != nil {
+				return nil, err
+			}
+			return strResult(c, out), nil
 		}
-		return strings.ReplaceAll(in, pat, replStr), nil
+		return strResult(c, strings.ReplaceAll(in, pat, replStr)), nil
 	}
 	re, matchesEmpty, err := compileRegexEmpty(ToString(arg(a, 1)), flags)
 	if err != nil {
@@ -2049,7 +2064,11 @@ func fnReplace(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FORX0003: the pattern matches a zero-length string")
 	}
 	repl := xpathReplToGo(replStr, re.NumSubexp())
-	return re.replaceAll(ToString(arg(a, 0)), repl)
+	out, err := re.replaceAll(ToString(arg(a, 0)), repl)
+	if err != nil {
+		return nil, err
+	}
+	return strResult(c, out), nil
 }
 
 // fnStringJoin implements string-join(seq [, sep]).
@@ -2386,6 +2405,7 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 			return b
 		})
 	}
+	r.findText()
 	return r, nil
 }
 
@@ -2666,6 +2686,9 @@ func validQuantifierAt(rs []rune, i int) bool {
 // fn-replace-41/42). A single digit beyond the group count expands to "".
 // s has passed validReplacement.
 func xpathReplToGo(s string, ngroups int) string {
+	if !strings.ContainsAny(s, `\$`) {
+		return s
+	}
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		switch s[i] {

@@ -343,22 +343,192 @@ func (eng *engine) joinValue(frag *xmltree.Node, long xpath.Object, after *xmltr
 	return eng.argStack.Join(xpath.Items(fragAsSequence(frag)), long, xpath.Items(fragAsSequence(after)))
 }
 
-// A valueList gathers the values an xsl:for-each's body gives for one item after the
-// other into a sequence.
+// A listShape says whether the value of a sequence constructor can be gathered in a
+// valueList, part after part, in place of a temporary tree.
+type listShape uint8
+
+const (
+	listNone   listShape = iota // no
+	listValues                  // yes: it consists of values
+	listText                    // yes, and there are text nodes among them
+)
+
+// shapeOf is the shape of body: every part of it is a variable, an xsl:sequence with a
+// select, one instruction that makes a text node, or an xsl:if, xsl:choose, xsl:for-each
+// or xsl:iterate of such parts.
+func shapeOf(body []instruction) listShape {
+	shape := listValues
+	for _, in := range body {
+		s := listNone
+		switch n := in.(type) {
+		case *localVar, *itrNextInstr:
+			s = listValues
+		case *sequenceInstr:
+			if n.sel != nil {
+				s = listValues
+			}
+		case *ifInstr:
+			s = n.shape
+		case *chooseInstr:
+			// (No xsl:otherwise is an empty one.)
+			if s = n.shape; n.otherwise == nil {
+				s = listValues
+			}
+			for i := range n.whens {
+				s = s.and(n.whens[i].shape)
+			}
+		case *forEach:
+			s = n.shape
+		case *itrIterate:
+			s = n.shape
+		case *itrBreakInstr:
+			s = listValues
+			if n.sel == nil {
+				s = shapeOf(n.body)
+			}
+		default:
+			if makesText(in) {
+				s = listText
+			}
+		}
+		if shape = shape.and(s); shape == listNone {
+			return listNone
+		}
+	}
+	return shape
+}
+
+// and is the shape of two parts together.
+func (s listShape) and(t listShape) listShape {
+	if s == listNone || t == listNone {
+		return listNone
+	}
+	return max(s, t)
+}
+
+// listValue is the value of body, which has a listShape.
+func (eng *engine) listValue(body []instruction, r rt, str bool) (xpath.Object, error) {
+	l := valueList{str: str}
+	if err := eng.gather(body, r, &l); err != nil {
+		return nil, err
+	}
+	eng.patState().made = nil
+	return l.object(eng.argStack), nil
+}
+
+// gather adds the value of body, which has a listShape, to l. An instruction is counted
+// like an executed one, and leaves an xsl:iterate the same way.
+func (eng *engine) gather(body []instruction, r rt, l *valueList) error {
+	for _, in := range body {
+		switch in.(type) {
+		case *localVar, *itrNextInstr:
+			if err := eng.execInstr(in, r, nil); err != nil {
+				return err
+			}
+			continue
+		}
+		eng.depth++
+		err := eng.gatherInstr(in, r, l)
+		eng.depth--
+		if err != nil {
+			if !sameErr(eng.errSite.err, err) {
+				eng.errSite = errSite{err: err, in: in}
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (eng *engine) gatherInstr(in instruction, r rt, l *valueList) error {
+	if err := eng.enterInstr(); err != nil {
+		return err
+	}
+	switch n := in.(type) {
+	case *sequenceInstr:
+		v, err := eng.eval(n.sel, n.el, r)
+		if err == nil {
+			l.add(v)
+		}
+		return err
+	case *ifInstr:
+		ok, err := eng.evalTest(n.test, n.el, r)
+		if err != nil || !ok {
+			return err
+		}
+		return eng.gather(n.body, r, l)
+	case *chooseInstr:
+		for i := range n.whens {
+			w := &n.whens[i]
+			ok, err := eng.evalTest(w.test, w.el, r)
+			if err != nil {
+				eng.errAtElement(err, w.el)
+				return err
+			}
+			if ok {
+				return eng.gather(w.body, r, l)
+			}
+		}
+		return eng.gather(n.otherwise, r, l)
+	case *forEach:
+		return eng.execForEach(n, r, nil, l)
+	case *itrIterate:
+		return n.carryOut(eng, r, nil, l)
+	case *itrBreakInstr:
+		if n.sel == nil {
+			if err := eng.gather(n.body, r, l); err != nil {
+				return err
+			}
+			return itrBreak{}
+		}
+		v, err := eng.eval(n.sel, n.el, r)
+		if err != nil {
+			return err
+		}
+		l.add(v)
+		return itrBreak{}
+	}
+	v, err := eng.textValue(in, r, l.str)
+	if err == nil {
+		l.add(v)
+	}
+	return err
+}
+
+// A valueList gathers values, one after the other, into a sequence.
 type valueList struct {
 	str   bool // see textValue
+	room  int  // the number of items to expect
 	nodes xpath.NodeSet
 	items xpath.Sequence // instead of nodes, once there is something else
+	// long is the first long part, as it is, and front what came before it: what is
+	// joined to it need not be a copy of it (ArgStack.Join).
+	long  xpath.Object
+	front []xpath.Item
 }
 
 func (l *valueList) add(v xpath.Object) {
+	if l.long == nil && isLong(v) {
+		l.front = xpath.Items(l.short())
+		l.long, l.nodes, l.items = v, nil, nil
+		return
+	}
 	if ns, ok := v.(xpath.NodeSet); ok && l.items == nil && !hasCarrier(ns) {
-		l.nodes = append(l.nodes, ns...)
+		if l.nodes == nil {
+			l.nodes = ns[:len(ns):len(ns)] // (copied when something is added)
+		} else {
+			l.nodes = append(l.nodes, ns...)
+		}
 		return
 	}
 	switch v := v.(type) {
+	case nil:
 	case xpath.Sequence:
 		if len(v) == 0 {
+			return
+		}
+		if l.items == nil && len(l.nodes) == 0 {
+			l.items = v[:len(v):len(v)]
 			return
 		}
 		l.toItems()
@@ -372,9 +542,19 @@ func (l *valueList) add(v xpath.Object) {
 	}
 }
 
+func isLong(v xpath.Object) bool {
+	switch v := v.(type) {
+	case xpath.NodeSet:
+		return len(v) >= longValueMin
+	case xpath.Sequence:
+		return len(v) >= longValueMin
+	}
+	return false
+}
+
 func (l *valueList) toItems() {
 	if l.items == nil {
-		l.items = make(xpath.Sequence, len(l.nodes), len(l.nodes)+4)
+		l.items = make(xpath.Sequence, len(l.nodes), len(l.nodes)+min(max(l.room, 4), 1<<12))
 		for i, n := range l.nodes {
 			l.items[i] = n
 		}
@@ -382,7 +562,16 @@ func (l *valueList) toItems() {
 	}
 }
 
-func (l *valueList) object() xpath.Object {
+// object is the value of the parts.
+func (l *valueList) object(args *xpath.ArgStack) xpath.Object {
+	if l.long == nil {
+		return l.short()
+	}
+	return args.Join(l.front, l.long, xpath.Items(l.short()))
+}
+
+// short is the value of the parts, but for a long one and what came before it.
+func (l *valueList) short() xpath.Object {
 	switch {
 	case len(l.items) > 0:
 		return xpath.FromItems(l.items)

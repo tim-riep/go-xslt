@@ -274,13 +274,14 @@ type VarDef struct {
 	body          []instruction
 	el            *xmltree.Node
 	isParam       bool
-	tunnel        bool   // xsl:param/with-param tunnel="yes"
-	key           string // what a local xsl:variable is bound as (nameMemo.keyOf)
-	as            string // @as sequence type: content form yields the raw sequence, not a doc fragment
-	requiredParam bool   // xsl:param required="yes" (XTDE0700 when not supplied)
-	asString      bool   // as FuncDef.asString
-	plainText     bool   // no @as, and the body makes nothing but text (plainText)
-	importPrec    int    // for global duplicate detection (XTSE0630)
+	tunnel        bool      // xsl:param/with-param tunnel="yes"
+	key           string    // what a local xsl:variable is bound as (nameMemo.keyOf)
+	as            string    // @as sequence type: content form yields the raw sequence, not a doc fragment
+	requiredParam bool      // xsl:param required="yes" (XTDE0700 when not supplied)
+	asString      bool      // as FuncDef.asString
+	shape         listShape // the body's, where as is given and it is no single xsl:sequence
+	plainText     bool      // no @as, and the body makes nothing but text (plainText)
+	importPrec    int       // for global duplicate detection (XTSE0630)
 	// staticVal/hasStatic carry the value the static pass settled for a
 	// static="yes" declaration. It is the variable's value at run time too —
 	// re-evaluating @select then would resolve a name against the DYNAMIC
@@ -296,6 +297,7 @@ type VarDef struct {
 
 // Template is a compiled template rule.
 type Template struct {
+	shape       listShape      // of the body
 	pattern     *xpath.Pattern // compiled match pattern (nil for named-only templates)
 	matchSrc    string
 	name        string
@@ -410,6 +412,7 @@ type Stylesheet struct {
 	// by the compiler from the instructions it compiled (compileElement),
 	// and is false for a stylesheet built any other way.
 	NoNextMatch bool
+	usesDOE     bool // something is written with disable-output-escaping
 	// schema is the components xsl:import-schema brought in, nil when none
 	// were (or when the run is not schema-aware). Every OTHER consumer reaches
 	// them through schemaForElement, keyed by the stylesheet element an
@@ -529,6 +532,7 @@ type KeyDef struct {
 
 // FuncDef is a compiled xsl:function (user-defined function).
 type FuncDef struct {
+	shape      listShape // of the body, where its value may be gathered in a list
 	name       xmltree.Name
 	params     []*VarDef
 	body       []instruction
@@ -620,24 +624,27 @@ type forEach struct {
 	sorts []sortKey
 	body  []instruction
 	el    *xmltree.Node
-	// valued says that body is valueShaped, itself that it is no more than
-	// <xsl:sequence select="."/>, and fixed that the order of the sorts depends on
-	// nothing but the nodes sorted (sortMemo).
-	valued, itself, fixed bool
+	// itself says that body is no more than <xsl:sequence select="."/>, and fixed that
+	// the order of the sorts depends on nothing but the nodes sorted (sortMemo).
+	itself, fixed bool
+	shape         listShape // of body
 }
 type ifInstr struct {
-	test *xpath.Parsed
-	body []instruction
-	el   *xmltree.Node
+	test  *xpath.Parsed
+	body  []instruction
+	el    *xmltree.Node
+	shape listShape // of body
 }
 type chooseInstr struct {
 	whens     []whenClause
 	otherwise []instruction
+	shape     listShape // of otherwise
 }
 type whenClause struct {
-	test *xpath.Parsed
-	body []instruction
-	el   *xmltree.Node
+	test  *xpath.Parsed
+	body  []instruction
+	el    *xmltree.Node
+	shape listShape
 }
 type localVar struct {
 	def *VarDef
@@ -653,6 +660,9 @@ type localVar struct {
 	// still raised by evaluating it.
 	unused bool
 	refs   []string
+	// read says, once an evaluation has failed, whether anything can refer to
+	// the variable: 0 not yet known, 1 no, 2 yes (failLocal).
+	read atomic.Uint32
 }
 type callTemplate struct {
 	name   string
@@ -751,6 +761,8 @@ type sequenceInstr struct {
 	body []instruction // when @select is absent (3.0 content form)
 	el   *xmltree.Node
 	tail int // see markTailCalls: 1 more than the instructions it is away
+	// fresh says that sel gives only nodes that functions have just made (markNewNodes).
+	fresh bool
 }
 type analyzeString struct {
 	sel         *xpath.Parsed
@@ -1207,6 +1219,8 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	}
 	ss.NoNextMatch = !c.nextMatchUsed
 	markTailCalls(ss)
+	ss.usesDOE = c.usesDOE
+	markNewNodes(ss, c.callSeqs)
 	return ss, nil
 }
 
@@ -1690,6 +1704,7 @@ func (c *compiler) litText(text string) *litText {
 func (c *compiler) textInstr(text string, doe bool) *textInstr {
 	t := c.mem.texts.New()
 	t.text, t.doe = text, doe
+	c.usesDOE = c.usesDOE || doe
 	return t
 }
 
@@ -1725,6 +1740,8 @@ type compiler struct {
 	// nextMatchUsed records that an xsl:next-match or xsl:apply-imports was
 	// compiled (Stylesheet.NoNextMatch is its negation).
 	nextMatchUsed bool
+	usesDOE       bool             // Stylesheet.usesDOE
+	callSeqs      []*sequenceInstr // those whose select is made of calls (markNewNodes)
 	// hostStatic holds host-supplied static-parameter values (see
 	// CompileAtWithStatic): parameter name as written -> XPath expression. A
 	// name present here overrides the xsl:param's own @select default.
@@ -2499,7 +2516,7 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 	if err != nil {
 		return nil, err
 	}
-	t.body = body
+	t.body, t.shape = body, shapeOf(body)
 	t.keeps = len(t.params) > 0 || c.localVars != vars
 	if t.visibility == "abstract" {
 		// Its parameters stay known to xsl:with-param, and ask for nothing.
@@ -2566,9 +2583,12 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 			return nil, err
 		}
 		vd.body, vd.plainText = body, vd.as == "" && plainText(body)
+		if vd.as != "" && len(body) > 0 && !(len(body) == 1 && isSequenceSelect(body[0])) {
+			vd.shape = shapeOf(body)
+		}
 	}
 	if v, ok := el.AttrLocal("visibility"); ok && !isParam && xmltree.TrimSpace(v) == "abstract" {
-		vd.as, vd.sel, vd.plainText = "", nil, false
+		vd.as, vd.sel, vd.plainText, vd.shape = "", nil, false, listNone
 		vd.body = []instruction{&abstractBody{el: el, what: "variable", name: clarkName(vd.name)}}
 	}
 	// "If an optional parameter has no select attribute and has an empty
@@ -3017,7 +3037,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			vo.sep = sepavt
 		}
 		if d, ok := el.AttrLocal("disable-output-escaping"); ok && xsltBool(d) {
-			vo.doe = true
+			vo.doe, c.usesDOE = true, true
 		}
 		if sel, ok := el.AttrLocal("select"); ok {
 			p, err := c.parseXPathFor(el, sel)
@@ -3103,7 +3123,8 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			return nil, err
 		}
 		fe.body = body
-		fe.valued, fe.itself, fe.fixed = valueShaped(body, true), isContextItem(body), fixedOrder(sorts)
+		fe.itself, fe.fixed = isContextItem(body), fixedOrder(sorts)
+		fe.shape = shapeOf(body)
 		return fe, nil
 	case "if":
 		test, err := c.requireExpr(el, "test")
@@ -3115,7 +3136,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			return nil, err
 		}
 		in := c.mem.ifs.New()
-		in.test, in.body, in.el = test, body, el
+		in.test, in.body, in.el, in.shape = test, body, el, shapeOf(body)
 		return in, nil
 	case "choose":
 		return c.compileChoose(el)
@@ -3289,7 +3310,11 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			if err != nil {
 				return nil, err
 			}
-			return &sequenceInstr{sel: sel, el: el}, nil
+			n := &sequenceInstr{sel: sel, el: el}
+			if sel.OnlyCalls(func(string, string, int) bool { return true }) {
+				c.callSeqs = append(c.callSeqs, n)
+			}
+			return n, nil
 		}
 		body, err := c.compileSequence(childNodesForBody(el))
 		if err != nil {
@@ -3436,7 +3461,11 @@ func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 	fd.body = body
 	fd.valued = len(body) > 1 || len(body) == 1 && !isSequenceSelect(body[0])
 	fd.wantsNodes = fd.as != "" && xpath.SeqTypeWantsNodes(fd.as)
-	fd.valued = fd.valued && valueShaped(body, fd.as != "" && !fd.wantsNodes)
+	withText := fd.as != "" && !fd.wantsNodes
+	fd.valued = fd.valued && valueShaped(body, withText)
+	if s := shapeOf(body); !(len(body) == 1 && isSequenceSelect(body[0])) && (s == listValues || s == listText && withText) {
+		fd.shape = s
+	}
 	return fd, nil
 }
 
@@ -3502,13 +3531,13 @@ func (c *compiler) compileChoose(el *xmltree.Node) (instruction, error) {
 			if err != nil {
 				return nil, err
 			}
-			ch.whens = append(ch.whens, whenClause{test: test, body: body, el: w})
+			ch.whens = append(ch.whens, whenClause{test: test, body: body, el: w, shape: shapeOf(body)})
 		case "otherwise":
 			body, err := c.bodyOf(w)
 			if err != nil {
 				return nil, err
 			}
-			ch.otherwise = body
+			ch.otherwise, ch.shape = body, shapeOf(body)
 		}
 	}
 	return ch, nil

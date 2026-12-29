@@ -713,10 +713,18 @@ const farPosition = 1 << (30 + 22*(strconv.IntSize/64))
 // one range of integers).
 func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, err error) {
 	if shape == predValue || shape == predLast {
-		v, err := evalExpr(pred, sub)
-		if err != nil {
+		var x number
+		if err := evalNumber(pred, sub, &x); err != nil {
 			return 0, 0, false, err
 		}
+		if x.kind == numInt {
+			at := -1
+			if x.n >= -farPosition && x.n <= farPosition {
+				at = int(x.n)
+			}
+			return at, at, true, nil
+		}
+		v := x.object()
 		if num, isNum := asPositionalInt(v); isNum {
 			return num, num, true, nil
 		}

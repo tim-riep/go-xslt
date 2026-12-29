@@ -204,6 +204,50 @@ func (n *FuncCall) memoCall(ctx *Context) bool {
 	return true
 }
 
+func pathExpr(e Expr) bool {
+	_, is := e.(*PathExpr)
+	return is
+}
+
+// pickOfTwo is max((A, B)), or min, where both parts are one integer or one double;
+// otherwise done is false and arg the value of the sequence.
+func (n *SequenceExpr) pickOfTwo(greater bool, ctx *Context) (arg Object, done bool, err error) {
+	v, err := evalExpr(n.Items[0], ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	a, ok := v.(*Atomic)
+	if !ok {
+		arg, err = evalSequenceFrom(n, 0, nil, v, ctx)
+		return arg, false, err
+	}
+	if v, err = evalExpr(n.Items[1], ctx); err != nil {
+		return nil, false, err
+	}
+	b, ok := v.(*Atomic)
+	if ok && a.T == b.T && a.st == nil && b.st == nil {
+		switch a.T {
+		case XSinteger:
+			x, small := a.intFast()
+			y, small2 := b.intFast()
+			if small && small2 {
+				if x != y && (y > x) == greater {
+					return b, true, nil
+				}
+				return a, true, nil
+			}
+		case XSdouble:
+			if a.f < b.f || a.f > b.f { // (neither is NaN, nor both zeros)
+				if (b.f > a.f) == greater {
+					return b, true, nil
+				}
+				return a, true, nil
+			}
+		}
+	}
+	return ctx.ArgStack.Join([]Item{a}, v, nil), false, nil
+}
+
 func isContextItem(e Expr) bool {
 	_, is := e.(*ContextItemExpr)
 	return is
@@ -268,6 +312,11 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack, nested bool, slot *Atomic
 			all = appendItems(all, arg)
 		}
 		arg = all
+	} else if isSeq && (n.Local == "min" || n.Local == "max") && len(seq.Items) == 2 && len(n.Args) == 1 && !pathExpr(seq.Items[0]) {
+		var done bool
+		if arg, done, err = seq.pickOfTwo(n.Local == "max", ctx); done || err != nil {
+			return arg, true, err
+		}
 	} else if inner, isCall := n.Args[0].(*FuncCall); isCall && nested {
 		if arg, err = inner.evalToSlot(ctx, s.textSlot(len(s.buf))); err != nil {
 			return nil, true, err

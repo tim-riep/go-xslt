@@ -18,7 +18,7 @@ var strFuncs = map[string]bool{
 	"concat": true, "substring": true, "substring-before": true, "substring-after": true,
 	"normalize-space": true, "translate": true, "upper-case": true, "lower-case": true,
 	"string-join": true, "string": true, "name": true, "local-name": true,
-	"format-number": true, "format-integer": true,
+	"format-number": true, "format-integer": true, "replace": true,
 	"format-date": true, "format-dateTime": true, "format-time": true,
 }
 

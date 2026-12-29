@@ -46,6 +46,21 @@ func TestBodyValueMatchesTree(t *testing.T) {
 		`<xsl:for-each select="$many"><xsl:sequence select="1 div 0"/></xsl:for-each>`,
 		`<xsl:for-each select="()"><xsl:sequence select="."/></xsl:for-each>`,
 		`<xsl:variable name="v" select="2"/><xsl:for-each select="$many[@id = $v]/@id"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:sequence select="$n"/><xsl:sequence select="@id, 'b'"/>`,
+		`<xsl:sequence select="1"/>t<xsl:sequence select="2, 3"/><xsl:value-of select="$n"/><xsl:text>u</xsl:text>`,
+		`<xsl:sequence select="$many[1]"/><xsl:variable name="v" select="$many"/><xsl:sequence select="$v"/><xsl:if test="$n = 2"><xsl:sequence select="$v[1]"/></xsl:if>`,
+		`<xsl:sequence select="1 to 40"/><xsl:sequence select="$many"/><xsl:sequence select="7"/>`,
+		`<xsl:sequence select="$many"/><xsl:sequence select="1 to 40"/><xsl:for-each select="1 to 3"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:if test="$n = 2"><xsl:sequence select="'a'"/></xsl:if><xsl:choose><xsl:when test="$n = 1"><xsl:sequence select="5"/></xsl:when></xsl:choose><xsl:sequence select="6"/>`,
+		`<xsl:iterate select="1 to 4"><xsl:param name="s" select="0"/><xsl:on-completion><xsl:sequence select="$s, 'end'"/></xsl:on-completion><xsl:sequence select="$s"/><xsl:next-iteration><xsl:with-param name="s" select="$s + ."/></xsl:next-iteration></xsl:iterate>`,
+		`<xsl:iterate select="$many"><xsl:param name="k" select="()"/><xsl:param name="j" as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema" select="1"/><xsl:choose><xsl:when test="count($k) gt $n"><xsl:break select="$k, $j"/></xsl:when><xsl:otherwise><xsl:sequence select="."/><xsl:next-iteration><xsl:with-param name="k" select="$k, a"/><xsl:with-param name="j" select="$j * 2"/></xsl:next-iteration></xsl:otherwise></xsl:choose></xsl:iterate>`,
+		`<xsl:iterate select="$many"><xsl:if test="position() gt $n"><xsl:break><xsl:value-of select="@id"/><xsl:sequence select="a"/></xsl:break></xsl:if></xsl:iterate><xsl:sequence select="@id"/>`,
+		`<xsl:iterate select="1 to 5"><xsl:variable name="i" select="."/><xsl:sequence select="$many[$i]"/><xsl:if test="$i = $n"><xsl:break/></xsl:if></xsl:iterate>`,
+		`<xsl:iterate select="1 to 3"><xsl:variable name="i" select="."/><xsl:iterate select="1 to $i"><xsl:sequence select=". * $i"/><xsl:if test=". = $n"><xsl:break select="'stop'"/></xsl:if></xsl:iterate></xsl:iterate>`,
+		`<xsl:iterate select="1 to 3"><xsl:sequence select=". div 0"/></xsl:iterate>`,
+		`<xsl:iterate select="1 to 3"><xsl:on-completion select="position()"/><xsl:sequence select="."/></xsl:iterate>`,
+		`<xsl:sequence select="map{'a': 1}"/><xsl:sequence select="$n, [1, 2]"/><xsl:sequence select="$many[1]/@id"/>`,
+		`<xsl:sequence select="$many/a/text()"/><xsl:sequence select="$many[2]/a/text()"/>`,
 	}
 	types := []string{"item()*", "xs:string", "xs:string?", "node()*", "element()*", "xs:string*", "xs:integer*", "xs:anyAtomicType*", "element()?", ""}
 	holders := map[string]string{

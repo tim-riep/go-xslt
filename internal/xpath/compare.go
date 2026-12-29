@@ -28,11 +28,21 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 			return v, err
 		}
 	}
+	var l, r operand
+	var err error
+	var scratch, lScratch bool
+	if n.numbers && ctx != nil && !ctx.BC10 {
+		var res, done bool
+		if res, done, l.v, r.v, err = n.compareNumbers(ctx); err != nil {
+			return nil, err
+		} else if done {
+			return res, nil
+		}
+		goto compare
+	}
 	// Each operand that is a path keeps its node set unboxed (operand.isNodes);
 	// written out for both sides rather than through a helper, since this is
 	// the hottest expression after the path itself.
-	var l, r operand
-	var err error
 	// An operand that is one predicate-free child or attribute step is
 	// built in the stack's scratch array (evalStepScratch): both operands
 	// are read within this call and nothing below keeps them (fastGeneralEq
@@ -40,8 +50,7 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 	// takes the array only when the right is a literal, which evaluates
 	// nothing while the left set is live; the right takes it when the left
 	// did not.
-	scratch := ctx != nil && ctx.ArgStack != nil
-	lScratch := false
+	scratch = ctx != nil && ctx.ArgStack != nil
 	if p, ok := n.L.(*PathExpr); ok {
 		if _, lit := n.R.(*LiteralExpr); lit && scratch {
 			if st := unionStep(p); st != nil {
@@ -108,6 +117,7 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+compare:
 	switch n.Kind {
 	case compNode:
 		return nodeComparison(n.Op, l.object(), r.object())

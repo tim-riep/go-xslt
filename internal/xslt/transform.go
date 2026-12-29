@@ -1933,16 +1933,14 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 
 // ofValue reports whether err, of a variable, is about the value it would have.
 func ofValue(err error) bool {
-	return xpath.ValueError(err) || strings.Contains(err.Error(), "err:XTTE0570")
+	return xpath.ValueError(err) || strings.Contains(err.Error(), "err:XTTE0570") || strings.Contains(err.Error(), "err:XTDE1425")
 }
 
 // ofGlobal reports whether err is the one a global variable or parameter failed with.
 func (eng *engine) ofGlobal(err error) bool {
 	for _, e := range eng.globalErrs {
-		for x := err; x != nil; x = errors.Unwrap(x) {
-			if sameErr(x, e) {
-				return true
-			}
+		if wraps(err, e) {
+			return true
 		}
 	}
 	return false
@@ -2177,6 +2175,16 @@ func lookupLocal(scopes []*scopeFrame, key string) (xpath.Object, bool) {
 	return nil, false
 }
 
+// wraps reports whether e is err or one it wraps.
+func wraps(err, e error) bool {
+	for x := err; x != nil; x = errors.Unwrap(x) {
+		if sameErr(x, e) {
+			return true
+		}
+	}
+	return false
+}
+
 // lookupVarIn resolves a variable against an explicit scope-frame chain
 // (innermost last) instead of the engine's own live eng.scopes, falling
 // through to globals exactly like lookupVar. An inline function (function(){…})
@@ -2190,7 +2198,7 @@ func lookupLocal(scopes []*scopeFrame, key string) (xpath.Object, bool) {
 func (eng *engine) lookupVarIn(scopes []*scopeFrame, key string) (xpath.Object, bool) {
 	for i := len(scopes) - 1; i >= 0; i-- { // lookupLocal, in place
 		if v, ok := scopes[i].lookup(key); ok {
-			return v, true
+			return eng.localValue(v)
 		}
 	}
 	if v, ok := eng.globals[key]; ok {
@@ -2560,7 +2568,7 @@ func (e *evalEnv) packageVar(uri, local string) (xpath.Object, bool) {
 		scopes = e.eng.scopes
 	}
 	if v, ok := lookupLocal(scopes, clark(uri, local)); ok {
-		return v, true // a local variable hides any global one
+		return e.eng.localValue(v) // a local variable hides any global one
 	}
 	if key, ok := ss.pkgAt(e.el).vars[xmltree.Name{Space: uri, Local: local}]; ok {
 		return e.eng.lookupVar(key)
@@ -3153,9 +3161,9 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 	// as="xs:QName" must keep the already-typed QName value, not round-trip
 	// it through text. Mirrors callUserFunc's identical single-instruction
 	// shortcut for xsl:function bodies.
-	if vd.as != "" && len(vd.body) > 0 && !disableValueBody && !isSequenceSelect(vd.body[0]) && valueShaped(vd.body, true) {
+	if vd.shape != listNone && !disableValueBody {
 		eng.tempOutputDepth++
-		v, err := eng.bodyValue(vd.body, r, vd.asString)
+		v, err := eng.bodyValue(vd.body, r, vd.asString, vd.shape)
 		eng.tempOutputDepth--
 		if err != nil {
 			return nil, err
@@ -3280,6 +3288,9 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 // xsl:copy-of followed by a conditional xsl:sequence must still return actual
 // NODES, not their concatenated string-value).
 func fragAsSequence(frag *xmltree.Node) xpath.Object {
+	if n := len(frag.Children); n > 0 && len(frag.Attrs) == 0 && len(frag.NSDecls()) == 0 && !hasCarrier(frag.Children) {
+		return xpath.NodeSet(frag.Children[:n:n]) // (nothing is put into frag any more)
+	}
 	ns := make(xpath.NodeSet, 0, len(frag.Attrs)+len(frag.NSDecls())+len(frag.Children))
 	// A standalone attribute or namespace node (an xsl:attribute/xsl:namespace
 	// with no enclosing element constructor) is an ordinary member of the
@@ -3638,7 +3649,7 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		}
 		v, err := eng.evalVarDef(n.def, r)
 		if err != nil {
-			return err
+			return eng.failLocal(n, err)
 		}
 		eng.bindLocal(n.def.key, v)
 		return nil
@@ -3699,6 +3710,9 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		}
 		if err := eng.checkSerializableItems(v, out); err != nil {
 			return err
+		}
+		if n.fresh {
+			return eng.emitNew(v, out, false, nil)
 		}
 		return eng.emitSequenceValueRef(v, out)
 	case *analyzeString:
@@ -4018,7 +4032,7 @@ func appendBuilt(out, nd *xmltree.Node) {
 }
 
 // execForEach carries out n. With value the body is evaluated as a value for each
-// item (forEach.valued), and what it gives goes there and nothing to out.
+// item (forEach.shape), and what it gives goes there and nothing to out.
 func (eng *engine) execForEach(n *forEach, r rt, out *xmltree.Node, value *valueList) error {
 	ns, v, isNodes, err := eng.evalNodes(n.sel, n.el, r)
 	if err != nil {
@@ -4050,7 +4064,7 @@ func (eng *engine) execForEach(n *forEach, r rt, out *xmltree.Node, value *value
 		}
 	}
 	if value != nil && n.itself && isNodes {
-		value.nodes = nodes[:len(nodes):len(nodes)]
+		value.add(xpath.NodeSet(nodes[:len(nodes):len(nodes)]))
 		return nil
 	}
 	// The current template rule is ABSENT inside xsl:for-each (XSLT 3.0
@@ -4062,6 +4076,9 @@ func (eng *engine) execForEach(n *forEach, r rt, out *xmltree.Node, value *value
 	size := len(nodes)
 	if size >= roomMin && out != nil && cap(out.Children) == 0 {
 		eng.roomFor(out, size)
+	}
+	if value != nil {
+		value.room = size
 	}
 	for i, node := range nodes {
 		// Each iteration is its OWN sequence constructor and so gets its own
@@ -4140,10 +4157,7 @@ func (eng *engine) forEachIteration(body []instruction, r rt, out *xmltree.Node,
 	if value == nil {
 		err = eng.execSequence(body, r, out)
 	} else {
-		var v xpath.Object
-		if v, err = eng.bodyValue(body, r, value.str); err == nil {
-			value.add(v)
-		}
+		err = eng.gather(body, r, value)
 	}
 	if frame := eng.scopes[len(eng.scopes)-1]; frame != nil {
 		eng.recycleFrame(frame, gen)
@@ -4190,6 +4204,9 @@ func (eng *engine) forEachItems(n *forEach, items []xpath.Item, out *xmltree.Nod
 	defer func() { eng.applyStack = savedApply }()
 	if len(items) >= roomMin && out != nil && cap(out.Children) == 0 {
 		eng.roomFor(out, len(items))
+	}
+	if value != nil {
+		value.room = len(items)
 	}
 	opaque := hasOpaqueItem(items)
 	var ctx loopNode
@@ -4841,7 +4858,9 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 	// nodes atomize and cast up to the declared atomic type); it is a type
 	// error (XTTE0505) if the result — after conversion — does not match
 	// (type-0169/0170/…: wrong cardinality or an item of the wrong kind).
-	seq, err := eng.bodyValue(tmpl.body, r, tmpl.asString)
+	seq, err := eng.bodyValue(tmpl.body, r, tmpl.asString, tmpl.shape)
+	from := eng.patState().made
+	eng.pat.made = nil
 	if err != nil || tmpl.tail && eng.pat.tail.again {
 		return nil, err
 	}
@@ -4858,6 +4877,9 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 	// f:graft-to-parent hands back a child of a copied document node through
 	// a template declared as="node()", and root() of the node the caller
 	// receives must still be that document.
+	if from != nil && !eng.captureEntryValue {
+		return nil, eng.emitNew(cv, out, true, from)
+	}
 	return nil, eng.emitSequenceValueOpts(cv, out, true, true)
 }
 
@@ -4873,18 +4895,19 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 // as before (bodyValueTree); xsl:if and xsl:choose contribute exactly the
 // branch they chose, so running only that branch there is the same.
 //
-// str says that the value is wanted as xs:string (textValue).
+// str says that the value is wanted as xs:string (textValue); shape is the body's
+// (listShape), for a body of several parts.
 //
 // An instruction evaluated here instead of through execInstr is counted
 // the same way (depth, the step budget, the error site), so the limits
 // and diagnostics are those of executing it.
-func (eng *engine) bodyValue(body []instruction, r rt, str bool) (xpath.Object, error) {
+func (eng *engine) bodyValue(body []instruction, r rt, str bool, shape listShape) (xpath.Object, error) {
 	if len(body) == 0 {
 		return xpath.EmptySequence, nil
 	}
 	for len(body) > 1 {
 		if _, isVar := body[0].(*localVar); !isVar || disableValueBody {
-			return eng.bodyValueTree(body, r)
+			return eng.bodyParts(body, r, str, shape)
 		}
 		// A variable adds nothing to the value.
 		if err := eng.execInstr(body[0], r, nil); err != nil {
@@ -4896,27 +4919,43 @@ func (eng *engine) bodyValue(body []instruction, r rt, str bool) (xpath.Object, 
 	switch n := in.(type) {
 	case *sequenceInstr:
 		if n.sel == nil {
-			return eng.bodyValueTree(body, r)
+			return eng.bodyParts(body, r, str, shape)
 		}
 	case *ifInstr, *chooseInstr, *callTemplate:
 	case *forEach:
-		if disableValueBody || !n.valued {
-			return eng.bodyValueTree(body, r)
+		if disableValueBody || n.shape == listNone {
+			return eng.bodyParts(body, r, str, shape)
 		}
 	case *localVar:
 		return xpath.EmptySequence, eng.execInstr(in, r, nil)
 	default:
 		if disableValueBody || !makesText(in) {
-			return eng.bodyValueTree(body, r)
+			return eng.bodyParts(body, r, str, shape)
 		}
 	}
 	eng.depth++
 	v, err := eng.instrValue(in, r, str)
+	if p := eng.pat; p != nil && p.made != nil {
+		switch in.(type) {
+		case *ifInstr, *chooseInstr: // (their body's)
+		default:
+			p.made = nil // that of something called
+		}
+	}
 	eng.depth--
 	if err != nil && !sameErr(eng.errSite.err, err) {
 		eng.errSite = errSite{err: err, in: in}
 	}
 	return v, err
+}
+
+// bodyParts is the value of a body of several parts, or of one that bodyValue does not
+// know.
+func (eng *engine) bodyParts(body []instruction, r rt, str bool, shape listShape) (xpath.Object, error) {
+	if shape != listNone && !disableValueBody {
+		return eng.listValue(body, r, str)
+	}
+	return eng.bodyValueTree(body, r)
 }
 
 // instrValue is bodyValue's evaluation of one instruction of a value shape
@@ -4941,13 +4980,13 @@ func (eng *engine) instrValue(in instruction, r rt, str bool) (xpath.Object, err
 		if !ok {
 			return xpath.EmptySequence, nil
 		}
-		return eng.bodyValue(n.body, r, str)
+		return eng.bodyValue(n.body, r, str, n.shape)
 	case *forEach:
 		value := valueList{str: str}
 		if err := eng.execForEach(n, r, nil, &value); err != nil {
 			return nil, err
 		}
-		return value.object(), nil
+		return value.object(eng.argStack), nil
 	case *chooseInstr:
 		for _, w := range n.whens {
 			ok, err := eng.evalTest(w.test, w.el, r)
@@ -4956,10 +4995,10 @@ func (eng *engine) instrValue(in instruction, r rt, str bool) (xpath.Object, err
 				return nil, err
 			}
 			if ok {
-				return eng.bodyValue(w.body, r, str)
+				return eng.bodyValue(w.body, r, str, w.shape)
 			}
 		}
-		return eng.bodyValue(n.otherwise, r, str)
+		return eng.bodyValue(n.otherwise, r, str, n.shape)
 	case *callTemplate:
 		var ws withParams
 		var w *withParams
@@ -5017,6 +5056,7 @@ func (eng *engine) bodyValueTree(body []instruction, r rt) (xpath.Object, error)
 	if err != nil {
 		return nil, err
 	}
+	eng.patState().made = frag // (what the body has evaluated made its own before)
 	return eng.joinValue(frag, long, after), nil
 }
 

@@ -184,6 +184,8 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 	var tryErr error
 	savedErrEl := eng.errEl
 	eng.errEl = nil
+	ps := eng.patState()
+	ps.trys++
 	if t.sel != nil {
 		obj, err := eng.eval(t.sel, t.el, r)
 		if err != nil {
@@ -197,6 +199,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		eng.popScope()
 	}
 
+	ps.trys--
 	if tryErr == nil || isControlSignal(tryErr) {
 		// A control-flow SENTINEL (xsl:break / xsl:next-iteration, which
 		// propagate as error values) is not a failure: the try body completed
@@ -210,7 +213,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		return tryErr
 	}
-	if eng.ofGlobal(tryErr) {
+	if eng.ofGlobal(tryErr) || eng.ofOuter(tryErr, ps.trys) {
 		// It did not arise in the try part, which only reads the variable (§8.3;
 		// try-028).
 		return tryErr

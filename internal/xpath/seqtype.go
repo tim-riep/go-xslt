@@ -1328,7 +1328,7 @@ func convertForParamCtx(st *SeqType, av Object, ctx *Context) (Object, bool) {
 		}
 		atoms = append(atoms, sub...)
 	}
-	out := make([]Item, 0, len(atoms))
+	out := atoms[:0] // one item for each
 	for _, ai := range atoms {
 		a, ok := ai.(*Atomic)
 		if !ok {

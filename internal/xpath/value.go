@@ -249,6 +249,11 @@ func ToNodeSet(o Object) (NodeSet, bool) {
 	case *xmltree.Node:
 		return NodeSet{v}, true
 	case Sequence:
+		if len(v) > 0 {
+			if _, ok := v[0].(*xmltree.Node); !ok {
+				return nil, false
+			}
+		}
 		ns := make(NodeSet, 0, len(v))
 		for _, it := range v {
 			n, ok := it.(*xmltree.Node)

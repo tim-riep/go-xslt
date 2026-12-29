@@ -85,6 +85,9 @@ func TestInsTransformOptions(t *testing.T) {
 	e := insEnv{dir: dir, pkgs: []PackageSource{{Path: filepath.Join(dir, "pkg.xsl")}, {Name: "urn:gone", Path: filepath.Join(dir, "gone.xsl")}}}
 	// call evaluates $r?output, or what is asked of $r, for a stylesheet.
 	call := func(sheet, opts, ask string) string {
+		if ask == "1" { // (a value nobody reads may go wrong unnoticed, §2.14)
+			ask = "count($r)"
+		}
 		return `<xsl:template match="/" xmlns:map="http://www.w3.org/2005/xpath-functions/map" xmlns:p="urn:p"><xsl:variable name="r" select="transform(map{'stylesheet-text':` + sheet + opts + `})"/><xsl:value-of select="` + ask + `"/></xsl:template>`
 	}
 	main := func(body string) string {

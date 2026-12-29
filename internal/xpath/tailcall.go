@@ -96,3 +96,32 @@ func (p *Parsed) SelectsFirst() bool {
 	n, ok := asPositionalInt(lit.Val)
 	return ok && n == 1
 }
+
+// OnlyCalls reports whether every item of p's value is one of the result of a call for
+// which is reports true, each once: a call, or a for, let, if, "!" or sequence of such.
+func (p *Parsed) OnlyCalls(is func(prefix, local string, arity int) bool) bool {
+	var only func(e Expr) bool
+	only = func(e Expr) bool {
+		switch n := e.(type) {
+		case *FuncCall:
+			return n.Prefix != "" && n.Holes == 0 && is(n.Prefix, n.Local, len(n.Args))
+		case *IfExpr:
+			return only(n.Then) && only(n.Else)
+		case *LetExpr:
+			return only(n.Body)
+		case *ForExpr:
+			return only(n.Body)
+		case *SimpleMapExpr:
+			return only(n.Steps[len(n.Steps)-1])
+		case *SequenceExpr:
+			for _, x := range n.Items {
+				if !only(x) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
+	}
+	return only(p.root)
+}

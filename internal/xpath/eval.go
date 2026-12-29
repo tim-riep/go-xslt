@@ -253,6 +253,8 @@ type ArgStack struct {
 	captures uint32
 	// ctxs are free scratch contexts for the per-item loops (takeCtx).
 	ctxs []*Context
+	// freeScope heads the scopes to use again, linked by their parent (takeScope).
+	freeScope *localScope
 	// sibs remembers sibling positions for pattern predicates
 	// (siblingPosition); nil until one is asked for.
 	sibs *sibMemos
@@ -344,6 +346,22 @@ func (s *ArgStack) giveCtx(c *Context) {
 	}
 	*c = Context{}
 	s.ctxs = append(s.ctxs, c)
+}
+
+// takeScope lends a scope for one binding; giveScope takes it back when nothing refers to
+// it any more. s may be nil.
+func (s *ArgStack) takeScope() *localScope {
+	if s != nil && s.freeScope != nil {
+		l := s.freeScope
+		s.freeScope = l.parent
+		return l
+	}
+	return new(localScope)
+}
+
+func (s *ArgStack) giveScope(l *localScope) {
+	l.val, l.key = nil, ""
+	l.parent, s.freeScope = s.freeScope, l
 }
 
 // scratchCtx is a scratch context for a per-item loop: lent by the stack
@@ -1118,15 +1136,46 @@ func evalNodeIfExpr(n *IfExpr, ctx *Context) (Object, error) {
 }
 
 func evalNodeLetExpr(n *LetExpr, ctx *Context) (Object, error) {
-	cur := ctx
+	// One scratch context serves the bindings and the body, and the scopes are used
+	// again, both while no function item holds them (as in evalForOver).
+	stack := ctx.ArgStack
+	var gen uint32
+	if stack != nil {
+		gen = stack.captures
+	}
+	outer := ctx.locals
+	var cur *Context
 	for _, b := range n.Binds {
-		v, err := evalExpr(b.Seq, cur)
+		from := cur
+		if cur == nil {
+			from = ctx
+		}
+		v, err := evalExpr(b.Seq, from)
 		if err != nil {
 			return nil, err
 		}
-		cur = withLocal(cur, varKey(cur, b.Prefix, b.Local), v)
+		if cur == nil || cur.captured {
+			cur = scratchCtx(ctx)
+			cur.copyOf(from)
+			cur.captured = false
+		}
+		s := stack.takeScope()
+		s.parent, s.key, s.val = cur.locals, varKey(cur, b.Prefix, b.Local), v
+		cur.locals = s
 	}
-	return evalExpr(n.Body, cur)
+	v, err := evalExpr(n.Body, cur)
+	if err != nil {
+		return nil, err
+	}
+	if stack != nil && stack.captures == gen {
+		for s := cur.locals; s != outer; {
+			next := s.parent
+			stack.giveScope(s)
+			s = next
+		}
+	}
+	stack.giveCtx(cur)
+	return v, nil
 }
 
 func evalNodeQuantExpr(n *QuantExpr, ctx *Context) (Object, error) {
@@ -1193,6 +1242,13 @@ func evalNodeDynCall(n *DynCall, ctx *Context) (Object, error) {
 		if c := itemCount(baseV); c != 1 {
 			return nil, fmt.Errorf("err:XPTY0004: dynamic function call on %d items", c)
 		}
+		if len(n.Args) == 1 && isArith(n.Args[0]) {
+			res, done, v, err := callAt(firstItem(baseV), n.Args[0], ctx)
+			if done || err != nil {
+				return res, err
+			}
+			return callItemAsFunction(firstItem(baseV), []Object{v})
+		}
 		if m, ok := firstItem(baseV).(*Map); ok && len(n.Args) == 1 {
 			// A map lookup, $m($k): the one argument is the key, with
 			// no argument slice around it (callItemAsFunction's map
@@ -1203,15 +1259,37 @@ func evalNodeDynCall(n *DynCall, ctx *Context) (Object, error) {
 			}
 			return mapCallGet(m, k)
 		}
-		args := make([]Object, len(n.Args))
+		if a, ok := firstItem(baseV).(*Array); ok && len(n.Args) == 1 {
+			i, err := evalExpr(n.Args[0], ctx)
+			if err != nil {
+				return nil, err
+			}
+			return arrayCallGet(a, i)
+		}
+		// A function that only reads its arguments finds them on the stack.
+		var args []Object
+		fn, isFunc := firstItem(baseV).(*Function)
+		lent := isFunc && fn.readArgs && ctx != nil && ctx.ArgStack != nil
+		if lent {
+			args = ctx.ArgStack.push(len(n.Args))
+		} else {
+			args = make([]Object, len(n.Args))
+		}
 		for i, a := range n.Args {
 			v, err := evalExpr(a, ctx)
 			if err != nil {
+				if lent {
+					ctx.ArgStack.pop(len(n.Args))
+				}
 				return nil, err
 			}
 			args[i] = v
 		}
-		return callItemAsFunction(firstItem(baseV), args)
+		v, err := callItemAsFunction(firstItem(baseV), args)
+		if lent {
+			ctx.ArgStack.pop(len(n.Args))
+		}
+		return v, err
 	}
 	args := make([]Object, len(n.Args))
 	isHole := make([]bool, len(n.Args))
@@ -1375,17 +1453,16 @@ func evalForOver(binds []VarBind, i int, seqV Object, ctx *Context, body Expr) (
 
 // evalRange is "a to b".
 func evalRange(n *RangeExpr, ctx *Context) (Object, error) {
-	fromV, err := evalExpr(n.From, ctx)
-	if err != nil {
+	var from, to number
+	if err := evalNumber(n.From, ctx, &from); err != nil {
 		return nil, err
 	}
-	toV, err := evalExpr(n.To, ctx)
-	if err != nil {
+	if err := evalNumber(n.To, ctx, &to); err != nil {
 		return nil, err
 	}
-	if lo, ok := rangeOperandFast(fromV); ok {
+	if lo, hi := from.n, to.n; from.kind == numInt {
 		// Two small integers and a short range: "1 to $n", "$a to $b".
-		if hi, ok := rangeOperandFast(toV); ok {
+		if to.kind == numInt {
 			if lo > hi {
 				return emptySeq, nil
 			}
@@ -1397,6 +1474,11 @@ func evalRange(n *RangeExpr, ctx *Context) (Object, error) {
 			}
 		}
 	}
+	return longRange(from.object(), to.object(), ctx)
+}
+
+// longRange is evalRange for everything but two small integers and a short range.
+func longRange(fromV, toV Object, ctx *Context) (Object, error) {
 	from, fromOK, err := rangeOperand(ctx, fromV)
 	if err != nil {
 		return nil, err
@@ -1436,6 +1518,10 @@ func evalRange(n *RangeExpr, ctx *Context) (Object, error) {
 
 // smallRange is the n integers from lo on, their atoms in one allocation.
 func smallRange(lo int64, n int) Object {
+	if lo >= -16 && lo <= 1024-int64(n) {
+		at := int(lo + 16)
+		return Sequence(smallIntItems[at : at+n : at+n])
+	}
 	atoms := make([]Atomic, n)
 	items := make(Sequence, n)
 	for i := range atoms {
@@ -1735,6 +1821,11 @@ type inlineFunc struct {
 // body made a function item (ArgStack.captures moved): that one holds a
 // context whose bindings lead here.
 type inlineFrame struct {
+	// ready says that a call was made with it before: all that is the same for
+	// every call (the context but for the depth, names and parents of the
+	// bindings) is there. Copying a whole Context per call was a fifth of the
+	// time of a small function, most of it for the garbage collector's marks.
+	ready  bool
 	ctx    Context
 	params [2]localScope
 }
@@ -1761,8 +1852,9 @@ func (f *inlineFunc) call(args []Object) (Object, error) {
 	r, err := f.eval(fr, args)
 	f.calls.n--
 	if err == nil && stack != nil && stack.captures == gen {
-		*fr = inlineFrame{}
-		f.spare = fr
+		// The arguments are let go; an evaluation leaves nothing else.
+		fr.params[0].val, fr.params[1].val = nil, nil
+		fr.ready, f.spare = true, fr
 	}
 	return r, err
 }
@@ -1772,13 +1864,17 @@ func (f *inlineFunc) eval(fr *inlineFrame, args []Object) (Object, error) {
 	// XPath 3.1 §3.1.7: the focus is ABSENT inside an inline function body —
 	// '.' there is XPDY0002 (inline-fn-005), not the caller's context item.
 	c := &fr.ctx
-	*c = *captured
-	c.captured = false
-	c.Node, c.CtxItem, c.Pos, c.Size, c.NoFocus = nil, nil, 0, 0, true
-	c.HostAbsent = true
-	c.calls = f.calls
 	n := f.def
-	locals := c.locals
+	locals := captured.locals
+	if fr.ready {
+		c.evalDepth = captured.evalDepth
+	} else {
+		c.copyOf(captured)
+		c.captured = false
+		c.Node, c.CtxItem, c.Pos, c.Size, c.NoFocus = nil, nil, 0, 0, true
+		c.HostAbsent = true
+		c.calls = f.calls
+	}
 	for i, p := range n.Params {
 		av := emptySeq
 		if i < len(args) {
@@ -1809,10 +1905,16 @@ func (f *inlineFunc) eval(fr *inlineFrame, args []Object) (Object, error) {
 		} else {
 			ls = new(localScope)
 		}
-		*ls = localScope{parent: locals, key: varKey(captured, p.Prefix, p.Local), val: av}
+		if i < len(fr.params) && fr.ready {
+			ls.val = av
+		} else {
+			*ls = localScope{parent: locals, key: varKey(captured, p.Prefix, p.Local), val: av}
+		}
 		locals = ls
 	}
-	c.locals = locals
+	if c.locals != locals {
+		c.locals = locals
+	}
 	r, err := evalExpr(n.Body, c)
 	if err != nil {
 		return nil, err
@@ -1878,6 +1980,9 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 		}
 	}
 	var out []Item
+	if a, ok := baseV.(*Array); ok && n.Wild {
+		out = make([]Item, 0, a.Size())
+	}
 	for _, it := range Items(baseV) {
 		switch v := it.(type) {
 		case *Map:
@@ -1969,6 +2074,14 @@ func evalFilterNodes(n *FilterExpr, ctx *Context) (ns NodeSet, v Object, err err
 			}
 		}
 	}
+	if s, ok := n.Primary.(*SequenceExpr); ok && len(n.Preds) == 1 && !disableLazy && isOne(n.Preds[0]) {
+		// "($given, 'default')[1]": what comes after the first item is not evaluated.
+		v, err := s.first(ctx)
+		if ns, ok := v.(NodeSet); ok {
+			return ns, nil, err
+		}
+		return nil, v, err
+	}
 	done := false
 	v, done, err = n.primaryMemo(ctx)
 	if !done && err == nil {
@@ -2011,6 +2124,39 @@ func evalFilterNodes(n *FilterExpr, ctx *Context) (ns NodeSet, v Object, err err
 	return nil, FromItems(items), nil
 }
 
+// isOne reports whether e is the literal 1.
+func isOne(e Expr) bool {
+	lit, ok := e.(*LiteralExpr)
+	if !ok {
+		return false
+	}
+	n, ok := asPositionalInt(lit.Val)
+	return ok && n == 1
+}
+
+// first is the first item of the sequence.
+func (s *SequenceExpr) first(ctx *Context) (Object, error) {
+	for _, e := range s.Items {
+		var v Object
+		var err error
+		if p, ok := e.(*PathExpr); ok && ctx != nil {
+			var ns NodeSet
+			if ns, v, _, err = evalPathCountedInto(p, ctx, nil, 1); v == nil {
+				v = ns
+			}
+		} else {
+			v, err = evalExpr(e, ctx)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if itemCount(v) > 0 {
+			return singleItem(itemAt(v, 0)), nil
+		}
+	}
+	return emptySeq, nil
+}
+
 // applyPredicateToItems is applyPredicateOrdered for items of any kind.
 func applyPredicateToItems(items []Item, pred Expr, ctx *Context, want int) ([]Item, error) {
 	size := len(items)
@@ -2024,7 +2170,8 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context, want int) ([]I
 				return nil, nil
 			}
 			part := items[lo-1 : hi : hi]
-			if kept := ctx.noteCut(items); 2*len(part) < size && !kept {
+			// (Of one item nobody keeps the list.)
+			if kept := ctx.noteCut(items); 2*len(part) < size && !kept && len(part) > 1 {
 				part = append(make([]Item, 0, len(part)), part...)
 			}
 			return part, nil
@@ -3260,7 +3407,11 @@ func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (Node
 		var err error
 		if len(preds) == 0 && lazyStep(step, ctx) {
 			// Without a list of all candidates.
-			matched, err = axisRange(nil, step, cn, ctx, pc, 1, math.MaxInt)
+			depth := 1
+			for p := cn.Parent; p != nil; p = p.Parent {
+				depth++
+			}
+			matched, err = axisRange(make(NodeSet, 0, depth), step, cn, ctx, pc, 1, math.MaxInt)
 		} else {
 			matched, err = appendMatches(nil, axisNodes(step.Axis, cn), step, ctx, pc)
 		}
@@ -3580,6 +3731,13 @@ func evalBinary(n *BinaryExpr, ctx *Context) (Object, error) {
 		return ok, nil
 	}
 
+	if n.lean && ctx != nil && !ctx.BC10 {
+		var x number
+		if err := n.number(ctx, &x); err != nil {
+			return nil, err
+		}
+		return x.object(), nil
+	}
 	l, err := evalExpr(n.L, ctx)
 	if err != nil {
 		return nil, err

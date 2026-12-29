@@ -294,8 +294,12 @@ func ResetItemText(t *Node, value string, typeAnno int32, item interface{}) {
 // NewItemCollector returns the document node a sequence is built below, item by
 // item: nothing is merged and document nodes stay (NoAtomicMerge, KeepDocItems).
 func NewItemCollector() *Node {
-	t := &itemText{}
-	t.n.Kind, t.n.extPtr = KindDocument, &t.e
+	t := &struct {
+		n    Node
+		e    nodeExt
+		kids [2]*Node // 256 bytes, an allocation class
+	}{}
+	t.n.Kind, t.n.extPtr, t.n.Children = KindDocument, &t.e, t.kids[:0]
 	t.e.NoAtomicMerge, t.e.KeepDocItems, t.e.Ephemeral = true, true, true
 	return &t.n
 }

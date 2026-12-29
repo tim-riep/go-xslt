@@ -1727,12 +1727,12 @@ func (run *strbRun) processOne(eng *engine, inner instruction, it *strbIterState
 // is precisely what lets an aggregating stylesheet run in constant memory.
 type strbIterState struct {
 	it  *itrIterate
-	cur map[string]xpath.Object
+	cur []xpath.Object
 }
 
 func strbNewIterState(eng *engine, it *itrIterate) (*strbIterState, error) {
-	cur := make(map[string]xpath.Object, len(it.params))
-	for _, p := range it.params {
+	cur := make([]xpath.Object, len(it.params))
+	for i, p := range it.params {
 		if p.requiredParam {
 			return nil, errAt(p.el, "err:XTDE0700: required parameter $%s was not supplied", p.name.Local)
 		}
@@ -1743,15 +1743,15 @@ func strbNewIterState(eng *engine, it *itrIterate) (*strbIterState, error) {
 		if err != nil {
 			return nil, err
 		}
-		cur[clark(p.name.Space, p.name.Local)] = v
+		cur[i] = v
 	}
 	return &strbIterState{it: it, cur: cur}, nil
 }
 
 func (s *strbIterState) step(eng *engine, r rt, out *xmltree.Node) (bool, error) {
 	eng.pushScope()
-	for _, p := range s.it.params {
-		eng.bindVar(p.name, s.cur[clark(p.name.Space, p.name.Local)])
+	for k, p := range s.it.params {
+		eng.bindVar(p.name, s.cur[k])
 	}
 	err := eng.execSequence(s.it.body, r, out)
 	eng.popScope()
@@ -1780,8 +1780,8 @@ func (s *strbIterState) complete(eng *engine, out *xmltree.Node) error {
 		return nil
 	}
 	eng.pushScope()
-	for _, p := range s.it.params {
-		eng.bindVar(p.name, s.cur[clark(p.name.Space, p.name.Local)])
+	for k, p := range s.it.params {
+		eng.bindVar(p.name, s.cur[k])
 	}
 	err := eng.execSequence(s.it.onCompletion, rt{noFocus: true}, out)
 	eng.popScope()

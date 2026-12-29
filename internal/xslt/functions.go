@@ -980,8 +980,8 @@ func (eng *engine) evalFuncBody(fd *FuncDef, r rt) (result xpath.Object, err err
 // evalFuncBodyRaw is evalFuncBody inside the temporary-output count.
 func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err error) {
 	var made xpath.Object // a valued body's value that has to go through the tree
-	if fd.valued && !disableValueBody {
-		v, err := eng.bodyValue(fd.body, r, fd.asString)
+	if fd.shape != listNone && !disableValueBody {
+		v, err := eng.bodyValue(fd.body, r, fd.asString, fd.shape)
 		if err != nil {
 			return nil, err
 		}
@@ -1011,10 +1011,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 			if err != nil {
 				return nil, err
 			}
-			if fd.as == "" {
-				return s, nil
-			}
-			if !xpath.SeqTypeWantsNodes(fd.as) {
+			if fd.as != "" && !xpath.SeqTypeWantsNodes(fd.as) {
 				// xsl:value-of constructs a TEXT NODE, whose atomized value is
 				// xs:untypedAtomic — not the concrete xs:string a bare Go
 				// string is otherwise treated as (itemAtomType) — so a
@@ -1025,9 +1022,11 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 				// select="xs:nonPositiveInteger(...)"/>).
 				return xpath.NewUntyped(s), nil
 			}
-			// A node-kind target (text()/node()) needs an actual text node —
+			// A node-kind target (text()/node()), or none, needs an actual text node —
 			// xsl:value-of always constructs exactly one (avt-1205: as="text()*").
-			return xpath.NodeSet{textNode(s, b.doe)}, nil
+			t := textNode(s, b.doe)
+			xmltree.AssignOrder(t)
+			return xpath.NodeSet{t}, nil
 		case *evEvaluate:
 			// A function body that is a single xsl:evaluate returns the
 			// dynamic expression's SEQUENCE (evaluate-028/029).
@@ -1138,10 +1137,10 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 	// a leading non-content xsl:variable with a multi-item xsl:sequence tail
 	// must not silently collapse to one joined string).
 	wantsNodes := fd.wantsNodes
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
-	frag.SetKeepDocItems(true)
-	frag.SetNoAtomicMerge(!wantsNodes)
-	frag.SetEphemeral(true)
+	frag := xmltree.NewItemCollector()
+	if wantsNodes {
+		frag.SetNoAtomicMerge(false)
+	}
 	eng.tempOutputDepth++
 	if made != nil {
 		err = eng.emitSequenceValueRef(made, frag)
@@ -2020,6 +2019,16 @@ func (k *memoKey) item(it xpath.Item) bool {
 // The single-item and multi-item no-markup paths below already do this; only
 // the markup path did not.
 func fnUntypeAtomics(o xpath.Object) xpath.Object {
+	if ns, ok := o.(xpath.NodeSet); ok {
+		// Only a text node can stand for an atomic value.
+		i := 0
+		for i < len(ns) && ns[i] != nil && ns[i].Kind != xmltree.KindText {
+			i++
+		}
+		if i == len(ns) {
+			return o
+		}
+	}
 	items := xpath.Items(o)
 	out := make([]xpath.Item, 0, len(items))
 	changed := false

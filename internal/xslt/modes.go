@@ -421,9 +421,12 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 // patState is the engine's per-run pattern-matching state (engine.pat): the
 // minimal match Context of staticMatchCtx and the memo of matchingTemplates.
 type patState struct {
-	next  *itrNext             // of an xsl:next-iteration that has been carried out, for the next one
-	colls map[string]collation // by the value of default-collation (defaultCollation)
-	ctx   xpath.Context
+	made   *xmltree.Node        // the tree bodyValue collected its value in, nil if in none (runTemplate)
+	trys   int                  // the xsl:try whose content is being evaluated
+	failed *failedVar           // the last one read within an xsl:try that does not contain its declaration
+	next   *itrNext             // of an xsl:next-iteration that has been carried out, for the next one
+	colls  map[string]collation // by the value of default-collation (defaultCollation)
+	ctx    xpath.Context
 	// unnamed is the memo of the unnamed mode, named those of the named
 	// modes (see modeKinds).
 	unnamed modeKinds

@@ -266,6 +266,15 @@ var smallInts = func() [1040]*Atomic {
 	return t
 }()
 
+// smallIntItems are they as items: a short range is a part of it (smallRange), like
+// every sequence handed out never written to.
+var smallIntItems = func() (items [len(smallInts)]Item) {
+	for i, a := range smallInts {
+		items[i] = a
+	}
+	return items
+}()
+
 // NewInteger makes the xs:integer n, in the compact form (integer.go).
 func NewInteger(n int64) *Atomic { return newIntFast(n) }
 

@@ -455,6 +455,7 @@ func (p *parser) parseComparison() (Expr, error) {
 	c := p.newCompare()
 	c.Kind, c.Op, c.L, c.R = kind, op, left, right
 	c.genID = isGenerateIDCall(left) && isGenerateIDCall(right) && (op == "=" || op == "!=" || op == "eq" || op == "ne")
+	c.numbers = c.ofNumbers()
 	return c, nil
 }
 
@@ -656,6 +657,10 @@ func (p *parser) parseInstanceof() (Expr, error) {
 	return left, nil
 }
 
+// maxArrowCalls is how many arrows become calls within calls: a longer chain is an
+// ArrowExpr, evaluated step by step, for calls may not nest without bound.
+const maxArrowCalls = 100
+
 func (p *parser) parseArrow() (Expr, error) {
 	left, err := p.parseUnary()
 	if err != nil {
@@ -708,6 +713,22 @@ func (p *parser) parseArrow() (Expr, error) {
 		step.Args = args
 		ar.Steps = append(ar.Steps, step)
 		named = append(named, prefix)
+	}
+	if len(ar.Steps) <= maxArrowCalls {
+		// "$a => f($b)" is f($a, $b), "$a => $f($b)" is $f($a, $b) (XPath 3.1 §3.16).
+		cur := left
+		for i := range ar.Steps {
+			st := &ar.Steps[i]
+			args := p.exprList(append([]Expr{cur}, st.Args...))
+			if named[i] == "$" {
+				cur = &DynCall{Base: st.Spec, Args: args}
+				continue
+			}
+			call := p.newCall(st.Pre, st.Name, args)
+			p.useFunc(named[i], st.Name, len(args), &call.Prefix, nil)
+			cur = call
+		}
+		return cur, nil
 	}
 	for i := range ar.Steps { // (they stay where they are from here on)
 		if st := &ar.Steps[i]; named[i] != "$" {

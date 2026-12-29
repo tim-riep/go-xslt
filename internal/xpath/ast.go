@@ -82,8 +82,10 @@ var actionArgs = map[string]int{
 
 // BinaryExpr is an infix operation: and, or, =, !=, <, <=, >, >=, +, -, *, div, mod.
 type BinaryExpr struct {
-	Op   string
-	L, R Expr
+	Op    string
+	arith bool // arithOp(Op), set by the parser (numexpr.go)
+	lean  bool // spares(), too
+	L, R  Expr
 }
 
 // UnaryExpr is arithmetic negation, or (Plus) a unary plus — which does not
@@ -333,6 +335,8 @@ type CompareExpr struct {
 	// genID: both operands are fn:generate-id calls and Op tests equality,
 	// decided by the parser (generateIDComparison).
 	genID bool
+	// numbers: ofNumbers, decided by the parser, too.
+	numbers bool
 }
 
 // StringConcatExpr is the || operator over two-or-more operands.
@@ -371,7 +375,7 @@ type ArrowStep struct {
 	Args []Expr
 }
 
-// ArrowExpr is "base => f(args) => g(args) ...".
+// ArrowExpr is "base => f(args) => g(args) ..." with more steps than maxArrowCalls.
 type ArrowExpr struct {
 	Base  Expr
 	Steps []ArrowStep

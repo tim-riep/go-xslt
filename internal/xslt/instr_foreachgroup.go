@@ -225,19 +225,20 @@ func fegKeyObject(atoms []*xpath.Atomic, composite bool) xpath.Object {
 // population is the selected sequence, a synthetic text node standing for each
 // atomic item so that "." inside the body yields its value. The list is only
 // read: it may be the evaluator's own.
-func (n *fegInstr) population(eng *engine, r rt) ([]*xmltree.Node, error) {
+// carriers says that there may be such nodes in it.
+func (n *fegInstr) population(eng *engine, r rt) (pop []*xmltree.Node, carriers bool, err error) {
 	ns, v, isNodes, err := eng.evalNodes(n.sel, n.el, r)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if isNodes {
 		if !hasCarrier(ns) {
-			return ns, nil
+			return ns, false, nil
 		}
 		v = ns
 	}
 	items := xpath.Items(v)
-	pop := make([]*xmltree.Node, len(items))
+	pop = make([]*xmltree.Node, len(items))
 	for i, it := range items {
 		if nd, ok := it.(*xmltree.Node); ok {
 			pop[i] = nd
@@ -255,7 +256,7 @@ func (n *fegInstr) population(eng *engine, r rt) ([]*xmltree.Node, error) {
 			pop[i] = nd
 		}
 	}
-	return pop, nil
+	return pop, true, nil
 }
 
 func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
@@ -267,7 +268,7 @@ func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 }
 
 func (n *fegInstr) run(eng *engine, r rt, out *xmltree.Node) error {
-	pop, err := n.population(eng, r)
+	pop, carriers, err := n.population(eng, r)
 	if err != nil {
 		return err
 	}
@@ -302,6 +303,13 @@ func (n *fegInstr) run(eng *engine, r rt, out *xmltree.Node) error {
 		return err
 	}
 
+	if carriers {
+		// current-group() gives the items, not the nodes that stand for them: those
+		// are nothing the evaluator could remember anything about.
+		for _, g := range groups {
+			g.value = xpath.FromItems(xpath.Items(xpath.NodeSet(g.nodes)))
+		}
+	}
 	if len(n.sorts) > 0 {
 		groups, err = n.fegSortGroups(eng, groups, r)
 		if err != nil {

@@ -10,7 +10,7 @@ import (
 // operandExprs holds every operand and argument position of the language, E
 // standing for the operand.
 var operandExprs = []string{
-	"(E)", "E, 1", "1, E", "(1, E)[1] = 2", "E + 1", "1 - E", "-E", "+E", "1 * E", "E div 2", "E to 3", "1 to E", "E || 'a'", "'a' || E", "'a' || 'b' || E",
+	"(E)", "E, 1", "1, E", "(1, E)[2] = 2", "E + 1", "1 - E", "-E", "+E", "1 * E", "E div 2", "E to 3", "1 to E", "E || 'a'", "'a' || E", "'a' || 'b' || E",
 	"E = 1", "1 = E", "E eq 1", "1 eq E", "1 < E", "E is /", "(/) is E", "E << /", "E and true()", "true() and E", "false() or E", "E or false()", "not(E)", "boolean(E)",
 	"if (E) then 1 else 2", "if (true()) then E else 2", "if (false()) then 1 else E", "for $i in E return 1", "for $i in (1, 2) return E", "for $i in 1, $j in E return 1", "let $a := E return $a", "let $a := 1, $b := E return ($a, $b)",
 	"some $i in E satisfies true()", "some $i in (1, 2) satisfies E", "every $i in E satisfies true()", "every $i in (1, 2) satisfies E", "every $i in 1, $j in E satisfies false()",

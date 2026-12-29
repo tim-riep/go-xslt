@@ -1,6 +1,9 @@
 package xslt
 
 import (
+	"strconv"
+	"strings"
+
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -11,8 +14,32 @@ import (
 // (engine.captureGen, as for a scope frame): nothing else keeps it, for "." is the
 // value it stands for, never the node.
 type loopNode struct {
-	nd  *xmltree.Node
-	gen uint64
+	nd   *xmltree.Node
+	gen  uint64
+	text strings.Builder // the digits of the last integers, block by block
+}
+
+const loopTextBlock = 256
+
+// textOf is xpath.ToString(it); those of integers share a block of text.
+func (l *loopNode) textOf(it xpath.Item) string {
+	a, ok := it.(*xpath.Atomic)
+	if !ok {
+		return xpath.ToString(it)
+	}
+	n, ok := a.Int64()
+	if !ok || n > -10 && n < 100 { // (short ones are no allocation)
+		return xpath.ToString(it)
+	}
+	var room [20]byte
+	digits := strconv.AppendInt(room[:0], n, 10)
+	if l.text.Cap()-l.text.Len() < len(digits) {
+		l.text = strings.Builder{}
+		l.text.Grow(loopTextBlock)
+	}
+	at := l.text.Len()
+	l.text.Write(digits)
+	return l.text.String()[at:]
 }
 
 // spoilLoopNodes (for tests, GO_XSLT_POISON=1) gives every item a node of its own and spoils the
@@ -37,6 +64,6 @@ func (l *loopNode) of(eng *engine, it xpath.Item) *xmltree.Node {
 		return l.nd
 	}
 	tag, _ := xpath.ItemAtomTypeTag(it)
-	xmltree.ResetItemText(l.nd, xpath.ToString(it), tag, it)
+	xmltree.ResetItemText(l.nd, l.textOf(it), tag, it)
 	return l.nd
 }

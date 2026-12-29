@@ -20,6 +20,18 @@ type Regex struct {
 	// lets both. Only a match that reaches the end of such a string can have
 	// used one of them there; it is looked for again.
 	lineEnds func() *backtracker
+	// text is what the pattern matches if that is one string and nothing else, as in
+	// replace($s, '_', '-') or tokenize($s, ','); "" for any other.
+	text string
+}
+
+// findText sets text. (LiteralPrefix would not do: "^b$" is complete to it.)
+func (r *Regex) findText() {
+	if p, err := syntax.Parse(r.re.String(), syntax.Perl); err == nil && p.Op == syntax.OpLiteral && p.Flags&syntax.FoldCase == 0 && r.lineEnds == nil {
+		if t := string(p.Rune); !strings.ContainsRune(t, utf8.RuneError) {
+			r.text = t
+		}
+	}
 }
 
 // backrefRegex compiles a translated pattern that RE2 does not take.
@@ -70,6 +82,9 @@ func (r *Regex) NumSubexp() int {
 
 // MatchString reports whether s holds a match.
 func (r *Regex) MatchString(s string) (bool, error) {
+	if r.text != "" {
+		return strings.Contains(s, r.text), nil
+	}
 	if r.re == nil {
 		m, err := r.bt.find(s, 0, 1)
 		return len(m) > 0, err
@@ -107,6 +122,9 @@ func (r *Regex) FindAll(s string) ([][]int, error) {
 
 // Split returns the parts of s between the matches, none of them empty.
 func (r *Regex) Split(s string) ([]string, error) {
+	if r.text != "" {
+		return strings.Split(s, r.text), nil
+	}
 	if r.re != nil && r.strict(s) == nil {
 		return r.re.Split(s, -1), nil
 	}
@@ -124,13 +142,19 @@ func (r *Regex) Split(s string) ([]string, error) {
 }
 
 // replaceAll replaces the matches in s by repl, written as RE2 wants it.
-func (r *Regex) replaceAll(s, repl string) (Object, error) {
+func (r *Regex) replaceAll(s, repl string) (string, error) {
+	if r.text != "" {
+		if strings.Contains(repl, "$") {
+			repl = expandRepl(repl, r.text, []int{0, len(r.text)})
+		}
+		return strings.ReplaceAll(s, r.text, repl), nil
+	}
 	if r.re != nil && r.strict(s) == nil {
 		return r.re.ReplaceAllString(s, repl), nil
 	}
 	ms, err := r.FindAll(s)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if len(ms) == 0 {
 		return s, nil

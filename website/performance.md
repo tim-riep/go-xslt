@@ -2389,8 +2389,15 @@ libxslt's time to where it is now:
   schema or an instance are reported at once, with better places and hints. The
   others are looked for only after a first one was found, so nothing that is valid
   takes longer.
+- an eighty-first round took everyday functions and compared them with Java: tables
+  computed with `xsl:iterate` or `fold-left` make a hundredth of the objects, inline
+  functions called for every item run twice as fast, groups of maps are read seven
+  times faster, and elements that a recursive function returns are put into the
+  result instead of being copied once for every level above, and arrows,
+  replacements of a fixed text and arithmetic within arithmetic make half the
+  objects or less.
 
-The sixth to eightieth rounds were each measured on Linux (a 4-core x86-64
+The sixth to eighty-first rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

@@ -38,6 +38,8 @@ type itrIterate struct {
 	params       []*VarDef     // leading xsl:param children (iteration variables)
 	body         []instruction // body sequence constructor (minus params/on-completion)
 	onCompletion []instruction // xsl:on-completion body (may be nil)
+	keys         []string      // the names of params as xsl:next-iteration gives them
+	shape        listShape     // of body and onCompletion together
 	el           *xmltree.Node
 }
 
@@ -134,7 +136,10 @@ func itrCompileIterate(c *compiler, el *xmltree.Node) (instruction, error) {
 	if err != nil {
 		return nil, err
 	}
-	it.body = body
+	it.body, it.shape = body, shapeOf(body).and(shapeOf(it.onCompletion))
+	for _, p := range it.params {
+		it.keys = append(it.keys, clark(p.name.Space, p.name.Local))
+	}
 	return it, nil
 }
 
@@ -250,10 +255,9 @@ func itrCompileBreak(c *compiler, el *xmltree.Node) (instruction, error) {
 // one it does not name keeps its value (XSLT 3.0 §7.2). A value supplied is
 // converted to the type of the parameter by the function conversion rules
 // (§9.2.1): for as="xs:string" a tree is atomized (iterate-042).
-func (n *itrIterate) carry(eng *engine, cur map[string]xpath.Object, nx *itrNext) error {
-	for _, p := range n.params {
-		key := clark(p.name.Space, p.name.Local)
-		v, ok := nx.value(key)
+func (n *itrIterate) carry(eng *engine, cur []xpath.Object, nx *itrNext) error {
+	for i, p := range n.params {
+		v, ok := nx.value(n.keys[i])
 		if !ok {
 			continue
 		}
@@ -262,20 +266,25 @@ func (n *itrIterate) carry(eng *engine, cur map[string]xpath.Object, nx *itrNext
 				return errAt(p.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
 			}
 		}
-		cur[key] = v
+		cur[i] = v
 	}
 	return nil
 }
 
 func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
+	return n.carryOut(eng, r, out, nil)
+}
+
+// carryOut is exec; with value, what the iterations give goes there and nothing to out.
+func (n *itrIterate) carryOut(eng *engine, r rt, out *xmltree.Node, value *valueList) error {
 	rule := eng.applyStack // no current template rule in here (§6.7)
 	eng.applyStack = nil
-	err := n.run(eng, r, out)
+	err := n.run(eng, r, out, value)
 	eng.applyStack = rule
 	return err
 }
 
-func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
+func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node, value *valueList) error {
 	v, err := eng.eval(n.sel, n.el, r)
 	if err != nil {
 		return err
@@ -286,8 +295,8 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 
 	// Establish the initial iteration-parameter values once, evaluated in the
 	// outer context (before any item is current).
-	cur := make(map[string]xpath.Object, len(n.params))
-	for _, p := range n.params {
+	cur := make([]xpath.Object, len(n.params))
+	for i, p := range n.params {
 		if p.requiredParam {
 			// xsl:iterate's own xsl:param declares a purely local iteration
 			// variable — there is no caller to supply a with-param override,
@@ -301,9 +310,12 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		cur[clark(p.name.Space, p.name.Local)] = val
+		cur[i] = val
 	}
 
+	if value != nil {
+		value.room = size
+	}
 	for i, it := range items {
 		ir := rt{node: ctx.of(eng, it), pos: i + 1, size: size}
 		// The iteration's frame (the parameters and the body's locals) is
@@ -311,10 +323,15 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 		// it, as a function call keeps its frame (recycleFrame).
 		gen := eng.captureGen
 		eng.pushScope()
-		for _, p := range n.params {
-			eng.bindVar(p.name, cur[clark(p.name.Space, p.name.Local)])
+		for k, p := range n.params {
+			eng.bindVar(p.name, cur[k])
 		}
-		err := eng.execSequence(n.body, ir, out)
+		var err error
+		if value != nil {
+			err = eng.gather(n.body, ir, value)
+		} else {
+			err = eng.execSequence(n.body, ir, out)
+		}
 		frame := eng.scopes[len(eng.scopes)-1]
 		eng.popScope()
 		eng.recycleFrame(frame, gen)
@@ -355,8 +372,8 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 	// final iteration-parameter values in scope.
 	if len(n.onCompletion) > 0 {
 		eng.pushScope()
-		for _, p := range n.params {
-			eng.bindVar(p.name, cur[clark(p.name.Space, p.name.Local)])
+		for k, p := range n.params {
+			eng.bindVar(p.name, cur[k])
 		}
 		// xsl:on-completion runs with NO context item — the sequence just
 		// finished, it is not positioned "at" any particular member of it
@@ -364,7 +381,12 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 		// context item to default to, is XTTE0990; "."/position()/last()
 		// there are likewise XPDY0002) — unlike the loop body above, which
 		// correctly runs WITH a focus (the current item, r unchanged).
-		err := eng.execSequence(n.onCompletion, rt{noFocus: true}, out)
+		var err error
+		if value != nil {
+			err = eng.gather(n.onCompletion, rt{noFocus: true}, value)
+		} else {
+			err = eng.execSequence(n.onCompletion, rt{noFocus: true}, out)
+		}
 		eng.popScope()
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"math"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -130,6 +131,9 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 		}
 		return FromItems(out), nil
 	}
+	if v := distinctIntegers(atoms); v != nil {
+		return v, nil
+	}
 	// The kept values are BUCKETED so the pairwise eq scan only ever visits
 	// candidates that could actually match. Without it a large input with many
 	// distinct values is quadratic — 50,000 distinct dates cost 1.2 billion
@@ -157,6 +161,8 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 	}
 	buckets := map[string][]*Atomic{}
 	strs := map[string]struct{}{} // of the string family, where the key is the value
+	var nums map[uint64]*Atomic   // of the numeric class, the first one of its key
+	var same map[uint64][]*Atomic // and the others: decimals that are one xs:double
 	var other []*Atomic           // the classes with no sound bucket key
 	var collated *CollatedIndex[struct{}]
 	if coll != nil {
@@ -171,6 +177,30 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 				collated.Add(s, at, struct{}{})
 				out = append(out, x)
 			}
+			continue
+		}
+		if x.IsNumeric() {
+			// (By the bits of the value compared, where dvBucketClass has text.)
+			f, isNaN := numericKey(x, narrow)
+			key := math.Float64bits(f)
+			if isNaN {
+				key = math.Float64bits(math.NaN())
+			}
+			if nums == nil {
+				nums = map[uint64]*Atomic{}
+			}
+			y := nums[key]
+			if y == nil {
+				nums[key] = x
+			} else if dvEqual(x, y, coll) || slices.ContainsFunc(same[key], func(y *Atomic) bool { return dvEqual(x, y, coll) }) {
+				continue
+			} else {
+				if same == nil {
+					same = map[uint64][]*Atomic{}
+				}
+				same[key] = append(same[key], x)
+			}
+			out = append(out, x)
 			continue
 		}
 		class, key, bucketed := dvBucketClass(x, coll, narrow)
@@ -247,15 +277,9 @@ func dvBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class by
 		// Narrowing only makes buckets coarser, never splits an equal pair; the
 		// collation never enters the numeric branch of dvEqual, so this holds
 		// with one set too.
-		f := x.written().Float()
-		if math.IsNaN(f) {
+		f, isNaN := numericKey(x, narrow)
+		if isNaN {
 			return 'n', "NaN", true // NaN is eq only to NaN here, and never a key
-		}
-		if narrow {
-			f = float64(float32(f))
-		}
-		if f == 0 {
-			f = 0 // -0.0 eq 0.0, but their bit patterns differ
 		}
 		return 'n', strconv.FormatFloat(f, 'b', -1, 64), true
 	case coll == nil && isComparableAsString(x):
@@ -268,6 +292,52 @@ func dvBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class by
 		return 'o', key, true
 	}
 	return 0, "", false
+}
+
+// numericKey is the number under which dvBucketClass files x.
+func numericKey(x *Atomic, narrow bool) (f float64, isNaN bool) {
+	f = x.written().Float()
+	if narrow {
+		f = float64(float32(f))
+	}
+	if f == 0 {
+		f = 0 // -0.0 eq 0.0, but their bit patterns differ
+	}
+	return f, math.IsNaN(f)
+}
+
+// distinctIntegers is distinct-values of integers in their compact form; nil if one of
+// them is something else.
+func distinctIntegers(atoms []Item) Object {
+	size := 64
+	for size < 2*len(atoms) {
+		size *= 2
+	}
+	// An open hash table of the places in out, counted from 1.
+	var room [128]int32
+	table := room[:]
+	if size <= len(room) {
+		table = table[:size]
+	} else {
+		table = make([]int32, size)
+	}
+	var out []Item
+next:
+	for _, it := range atoms {
+		n, ok := it.(*Atomic).intFast()
+		if !ok {
+			return nil
+		}
+		at := int(uint64(n) * 0x9E3779B97F4A7C15 >> 32 & uint64(size-1))
+		for ; table[at] != 0; at = (at + 1) & (size - 1) {
+			if m, _ := out[table[at]-1].(*Atomic).intFast(); m == n {
+				continue next
+			}
+		}
+		out = append(out, it)
+		table[at] = int32(len(out))
+	}
+	return FromItems(out)
 }
 
 // GroupingBucketClass exposes dvBucketClass to hosts that group by
@@ -564,6 +634,10 @@ func aggregate(o Object, op string, zero Object, coll func(a, b string) int) (Ob
 		if r, ok := aggregatePlainNodes(NodeSet{v}, op); ok {
 			return r, nil
 		}
+	case Sequence:
+		if r, ok := aggregateNumbers(v, op); ok {
+			return r, nil
+		}
 	}
 	return aggregateGeneral(o, op, zero, coll)
 }
@@ -613,6 +687,61 @@ func aggregatePlainNodes(ns NodeSet, op string) (Object, bool) {
 		return NewDouble(best), true
 	}
 	return nil, false
+}
+
+// aggregateNumbers is aggregate over values that are all xs:integer (of the compact form)
+// or all xs:double, as aggregateGeneral has it, without a list of them; ok is
+// false for all else.
+func aggregateNumbers(seq Sequence, op string) (Object, bool) {
+	if len(seq) < 2 {
+		return nil, false
+	}
+	first, ok := seq[0].(*Atomic)
+	if !ok || first.T != XSinteger && first.T != XSdouble {
+		return nil, false
+	}
+	best, sum, sumF, hasNaN := first, int64(0), negZero, false
+	for _, it := range seq {
+		a, ok := it.(*Atomic)
+		if !ok || a.T != first.T || a.st != nil {
+			return nil, false
+		}
+		if a.T == XSdouble {
+			hasNaN = hasNaN || math.IsNaN(a.f)
+			sumF += a.f
+			if op == "min" && a.f < best.f || op == "max" && a.f > best.f {
+				best = a
+			}
+			continue
+		}
+		n, ok := a.intFast()
+		if !ok {
+			return nil, false
+		}
+		if op == "min" || op == "max" {
+			if b, _ := best.intFast(); n != b && (n > b) == (op == "max") {
+				best = a
+			}
+		} else if sum, ok = addInt64(sum, n); !ok {
+			return nil, false
+		}
+	}
+	if op == "min" || op == "max" {
+		if hasNaN {
+			best = NewDouble(math.NaN())
+		}
+		return best, true
+	}
+	var total *Atomic
+	if first.T == XSinteger {
+		total = NewInteger(sum)
+	} else {
+		total = NewDouble(sumF)
+	}
+	if op == "avg" {
+		return averageOf(total, int64(len(seq))), true
+	}
+	return total, true
 }
 
 // aggregateGeneral is aggregate on atomized items.

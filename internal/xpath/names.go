@@ -136,10 +136,13 @@ func (p *parser) newLiteral(v Object) *LiteralExpr {
 func (p *parser) newBinary(op string, l, r Expr) *BinaryExpr {
 	if m := p.names.memory(); m != nil {
 		b := m.binaries.New()
-		b.Op, b.L, b.R = op, l, r
+		b.Op, b.arith, b.L, b.R = op, arithOp(op), l, r
+		b.lean = b.spares()
 		return b
 	}
-	return &BinaryExpr{Op: op, L: l, R: r}
+	b := &BinaryExpr{Op: op, arith: arithOp(op), L: l, R: r}
+	b.lean = b.spares()
+	return b
 }
 
 func (p *parser) newUnion(l, r Expr) *UnionExpr {

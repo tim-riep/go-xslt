@@ -2743,8 +2743,8 @@ Desktop GUI (**run from `desktop/`**):
   another processor on tens of thousands of changed literals of every type and picture.
   *XSD 1.0's own lexical spaces* are asked for in `yearZeroOKSimple` (the year 0000, "+INF"),
   xs:anyURI too (`validAnyURI10`; before, only the values of an enumeration were).
-  *Loops as values* (bodyvalue.go): `forEach.valued` is an xsl:for-each whose body gives a
-  value (`valueShaped`); inside a typed body it fills a `valueList` instead of a tree, and
+  *Loops as values* (bodyvalue.go): an xsl:for-each whose body gives a value (Round 81:
+  its `shape`); inside a typed body it fills a `valueList` instead of a tree, and
   with `itself` (`<xsl:sequence select="."/>`) the sorted list is the value. A `sortMemo`
   (sortmemo.go) keeps the last list sorted by keys that depend on the node alone
   (`Parsed.OfNode`, `fixedOrder`): the same list again, or a part of the result, is not
@@ -2792,6 +2792,52 @@ Desktop GUI (**run from `desktop/`**):
   *User-defined data elements* (`isDataElement`; §3.7.3), EXSLT's func:function among them, are
   ignored with all they hold: a new walk over the modules leaves them out.
   `TestDataElementsAreIgnored`.
+- **Round 81's rules** (functions, maps and numbers in everyday stylesheets). *Lists*
+  (bodyvalue.go): `shapeOf` says of a typed body, once when it is compiled, whether its
+  value can be gathered in a `valueList` (`listValues`; `listText` with text nodes among
+  the parts): any number of variables, xsl:sequence, xsl:if, xsl:choose, xsl:for-each,
+  xsl:iterate, xsl:next-iteration and xsl:break. An instruction added to `shapeOf` is
+  added to `gatherInstr`, which counts its steps like an executed one
+  (`TestBodyValueMatchesTree`); the old `forEach.valued` is `forEach.shape`. The
+  parameters of xsl:iterate are a slice in the order declared (`itrIterate.run`).
+  *Without @as* a function returns what its body makes: a single xsl:value-of is a text
+  node, never a string (`TestUntypedFunctionValues`). *Moved, not copied* (graft.go): an
+  element that a function or a typed template has just made, and that nobody else can have,
+  is put into the content itself where a copy would be. `markNewNodes` marks the
+  xsl:sequence whose select is made of calls only (`Parsed.OnlyCalls`) of functions whose
+  bodies only construct (`makesNew`); for a typed template `patState.made` names the tree
+  its value was built in, and `instrValue`'s caller and `gather` set it to nil for a value
+  that comes from anything called. Whoever returns a value from `bodyValue` another way sets
+  it to nil too. Declined with packages, disable-output-escaping and into a collector. `graft`
+  must leave the state `emitNode`'s copy has; `TestGraftedElementsAreLikeCopies` compares
+  the two (`disableGraft`). *Frames*: an `inlineFrame` that is `ready` takes only the
+  arguments anew; a let expression uses `scratchCtx` and `takeScope`, and gives them back
+  only while `ArgStack.captures` has not moved (`TestLetScopesUsedAgain`). *Numbers*:
+  `smallRange` hands out a part of one array for ranges between -16 and 1023: like every
+  sequence never written to (`TestSharedRangeStays`). `pickOfTwo` (`max(($a, $b))`),
+  `aggregateNumbers`, `distinctIntegers` and `numericKey` must give what the general way
+  gives (numberseqs_test.go). *current-group() of maps and atomic values* gives the items
+  themselves, not the nodes that carry them through the grouping (`population`).
+  *Nodes for integers* (loopnode.go): their digits share blocks of 256 bytes.
+  `fragAsSequence` hands out the children of a collector as the set: nothing may be put
+  into a collector after that.
+  *Arithmetic within arithmetic* (numexpr.go): `evalNumber` gives an operand as a `number`
+  (integer, decimal, double) without an atom; `BinaryExpr.lean` and `CompareExpr.numbers`,
+  set by the parser, say where that pays. It must give what the general way gives, errors
+  included: products of doubles are written `float64(a*b)`, an untyped node is a double
+  within arithmetic only (in a comparison the types decide), and 1.0 behavior declines
+  (`TestNumberExpressionsMatchSteps`). `callAt` is `$m(…)`/`$a(…)` with such a key. The
+  arguments of a dynamic call of a function that is `readArgs` are on the ArgStack.
+  *Arrows* are calls when parsed (`$a => f($b)` is the `FuncCall` f($a, $b)); an
+  `ArrowExpr` is only left for chains longer than `maxArrowCalls`. *`($a, $b)[1]`* evaluates
+  no more than it needs (`SequenceExpr.first`, `TestFirstOfSequence`). *Patterns of plain
+  text* (`Regex.text`, set where a Regex is compiled) are looked for as text
+  (`TestPlainTextPatterns`).
+  *Local variables that fail* (failedvar.go): an error about its value (`ofValue`) waits in a
+  `failedVar` for whoever reads the variable (§2.14), and an xsl:try that does not contain
+  the declaration does not catch it (`patState.trys`, `ofOuter`). Whoever reads a scope frame
+  directly takes the value through `localValue`. Of a variable nothing refers to, only a type
+  error is raised (`TestFailingLocalVariables`).
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

@@ -80,16 +80,16 @@ func appendTopLevelUnion(parts []string, s string) []string {
 				continue
 			}
 		}
-		if nameByteASCII[b] || b >= 0x80 {
+		if b >= 0x80 || nameByteASCII[b] {
 			j := i + 1
 			if !words {
-				for j < len(s) && nameByteASCII[s[j]] {
+				for j < len(s) && (s[j] >= 0x80 || nameByteASCII[s[j]]) {
 					j++
 				}
 				i = j
 				continue
 			}
-			for j < len(s) && (nameByteASCII[s[j]] || s[j] >= 0x80 || s[j] == ':' && j+1 < len(s) && s[j+1] != ':' && s[j-1] != ':') {
+			for j < len(s) && (s[j] >= 0x80 || nameByteASCII[s[j]] || s[j] == ':' && j+1 < len(s) && s[j+1] != ':' && s[j-1] != ':') {
 				j++
 			}
 			if word := s[i:j]; operand && depth == 0 && word == "union" {
