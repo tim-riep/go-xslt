@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="alternative">
+  <annotation><documentation>The test of an xs:alternative is evaluated on a copy of the element with its attributes and those it inherits, without parent
+    and children (Part 1, 3.12.4 clause 1; 3.3.5.6).</documentation></annotation>
+  <testGroup name="local-alternative-parent" version="1.1">
+    <annotation><documentation>The copy has no parent and is not in a document.</documentation></annotation>
+    <schemaTest name="local-alternative-parent.s">
+      <schemaDocument xlink:href="alternative-parent.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-alternative-parent.v1">
+      <instanceDocument xlink:href="alternative-parent.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-alternative-children" version="1.1">
+    <annotation><documentation>Nor has it children.</documentation></annotation>
+    <schemaTest name="local-alternative-children.s">
+      <schemaDocument xlink:href="alternative-children.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-alternative-children.v1">
+      <instanceDocument xlink:href="alternative-children.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-alternative-root" version="1.1">
+    <annotation><documentation>The element is the root.</documentation></annotation>
+    <schemaTest name="local-alternative-root.s">
+      <schemaDocument xlink:href="alternative-root.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-alternative-root.i1">
+      <instanceDocument xlink:href="alternative-root.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-alternative-inherited" version="1.1">
+    <annotation><documentation>An attribute of the parent is inherited when it is given,</documentation></annotation>
+    <schemaTest name="local-alternative-inherited.s">
+      <schemaDocument xlink:href="alternative-inherited.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-alternative-inherited.i1">
+      <instanceDocument xlink:href="alternative-inherited.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-alternative-inherited.v1">
+      <instanceDocument xlink:href="alternative-inherited.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-alternative-inherited.v2">
+      <instanceDocument xlink:href="alternative-inherited.v2.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-alternative-inherited-default" version="1.1">
+    <annotation><documentation>and when it has its default value.</documentation></annotation>
+    <schemaTest name="local-alternative-inherited-default.s">
+      <schemaDocument xlink:href="alternative-inherited-default.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-alternative-inherited-default.i1">
+      <instanceDocument xlink:href="alternative-inherited-default.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-alternative-inherited-default.v1">
+      <instanceDocument xlink:href="alternative-inherited-default.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-alternative-inherited-wildcard" version="1.1">
+    <annotation><documentation>The declaration counts where a wildcard admits the attribute.</documentation></annotation>
+    <schemaTest name="local-alternative-inherited-wildcard.s">
+      <schemaDocument xlink:href="alternative-inherited-wildcard.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-alternative-inherited-wildcard.i1">
+      <instanceDocument xlink:href="alternative-inherited-wildcard.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+    <instanceTest name="local-alternative-inherited-wildcard.v1">
+      <instanceDocument xlink:href="alternative-inherited-wildcard.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-alternative-10" version="1.0">
+    <annotation><documentation>1.0 has no xs:alternative.</documentation></annotation>
+    <schemaTest name="local-alternative-10.s">
+      <schemaDocument xlink:href="alternative-10.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+</testSet>

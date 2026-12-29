@@ -51,7 +51,7 @@ func (r *bigRun) particle(p *particle, pos int) (int, bool) {
 			// — and one comparison answers both: matchesElementName's
 			// first test (the name itself) here, the rest (substitution)
 			// in the call.
-			if nn == ed.name && !ed.abstract {
+			if nn == ed.name && r.s.takesName(ed) {
 				if r.decls != nil {
 					r.decls[pos] = ed
 				}
@@ -150,7 +150,7 @@ func (s *Schema) indexChoice(mg *modelGroup) {
 			continue
 		}
 		ed, isElem := br.term.(*ElementDecl)
-		if isElem && !ed.abstract {
+		if isElem && s.takesName(ed) {
 			if _, taken := x.own[ed.name]; !taken {
 				x.own[ed.name] = i
 			}

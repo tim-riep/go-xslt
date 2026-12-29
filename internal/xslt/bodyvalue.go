@@ -1,6 +1,8 @@
 package xslt
 
 import (
+	"fmt"
+
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -23,8 +25,9 @@ func isSequenceSelect(in instruction) bool {
 }
 
 // valueShaped reports whether every way through body is variables and then no
-// more than one xsl:sequence with a select.
-func valueShaped(body []instruction) bool {
+// more than one xsl:sequence with a select or, with text, one instruction that
+// makes a text node (textOf).
+func valueShaped(body []instruction, text bool) bool {
 	for i, in := range body {
 		switch n := in.(type) {
 		case *localVar:
@@ -34,24 +37,184 @@ func valueShaped(body []instruction) bool {
 				return false
 			}
 		case *ifInstr:
-			if !valueShaped(n.body) {
+			if !valueShaped(n.body, text) {
 				return false
 			}
 		case *chooseInstr:
 			for _, w := range n.whens {
-				if !valueShaped(w.body) {
+				if !valueShaped(w.body, text) {
 					return false
 				}
 			}
-			if !valueShaped(n.otherwise) {
+			if !valueShaped(n.otherwise, text) {
 				return false
 			}
 		default:
-			return false
+			if !text || !makesText(in) {
+				return false
+			}
 		}
 		return i == len(body)-1
 	}
 	return true
+}
+
+// makesText reports whether in makes one text node, and textValue evaluates it.
+func makesText(in instruction) bool {
+	switch n := in.(type) {
+	case *litText, *textInstr:
+		return true
+	case *valueOf:
+		return n.sel != nil
+	}
+	return false
+}
+
+// textValue is the text node in makes, on its own: the item an @as-typed body
+// that is this instruction returns, without a tree to collect it in.
+func (eng *engine) textValue(in instruction, r rt) (xpath.Object, error) {
+	var t *xmltree.Node
+	switch n := in.(type) {
+	case *litText:
+		t = textNode(n.text, false)
+	case *textInstr:
+		t = textNode(n.text, n.doe)
+	case *valueOf:
+		s, err := eng.valueOfString(n, r)
+		if err != nil {
+			return nil, err
+		}
+		t = textNode(s, n.doe)
+	}
+	xmltree.AssignOrder(t)
+	return xpath.NodeSet{t}, nil
+}
+
+// textOnly reports whether body makes nothing but text nodes, itself or in the
+// branches of an xsl:if or xsl:choose.
+func textOnly(body []instruction) bool {
+	for _, in := range body {
+		switch n := in.(type) {
+		case *localVar:
+		case *ifInstr:
+			if !textOnly(n.body) {
+				return false
+			}
+		case *chooseInstr:
+			for _, w := range n.whens {
+				if !textOnly(w.body) {
+					return false
+				}
+			}
+			if !textOnly(n.otherwise) {
+				return false
+			}
+		default:
+			if !makesText(in) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// textOfBody is the string of a textOnly body: its text nodes, all adjacent, are
+// one (XSLT 3.0 §5.7.2, step 2), so that no separator comes between them.
+func (eng *engine) textOfBody(body []instruction, r rt) (string, error) {
+	whole := ""
+	var b []byte // the text once there are two parts
+	for _, in := range body {
+		if _, isVar := in.(*localVar); isVar {
+			if err := eng.execInstr(in, r, nil); err != nil {
+				return "", err
+			}
+			continue
+		}
+		eng.depth++
+		s, err := eng.textOfInstr(in, r)
+		eng.depth--
+		if err != nil {
+			if !sameErr(eng.errSite.err, err) {
+				eng.errSite = errSite{err: err, in: in}
+			}
+			return "", err
+		}
+		switch {
+		case b != nil:
+			b = append(b, s...)
+		case whole == "":
+			whole = s
+		case s != "":
+			b = append(append(make([]byte, 0, 2*(len(whole)+len(s))), whole...), s...)
+		}
+	}
+	if b != nil {
+		return string(b), nil
+	}
+	return whole, nil
+}
+
+// textOfInstr is textOfBody of one instruction, counted like an executed one.
+func (eng *engine) textOfInstr(in instruction, r rt) (string, error) {
+	if err := eng.enterInstr(); err != nil {
+		return "", err
+	}
+	switch n := in.(type) {
+	case *litText:
+		return n.text, nil
+	case *textInstr:
+		return n.text, nil
+	case *valueOf:
+		return eng.valueOfString(n, r)
+	case *ifInstr:
+		ok, err := eng.evalTest(n.test, n.el, r)
+		if err != nil || !ok {
+			return "", err
+		}
+		return eng.textOfBody(n.body, r)
+	case *chooseInstr:
+		for _, w := range n.whens {
+			ok, err := eng.evalTest(w.test, w.el, r)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				return eng.textOfBody(w.body, r)
+			}
+		}
+		return eng.textOfBody(n.otherwise, r)
+	}
+	return "", fmt.Errorf("unknown instruction %T", in)
+}
+
+// valueOfString is the string an xsl:value-of with a select computes: that of the
+// selected SEQUENCE, joined by the separator (use-package-101).
+func (eng *engine) valueOfString(n *valueOf, r rt) (string, error) {
+	sep := " "
+	if n.sep != nil {
+		var err error
+		if sep, err = eng.evalAVT(n.sep, n.el, r); err != nil {
+			return "", err
+		}
+	}
+	v, err := eng.eval(n.sel, n.el, r)
+	if err != nil {
+		return "", err
+	}
+	switch v.(type) {
+	case string, float64, bool, *xpath.Atomic:
+	default:
+		for _, it := range xpath.Flatten(xpath.Items(v)) {
+			switch it.(type) {
+			case *xpath.Map, *xpath.Function:
+				return "", errAt(n.el, "err:FOTY0013: xsl:value-of cannot compute the string value of a map or function item")
+			}
+		}
+	}
+	if n.sep == nil && eng.bc10At(n.el) {
+		return xpath.ToString(v), nil
+	}
+	return joinSeq(v, sep), nil
 }
 
 // allTreeNodes reports whether v is a set of nodes none of which is a text

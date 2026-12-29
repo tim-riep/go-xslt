@@ -1752,7 +1752,12 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 			}
 			// validateElementAgainst's body, not a call to it: a frame per
 			// child validated for a wrapper that does nothing without an error.
-			err := s.validateElementAgainstIn(d, kid, scopes, fixeds...)
+			var err error
+			if d.abstract { // (XSD 1.1: takesName)
+				err = errAbstractElement(d)
+			} else {
+				err = s.validateElementAgainstIn(d, kid, scopes, fixeds...)
+			}
 			if err != nil {
 				stampLoc(&err, kid, s.coll)
 			}

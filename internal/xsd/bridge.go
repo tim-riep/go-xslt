@@ -271,7 +271,7 @@ func (s *Schema) DerivesFrom(got, want xmltree.SchemaTypeName) bool {
 	// type and an element still answers as a type.
 	if head, ok := s.elements[wn]; ok && head != nil {
 		if _, ok := s.elements[gn]; ok {
-			return s.matchesElementName(head, gn)
+			return s.substitutes(gn, head)
 		}
 	}
 	return false
@@ -288,15 +288,22 @@ func (s *Schema) DerivesFrom(got, want xmltree.SchemaTypeName) bool {
 // a type and an element declaration, and DerivesFrom's own substitution route
 // is reached only when the type route found nothing, so asking it this question
 // would give the wrong answer for any such collision. This asks the element
-// graph directly, through the same matchesElementName the content-model walk
-// uses — so @abstract and @block are honoured here exactly as they are during
-// validation.
+// graph directly, through the matchesElementName of the content-model walk, so
+// @block is honoured here exactly as it is during validation, and without the
+// abstract declarations, which have no valid elements.
 func (s *Schema) SubstitutesFor(member, head xmltree.Name) bool {
 	hd, ok := s.elements[xname{head.Space, head.Local}]
 	if !ok || hd == nil {
 		return false
 	}
-	return s.matchesElementName(hd, xname{member.Space, member.Local})
+	return s.substitutes(xname{member.Space, member.Local}, hd)
+}
+
+// substitutes reports whether elements of the name may stand for head: an
+// abstract declaration has none.
+func (s *Schema) substitutes(name xname, head *ElementDecl) bool {
+	d := s.elements[name]
+	return d != nil && !d.abstract && s.matchesElementName(head, name)
 }
 
 // CastToSchemaType implements xpath.SchemaTypeCaster: it validates a lexical

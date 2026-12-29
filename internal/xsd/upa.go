@@ -168,8 +168,8 @@ func (u *upaUnfolder) unfold(p *particle) *particle {
 }
 
 // upaMatchNames returns the set of element names position decl can match: its
-// own name (unless abstract) plus every non-abstract transitive substitution-
-// group member it permits. Expansion applies only to the GLOBAL declaration a
+// own name plus every transitive substitution-group member it permits (without
+// the abstract ones in XSD 1.0). Expansion applies only to the GLOBAL declaration a
 // head actually is — a local element sharing a head's name is not a head.
 func upaMatchNames(sch *Schema, decl *ElementDecl, cache map[*ElementDecl]map[xname]bool) map[xname]bool {
 	if m, ok := cache[decl]; ok {
@@ -177,7 +177,7 @@ func upaMatchNames(sch *Schema, decl *ElementDecl, cache map[*ElementDecl]map[xn
 	}
 	names := map[xname]bool{}
 	cache[decl] = names
-	if !decl.abstract {
+	if sch == nil && !decl.abstract || sch != nil && sch.takesName(decl) {
 		names[decl.name] = true
 	}
 	if sch == nil || sch.elements[decl.name] != decl {
@@ -193,7 +193,7 @@ func upaMatchNames(sch *Schema, decl *ElementDecl, cache map[*ElementDecl]map[xn
 			seen[m.name] = true
 			// 1.1 counts ABSTRACT members for schema-time UPA too (bug 4337,
 			// wg upa.xsd); 1.0 keeps the M25 exclusion (elemZ028 family).
-			if (!m.abstract || sch.version == Version11) && sch.substitutionAllowed(decl, m) {
+			if sch.takesName(m) && sch.substitutionAllowed(decl, m) {
 				names[m.name] = true
 			}
 			walk(m.name)

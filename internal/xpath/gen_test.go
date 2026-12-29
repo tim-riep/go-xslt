@@ -91,6 +91,11 @@ func (g *exprGen) set(d int) string {
 	case 2:
 		return "$all[" + g.pred(d-1) + "]"
 	case 3:
+		if g.r.Intn(4) == 0 {
+			// Attributes among the nodes that an axis is walked from.
+			return "(" + g.set(d-1) + " | " + g.set(d-1) + "/" + g.pick("@*", "@k") + ")/" + g.pick("ancestor::", "descendant::", "descendant-or-self::",
+				"ancestor-or-self::", "parent::", "self::", "following::", "preceding::", "following-sibling::", "preceding-sibling::") + g.pick("node()", "*", "i") + g.pick("", "", "[1]", "[last()]", "[@k]")
+		}
 		return "(" + g.set(d-1) + g.pick(" | ", " intersect ", " except ") + g.set(d-1) + ")"
 	case 4:
 		return "$" + g.vars[g.r.Intn(len(g.vars))]

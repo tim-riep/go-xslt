@@ -1025,33 +1025,9 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 			if b.sel == nil { // body (content) form falls through to general handling
 				break
 			}
-			// The string value of the selected SEQUENCE, joined by the
-			// separator (default a single space) — not just its first item,
-			// which is all evalString takes (use-package-101: a value-of over
-			// two format-number() calls inside a function).
-			sep := " "
-			hasSep := b.sep != nil
-			if hasSep {
-				var serr error
-				if sep, serr = eng.evalAVT(b.sep, b.el, r); serr != nil {
-					return nil, serr
-				}
-			}
-			sv, err := eng.eval(b.sel, b.el, r)
+			s, err := eng.valueOfString(b, r)
 			if err != nil {
 				return nil, err
-			}
-			for _, it := range xpath.Flatten(xpath.Items(sv)) {
-				switch it.(type) {
-				case *xpath.Map, *xpath.Function:
-					return nil, errAt(b.el, "err:FOTY0013: xsl:value-of cannot compute the string value of a map or function item")
-				}
-			}
-			var s string
-			if !hasSep && eng.bc10At(b.el) {
-				s = xpath.ToString(sv)
-			} else {
-				s = joinSeq(sv, sep)
 			}
 			if fd.as == "" {
 				return s, nil

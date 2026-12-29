@@ -1,6 +1,10 @@
 package xsd
 
 import (
+	"maps"
+	"slices"
+	"strings"
+
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -125,6 +129,7 @@ func (c *compiler) parseAlternatives(node *xmltree.Node) ([]*typeAlternative, er
 			}
 			alt.test = p
 			alt.rawTest = test
+			alt.apart = looksAround(test)
 		}
 		if typeRef, ok := ch.AttrLocal("type"); ok {
 			t, err := c.resolveType(ch, typeRef)
@@ -156,6 +161,8 @@ func (s *Schema) inheritedAttrs(el *xmltree.Node) []*xmltree.Node {
 	if !s.hasInheritable {
 		return nil
 	}
+	// §3.3.5.6: an attribute of an ancestor, "explicitly specified … or defaulted",
+	// whose use is inheritable or that has no use but an inheritable declaration.
 	var out []*xmltree.Node
 	have := map[xname]bool{}
 	for _, a := range el.Attrs {
@@ -166,22 +173,95 @@ func (s *Schema) inheritedAttrs(el *xmltree.Node) []*xmltree.Node {
 		if !ok {
 			continue
 		}
-		uses, _ := s.effectiveAttrs(ct)
+		uses, wc := s.effectiveAttrs(ct)
 		for _, u := range uses {
-			if !u.inheritable || have[u.decl.name] {
+			if !u.inheritable || u.prohibited || have[u.decl.name] {
 				continue
 			}
+			var from *xmltree.Node
 			for _, a := range anc.Attrs {
-				if a.Space() == u.decl.name.Space && a.Local() == u.decl.name.Local {
-					out = append(out, a)
-					have[u.decl.name] = true
+				if nameOf(a) == u.decl.name {
+					from = a
 					break
 				}
+			}
+			if from == nil && (u.hasDefault || u.hasFixed) {
+				from = xmltree.NewAttribute(xmltree.Name{Space: u.decl.name.Space, Local: u.decl.name.Local}, u.value())
+				from.Parent = anc
+			}
+			if from != nil {
+				out = append(out, from)
+				have[u.decl.name] = true
+			}
+		}
+		if wc == nil || wc.process == "skip" {
+			continue
+		}
+		for _, a := range anc.Attrs {
+			an := nameOf(a)
+			if ad := s.attributes[an]; ad != nil && ad.inheritable && !have[an] && !usesName(uses, an) {
+				out = append(out, a)
+				have[an] = true
 			}
 		}
 	}
 	return out
 }
+
+// usesName reports whether an attribute use that is not prohibited has the name.
+func usesName(uses []*attrUse, name xname) bool {
+	for _, u := range uses {
+		if !u.prohibited && u.decl.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// looksAround reports whether a test of an xs:alternative may see more than the
+// attributes of its element and what they are: another axis or step, or a function
+// not known to look at its arguments only.
+func looksAround(test string) bool {
+	var quote byte
+	word := 0 // where the name before the byte looked at begins
+	for i := 0; i < len(test); i++ {
+		c := test[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+			word = i + 1
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '/' || c == '.' && i+1 < len(test) && test[i+1] == '.' || c == ':' && i+1 < len(test) && test[i+1] == ':':
+			return true
+		case c == '(':
+			name := strings.TrimPrefix(xmltree.TrimSpace(test[word:i]), "fn:")
+			if _, _, prefixed := strings.Cut(name, ":"); !prefixed && !argumentsOnly[name] {
+				return true
+			}
+			word = i + 1
+		case c == '-' || c == ':' || c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80:
+		case xmltree.IsSpace(c):
+			// (a space between a name and its parenthesis)
+			if rest := xmltree.TrimSpace(test[i:]); rest == "" || rest[0] != '(' {
+				word = i + 1
+			}
+		default:
+			word = i + 1
+		}
+	}
+	return false
+}
+
+// argumentsOnly holds the functions, and the words that stand before a
+// parenthesis, that tell nothing of the tree around the context node.
+var argumentsOnly = map[string]bool{"": true, "and": true, "or": true, "not": true, "eq": true, "ne": true, "lt": true, "le": true, "gt": true, "ge": true,
+	"if": true, "then": true, "else": true, "in": true, "return": true, "satisfies": true, "div": true, "mod": true, "idiv": true, "to": true,
+	"true": true, "false": true, "boolean": true, "string": true, "number": true, "data": true, "count": true, "exists": true, "empty": true, "position": true, "last": true,
+	"concat": true, "contains": true, "starts-with": true, "ends-with": true, "matches": true, "substring": true, "substring-before": true, "substring-after": true,
+	"string-length": true, "normalize-space": true, "upper-case": true, "lower-case": true, "translate": true, "tokenize": true, "abs": true, "sum": true, "min": true, "max": true}
 
 // valueVar binds $value for simple-type assertion facets.
 type valueVar struct {
@@ -662,6 +742,27 @@ func typedValueOf(st *SimpleType, raw string) xpath.Object {
 	}
 }
 
+// aloneFor is el, a node with E's attributes but without its children, as the root
+// of a tree: with attributes that belong to it, all of E's namespaces and no parent.
+func aloneFor(el *xmltree.Node) *xmltree.Node {
+	root := xmltree.NewElementRef(el.NameRef)
+	root.SetBase(xpath.NodeBaseURI(el, ""))
+	root.SetNilled(el.Nilled())
+	scope := el.InScopeNamespaces()
+	for _, prefix := range slices.Sorted(maps.Keys(scope)) {
+		if uri := scope[prefix]; uri != "" && prefix != "xml" {
+			root.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri, Parent: root})
+		}
+	}
+	for _, a := range el.Attrs {
+		at := xmltree.NewAttribute(a.QName(), a.Value)
+		at.Parent = root
+		root.Attrs = append(root.Attrs, at)
+	}
+	xmltree.AssignOrder(root)
+	return root
+}
+
 // selectAlternativeType applies conditional type assignment: it returns the type
 // selected by the element declaration's alternatives (1.1 only), or nil to keep
 // the declared type.
@@ -675,8 +776,9 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) Type
 	// The test sees E's attributes "but not its [children]": in the copy,
 	// "The [children] property is modified to have the empty list as its
 	// value" (Part 1 §3.12.4 clause 1.1.2/1.2), so test="a" is false even
-	// when E has an <a> child. (The parent is kept: the element's in-scope
-	// namespaces are resolved through it.)
+	// when E has an <a> child. The copy has no parent either (1.2): the node
+	// made here keeps E's, which only a test that looks around would notice; that
+	// one gets a tree of its own (aloneFor).
 	sc := s.scratchSpace()
 	if sc == nil {
 		sc = &validateScratch{}
@@ -692,6 +794,7 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) Type
 		cp.Attrs = append(append([]*xmltree.Node{}, el.Attrs...), inh...)
 	}
 	el = cp
+	var alone *xmltree.Node
 	for _, alt := range decl.alternatives {
 		if alt.test == nil {
 			return alt.typ // default alternative
@@ -704,6 +807,12 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) Type
 			NS:            xsdNS(alt.ns),
 			DefaultElemNS: alt.defaultNS,
 			ArgStack:      s.argStack(),
+		}
+		if alt.apart {
+			if alone == nil {
+				alone = aloneFor(el)
+			}
+			ctx.Node, ctx.RootlessTree, ctx.ArgStack = alone, true, nil
 		}
 		obj, err := alt.test.Eval(ctx)
 		if err != nil {

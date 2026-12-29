@@ -1,0 +1,5 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="t" targetNamespace="t">
+<xs:element name="a" abstract="true"/>
+<xs:element name="b" substitutionGroup="t:a"/>
+<xs:element name="r"><xs:complexType><xs:choice><xs:any processContents="skip"/><xs:element ref="t:a"/></xs:choice></xs:complexType></xs:element>
+</xs:schema>

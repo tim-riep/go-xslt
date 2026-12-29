@@ -92,6 +92,16 @@ func flattenSeq(p *particle) *particle {
 // false rejection (a 1..1 group ref wrapping one element restricting that
 // element) but can never newly reject a mapping the raw pass accepted.
 func (rc *restrictionChecker) particleRestrictsOK(r, b *particle) bool {
+	if rc.sch != nil && rc.sch.version == Version10 {
+		// Nothing but a wildcard has one as its restriction (the table of §3.9.6),
+		// where a sequence or choice of one member is that member (clause 2.2.2).
+		if nr, nb := normalizeParticle(r), normalizeParticle(b); nr != nil && nb != nil {
+			_, any := nr.term.(*wildcard)
+			if _, group := nb.term.(*modelGroup); any && group && nr.max != 0 {
+				return false
+			}
+		}
+	}
 	if rc.particleRestrictsOKRaw(r, b) {
 		return true
 	}

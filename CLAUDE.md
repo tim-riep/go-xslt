@@ -2419,6 +2419,40 @@ Desktop GUI (**run from `desktop/`**):
   xs:anyAtomicType, xs:NOTATION or xs:anySimpleType is XPST0080.
   *A processing instruction with ">"* under the html method is found by the serializer
   (`c0`), and only then does `piContainsGT` look for its place.
+- **Round 67's rules** (less garbage in what templates write).
+  *Slabs*: nodes of the final output may share an allocation (`eng.nodes`,
+  `eng.nodeList`, `eng.textNode`, `deepCopyFrom`, `cloneTreeIn`), but only while
+  `eng.tempOutputDepth == 0`: a part of a temporary tree that is kept would keep the
+  whole block. `childrenOf` hands out a capacity-cut list, read only.
+  *Names*: `patState.names` remembers what xsl:element and xsl:attribute computed
+  (`madeName`, per instruction and text, `maxMadeNames`); a name that never changes is
+  made when the stylesheet is compiled (`known`, `fixedName`).
+  *Text bodies*: `textOnly` finds bodies that make nothing but text; `textOfBody` gives
+  the string without a tree, `valueShaped(body, true)` lets a typed body do the same. An
+  instruction added to `makesText` must give in `textOfInstr` exactly the string its
+  nodes would have, and count its steps like an executed one.
+  *Typed nodes*: `convertForParamCtx` casts one plain node by `castLexical`;
+  `evalStepsInto` puts a sequence of plain steps into the reader's array;
+  `plainNumberGeneral` compares plain nodes with a number and must stay the answer of
+  `generalComparisonItems`. Tests: `TestComputedNames`, `TestTextBodiesMatchTree`,
+  `TestPlainNumberGeneralMatchesGeneral`, `TestNumberMatchesItsDefinition`
+  (`NUMBER_GEN=30000 NUMBER_SEED=n`; xsl:number against the expressions of §12.3).
+- **Round 68's rules** (internal/xsd, compared with a second validator on random
+  schemas; Structures 1.1). *Type alternatives* (§3.12.4): a test that may look beyond
+  the attributes of its element (`looksAround`, decided from its text; a function not in
+  `argumentsOnly` counts as one) is evaluated on a tree of its own (`aloneFor`: no parent,
+  no document, no children), every other one on a copy that shares the attributes.
+  `inheritedAttrs` holds defaulted attributes too, and those a wildcard admits whose
+  declaration is inheritable (§3.3.5.6). *Abstract declarations*: `takesName` says
+  whether a particle takes the elements of its name; in 1.1 it does, and the element is
+  then invalid (cvc-elt.2), so no wildcard gets it (§3.9.4.3 clause 2.3). `substitutes`
+  (schema-element()) leaves them out. *Attribute wildcards in 1.0*: `union10` gives a
+  union of several steps as the one wildcard 1.0 has for it (§3.10.6); a wildcard is no
+  restriction of a group, where a sequence of one member is that member (§3.9.6).
+  Differences to the other validator that the text settles: count(@*) in a test counts
+  inherited attributes, an extension unites the notQName of both wildcards. Tests:
+  alternative_test.go, abstract_test.go, wildunion_test.go,
+  `localtests/xsd/content/{abstract,alternative}.testSet`.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

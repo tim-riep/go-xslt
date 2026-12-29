@@ -321,10 +321,18 @@ func allMembersSeen(mg *modelGroup, seen map[*modelGroup]bool) []*particle {
 	return out
 }
 
+// takesName reports whether a particle takes the elements that have d's name. An
+// abstract declaration takes none in XSD 1.0 (Part 1 §3.9.4 clause 2.3). In 1.1
+// it does (§3.9.4.3 clause 2.3), and the element is then not valid (cvc-elt.2):
+// no wildcard beside the particle gets it.
+func (s *Schema) takesName(d *ElementDecl) bool {
+	return !d.abstract || s.version == Version11
+}
+
 // matchesElementName reports whether an instance element named nn is governed by
 // element declaration decl — directly or via decl's substitution group.
 func (s *Schema) matchesElementName(decl *ElementDecl, nn xname) bool {
-	if nn == decl.name && !decl.abstract {
+	if nn == decl.name && s.takesName(decl) {
 		return true
 	}
 	// Substitution groups expand only from the GLOBAL head declaration — a
@@ -339,7 +347,7 @@ func (s *Schema) matchesElementName(decl *ElementDecl, nn xname) bool {
 	// From the element up to its heads, one or a few, not from the head down
 	// to all its members.
 	m := s.elements[nn]
-	return m != nil && !m.abstract && s.affiliated(m, decl.name, len(s.elements)) && s.substitutionAllowed(decl, m)
+	return m != nil && s.takesName(m) && s.affiliated(m, decl.name, len(s.elements)) && s.substitutionAllowed(decl, m)
 }
 
 // affiliated reports whether head is reached from m by substitution group

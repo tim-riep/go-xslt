@@ -197,6 +197,7 @@ type assertion struct {
 type typeAlternative struct {
 	test      *xpath.Parsed
 	rawTest   string // the @test source text ("" for the default alternative)
+	apart     bool   // the test may ask what is around the element (looksAround)
 	typ       Type
 	ns        map[string]string
 	defaultNS string

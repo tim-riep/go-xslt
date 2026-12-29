@@ -150,7 +150,7 @@ func scanFollow(p *particle, follow map[*particle][]*particle, seen map[*modelGr
 }
 
 func (s *Schema) scanElementName(decl *ElementDecl, nn xname) bool {
-	if nn == decl.name && !decl.abstract {
+	if nn == decl.name && s.takesName(decl) {
 		return true
 	}
 	// Substitution groups expand only from the GLOBAL head declaration — a
@@ -167,7 +167,7 @@ func (s *Schema) scanElementName(decl *ElementDecl, nn xname) bool {
 				continue
 			}
 			seen[m.name] = true
-			if m.name == nn && !m.abstract && s.substitutionAllowed(decl, m) {
+			if m.name == nn && s.takesName(m) && s.substitutionAllowed(decl, m) {
 				return true
 			}
 			if walk(m.name) {

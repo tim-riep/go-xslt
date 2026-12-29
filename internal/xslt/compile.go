@@ -566,16 +566,38 @@ type callTemplate struct {
 }
 type attrInstr struct {
 	name *avt
-	ns   *avt
-	sel  *xpath.Parsed // @select (XSLT 2.0+): mutually exclusive with body
-	sep  *avt          // @separator (XSLT 3.0): joins a @select sequence; default " "
-	body []instruction
-	el   *xmltree.Node
+	// known is the name when it is the same every time (fixedName), else nil.
+	known *xmltree.Name
+	ns    *avt
+	sel   *xpath.Parsed // @select (XSLT 2.0+): mutually exclusive with body
+	sep   *avt          // @separator (XSLT 3.0): joins a @select sequence; default " "
+	body  []instruction
+	el    *xmltree.Node
 	// val is the [xsl:]validation / [xsl:]type request — see litElement.val.
 	val *valRequest
 }
+
+// fixedName is the name of an xsl:element or xsl:attribute whose attributes hold no
+// expression, and nil where they do or are wrong (an error only once it is evaluated).
+func fixedName(name, ns *avt, of func(name string, hasNS bool, uri string) (*xmltree.Name, error)) *xmltree.Name {
+	s, fixed := name.isConstant()
+	uri := ""
+	if fixed && ns != nil {
+		uri, fixed = ns.isConstant()
+	}
+	if !fixed {
+		return nil
+	}
+	qn, err := of(s, ns != nil, uri)
+	if err != nil {
+		return nil
+	}
+	return qn
+}
+
 type elemInstr struct {
 	name    *avt
+	known   *xmltree.Name // as attrInstr.known
 	ns      *avt
 	body    []instruction
 	el      *xmltree.Node
@@ -2926,13 +2948,17 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			if err != nil {
 				return nil, errAt(el, "bad select %q: %v", v, err)
 			}
-			return &attrInstr{name: name, ns: nsavt, sel: sel, sep: sepavt, el: el, val: val}, nil
+			n := &attrInstr{name: name, ns: nsavt, sel: sel, sep: sepavt, el: el, val: val}
+			n.known = fixedName(name, nsavt, n.nameOf)
+			return n, nil
 		}
 		body, err := c.bodyOf(el)
 		if err != nil {
 			return nil, err
 		}
-		return &attrInstr{name: name, ns: nsavt, body: body, sep: sepavt, el: el, val: val}, nil
+		n := &attrInstr{name: name, ns: nsavt, body: body, sep: sepavt, el: el, val: val}
+		n.known = fixedName(name, nsavt, n.nameOf)
+		return n, nil
 	case "element":
 		name, err := c.requireAVT(el, "name")
 		if err != nil {
@@ -2953,8 +2979,10 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &elemInstr{name: name, ns: nsavt, body: body, el: el, useSets: attrSetNames(el),
-			noInheritNS: noInheritNamespaces(el), val: val}, nil
+		n := &elemInstr{name: name, ns: nsavt, body: body, el: el, useSets: attrSetNames(el),
+			noInheritNS: noInheritNamespaces(el), val: val}
+		n.known = fixedName(name, nsavt, n.nameOf)
+		return n, nil
 	case "copy":
 		body, err := c.bodyOf(el)
 		if err != nil {
@@ -3178,8 +3206,8 @@ func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 	}
 	fd.body = body
 	fd.valued = len(body) > 1 || len(body) == 1 && !isSequenceSelect(body[0])
-	fd.valued = fd.valued && valueShaped(body)
 	fd.wantsNodes = fd.as != "" && xpath.SeqTypeWantsNodes(fd.as)
+	fd.valued = fd.valued && valueShaped(body, fd.as != "" && !fd.wantsNodes)
 	return fd, nil
 }
 

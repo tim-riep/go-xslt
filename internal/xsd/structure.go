@@ -1570,9 +1570,7 @@ func (c *compiler) baseAdmitsOpenWildcard(base *ComplexType, own *openContent) b
 // an XSD 1.0 representation. The single inexpressible case (errata E1-10) is
 // not(X) ∪ S where the list S contains the absent namespace but not X.
 func wcUnionExpressible10(a, b *wildcard) bool {
-	if len(a.parts) > 0 || len(b.parts) > 0 {
-		return true // already-union operands: stay conservative
-	}
+	a, b = union10(a), union10(b)
 	inexpressible := func(other, list *wildcard) bool {
 		if other.nsMode != "other" || list.nsMode != "list" {
 			return false
@@ -1582,10 +1580,50 @@ func wcUnionExpressible10(a, b *wildcard) bool {
 	return !inexpressible(a, b) && !inexpressible(b, a)
 }
 
+// union10 is w, which may be a union of others, as the one wildcard XSD 1.0 has
+// for it (Part 1 §3.10.6, Attribute Wildcard Union), each step of it expressible.
+func union10(w *wildcard) *wildcard {
+	if len(w.parts) == 0 {
+		return w
+	}
+	out := *union10(w.parts[0])
+	for _, p := range w.parts[1:] {
+		p = union10(p)
+		if out.nsMode != "other" { // the list, if there is one, is p
+			q := out
+			out, p = *p, &q
+		}
+		switch {
+		case out.nsMode == "any" || p.nsMode == "any":
+			out = wildcard{nsMode: "any"}
+		case out.nsMode == "list":
+			out.namespaces = slices.Concat(out.namespaces, p.namespaces)
+		case p.nsMode == "other":
+			if p.targetNS != out.targetNS {
+				out.targetNS = "" // any namespace, but one
+			}
+		case containsStr(p.namespaces, out.targetNS):
+			if containsStr(p.namespaces, "") {
+				out = wildcard{nsMode: "any"}
+			} else {
+				out.targetNS = ""
+			}
+		}
+	}
+	return &out
+}
+
 // attrWildcardRestricts reports whether an attribute wildcard may restrict
 // another (Derivation Valid (Restriction, Complex), clause 4 in 1.0): it admits
 // no more names and its {process contents} is not weaker.
 func (s *Schema) attrWildcardRestricts(r, b *wildcard) bool {
+	if s.version == Version10 {
+		// Two negations are a subset only with "the same value" (Wildcard Subset
+		// clause 2): not(t) is none of not(absent), what a union may be.
+		if b := union10(b); r.nsMode == "other" && b.nsMode == "other" && r.targetNS != b.targetNS {
+			return false
+		}
+	}
 	return s.nsSubset(r, b) && wcProcessRank(r.process) >= wcProcessRank(b.process) && wcNameSubsetOK(r, b)
 }
 

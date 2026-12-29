@@ -3128,7 +3128,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 	// as="xs:QName" must keep the already-typed QName value, not round-trip
 	// it through text. Mirrors callUserFunc's identical single-instruction
 	// shortcut for xsl:function bodies.
-	if vd.as != "" && len(vd.body) > 0 && !disableValueBody && !isSequenceSelect(vd.body[0]) && valueShaped(vd.body) {
+	if vd.as != "" && len(vd.body) > 0 && !disableValueBody && !isSequenceSelect(vd.body[0]) && valueShaped(vd.body, true) {
 		eng.tempOutputDepth++
 		v, err := eng.bodyValue(vd.body, r)
 		eng.tempOutputDepth--
@@ -3501,7 +3501,7 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 			if err != nil {
 				return err
 			}
-			out.Append(textNode(s, n.doe))
+			out.Append(eng.textNode(s, n.doe))
 			return nil
 		}
 		ns, v, isNodes, err := eng.evalTextScratch(n.sel, n.el, r)
@@ -3518,10 +3518,10 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 				}
 			}
 			if !hasExplicitSep && eng.bc10At(n.el) {
-				out.Append(textNode(xpath.NodeSetString(ns), n.doe))
+				out.Append(eng.textNode(xpath.NodeSetString(ns), n.doe))
 				return nil
 			}
-			out.Append(textNode(joinNodes(ns, sep), n.doe))
+			out.Append(eng.textNode(joinNodes(ns, sep), n.doe))
 			return nil
 		}
 		// xsl:value-of computes the STRING VALUE of its selected sequence —
@@ -3554,10 +3554,10 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		// regardless of version ("backwards-009: xsl:value-of with
 		// separator, version is irrelevant").
 		if !hasExplicitSep && eng.bc10At(n.el) {
-			out.Append(textNode(xpath.ToString(v), n.doe))
+			out.Append(eng.textNode(xpath.ToString(v), n.doe))
 			return nil
 		}
-		out.Append(textNode(joinSeq(v, sep), n.doe))
+		out.Append(eng.textNode(joinSeq(v, sep), n.doe))
 		return nil
 	case *applyTemplates:
 		return eng.execApplyTemplates(n, r, out)
@@ -4717,7 +4717,9 @@ func (eng *engine) bodyValue(body []instruction, r rt) (xpath.Object, error) {
 	case *localVar:
 		return xpath.EmptySequence, eng.execInstr(in, r, nil)
 	default:
-		return eng.bodyValueTree(body, r)
+		if disableValueBody || !makesText(in) {
+			return eng.bodyValueTree(body, r)
+		}
 	}
 	eng.depth++
 	v, err := eng.instrValue(in, r)
@@ -4735,6 +4737,8 @@ func (eng *engine) instrValue(in instruction, r rt) (xpath.Object, error) {
 		return nil, err
 	}
 	switch n := in.(type) {
+	case *litText, *textInstr, *valueOf:
+		return eng.textValue(in, r)
 	case *sequenceInstr:
 		if n.tail != 0 {
 			return eng.evalTailSequence(n, r)
@@ -4904,9 +4908,12 @@ func (eng *engine) callTarget(n *callTemplate, r rt) (*Template, map[string]xpat
 }
 
 func (eng *engine) execAttribute(n *attrInstr, r rt, out *xmltree.Node) error {
-	name, err := eng.evalAVT(n.name, n.el, r)
-	if err != nil {
-		return err
+	var name string
+	var err error
+	if n.known == nil {
+		if name, err = eng.evalAVT(n.name, n.el, r); err != nil {
+			return err
+		}
 	}
 	// §5.8.2: the default separator is a single space for the @select form and
 	// a zero-length string for the sequence-constructor form
@@ -4922,61 +4929,45 @@ func (eng *engine) execAttribute(n *attrInstr, r rt, out *xmltree.Node) error {
 	}
 	var val string
 	if n.sel != nil {
-		v, err := eng.eval(n.sel, n.el, r)
+		ns, v, isNodes, err := eng.evalTextScratch(n.sel, n.el, r)
 		if err != nil {
 			return err
 		}
-		// §5.8.2 simple content construction ATOMIZES the sequence, and
-		// atomizing a map or function item is FOTY0013 — not the silent "" the
-		// lenient joinSeq produces. Same check, same reason, as execValueOf.
-		for _, it := range xpath.Flatten(xpath.Items(v)) {
-			switch it.(type) {
-			case *xpath.Map, *xpath.Function:
-				return errAt(n.el, "err:FOTY0013: xsl:attribute cannot compute the string value of a map or function item")
+		if isNodes && !hasCarrier(ns) {
+			val = joinNodes(ns, sep)
+		} else {
+			if isNodes {
+				v = ns.Detach()
 			}
+			// §5.8.2 simple content construction ATOMIZES the sequence, and
+			// atomizing a map or function item is FOTY0013 — not the silent "" the
+			// lenient joinSeq produces. Same check, same reason, as execValueOf.
+			switch v.(type) {
+			case string, float64, bool, *xpath.Atomic:
+			default:
+				for _, it := range xpath.Flatten(xpath.Items(v)) {
+					switch it.(type) {
+					case *xpath.Map, *xpath.Function:
+						return errAt(n.el, "err:FOTY0013: xsl:attribute cannot compute the string value of a map or function item")
+					}
+				}
+			}
+			val = joinSeq(v, sep)
 		}
-		val = joinSeq(v, sep)
 	} else {
 		val, err = eng.stringFromBody(n.body, r, sep)
 		if err != nil {
 			return err
 		}
 	}
-	trimmedName := xmltree.TrimSpace(name)
-	if !isLexicalQName(trimmedName) {
-		return errAt(n.el, "err:XTDE0850: xsl:attribute name %q is not a valid QName", name)
+	qn := n.known
+	if qn == nil {
+		if qn, err = eng.madeName(n.el, n.ns, name, r, n.nameOf); err != nil {
+			return err
+		}
 	}
 	if afterChild(out) {
 		return errAt(n.el, "err:XTDE0410: cannot add an attribute after child nodes")
-	}
-	if n.ns == nil {
-		if trimmedName == "xmlns" {
-			return errAt(n.el, "err:XTDE0855: xsl:attribute name must not be \"xmlns\" when there is no namespace attribute")
-		}
-		// A prefixed computed name with no in-scope binding for that prefix (and
-		// no @namespace to override it) is a dynamic error (namespace-0101),
-		// mirroring xsl:element's XTDE0830 check. A Q{uri}local braced EQName
-		// carries its namespace explicitly and is excluded (its URI may itself
-		// contain a colon).
-		if i := strings.IndexByte(trimmedName, ':'); i > 0 && !strings.HasPrefix(trimmedName, "Q{") {
-			if _, bound := n.el.LookupPrefix(trimmedName[:i]); !bound {
-				return errAt(n.el, "err:XTDE0860: prefix %q in xsl:attribute name has no namespace binding", trimmedName[:i])
-			}
-		}
-	}
-	qn := resolveQName(n.el, name)
-	if n.ns != nil {
-		uri, err := eng.evalAVT(n.ns, n.el, r)
-		if err != nil {
-			return err
-		}
-		if uri == xmlnsURI {
-			return errAt(n.el, "err:XTDE0865: xsl:attribute namespace must not be the reserved xmlns namespace")
-		}
-		qn.Space = uri
-		if uri == "" {
-			qn.Prefix = "" // no namespace, no prefix (XDM 3.1 §2.1)
-		}
 	}
 	// appendAttrItem (not a bare out.SetAttr) so several xsl:attribute
 	// instructions producing the SAME name into a discrete-sequence
@@ -4986,12 +4977,91 @@ func (eng *engine) execAttribute(n *attrInstr, r rt, out *xmltree.Node) error {
 	// four xsl:attribute, two named "a", must yield all 4 values "1,2,3,4").
 	// Building real element content still collapses to one attribute by
 	// name, exactly as SetAttr always did.
-	attr := appendAttrItem(out, &qn, val)
-	if err := eng.applyValidation(n.val, attr); err != nil {
-		return err
-	}
-	return nil
+	return eng.applyValidation(n.val, eng.addAttr(out, qn, val, 2))
 }
+
+// addAttr is appendAttrItem in the tree under construction: in the final result
+// the node, and room for the first list of more attributes, are the run's slabs'.
+func (eng *engine) addAttr(out *xmltree.Node, name *xmltree.Name, val string, more int) *xmltree.Node {
+	if eng.tempOutputDepth > 0 {
+		return appendAttrItem(out, name, val)
+	}
+	if out.Attrs == nil && out.Kind == xmltree.KindElement {
+		out.Attrs = eng.nodeList(more)
+	}
+	return appendAttrItemFrom(&eng.nodes, out, name, val)
+}
+
+// nameOf is the name of the attribute n makes when its name attribute gives name
+// and, with hasNS, its namespace attribute uri.
+func (n *attrInstr) nameOf(name string, hasNS bool, uri string) (*xmltree.Name, error) {
+	name = xmltree.TrimSpace(name)
+	if !isLexicalQName(name) {
+		return nil, errAt(n.el, "err:XTDE0850: xsl:attribute name %q is not a valid QName", name)
+	}
+	if !hasNS {
+		if name == "xmlns" {
+			return nil, errAt(n.el, "err:XTDE0855: xsl:attribute name must not be \"xmlns\" when there is no namespace attribute")
+		}
+		// A prefixed computed name with no in-scope binding for that prefix (and
+		// no @namespace to override it) is a dynamic error (namespace-0101),
+		// mirroring xsl:element's XTDE0830 check. A Q{uri}local braced EQName
+		// carries its namespace explicitly and is excluded (its URI may itself
+		// contain a colon).
+		if i := strings.IndexByte(name, ':'); i > 0 && !strings.HasPrefix(name, "Q{") {
+			if _, bound := n.el.LookupPrefix(name[:i]); !bound {
+				return nil, errAt(n.el, "err:XTDE0860: prefix %q in xsl:attribute name has no namespace binding", name[:i])
+			}
+		}
+	}
+	qn := resolveQName(n.el, name)
+	if hasNS {
+		if uri == xmlnsURI {
+			return nil, errAt(n.el, "err:XTDE0865: xsl:attribute namespace must not be the reserved xmlns namespace")
+		}
+		qn.Space = uri
+		if uri == "" {
+			qn.Prefix = "" // no namespace, no prefix (XDM 3.1 §2.1)
+		}
+	}
+	return &qn, nil
+}
+
+// madeName is what of says of a computed name and, if there is a namespace
+// attribute, its value. The run remembers the names it made: an instruction makes
+// the same few again and again, and nodes that share a name share its record.
+func (eng *engine) madeName(el *xmltree.Node, ns *avt, name string, r rt, of func(name string, hasNS bool, uri string) (*xmltree.Name, error)) (*xmltree.Name, error) {
+	k := madeName{el: el, name: name}
+	if ns != nil {
+		var err error
+		if k.uri, err = eng.evalAVT(ns, el, r); err != nil {
+			return nil, err
+		}
+	}
+	st := eng.patState()
+	if qn := st.names[k]; qn != nil {
+		return qn, nil
+	}
+	qn, err := of(name, ns != nil, k.uri)
+	if err != nil {
+		return nil, err
+	}
+	if st.names == nil {
+		st.names = map[madeName]*xmltree.Name{}
+	}
+	if len(st.names) < maxMadeNames {
+		st.names[k] = qn
+	}
+	return qn, nil
+}
+
+// madeName is a name as the attributes of the xsl:element or xsl:attribute el say it.
+type madeName struct {
+	el        *xmltree.Node
+	name, uri string
+}
+
+const maxMadeNames = 512
 
 // bindName gives the constructed element el the declaration that name needs, its
 // own name or that of one of its attributes, unless el has it or inherits it
@@ -5040,51 +5110,29 @@ func bindNames(el *xmltree.Node) {
 }
 
 func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
-	name, err := eng.evalAVT(n.name, n.el, r)
-	if err != nil {
-		return err
-	}
-	// The @name value is typed as xs:QName, whose whitespace facet is
-	// "collapse": leading/trailing whitespace is stripped and internal runs
-	// are collapsed to a single space before the value is used (XSLT
-	// whitespace-028: "  { concat(' ', name(), ' ') }  " must yield
-	// "document", not "  document  ").
-	name = strings.Join(xmltree.Fields(name), " ")
-	if !isLexicalQName(name) {
-		return errAt(n.el, "err:XTDE0820: xsl:element name %q is not a valid QName", name)
-	}
-	if i := strings.IndexByte(name, ':'); i > 0 && n.ns == nil {
-		if _, bound := n.el.LookupPrefix(name[:i]); !bound {
-			return errAt(n.el, "err:XTDE0830: prefix %q in xsl:element name has no namespace binding", name[:i])
-		}
-	}
-	qn := resolveQName(n.el, name)
-	switch {
-	case n.ns != nil:
-		uri, err := eng.evalAVT(n.ns, n.el, r)
-		if err != nil {
+	var name string
+	var err error
+	if n.known == nil {
+		if name, err = eng.evalAVT(n.name, n.el, r); err != nil {
 			return err
 		}
-		if uri == xmlnsURI {
-			return errAt(n.el, "err:XTDE0835: xsl:element namespace must not be the reserved xmlns namespace")
-		}
-		qn.Space = uri
-		if uri == "" {
-			qn.Prefix = "" // no namespace, no prefix (XDM 3.1 §2.1)
-		}
-	case qn.Prefix == "" && !strings.HasPrefix(xmltree.TrimSpace(name), "Q{"):
-		// An unprefixed xsl:element name with no @namespace takes the default
-		// namespace in scope at the xsl:element's position in the stylesheet
-		// (XSLT §xsl:element). This differs from xsl:attribute, whose unprefixed
-		// names are always in no namespace.
-		if def, ok := n.el.LookupPrefix(""); ok {
-			qn.Space = def
+	}
+	qn := n.known
+	if qn == nil {
+		if qn, err = eng.madeName(n.el, n.ns, name, r, n.nameOf); err != nil {
+			return err
 		}
 	}
-	if qn.Prefix == "xmlns" {
-		qn.Prefix = "ns" // xmlns is never declared (Namespaces in XML §3)
+	var el *xmltree.Node
+	if eng.tempOutputDepth == 0 { // as in eng.textNode
+		el = eng.nodes.New()
+		el.Kind, el.NameRef = xmltree.KindElement, qn
+		if len(n.body) > 0 {
+			el.Children = eng.nodeList(1)
+		}
+	} else {
+		el = xmltree.NewElementRef(qn)
 	}
-	el := xmltree.NewElement(qn)
 	if err := eng.applyAttrSets(n.useSets, n.el, r, el); err != nil {
 		return err
 	}
@@ -5102,6 +5150,47 @@ func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
 		markNSBarrier(el, 0)
 	}
 	return eng.applyValidation(n.val, el)
+}
+
+// nameOf is attrInstr.nameOf for xsl:element.
+func (n *elemInstr) nameOf(name string, hasNS bool, uri string) (*xmltree.Name, error) {
+	// The @name value is typed as xs:QName, whose whitespace facet is
+	// "collapse": leading/trailing whitespace is stripped and internal runs
+	// are collapsed to a single space before the value is used (XSLT
+	// whitespace-028: "  { concat(' ', name(), ' ') }  " must yield
+	// "document", not "  document  ").
+	name = strings.Join(xmltree.Fields(name), " ")
+	if !isLexicalQName(name) {
+		return nil, errAt(n.el, "err:XTDE0820: xsl:element name %q is not a valid QName", name)
+	}
+	if i := strings.IndexByte(name, ':'); i > 0 && !hasNS {
+		if _, bound := n.el.LookupPrefix(name[:i]); !bound {
+			return nil, errAt(n.el, "err:XTDE0830: prefix %q in xsl:element name has no namespace binding", name[:i])
+		}
+	}
+	qn := resolveQName(n.el, name)
+	switch {
+	case hasNS:
+		if uri == xmlnsURI {
+			return nil, errAt(n.el, "err:XTDE0835: xsl:element namespace must not be the reserved xmlns namespace")
+		}
+		qn.Space = uri
+		if uri == "" {
+			qn.Prefix = "" // no namespace, no prefix (XDM 3.1 §2.1)
+		}
+	case qn.Prefix == "" && !strings.HasPrefix(xmltree.TrimSpace(name), "Q{"):
+		// An unprefixed xsl:element name with no @namespace takes the default
+		// namespace in scope at the xsl:element's position in the stylesheet
+		// (XSLT §xsl:element). This differs from xsl:attribute, whose unprefixed
+		// names are always in no namespace.
+		if def, ok := n.el.LookupPrefix(""); ok {
+			qn.Space = def
+		}
+	}
+	if qn.Prefix == "xmlns" {
+		qn.Prefix = "ns" // xmlns is never declared (Namespaces in XML §3)
+	}
+	return &qn, nil
 }
 
 // The namespace nodes xsl:copy (default
@@ -5455,9 +5544,38 @@ func mergeUnparsed(dst, src *xmltree.Node) {
 }
 
 func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
-	v, err := eng.eval(n.sel, n.el, r)
-	if err != nil {
-		return err
+	var v xpath.Object
+	if n.copyAccumulators || n.val != nil {
+		var err error
+		if v, err = eng.eval(n.sel, n.el, r); err != nil {
+			return err
+		}
+	} else {
+		ns, o, isNodes, err := eng.evalNodesScratch(n.sel, n.el, r)
+		if err != nil {
+			return err
+		}
+		if isNodes && !hasCarrier(ns) {
+			// A path's nodes, only read: copying evaluates nothing.
+			before := len(out.Children)
+			for i, nd := range ns {
+				if i == 0 && nd.Kind == xmltree.KindAttribute && out.Attrs == nil && out.Kind == xmltree.KindElement && eng.tempOutputDepth == 0 {
+					out.Attrs = eng.nodeList(len(ns))
+				}
+				if err := eng.emitNode(nd, out, false, false); err != nil {
+					return err
+				}
+			}
+			if n.noCopyNS {
+				for _, c := range out.Children[before:] {
+					pruneCopiedNamespaces(c)
+				}
+			}
+			return nil
+		}
+		if v = o; isNodes {
+			v = ns.Detach()
+		}
 	}
 	// copy-accumulators="yes": the copied nodes keep the accumulator values of
 	// the originals (XSLT 3.0 §18.2.4, accumulator-048/063..072). The copies
@@ -5581,20 +5699,31 @@ func cloneNode(n *xmltree.Node) *xmltree.Node {
 }
 
 func cloneTree(n *xmltree.Node) *xmltree.Node {
+	// The nodes of the copy come from slabs, as deepCopyInto's.
+	var a xmltree.NodeAlloc
+	a.Reserve(copySizeHint(n, 64))
+	return cloneTreeIn(n, &a)
+}
+
+func cloneTreeIn(n *xmltree.Node, alloc *xmltree.NodeAlloc) *xmltree.Node {
 	switch n.Kind {
 	case xmltree.KindDocument:
 		d := &xmltree.Node{Kind: xmltree.KindDocument}
 		d.SetBase(xpath.NodeBaseURI(n, ""))
 		d.SetEphemeral(true)
 		mergeUnparsed(d, n)
+		if len(n.Children) > 0 {
+			d.Children = make([]*xmltree.Node, 0, len(n.Children))
+		}
 		for _, c := range n.Children {
-			ch := cloneTree(c)
+			ch := cloneTreeIn(c, alloc)
 			ch.Parent = d
 			d.Children = append(d.Children, ch)
 		}
 		return d
 	case xmltree.KindElement:
-		el := xmltree.NewElementRef(n.NameRef)
+		el := alloc.New()
+		el.Kind, el.NameRef = xmltree.KindElement, n.NameRef
 		el.CopyNSMarks(n)
 		xmltree.CopyTypeInfo(el, n)
 		if n.NSBarrier() {
@@ -5604,12 +5733,18 @@ func cloneTree(n *xmltree.Node) *xmltree.Node {
 				el.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: el})
 			}
 		}
+		if len(n.Attrs) > 0 {
+			el.Attrs = make([]*xmltree.Node, 0, len(n.Attrs))
+		}
 		for _, a := range n.Attrs {
-			xmltree.CopyTypeInfo(el.SetAttrRef(a.NameRef, a.Value), a)
+			xmltree.CopyTypeInfo(el.SetAttrFrom(alloc, a.NameRef, a.Value), a)
 		}
 		el.SetBase(retainedBase(el, n))
+		if len(n.Children) > 0 {
+			el.Children = make([]*xmltree.Node, 0, len(n.Children))
+		}
 		for _, c := range n.Children {
-			ch := cloneTree(c)
+			ch := cloneTreeIn(c, alloc)
 			ch.Parent = el
 			el.Children = append(el.Children, ch)
 		}
@@ -5619,7 +5754,8 @@ func cloneTree(n *xmltree.Node) *xmltree.Node {
 		xmltree.CopyTypeInfo(a, n)
 		return a
 	case xmltree.KindText:
-		t := xmltree.NewText(n.Value)
+		t := alloc.New()
+		t.Kind, t.Value = xmltree.KindText, n.Value
 		xmltree.CopyTypeInfo(t, n)
 		return t
 	case xmltree.KindComment:
@@ -5628,6 +5764,17 @@ func cloneTree(n *xmltree.Node) *xmltree.Node {
 		return &xmltree.Node{Kind: xmltree.KindPI, NameRef: n.NameRef, Value: n.Value}
 	}
 	return &xmltree.Node{Kind: n.Kind, NameRef: n.NameRef, Value: n.Value}
+}
+
+// textNode is textNode for a node that is put into the tree under construction:
+// one of the final result is taken from the run's slabs.
+func (eng *engine) textNode(s string, doe bool) *xmltree.Node {
+	if doe || eng.tempOutputDepth > 0 {
+		return textNode(s, doe)
+	}
+	t := eng.nodes.New() // the result is dropped as a whole, a temporary tree not with it
+	t.Kind, t.Value = xmltree.KindText, s
+	return t
 }
 
 // textNode builds a text node, marking it raw (unescaped on serialization) when
@@ -5912,7 +6059,11 @@ func (eng *engine) emitNode(nd, out *xmltree.Node, keepRaw, byRef bool) error {
 		}
 		return nil
 	}
-	deepCopyInto(nd, out)
+	if eng.tempOutputDepth == 0 {
+		deepCopyFrom(nd, out, &eng.nodes)
+	} else {
+		deepCopyInto(nd, out)
+	}
 	if nd.Kind == xmltree.KindElement && len(out.Children) > 0 {
 		// The copy gets every namespace in scope for the original, not only
 		// what the element itself declares (XSLT 3.0 §5.7.1, §11.9.2: copy-3702).
@@ -5986,8 +6137,13 @@ func deepCopyInto(node *xmltree.Node, out *xmltree.Node) {
 	// the first slab is sized to the copy when that is small.
 	var a xmltree.NodeAlloc
 	a.Reserve(copySizeHint(node, 64))
+	deepCopyFrom(node, out, &a)
+}
+
+// deepCopyFrom is deepCopyInto with the nodes from a.
+func deepCopyFrom(node, out *xmltree.Node, a *xmltree.NodeAlloc) {
 	n := len(out.Children)
-	deepCopyNodes(node, out, &a)
+	deepCopyNodes(node, out, a)
 	if node.NSAbove() && len(out.Children) > n {
 		if cp := out.Children[n]; cp.Kind == xmltree.KindElement {
 			cp.OwnScope(node)
@@ -6121,7 +6277,7 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 			out.Append(t)
 		}
 	case xmltree.KindAttribute:
-		xmltree.CopyTypeInfo(appendAttrItem(out, node.NameRef, node.Value), node)
+		xmltree.CopyTypeInfo(appendAttrItemFrom(alloc, out, node.NameRef, node.Value), node)
 	case xmltree.KindComment:
 		c := alloc.New()
 		c.Kind, c.Value = xmltree.KindComment, node.Value
@@ -6974,6 +7130,12 @@ func (eng *engine) simpleContentValue(sel *xpath.Parsed, body []instruction, el 
 // given as a sequence constructor, per XSLT 3.0 §5.8.2 with the supplied
 // separator.
 func (eng *engine) stringFromBody(body []instruction, r rt, sep string) (string, error) {
+	if len(body) == 0 {
+		return "", nil
+	}
+	if textOnly(body) && !disableValueBody {
+		return eng.textOfBody(body, r)
+	}
 	items, err := eng.sequenceFromBody(body, r)
 	if err != nil {
 		return "", err
@@ -7923,8 +8085,9 @@ func newSortColumn(dataType, order, caseOrder string, coll func(a, b string) int
 	return col
 }
 
+// childrenOf is the list of n's children, to be read only.
 func childrenOf(n *xmltree.Node) xpath.NodeSet {
-	return xpath.NodeSet(append([]*xmltree.Node{}, n.Children...))
+	return xpath.NodeSet(n.Children[:len(n.Children):len(n.Children)])
 }
 
 func findParam(params []*VarDef, name xmltree.Name) *VarDef {
@@ -7971,6 +8134,9 @@ func joinSeq(o xpath.Object, sep string) string {
 // joinNodes is joinSeq of a node set.
 func joinNodes(ns xpath.NodeSet, sep string) string {
 	if len(ns) != 1 {
+		if s, ok := joinPlainNodes(ns, sep); ok {
+			return s
+		}
 		return simpleContentJoin(xpath.Flatten(xpath.Items(ns)), sep, false)
 	}
 	var it xpath.Item = ns[0]
@@ -7978,6 +8144,23 @@ func joinNodes(ns xpath.NodeSet, sep string) string {
 		it = nd.RealItem()
 	}
 	return joinItem(it, sep)
+}
+
+// joinPlainNodes is simpleContentJoin of elements and attributes without a typed
+// value, where every node gives one string; ok is false for any others.
+func joinPlainNodes(ns xpath.NodeSet, sep string) (s string, ok bool) {
+	var room [128]byte
+	b := room[:0]
+	for i, nd := range ns {
+		if !xpath.NodeAtomizesUntyped(nd) || nd.Kind == xmltree.KindText {
+			return "", false
+		}
+		if i > 0 {
+			b = append(b, sep...)
+		}
+		b = append(b, nd.StringValue()...)
+	}
+	return string(b), true
 }
 
 // joinItem is joinSeq of the one item it.

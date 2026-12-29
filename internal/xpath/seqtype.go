@@ -1198,6 +1198,24 @@ func (st *SeqType) MatchesNoContext(value Object) bool {
 	return matchesSeqType(st, value, nil)
 }
 
+// plainNodeArg is the one node av consists of, if that atomizes to the
+// xs:untypedAtomic of its string, else nil.
+func plainNodeArg(av Object) *xmltree.Node {
+	var nd *xmltree.Node
+	switch v := av.(type) {
+	case NodeSet:
+		if len(v) == 1 {
+			nd = v[0]
+		}
+	case *xmltree.Node:
+		nd = v
+	}
+	if nd != nil && NodeAtomizesUntyped(nd) {
+		return nd
+	}
+	return nil
+}
+
 func convertForParamCtx(st *SeqType, av Object, ctx *Context) (Object, bool) {
 	if MatchesSeqTypeCtx(st, av, ctx) {
 		return av, true
@@ -1275,6 +1293,12 @@ func convertForParamCtx(st *SeqType, av Object, ctx *Context) (Object, bool) {
 		return av, false
 	}
 	target := st.Item.Atom
+	if nd := plainNodeArg(av); nd != nil && st.Item.SchemaType == nil && !st.Empty {
+		// The usual argument, one node of an untyped document: its string cast.
+		if a, ok, err := castLexical(nd.StringValue(), target); ok && err == nil {
+			return a, true
+		}
+	}
 	items := Items(av)
 	// Atomize FIRST, then convert each resulting atomic item on its own. A
 	// node's typed value is not necessarily a single item: a LIST-typed node

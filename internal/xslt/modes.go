@@ -438,6 +438,8 @@ type patState struct {
 	copied copiedNS
 	// order is sortOrder's array.
 	order []int
+	// names holds the names xsl:element and xsl:attribute made (madeName).
+	names map[madeName]*xmltree.Name
 	// tail is where a call in tail position leaves its arguments.
 	tail tailState
 }
@@ -818,7 +820,7 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 		case xmltree.KindDocument, xmltree.KindElement:
 			return eng.applyToNodes(childrenOf(node), mode, out, params, callerR)
 		case xmltree.KindText, xmltree.KindAttribute:
-			out.Append(xmltree.NewText(node.StringValue()))
+			out.Append(eng.textNode(node.StringValue(), false))
 		}
 		return nil
 	}
@@ -827,7 +829,10 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *xmltree.Node, params []*VarDef, callerR rt) error {
 	switch node.Kind {
 	case xmltree.KindElement:
-		el := xmltree.NewElementRef(node.NameRef)
+		// (Out of the run's slabs, with room for what the original has: copyNodeInstr.)
+		el := eng.nodes.New()
+		el.Kind, el.NameRef = xmltree.KindElement, node.NameRef
+		el.Attrs, el.Children = eng.nodeList(len(node.Attrs)), eng.nodeList(len(node.Children))
 		// The shallow copy is a COPY, so — exactly like xsl:copy, whose
 		// semantics the built-in rule reproduces — it retains the original's
 		// base-uri, but only when it is the raw, unwrapped result of an
@@ -852,9 +857,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		// The built-in shallow-copy rule applies templates to the attributes
 		// as well as the children (a matching rule can transform them).
 		if len(node.Attrs) > 0 {
-			attrs := make(xpath.NodeSet, len(node.Attrs))
-			copy(attrs, node.Attrs)
-			if err := eng.applyToNodes(attrs, mode, el, params, callerR); err != nil {
+			if err := eng.applyToNodes(node.Attrs[:len(node.Attrs):len(node.Attrs)], mode, el, params, callerR); err != nil {
 				return err
 			}
 		}
@@ -902,9 +905,10 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		if afterChild(out) {
 			return errAt(nil, "err:XTDE0410: cannot copy an attribute after non-attribute content")
 		}
-		deepCopyInto(node, out)
+		cp := eng.addAttr(out, node.NameRef, node.Value, 2)
+		xmltree.CopyTypeInfo(cp, node)
 	case xmltree.KindText, xmltree.KindComment, xmltree.KindPI:
-		deepCopyInto(node, out)
+		deepCopyNodes(node, out, &eng.nodes)
 	}
 	return nil
 }

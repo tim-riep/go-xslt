@@ -149,6 +149,9 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		if v, ok := plainStringGeneral(n.Op, &l, &r, ctx); ok {
 			return v, nil
 		}
+		if v, ok := plainNumberGeneral(n.Op, &l, &r); ok {
+			return v, nil
+		}
 		n.literalAtoms(&l, &r)
 		if l.count() == 1 && r.count() == 1 {
 			// One item on either side: no lists of them.
@@ -236,6 +239,76 @@ func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
 		}
 	}
 	return false, true
+}
+
+// plainNumberGeneral answers a general comparison between a set of nodes that
+// atomize to untyped values and one number (@qty > 5) from their strings: each is
+// cast to xs:double (XPath 3.1 §3.7.2) and compared, up to the first that answers.
+// ok is false for other operands and once a string is no number, which the general
+// path then reports (TestPlainNumberGeneralMatchesGeneral).
+func plainNumberGeneral(op string, l, r *operand) (Object, bool) {
+	var nodes NodeSet
+	var f float64
+	var ok bool
+	swapped := false
+	switch {
+	case l.isNodes && !r.isNodes:
+		nodes = l.nodes
+		f, ok = plainNumber(r.v)
+	case r.isNodes && !l.isNodes:
+		nodes, swapped = r.nodes, true
+		f, ok = plainNumber(l.v)
+	}
+	if !ok {
+		return nil, false
+	}
+	for _, nd := range nodes {
+		if !NodeAtomizesUntyped(nd) {
+			return nil, false
+		}
+		a, ok := doubleOfLexical(nd.StringValue())
+		if !ok {
+			return nil, false
+		}
+		b := f
+		if swapped {
+			a, b = b, a
+		}
+		var yes bool
+		switch op {
+		case "=":
+			yes = a == b
+		case "!=":
+			yes = a != b
+		case "<":
+			yes = a < b
+		case "<=":
+			yes = a <= b
+		case ">":
+			yes = a > b
+		case ">=":
+			yes = a >= b
+		default:
+			return nil, false
+		}
+		if yes {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// plainNumber is the double v, one number, is compared as with an untyped value.
+func plainNumber(v Object) (float64, bool) {
+	switch v := v.(type) {
+	case float64:
+		return v, true
+	case *Atomic:
+		if v.IsNumeric() {
+			return v.Float(), true
+		}
+	}
+	return 0, false
 }
 
 // literalAtoms puts the atom of a string literal in the place of the string,

@@ -30,6 +30,10 @@ func TestBodyValueMatchesTree(t *testing.T) {
 		`<xsl:variable name="v" select="map{'a': 1}, [1, 2]"/><xsl:sequence select="$v"/>`,
 		`<xsl:sequence select="$many"/><xsl:sequence select="1 div 0"/>`,
 		`<xsl:variable name="v" select="/"/><xsl:sequence select="$v"/>`,
+		`<xsl:if test="$n = 2">text</xsl:if>`,
+		`<xsl:variable name="v" select="$n"/><xsl:value-of select="$v, @id"/>`,
+		`<xsl:choose><xsl:when test="$n = 1"><xsl:text>5</xsl:text></xsl:when><xsl:when test="$n = 2"><xsl:value-of select="()"/></xsl:when><xsl:otherwise><xsl:value-of select="$n, $n" separator=""/></xsl:otherwise></xsl:choose>`,
+		`<xsl:value-of select="map{}"/>`,
 	}
 	types := []string{"item()*", "node()*", "element()*", "xs:string*", "xs:integer*", "xs:anyAtomicType*", "element()?", ""}
 	holders := map[string]string{

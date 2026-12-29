@@ -1143,7 +1143,7 @@ func argOrContext(c *Context, a []Object) Object {
 		return a[0]
 	}
 	if c.Node != nil {
-		return NodeSet{c.Node}
+		return c.Node
 	}
 	if c.CtxItem != nil {
 		return FromItems([]Item{c.CtxItem})

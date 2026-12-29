@@ -2299,8 +2299,21 @@ libxslt's time to where it is now:
   language or collation compares one key per item: 20,000 items in half the time.
   JSON output, `xml-to-json` and the signatures of constructor functions and
   partial applications follow the specification more closely.
+- a sixty-seventh round takes garbage out of what templates write: text nodes,
+  attributes and computed elements of the final output come from shared blocks,
+  the names that `xsl:element` and `xsl:attribute` compute are remembered, a
+  template or function body that only makes text no longer builds a tree, and a
+  comparison of attributes with a number reads the numbers directly. Stylesheets
+  made of template rules allocate half to a quarter of the objects they did.
+  `xsl:number` was compared with its definition on 30,000 random stylesheets.
+- a sixty-eighth round compared schemas with type alternatives, open content,
+  inherited attributes and combined wildcards with a second validator, on 20,000
+  random schemas of XSD 1.1 and 1.0. The test of an `xs:alternative` no longer
+  sees the parent of its element and does see inherited default values, an
+  element with an abstract declaration is not taken by a wildcard beside it, and
+  the XSD 1.0 rules for the union of attribute wildcards hold over several steps.
 
-The sixth to sixty-sixth rounds were each measured on Linux (a 4-core x86-64
+The sixth to sixty-eighth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

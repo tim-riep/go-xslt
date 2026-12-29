@@ -633,6 +633,13 @@ func (p *Parsed) EvalNodesInto(ctx *Context, buf NodeSet, text bool) (ns NodeSet
 		return nil, v, false, false, nil
 	} else if _, self := p.root.(*ContextItemExpr); self && ctx != nil && ctx.CtxItem == nil && ctx.Node != nil && !ctx.Node.SynthCtx() {
 		return append(buf, ctx.Node), nil, true, true, nil // "." as evalNodeContextItemExpr gives it
+	} else if seq, isSeq := p.root.(*SequenceExpr); isSeq && ctx != nil && ctx.ArgStack != nil {
+		if err := p.checkPrefixedVarRefs(ctx); err != nil {
+			return nil, nil, false, false, err
+		}
+		if ns, ok := evalStepsInto(seq, ctx, buf); ok {
+			return ns, nil, true, true, nil
+		}
 	} else if f := textCall(p.root); f != nil && text && ctx != nil && ctx.ArgStack != nil {
 		if err := p.checkPrefixedVarRefs(ctx); err != nil {
 			return nil, nil, false, false, err
@@ -3675,6 +3682,8 @@ func evalSimpleMap(n *SimpleMapExpr, ctx *Context) (Object, error) {
 		ctx.ArgStack.giveCtx(sub)
 		if a, ok := only.(*Atomic); ok {
 			cur = a
+		} else if ns, ok := only.(NodeSet); ok && len(ns) > 0 && !carrierIn(ns) {
+			cur = only // as FromItems would make it again
 		} else if n == 1 {
 			cur = FromItems(appendItems(nil, only))
 		} else {
@@ -3758,6 +3767,26 @@ func evalSequence(n *SequenceExpr, ctx *Context) (Object, error) {
 		return nil, err
 	}
 	return evalSequenceFrom(n, i, nodes, v, ctx)
+}
+
+// evalStepsInto builds the nodes of a sequence of plain steps (@sku, @qty) in
+// buf's array. It says no for any other sequence, for a node that stands for
+// another item and for an error, which evalSequence then meets again.
+func evalStepsInto(n *SequenceExpr, ctx *Context, buf NodeSet) (NodeSet, bool) {
+	ns := buf[:0]
+	for _, e := range n.Items {
+		st := unionStep(e)
+		if st == nil {
+			return nil, false
+		}
+		part, ok, err := evalStepScratch(st, ctx, ctx.ArgStack.nodes)
+		if !ok || err != nil || carrierIn(part) {
+			return nil, false
+		}
+		keepScratch(ctx, part)
+		ns = append(ns, part...)
+	}
+	return ns, true
 }
 
 // evalPart evaluates a path that is part of a sequence, whose nodes are read

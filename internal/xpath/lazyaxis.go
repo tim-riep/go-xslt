@@ -1105,7 +1105,12 @@ func essentialContexts(axis string, ns NodeSet) NodeSet {
 		}
 		return out
 	case "descendant", "descendant-or-self":
-		return dropContexts(ns, func(kept, c *xmltree.Node) bool { return c.Parent != kept.Parent && isAncestorOf(kept, c) })
+		// An attribute or namespace node is no descendant of its element: it is
+		// its own result (…-or-self), or has none.
+		self := axis == "descendant-or-self"
+		return dropContexts(ns, func(kept, c *xmltree.Node) bool {
+			return c.Parent != kept.Parent && !(self && (c.Kind == xmltree.KindAttribute || c.Kind == xmltree.KindNamespace)) && isAncestorOf(kept, c)
+		})
 	case "following", "preceding":
 		// Within one tree the first context node that ends holds the
 		// following axis of all, and the last one that starts the preceding

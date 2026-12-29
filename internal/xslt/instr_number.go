@@ -264,7 +264,7 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 
 	text := num2Format(nums, f, sep, size, lang, ordinal)
 	if text != "" {
-		out.Append(xmltree.NewText(text))
+		out.Append(eng.textNode(text, false))
 	}
 	return nil
 }
