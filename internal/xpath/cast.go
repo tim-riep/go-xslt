@@ -99,7 +99,7 @@ func toAtomic(it Item) (*Atomic, error) {
 				// Part 2 §3.2.19), so `data(@a) instance of my:nota` — exactly
 				// what notation-0101/0102 ask — can only be answered from the
 				// annotation's own name, never from the primitive.
-				qa := &Atomic{T: at, ext: &atomExt{qn: xmltree.Name{Space: uri, Local: local, Prefix: pre}}}
+				qa := newAtomRest(at, atomRest{qn: xmltree.Name{Space: uri, Local: local, Prefix: pre}})
 				return qa.withSchemaType(v.SchemaType()), nil
 			}
 		}

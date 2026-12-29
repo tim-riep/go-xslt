@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -512,7 +513,19 @@ func newSerializer(out outWriter, opts SerializeOptions) *serializer {
 	s.plain = len(opts.CharacterMap) == 0 && s.normNone && !s.outEnc().limited && !s.xmlVersion11()
 	s.plainText = s.plain && !s.html && !s.xhtml && len(opts.CDATAElements) == 0
 	s.c0Scan = !s.html && !s.xhtml
+	s.fileMapped()
 	return s
+}
+
+// fileMapped fills mapped and mappedHigh, which mapChars goes by.
+func (s *serializer) fileMapped() {
+	for r := range s.opts.CharacterMap {
+		if r < utf8.RuneSelf {
+			s.mapped[r>>6] |= 1 << (r & 63)
+		} else {
+			s.mappedHigh = true
+		}
+	}
 }
 
 // writeXMLDeclaration writes the XML declaration the xml/xhtml/adaptive
@@ -568,7 +581,9 @@ func writeDoc(out outWriter, n *Node, opts SerializeOptions) (c0 bool) {
 			writeTextValue(dst, n)
 		}
 		if post {
-			out.WriteString((&serializer{opts: opts}).mapChars(buf.String(), nil))
+			text := &serializer{opts: opts}
+			text.fileMapped()
+			out.WriteString(text.mapChars(buf.String(), nil))
 		}
 		return false
 	}
@@ -701,6 +716,10 @@ type serializer struct {
 	// class (see SerializeChecking): set by noteC0, never cleared. c0Scan
 	// is the xml method (neither html nor xhtml), the one that reports.
 	c0, c0Scan bool
+	// mapped holds the ASCII characters of the character map, mappedHigh says
+	// that it has others (fileMapped).
+	mapped     [2]uint64
+	mappedHigh bool
 }
 
 // noteC0 records a value holding a byte XML 1.0 cannot carry (see
@@ -1859,26 +1878,36 @@ func (s *serializer) mapChars(v string, esc func(string) string) string {
 		}
 		return esc(v)
 	}
-	if esc == nil {
-		esc = func(x string) string { return x }
-	}
-	normEsc := func(x string) string { return esc(s.normalize(x)) }
-	var b, run strings.Builder
-	flush := func() {
-		if run.Len() > 0 {
-			b.WriteString(normEsc(run.String()))
-			run.Reset()
+	// The runs between mapped characters are normalized and escaped, each by
+	// itself; most values have no such character and are one run.
+	one := func(x string) string {
+		if x = s.normalize(x); esc != nil && x != "" {
+			x = esc(x)
 		}
+		return x
 	}
-	for _, r := range v {
-		if rep, ok := cmap[r]; ok {
-			flush()
-			b.WriteString(rep)
-		} else {
-			run.WriteRune(r)
+	var b strings.Builder
+	from := 0
+	for i, r := range v {
+		if r < utf8.RuneSelf {
+			if s.mapped[r>>6]&(1<<(r&63)) == 0 {
+				continue
+			}
+		} else if !s.mappedHigh {
+			continue
 		}
+		rep, ok := cmap[r]
+		if !ok {
+			continue
+		}
+		b.WriteString(one(v[from:i]))
+		b.WriteString(rep)
+		from = i + utf8.RuneLen(r)
 	}
-	flush()
+	if from == 0 {
+		return one(v)
+	}
+	b.WriteString(one(v[from:]))
 	return b.String()
 }
 

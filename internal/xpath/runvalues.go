@@ -44,7 +44,7 @@ func (r *axisRun) valuesOf(step *Step, ctx *Context) *runValues {
 	r.vals = append(r.vals, v)
 	nodes := r.nodes
 	sub := scratchCtx(ctx)
-	*sub = *ctx
+	sub.copyOf(ctx)
 	defer ctx.ArgStack.giveCtx(sub)
 	items, off := make([]Item, 0, len(nodes)), make([]int32, 1, len(nodes)+1)
 	for _, nd := range nodes {

@@ -295,7 +295,7 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 		if err != nil {
 			return nil, false, err
 		}
-		items := xpath.Items(v)
+		items := xpath.Flatten(xpath.Items(v)) // (an array counts by its members)
 		if eng.bc10At(n.el) {
 			// XSLT 1.0 backwards-compatible processing: @value takes only
 			// the FIRST item of a multi-item sequence (the function
@@ -433,18 +433,10 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 // the pattern is that candidate itself, not the node being numbered
 // (number-1701/1702/1901: current() in a compound step predicate, or as a
 // self-reference in a from/count test, must vary with the node under test).
-//
-// One evalEnv and one Context serve every candidate of one xsl:number
-// evaluation (the reuse of the xsl:key walk and matchingTemplates): Match
-// keeps no reference to either unless an evaluation captured the context,
-// and then a fresh pair is taken. They used to be allocated per candidate,
-// which for level="single" is every preceding sibling of the numbered node.
 type num2matcher struct {
 	eng *engine
 	el  *xmltree.Node
-	sc  *matchScratch
 	dns string
-	st  xpath.SchemaTypeResolver
 	// countStatic and fromStatic are @count's and @from's
 	// Pattern.NeedsOnlyDefaultNS, decided once per xsl:number evaluation:
 	// that walk over the pattern's steps was repeated for every candidate,
@@ -466,7 +458,7 @@ type num2matcher struct {
 
 // init readies m, a value on the caller's stack, for one evaluation of n.
 func (m *num2matcher) init(eng *engine, n *num2Number) {
-	*m = num2matcher{eng: eng, el: n.el, dns: xpathDefaultNS(n.el), st: schemaTypesFor(n.el)}
+	*m = num2matcher{eng: eng, el: n.el, dns: xpathDefaultNS(n.el)}
 	if n.count != nil {
 		m.countStatic = n.count.NeedsOnlyDefaultNS()
 		if m.countStatic {
@@ -485,24 +477,14 @@ func (m *num2matcher) init(eng *engine, n *num2Number) {
 // than its default element namespace when static is set.
 func (m *num2matcher) match(p *xpath.Pattern, static bool, node *xmltree.Node) (bool, error) {
 	eng := m.eng
-	var ctx *xpath.Context
 	if static {
 		// A pattern that reads no more of a context than its default
 		// element namespace is matched against just that (staticMatchCtx).
-		ctx = eng.staticMatchCtx(m.dns)
-	} else {
-		if m.sc == nil || m.sc.captured() {
-			// The context points at env, so both are replaced.
-			m.sc = new(matchScratch)
-		}
-		env := &m.sc.env
-		ctx = &m.sc.ctx
-		*env = evalEnv{eng: eng, el: m.el, current: node}
-		*ctx = xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: m.dns, Now: eng.now, SchemaTypes: m.st, ArgStack: eng.patArgs()}
+		return patternAnswer(p.Match(node, eng.staticMatchCtx(m.dns)))
 	}
-	eng.patternDepth++
-	ok, err := p.Match(node, ctx)
-	eng.patternDepth--
+	sc := eng.takePattern()
+	ok, err := eng.matchPattern(&sc, p, node, realItemOf(node), m.el)
+	eng.givePattern(sc)
 	return patternAnswer(ok, err)
 }
 

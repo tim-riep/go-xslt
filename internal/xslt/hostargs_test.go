@@ -1,68 +1,61 @@
 package xslt
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
 
-// TestUserFunctionArgsOnStack runs stylesheet functions whose arguments
-// live on the evaluation's ArgStack (xpath.hostArgsOnStack): nested calls
-// of different arities inside an argument, the context item as an
-// argument, a memoized function (its key is built from the arguments), a
-// function reached through a second prefix of its namespace, a type error
-// in an argument (XPTY0004) and a prefix bound to the F&O namespace, which
-// keeps the heap slice. The results are the values the functions compute,
-// which is what a slot overwritten by a nested call would change.
-func TestUserFunctionArgsOnStack(t *testing.T) {
-	const ss = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
-  xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:f="urn:f" xmlns:g="urn:f" xmlns:xfn="http://www.w3.org/2005/xpath-functions">
-  <xsl:output method="text"/>
-  <xsl:function name="f:add" as="xs:integer">
-    <xsl:param name="a" as="xs:integer"/><xsl:param name="b" as="xs:integer"/>
-    <xsl:sequence select="$a + $b"/>
-  </xsl:function>
-  <xsl:function name="f:three" as="xs:string">
-    <xsl:param name="a"/><xsl:param name="b"/><xsl:param name="c"/>
-    <xsl:sequence select="string-join(($a, $b, $c) ! string(.), ',')"/>
-  </xsl:function>
-  <xsl:function name="f:fib" as="xs:integer" new-each-time="no">
-    <xsl:param name="n" as="xs:integer"/>
-    <xsl:sequence select="if ($n lt 2) then $n else f:fib($n - 1) + f:fib($n - 2)"/>
-  </xsl:function>
-  <xsl:function name="f:name" as="xs:string">
-    <xsl:param name="e" as="element()"/>
-    <xsl:sequence select="concat(name($e), '=', f:add(xs:integer($e/@n), count($e/*)))"/>
-  </xsl:function>
-  <xsl:template match="/">
-    <xsl:for-each select="/r/e">
-      <xsl:value-of select="f:name(.)"/>
-      <xsl:text>;</xsl:text>
-      <xsl:value-of select="f:three(f:add(1, f:add(2, 3)), g:add(@n, 10), f:fib(xs:integer(@n)))"/>
-      <xsl:text>;</xsl:text>
-      <xsl:value-of select="xfn:string-join((f:three('a', 'b', 'c'), f:add(1, 1)), '/')"/>
-      <xsl:text>&#10;</xsl:text>
-    </xsl:for-each>
-  </xsl:template>
-</xsl:stylesheet>`
-	sheet, err := Compile(ss)
-	if err != nil {
-		t.Fatal(err)
+// TestNodeArgumentsOfFunctions: a path that gives one node is handed to a
+// stylesheet function as that node, without a set around it (xpath's
+// evalNodeArg), and must mean what the same node means that comes in a variable.
+func TestNodeArgumentsOfFunctions(t *testing.T) {
+	const src = `<r><i id="i1"><a n="5">t5</a><a n="6">t6</a></i><i id="i2"/></r>`
+	types := []string{"", "item()", "item()*", "node()", "element()", "attribute()", "attribute(n)?", "text()",
+		"xs:string", "xs:string?", "xs:integer", "xs:anyAtomicType", "xs:untypedAtomic", "document-node()"}
+	args := []string{"r/i[1]/a[1]", "/r/i/a[2]/@n", "(//a)[1]/text()", "/", "r/i[2]/@id", "r/none", "r/i", "//a[1]/@n/.."}
+	uses := []string{"$p", "count($p)", "$p/..", "$p/@n", "$p[1] is $p[last()]", "string-join($p, '|')", "$p instance of node()",
+		"for $x in $p return name($x)", "($p, $p)", "$p = 5", "generate-id($p) = generate-id($p/.)", "[$p]?1", "map{'k': $p}?k", "$p ! string(.)", "function() {$p}()"}
+	n := 0
+	for _, typ := range types {
+		as := ""
+		if typ != "" {
+			as = fmt.Sprintf(" as=%q", typ)
+		}
+		for _, memo := range []string{"", ` cache="yes" new-each-time="no"`} {
+			var defs, bodies strings.Builder
+			for u, use := range uses {
+				fmt.Fprintf(&defs, `<xsl:function name="f:u%d"%s><xsl:param name="p"%s/><xsl:sequence select="%s"/></xsl:function>`, u, memo, as, use)
+			}
+			for _, arg := range args {
+				for u := range uses {
+					fmt.Fprintf(&bodies, `<c><xsl:try><xsl:variable name="v" select="%s"/><xsl:variable name="a" select="f:u%d(%[1]s)"/><xsl:variable name="b" select="f:u%[2]d($v)"/><xsl:sequence select="if (deep-equal($a, $b)) then 'same' else 'DIFFERENT %[1]s %[2]d'"/><xsl:catch>`+
+						`<xsl:try><xsl:sequence select="f:u%[2]d(%[1]s)"/><xsl:catch select="'x' || $err:code"/></xsl:try>=<xsl:try><xsl:variable name="v" select="%[1]s"/><xsl:sequence select="f:u%[2]d($v)"/><xsl:catch select="'x' || $err:code"/></xsl:try></xsl:catch></xsl:try></c>`, arg, u)
+				}
+			}
+			sheet := `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:f="urn:f" xmlns:err="http://www.w3.org/2005/xqt-errors">` +
+				defs.String() + `<xsl:template match="/"><o>` + bodies.String() + `</o></xsl:template></xsl:stylesheet>`
+			ss, err := Compile(sheet)
+			if err != nil {
+				t.Fatal(typ, err)
+			}
+			rr, err := ss.TransformEntry(src, Entry{}, "")
+			if err != nil {
+				t.Fatal(typ, err)
+			}
+			for _, c := range strings.Split(rr.Output, "<c>")[1:] {
+				c, _, _ = strings.Cut(c, "</c>")
+				n++
+				if c == "same" {
+					continue
+				}
+				if a, b, ok := strings.Cut(c, "="); !ok || a != b || !strings.HasPrefix(a, "x") {
+					t.Errorf("as=%q%s: %s", typ, memo, c)
+				}
+			}
+		}
 	}
-	out, _, err := sheet.Transform(`<r><e n="5"><x/><y/></e><e n="10"/></r>`, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "e=7;6,15,5;a,b,c/2\ne=10;6,20,55;a,b,c/2\n"
-	if out != want {
-		t.Errorf("got %q, want %q", out, want)
-	}
-	// A type error in an argument is reported as before.
-	bad := strings.Replace(ss, `f:add(1, f:add(2, 3))`, `f:add('x', 1)`, 1)
-	sheet, err = Compile(bad)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err = sheet.Transform(`<r><e n="1"/></r>`, nil); err == nil || !strings.Contains(err.Error(), "XPTY0004") {
-		t.Errorf("want XPTY0004, got %v", err)
+	if n != 2*len(types)*len(args)*len(uses) {
+		t.Errorf("%d comparisons", n)
 	}
 }

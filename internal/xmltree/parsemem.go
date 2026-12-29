@@ -34,6 +34,47 @@ type ParseMemory struct {
 	usedKnown bool
 	usedShare bool
 	usedSlots bool
+
+	// made is what a NodeAlloc takes (NodeAlloc.In): the nodes of a result tree
+	// of which only the text is wanted.
+	made struct {
+		nodes keptSlabs[Node]
+		lists keptSlabs[*Node]
+	}
+}
+
+// keptSlabs are slabs used again in the order they were made in.
+type keptSlabs[T any] struct {
+	slabs [][]T
+	used  int
+}
+
+// maxKeptSlabs bounds the slabs of one kind: 1 MB of nodes. The rest of a large
+// result is garbage as ever, rather than cleared for a next one.
+const maxKeptSlabs = 128
+
+// take returns a slab of n zero values or more.
+func (s *keptSlabs[T]) take(n int) []T {
+	if s.used < len(s.slabs) && len(s.slabs[s.used]) >= n {
+		s.used++
+		return s.slabs[s.used-1]
+	}
+	slab := make([]T, n)
+	if s.used < len(s.slabs) {
+		s.slabs[s.used] = slab
+		s.used++
+	} else if s.used < maxKeptSlabs {
+		s.slabs = append(s.slabs, slab)
+		s.used++
+	}
+	return slab
+}
+
+func (s *keptSlabs[T]) release() {
+	for _, slab := range s.slabs[:s.used] {
+		clear(slab)
+	}
+	s.used = 0
 }
 
 // maxKeptNodes bounds what one ParseMemory holds: 4 MB of nodes and a fourteenth of
@@ -125,11 +166,18 @@ func (m *ParseMemory) Release() {
 		for i := range m.nodes {
 			m.nodes[i] = Node{Kind: 99, NameRef: &Name{Space: "released", Local: "released"}, Value: "released"}
 		}
+		for _, slab := range m.made.nodes.slabs {
+			for i := range slab {
+				slab[i] = Node{Kind: 99, NameRef: &Name{Space: "released", Local: "released"}, Value: "released"}
+			}
+		}
 		return
 	}
 	clear(m.nodes[:m.used])
 	clear(m.ptrs[:m.used])
 	m.used = 0
+	m.made.nodes.release()
+	m.made.lists.release()
 	m.child = emptied(m.child)
 	if m.usedKnown {
 		clear(m.known)

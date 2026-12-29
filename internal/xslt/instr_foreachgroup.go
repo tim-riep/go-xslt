@@ -630,18 +630,9 @@ func (n *fegInstr) fegFormAdjacent(eng *engine, pop []*xmltree.Node, coll func(a
 }
 
 func (n *fegInstr) fegMatches(eng *engine, node *xmltree.Node) (bool, error) {
-	env := &evalEnv{eng: eng, el: n.el, current: node}
-	// XSLT §5.5: while a PATTERN is evaluated, the "current captured
-	// substrings" component of the dynamic context is an empty sequence — so
-	// regex-group() inside a group-starting-with/group-ending-with predicate
-	// returns "" even when the xsl:for-each-group sits inside an
-	// xsl:matching-substring (analyze-string-076).
-	saved := eng.regexGroups
-	eng.regexGroups = nil
-	eng.patternDepth++
-	ok, err := n.pat.Match(node, &xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: xpathDefaultNS(env.el), Now: eng.now, SchemaTypes: schemaTypesFor(env.el), ArgStack: eng.patArgs()})
-	eng.patternDepth--
-	eng.regexGroups = saved
+	sc := eng.takePattern()
+	ok, err := eng.matchPattern(&sc, n.pat, node, realItemOf(node), n.el)
+	eng.givePattern(sc)
 	return patternAnswer(ok, err)
 }
 

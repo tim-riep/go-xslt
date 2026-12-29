@@ -30,7 +30,6 @@ type FuncCall struct {
 	// evalFunc need not look for one on every call. Set by newFuncCall; a
 	// FuncCall is only ever built through it.
 	Holes int
-	tail  bool // see MarkTailCalls
 	// sig remembers the catalogued fn: signature of a call written with no
 	// prefix or the fn prefix (fnSig), once looked up; noFnSig when there is
 	// none. The catalogue never changes, so the answer is the same for every
@@ -48,7 +47,9 @@ type FuncCall struct {
 	// with nothing to check) — the same value on every evaluation, so the
 	// test need not be repeated (sigForm.argsPass).
 	pass atomic.Uint32
-	loop atomic.Uint32 // loopForm of contains, starts-with and ends-with
+	loop atomic.Uint32          // loopForm of contains, starts-with and ends-with
+	tail bool                   // see MarkTailCalls
+	made atomic.Pointer[Atomic] // the value of xs:T('literal') (planMade)
 }
 
 // newFuncCall builds a function call node over its arguments, counting the

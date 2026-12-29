@@ -15,7 +15,9 @@ func init() {
 	coreFuncs["codepoints-to-string"] = fnCodepointsToString
 	coreFuncs["collation-key"] = fnCollationKey
 	coreFuncs["default-collation"] = func(c *Context, a []Object) (Object, error) {
-		// The static default collation is the Unicode codepoint collation.
+		if c != nil && c.DefaultCollationURI != "" {
+			return NewString(c.DefaultCollationURI), nil
+		}
 		return NewString(collCodepoint), nil
 	}
 	coreFuncs["generate-id"] = fnGenerateID
@@ -55,6 +57,8 @@ func fnContainsToken(c *Context, a []Object) (Object, error) {
 		if coll != nil { // nil is the codepoint collation
 			cmp = coll
 		}
+	} else if coll := ctxCollation(c); coll != nil {
+		cmp = coll
 	}
 	for _, it := range Items(arg(a, 0)) {
 		for _, tok := range strings.FieldsFunc(itemString(it), isXMLSpaceRune) {
@@ -107,6 +111,7 @@ func fnStringToCodepoints(c *Context, a []Object) (Object, error) {
 func fnCodepointsToString(c *Context, a []Object) (Object, error) {
 	items := Items(arg(a, 0))
 	var b strings.Builder
+	b.Grow(len(items))
 	for _, it := range items {
 		// $arg is xs:integer*: function conversion casts only untypedAtomic
 		// (and accepts integer-family values); any other atomic type is
@@ -238,6 +243,9 @@ func fnNormalizeUnicode(c *Context, a []Object) (Object, error) {
 // byte equality/order mirrors the collation's.
 func fnCollationKey(c *Context, a []Object) (Object, error) {
 	coll := ""
+	if c != nil {
+		coll = c.DefaultCollationURI
+	}
 	if len(a) >= 2 {
 		var err error
 		if coll, err = collationURI(c, arg(a, 1)); err != nil {
@@ -248,7 +256,7 @@ func fnCollationKey(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Atomic{T: XSbase64Binary, ext: &atomExt{bin: keyer(ToString(arg(a, 0)))}}, nil
+	return NewBinary(XSbase64Binary, keyer(ToString(arg(a, 0)))), nil
 }
 
 // fnGenerateID implements fn:generate-id (XPath 3.0): a stable NCName-shaped

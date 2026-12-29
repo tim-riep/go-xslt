@@ -715,10 +715,10 @@ func (eng *engine) acc2match(rule *acc2Rule, node *xmltree.Node) (bool, error) {
 		}
 		return patternAnswer(rule.match.Match(node, eng.staticMatchCtx(rule.dns)))
 	}
-	env := &evalEnv{eng: eng, el: rule.el, current: node}
-	eng.patternDepth++
-	defer func() { eng.patternDepth-- }()
-	return patternAnswer(rule.match.Match(node, &xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: rule.dns, Now: eng.now, SchemaTypes: schemaTypesFor(rule.el), ArgStack: eng.patArgs()}))
+	sc := eng.takePattern()
+	ok, err := eng.matchPattern(&sc, rule.match, node, realItemOf(node), rule.el)
+	eng.givePattern(sc)
+	return patternAnswer(ok, err)
 }
 
 // acc2eval computes a rule's new value with $value bound to the current value.

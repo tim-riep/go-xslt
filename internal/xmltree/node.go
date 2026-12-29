@@ -290,15 +290,21 @@ func NewAttribute(name Name, value string) *Node {
 // builds a whole tree at once (a deep copy) and would otherwise allocate it
 // one node at a time: a node from New is exactly a new(Node), but a slab is
 // one allocation for many nodes. A slab lives as long as any node carved
-// from it, so the slabs are kept small — the first is sized by Reserve, every
-// later one holds nodeAllocSlab nodes — which bounds what one retained node
+// from it, so the slabs are kept small — the first is sized by Reserve, none
+// holds more than nodeAllocSlab nodes — which bounds what one retained node
 // can keep alive.
 type NodeAlloc struct {
 	slab  []Node
 	lists []*Node
 	next  int32 // size of the next slab (0: nodeAllocSlab)
 	room  int32 // of the next slab of lists (0: nodeAllocLists)
+	// mem has the slabs, if there is one: for nodes that nothing can reach any
+	// more when it is released.
+	mem *ParseMemory
 }
+
+// In makes a take its slabs from m.
+func (a *NodeAlloc) In(m *ParseMemory) { a.mem = m }
 
 // nodeAllocSlab is the size of a NodeAlloc slab after the first: a couple of
 // pages' worth, few enough that retention stays bounded. (With the allocator's
@@ -312,45 +318,85 @@ func (a *NodeAlloc) Reserve(n int) {
 	a.room = a.next
 }
 
-// New returns a zeroed node.
-func (a *NodeAlloc) New() *Node {
-	if len(a.slab) == 0 {
-		n := int(a.next)
-		if n <= 0 {
-			n = nodeAllocSlab
-		}
-		a.slab = make([]Node, n)
+// more starts a slab with room for at least k nodes (k <= nodeAllocSlab). After
+// the first each has twice the nodes of the one before, so that what is made of
+// a small document takes little (18, 36 and 73 nodes fill their size classes).
+func (a *NodeAlloc) more(k int) {
+	n := int(a.next)
+	if n <= 0 || n > nodeAllocSlab/2 {
 		a.next = nodeAllocSlab
+	} else {
+		a.next = int32(2 * n)
 	}
-	n := &a.slab[0]
-	a.slab = a.slab[1:]
-	return n
+	if n <= 0 {
+		n = nodeAllocSlab
+	}
+	if a.mem != nil {
+		a.slab = a.mem.made.nodes.take(max(n, k))
+	} else {
+		a.slab = make([]Node, max(n, k))
+	}
+}
+
+// one is more for one node. (New is inlined where it is called, and an argument
+// would be too much for that.)
+//
+//go:noinline
+func (a *NodeAlloc) one() { a.more(1) }
+
+// New returns a zeroed node.
+func (a *NodeAlloc) New() (n *Node) {
+	if len(a.slab) == 0 {
+		a.one()
+	}
+	n, a.slab = &a.slab[0], a.slab[1:]
+	return
 }
 
 // nodeAllocLists is the size of a NodeAlloc's slab of lists after the first:
 // with the allocator's header 4 KB.
 const nodeAllocLists = 511
 
-// List returns an empty list with room for exactly k nodes (nil for none): an
-// append past it moves it, as any slice.
-func (a *NodeAlloc) List(k int) []*Node {
-	switch {
-	case k == 0:
-		return nil
-	case k > 32:
-		return make([]*Node, 0, k)
+// List returns an empty list with room for exactly k nodes: an append past it
+// moves it, as any slice.
+func (a *NodeAlloc) List(k int) (l []*Node) {
+	if k > len(a.lists) {
+		a.moreLists(k)
 	}
-	if cap(a.lists) < k {
-		n := int(a.room)
-		if n == 0 {
-			n = nodeAllocLists
+	l, a.lists = a.lists[:0:k], a.lists[k:]
+	return
+}
+
+// moreLists starts a slab of lists with room for one of k nodes.
+func (a *NodeAlloc) moreLists(k int) {
+	n := int(a.room)
+	if n == 0 {
+		n = nodeAllocLists
+	}
+	a.room = int32(min(2*n+1, nodeAllocLists))
+	if a.mem != nil && k <= nodeAllocLists {
+		a.lists = a.mem.made.lists.take(max(n, k))
+	} else {
+		a.lists = make([]*Node, max(n, k))
+	}
+}
+
+// Element makes an element with room for attrs attributes, whose nodes are in room
+// (NewAttributeIn), and for children in its list.
+func (a *NodeAlloc) Element(name *Name, attrs, children int) (el *Node, room []Node) {
+	if attrs >= nodeAllocSlab {
+		el, room = NewElementFor(name, attrs, false)
+	} else {
+		if len(a.slab) <= attrs {
+			a.more(1 + attrs)
 		}
-		a.lists = make([]*Node, 0, max(n, k))
-		a.room = 0
+		el, room = &a.slab[0], a.slab[1:1+attrs]
+		a.slab = a.slab[1+attrs:]
+		el.Kind, el.NameRef = KindElement, name
+		el.Attrs = a.List(attrs)
 	}
-	s := a.lists[:0:k]
-	a.lists = a.lists[k:cap(a.lists)]
-	return s
+	el.Children = a.List(children)
+	return el, room
 }
 
 // Cut leaves what is left of the slabs. A slab keeps its nodes, and through
@@ -478,21 +524,6 @@ func (n *Node) SetAttrFrom(a *NodeAlloc, name *Name, value string) *Node {
 			return at
 		}
 	}
-	at := a.New()
-	at.Kind, at.NameRef, at.Value = KindAttribute, name, value
-	at.Parent = n
-	n.Attrs = append(n.Attrs, at)
-	return at
-}
-
-// AppendAttrFrom adds a new attribute node taken from a without looking for
-// an attribute of the same name: for a copy of an element whose attributes
-// are known to have distinct names (a parsed element's — the parser rejects
-// a duplicate — or one built through SetAttr, which replaces by name), where
-// SetAttrFrom's scan of the attributes copied so far finds nothing. The
-// caller answers for the names being distinct. The node it fills is
-// SetAttrFrom's (TestAppendAttrFrom).
-func (n *Node) AppendAttrFrom(a *NodeAlloc, name *Name, value string) *Node {
 	at := a.New()
 	at.Kind, at.NameRef, at.Value = KindAttribute, name, value
 	at.Parent = n

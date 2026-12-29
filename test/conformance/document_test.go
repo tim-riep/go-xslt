@@ -25,7 +25,7 @@ var asDocuments = os.Getenv("DOCUMENTS") == "1"
 
 var (
 	documentsUsed, resultsCompared, resultsSerialized atomic.Int64
-	bothForms, bothFormsNone                          atomic.Int64
+	bothForms, bothFormsNone, memoryReused            atomic.Int64
 
 	documentErrMu sync.Mutex
 	documentErrs  []string
@@ -42,7 +42,7 @@ func reportDocuments(t *testing.T) {
 	if !asDocuments {
 		return
 	}
-	t.Logf("documents: %d used, %d results compared, %d results only by serialization, %d as text and document, %d without a document", documentsUsed.Load(), resultsCompared.Load(), resultsSerialized.Load(), bothForms.Load(), bothFormsNone.Load())
+	t.Logf("documents: %d used, %d results compared, %d results only by serialization, %d as text and document, %d without a document, %d with memory used again", documentsUsed.Load(), resultsCompared.Load(), resultsSerialized.Load(), bothForms.Load(), bothFormsNone.Load(), memoryReused.Load())
 	documentErrMu.Lock()
 	defer documentErrMu.Unlock()
 	for _, e := range documentErrs {
@@ -174,6 +174,38 @@ func checkBothForms(name string, ss *xslt.Stylesheet, srcXML string, e xslt.Entr
 			documentErr("%s: the text differs when the document is asked for too", name)
 		}
 	}
+}
+
+// checkReusedMemory runs the transformation twice more with memory that serves one
+// run after the other, as the facade does where only texts leave it: a node kept
+// by anything that lives longer than a run shows in the second one, all the more
+// with GO_XSLT_POISON=1.
+func checkReusedMemory(name string, ss *xslt.Stylesheet, srcXML string, e xslt.Entry, dir, output string) {
+	e.Document = nil
+	texts := func(mem *xmltree.ParseMemory) string {
+		e.SourceMemory = mem
+		rr, err := ss.TransformEntry(srcXML, e, dir)
+		if err != nil {
+			return "error " + err.Error()
+		}
+		if mem != nil {
+			mem.Release()
+		}
+		out := rr.Output
+		for _, sec := range rr.Secondary {
+			out += "\n" + sec.Href + "\n" + sec.Content
+		}
+		return out
+	}
+	for range 2 {
+		if got := texts(xmltree.NewParseMemory()); !strings.HasPrefix(got, output) {
+			if texts(nil) == texts(nil) { // it does not give another text each time
+				documentErr("%s: another text with memory used again", name)
+			}
+			return
+		}
+	}
+	memoryReused.Add(1)
 }
 
 // validateInstance validates one instance of the XSD suite.

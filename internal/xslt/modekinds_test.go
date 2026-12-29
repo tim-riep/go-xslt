@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
+	"github.com/tim-riep/go-xslt/internal/xpath"
 )
 
 // TestModeKindsMatchWalk pins the kind memo of matchingTemplates to the walk
@@ -67,7 +68,8 @@ func TestModeKindsMatchWalk(t *testing.T) {
 						t.Errorf("case %d mode %q node kind %d: candidate %d differs", i, mode, n.Kind, j)
 					}
 				}
-				if cap(a) != len(a) {
+				// (The list kept for a kind, which every node of it is given.)
+				if a := ss.modeRules.of(mode).cands[xpath.MatchKind(n)]; cap(a) != len(a) {
 					t.Errorf("case %d mode %q node kind %d: list of %d has capacity %d", i, mode, n.Kind, len(a), cap(a))
 				}
 			}

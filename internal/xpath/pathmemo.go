@@ -103,7 +103,7 @@ func (n *PathExpr) splitPathOf(ctx *Context) *splitPath {
 // evalFrom evaluates a path without a start from the node cn.
 func evalFrom(n *PathExpr, cn *xmltree.Node, ctx *Context) (NodeSet, Object, error) {
 	sub := scratchCtx(ctx)
-	*sub = *ctx
+	sub.copyOf(ctx)
 	sub.captured = false
 	sub.Node, sub.CtxItem, sub.Pos, sub.Size = cn, cn, 1, 1
 	ns, v, err := evalPathNodes(n, sub)
@@ -419,7 +419,7 @@ func (s *ArgStack) pathMemo(n *PathExpr, ctx *Context, one *xmltree.Node, curren
 	if one != nil && n.Start == nil && !n.Absolute {
 		// The rest of an upPath: it starts at the node gone up to.
 		from = scratchCtx(ctx)
-		*from = *ctx
+		from.copyOf(ctx)
 		from.captured = false
 		from.Node, from.CtxItem, from.Pos, from.Size = one, one, 1, 1
 	}

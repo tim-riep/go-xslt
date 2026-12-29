@@ -87,6 +87,48 @@ func (sig *builtinSig) callToSlot(ctx *Context, args []Object, slot *Atomic) (Ob
 	return v, err
 }
 
+// evalNodeArg is the value of the path a as an argument of a function that takes a
+// node as it is, without a set around it.
+func evalNodeArg(a *PathExpr, ctx *Context) (Object, error) {
+	ns, v, inBuf, err := evalPathCountedInto(a, ctx, &ctx.ArgStack.nodes, 0)
+	switch {
+	case err != nil:
+		return nil, err
+	case v != nil:
+		return v, nil
+	case len(ns) == 1 && plainNode(ns[0]) && ns[0].RealItem() == nil:
+		return ns[0], nil
+	case inBuf:
+		return detachNodes(ns), nil
+	}
+	return ns, nil
+}
+
+// evalHostCall is evalFunc for a call of a stylesheet function (hostArgsOnStack):
+// the arguments live on the stack, and a path's one plain node is handed over as
+// it is.
+func (n *FuncCall) evalHostCall(ctx *Context) (Object, error) {
+	s := ctx.ArgStack
+	args := s.push(len(n.Args))
+	for i, a := range n.Args {
+		var v Object
+		var err error
+		if path, ok := a.(*PathExpr); ok {
+			v, err = evalNodeArg(path, ctx)
+		} else {
+			v, err = evalExpr(a, ctx)
+		}
+		if err != nil {
+			s.pop(len(n.Args))
+			return nil, err
+		}
+		args[i] = v
+	}
+	v, err := dispatchFunc(n.Prefix, n.Local, args, ctx)
+	s.pop(len(n.Args))
+	return v, err
+}
+
 // evalKeyCall is evalFunc for XSLT's key() with two arguments, whose
 // implementation takes the search values out of its arguments before it returns:
 // a path's one plain node is handed over as it is, a string through a slot.
@@ -96,20 +138,7 @@ func (n *FuncCall) evalKeyCall(ctx *Context) (v Object, err error) {
 	if args[0], err = evalExpr(n.Args[0], ctx); err == nil {
 		switch a := n.Args[1].(type) {
 		case *PathExpr:
-			var ns NodeSet
-			var inBuf bool
-			ns, v, inBuf, err = evalPathCountedInto(a, ctx, &s.nodes, 0)
-			switch {
-			case err != nil:
-			case v != nil:
-				args[1] = v
-			case len(ns) == 1 && plainNode(ns[0]) && ns[0].RealItem() == nil:
-				args[1] = ns[0]
-			case inBuf:
-				args[1] = detachNodes(ns)
-			default:
-				args[1] = ns
-			}
+			args[1], err = evalNodeArg(a, ctx)
 		case *FuncCall:
 			if a.Prefix == "" && a.Holes == 0 && strFuncs[a.Local] {
 				args[1], err = a.evalToSlot(ctx, s.textSlot(len(s.buf)-1))

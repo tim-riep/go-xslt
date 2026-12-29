@@ -457,7 +457,8 @@ func gatherValues(from NodeSet, items []Item, key Expr, ctx *Context) (x *valueI
 	x = &valueIndex{from: from, items: items, untyped: true}
 	kinds := 0 // the values of type x.kind
 	sub := scratchCtx(ctx)
-	*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: 1, Size: 1, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+	sub.derive(ctx)
+	sub.Pos, sub.Size = 1, 1
 	defer ctx.ArgStack.giveCtx(sub)
 	size := x.size()
 	x.at = make([]int32, 0, size)
@@ -987,7 +988,7 @@ func lookupStep(n *PathExpr, p *lookupPlan, ctx *Context, one *xmltree.Node, lim
 				return nil, false, nil
 			}
 			sub := scratchCtx(ctx)
-			*sub = *ctx
+			sub.copyOf(ctx)
 			sub.captured = false
 			sub.Node, sub.CtxItem, sub.Pos, sub.Size = one, one, 1, 1
 			cands, v, err := evalPathNodes(p.cands, sub)

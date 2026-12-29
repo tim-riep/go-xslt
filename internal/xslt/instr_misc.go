@@ -15,11 +15,11 @@ type tvtText struct {
 func (*tvtText) instr() {}
 
 func (t *tvtText) exec(eng *engine, r rt, out *xmltree.Node) error {
-	s, err := eng.evalAVT(t.a, t.el, r)
+	s, err := eng.evalTemplate(t.a, t.el, r, false)
 	if err != nil {
 		return err
 	}
-	out.Append(xmltree.NewText(s))
+	out.Append(eng.textNode(s, false))
 	return nil
 }
 
@@ -39,13 +39,7 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return err
 	}
-	var uri string
-	if n.sel != nil {
-		uri, err = eng.evalString(n.sel, n.el, r)
-	} else {
-		// xsl:namespace's separator is fixed at a single space (§5.8.2).
-		uri, err = eng.stringFromBody(n.body, r, " ")
-	}
+	uri, err := eng.simpleContentValue(n.sel, n.body, n.el, r)
 	if err != nil {
 		return err
 	}

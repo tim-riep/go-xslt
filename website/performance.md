@@ -2347,8 +2347,18 @@ libxslt's time to where it is now:
   the allocations. Streamed output whose records had just the size of a memory
   block kept the whole output in memory; now it does not. The key of an
   `xsl:merge-key` with content keeps its type, so numbers are merged as numbers.
+- a seventy-fifth round uses the memory of a result again for the next one, as
+  the memory of a source has been: small transformations with a compiled stylesheet
+  allocate 13 to 43 % less. HTML output takes 7 % fewer instructions and less than half
+  the objects, `snapshot()` a third of them; character maps, computed names of elements,
+  `distinct-values`, `analyze-string`, dates and calls of stylesheet functions make
+  less garbage as well. Within `!`, predicates and patterns an expression now has the
+  whole context: `current-dateTime()` is the same instant for every item, and
+  `function-lookup` finds the functions of the stylesheet. A stylesheet with a hundred
+  template rules takes 6 % fewer instructions, one that also names a default collation
+  or a default namespace for XPath 23 % fewer.
 
-The sixth to seventy-fourth rounds were each measured on Linux (a 4-core x86-64
+The sixth to seventy-fifth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

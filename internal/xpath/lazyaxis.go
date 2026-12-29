@@ -341,7 +341,8 @@ func filteredRange(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *
 		pos++
 		if sub == nil || sub.captured {
 			sub = scratchCtx(ctx)
-			*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: c, Pos: pos, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+			sub.derive(ctx)
+			sub.Node, sub.Pos = c, pos
 		} else if test != nil && !test.dirty {
 			sub.Node, sub.Pos = c, pos
 		} else {
@@ -949,7 +950,8 @@ func selectRange(pred Expr, ctx *Context, n int, first Item) (lo, hi int, ok boo
 			return n, n, true, nil
 		}
 		sub := scratchCtx(ctx)
-		*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: 1, Size: n, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+		sub.derive(ctx)
+		sub.Pos, sub.Size = 1, n
 		if nd, isNode := first.(*xmltree.Node); isNode {
 			sub.Node = nd
 		} else {
@@ -1033,7 +1035,8 @@ func keepWanted[T comparable, S ~[]T](items S, pred Expr, ctx *Context, want int
 			sub, fresh = scratchCtx(ctx), true
 		}
 		if fresh {
-			*sub, fresh = Context{SchemaTypes: ctx.SchemaTypes, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}, false
+			sub.derive(ctx)
+			fresh = false
 		} else {
 			sub.reuseFrom(ctx)
 		}

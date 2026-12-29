@@ -216,6 +216,7 @@ type VarDef struct {
 	key           string // what a local xsl:variable is bound as (nameMemo.keyOf)
 	as            string // @as sequence type: content form yields the raw sequence, not a doc fragment
 	requiredParam bool   // xsl:param required="yes" (XTDE0700 when not supplied)
+	asString      bool   // as FuncDef.asString
 	importPrec    int    // for global duplicate detection (XTSE0630)
 	// staticVal/hasStatic carry the value the static pass settled for a
 	// static="yes" declaration. It is the variable's value at run time too —
@@ -270,6 +271,7 @@ type Template struct {
 	// ordinary path), also for a template the finishing pass never saw.
 	versionOK bool
 	tail      bool // it calls itself in tail position (markTailCalls)
+	asString  bool // as FuncDef.asString
 }
 
 // finishTemplates fills in each template's read-only alone list (see
@@ -348,6 +350,7 @@ type Stylesheet struct {
 	// 1.0-compatible RELAXATIONS still only apply when the stylesheet was
 	// compiled with Features.BackwardsCompatible; this flag alone changes no behaviour.
 	hasBackwardsCompat bool
+	scopes             scopeStore // the static scopes of its modules (scopeAt)
 	// principalVersionIsOne records whether the PRINCIPAL stylesheet
 	// module's own outermost element declares @version="1.0" EXACTLY (not
 	// merely <2.0 — XSLT 3.0's default-output-method carve-out for backward-
@@ -460,6 +463,7 @@ type FuncDef struct {
 	// valued marks a body whose value is computed without a temporary tree
 	// (valueShaped); wantsNodes is xpath.SeqTypeWantsNodes(as).
 	valued, wantsNodes bool
+	asString           bool // as is xs:string, with or without an occurrence indicator
 	tail               bool // it calls itself in tail position (markTailCalls)
 	// unnamed is the key of the unnamed mode of its package, the current mode
 	// of its body (modeKey).
@@ -2333,7 +2337,7 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 		if err := c.checkAs(el, a); err != nil {
 			return nil, err
 		}
-		t.as = a
+		t.as, t.asString = a, isStringType(el, a)
 	}
 
 	// xsl:param children (which must precede other content) define template
@@ -2389,7 +2393,7 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 		if err := c.checkAs(el, a); err != nil {
 			return nil, err
 		}
-		vd.as = a
+		vd.as, vd.asString = a, isStringType(el, a)
 	}
 	if rq, ok := el.AttrLocal("required"); ok && (rq == "yes" || rq == "true" || rq == "1") {
 		vd.requiredParam = true
@@ -3242,7 +3246,7 @@ func (c *compiler) compileFunction(el *xmltree.Node) (*FuncDef, error) {
 		if err := c.checkAs(el, a); err != nil {
 			return nil, err
 		}
-		fd.as = a
+		fd.as, fd.asString = a, isStringType(el, a)
 	}
 	if v, ok := el.AttrLocal("visibility"); ok {
 		fd.visibility = xmltree.TrimSpace(v)

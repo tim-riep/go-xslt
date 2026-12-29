@@ -232,7 +232,7 @@ func (s *ArgStack) joinForOver(binds []VarBind, i int, over Object, ctx *Context
 		if sub == nil || sub.captured {
 			sub = scratchCtx(ctx)
 		}
-		*sub = *ctx
+		sub.copyOf(ctx)
 		sub.captured = false
 		if ls == nil || s.captures != gen {
 			ls = &localScope{parent: ctx.locals, key: key}

@@ -204,6 +204,11 @@ func (n *FuncCall) memoCall(ctx *Context) bool {
 	return true
 }
 
+func isContextItem(e Expr) bool {
+	_, is := e.(*ContextItemExpr)
+	return is
+}
+
 // evalMemoCall is evalFunc for a memoCall: the first argument is evaluated as
 // evalFusedArg does, and where it is a long value the result is looked up
 // (unconverted) before the function is called. ok is false when nothing was evaluated.
@@ -242,6 +247,10 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack, nested bool, slot *Atomic
 				ns = detachNodes(ns)
 			}
 			arg = ns
+		}
+	} else if p := f.spec(0); p != nil && p.kind == akAtomic && isContextItem(n.Args[0]) {
+		if arg, err = p.fusedSelf(n.Args[0], ctx, false); err != nil {
+			return nil, true, err
 		}
 	} else if seq, isSeq := n.Args[0].(*SequenceExpr); isSeq && (n.Local == "min" || n.Local == "max") && s.runs != nil {
 		// max((0, preceding-sibling::x/@n)): what the run knows of the path

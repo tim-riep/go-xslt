@@ -336,6 +336,13 @@ func typedSimpleValue(v string, prim xpath.AtomType) xpath.Object {
 	return xpath.NewUntyped(v)
 }
 
+// holds is the effective boolean value of a test, which is not met where the value
+// has none (Structures 1.1 §3.13.4.1: a dynamic error).
+func holds(v xpath.Object) bool {
+	ok, err := xpath.EffectiveBoolErr(v)
+	return ok && err == nil
+}
+
 // evalSimpleAssertions runs one restriction step's xs:assertion facets
 // against the typed $value (§3.13.4.1 applied to datatypes): the focus is
 // ABSENT — '.', position() and last() raise dynamic errors — and any dynamic
@@ -348,7 +355,7 @@ func evalSimpleAssertions(asserts []*assertion, value xpath.Object) error {
 			Vars:          &valueVar{v: value},
 			NoFocus:       true,
 		})
-		if err != nil || !xpath.ToBool(obj) {
+		if err != nil || !holds(obj) {
 			e := invalidf("cvc-assertions-valid", "assertion on the value failed")
 			e.msgs = a.msgs
 			return e
@@ -748,7 +755,7 @@ func (s *Schema) evalAsserts(asserts []*assertion, el *xmltree.Node, value xpath
 			}
 			continue
 		}
-		if !xpath.ToBool(obj) {
+		if !holds(obj) {
 			if cont, ret := s.failAssert(a, orig); !cont {
 				return ret
 			}
@@ -863,7 +870,7 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) Type
 			// s3_12v07: xs:int("1.0") errors, the element falls through).
 			continue
 		}
-		if xpath.ToBool(obj) {
+		if holds(obj) {
 			return alt.typ
 		}
 	}

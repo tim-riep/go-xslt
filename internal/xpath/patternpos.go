@@ -254,7 +254,8 @@ func matchSinglePred(step *Step, n *xmltree.Node, ctx *Context) (match, done boo
 		}
 	}
 	sub := scratchCtx(ctx)
-	*sub = Context{SchemaTypes: ctx.SchemaTypes, RootlessTree: true, Node: n, CtxItem: n.RealItem(), Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals, ArgStack: ctx.ArgStack}
+	sub.derive(ctx)
+	sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size = true, n, n.RealItem(), pos, size
 	v, err := evalExpr(pred, sub)
 	ctx.ArgStack.giveCtx(sub)
 	if err != nil {
@@ -269,7 +270,8 @@ func matchSinglePred(step *Step, n *xmltree.Node, ctx *Context) (match, done boo
 		}
 		return num == pos, true, nil
 	}
-	return ToBool(v), true, nil
+	match, err = EffectiveBoolErr(v)
+	return match, true, err
 }
 
 // walkExprs visits e and every expression in it, nested predicates, step

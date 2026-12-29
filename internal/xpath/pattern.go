@@ -760,9 +760,10 @@ func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
 // anchorContext is the context an expression pattern is evaluated in from a, a
 // node of the tree below top.
 func anchorContext(a, top *xmltree.Node, ctx *Context) *Context {
-	return &Context{SchemaTypes: ctx.SchemaTypes, RootlessTree: true, Node: a, CtxItem: a.RealItem(), Pos: 1, Size: 1, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs,
-		Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals,
-		PatternTop: top, ArgStack: ctx.ArgStack}
+	sub := new(Context)
+	sub.derive(ctx)
+	sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size, sub.PatternTop = true, a, a.RealItem(), 1, 1, top
+	return sub
 }
 
 // anchors says from which nodes an expression pattern can select a node n.
@@ -1129,7 +1130,9 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	fastOK := len(step.Preds) <= 1 && memo == nil
 	for i := 0; fastOK && i < len(step.Preds); i++ {
 		pred := step.Preds[i]
-		sub := &Context{SchemaTypes: ctx.SchemaTypes, RootlessTree: true, Node: n, CtxItem: n.RealItem(), Pos: pos, Size: len(cands), Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals, ArgStack: ctx.ArgStack}
+		sub := new(Context)
+		sub.derive(ctx)
+		sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size = true, n, n.RealItem(), pos, len(cands)
 		v, err := evalExpr(pred, sub)
 		if err != nil {
 			return false, err
@@ -1138,8 +1141,8 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 			fastOK = false
 			break
 		}
-		if !ToBool(v) {
-			return false, nil
+		if ok, err := EffectiveBoolErr(v); !ok {
+			return false, err
 		}
 	}
 	if fastOK {
@@ -1150,7 +1153,9 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 		kept := cands[:0:0]
 		size := len(cands)
 		for i, s := range cands {
-			sub := &Context{SchemaTypes: ctx.SchemaTypes, RootlessTree: true, Node: s, CtxItem: s.RealItem(), Pos: i + 1, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals, ArgStack: ctx.ArgStack}
+			sub := new(Context)
+			sub.derive(ctx)
+			sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size = true, s, s.RealItem(), i+1, size
 			v, err := evalExpr(pred, sub)
 			if err != nil {
 				return false, err
@@ -1161,7 +1166,9 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 				}
 				continue
 			}
-			if ToBool(v) {
+			if ok, err := EffectiveBoolErr(v); err != nil {
+				return false, err
+			} else if ok {
 				kept = append(kept, s)
 			}
 		}

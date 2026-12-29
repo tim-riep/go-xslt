@@ -50,8 +50,11 @@ func TestUniformStaticContextMatchesFull(t *testing.T) {
 			sc := eng.checkoutEvalScratch()
 			// (Another test of the package may have imported a schema, which
 			// turns the shortcut off for the process.)
-			if want := (i == 0 || i == 2 || (i == 4 && !bc)) && !anySchemaImported.Load(); sc.uniform != want {
+			if want := !anySchemaImported.Load(); sc.uniform != want {
 				t.Errorf("sheet %d bc=%v: uniform %v, want %v", i, bc, sc.uniform, want)
+			}
+			if want := i == 1 || i == 3 || i == 4 && bc; sc.scoped != want {
+				t.Errorf("sheet %d bc=%v: scoped %v, want %v", i, bc, sc.scoped, want)
 			}
 			for round := 0; round < 2; round++ {
 				for _, el := range els {
@@ -59,6 +62,9 @@ func TestUniformStaticContextMatchesFull(t *testing.T) {
 						sc.ctx.StaticBase() // a function read the base: BaseNode was resolved and cleared
 					}
 					eng.setStaticContext(sc, el, evalOverride{})
+					if scope, want := eng.scopeAt(el, rootOfNode(el)), scopeOf(el); *scope != *want {
+						t.Errorf("sheet %d el %s: scope %v, want %v", i, el.Local(), scope, want)
+					}
 					fresh := eng.checkoutEvalScratch()
 					eng.setStaticContext(fresh, el, evalOverride{})
 					got, want := sc.ctx, fresh.ctx
@@ -66,6 +72,9 @@ func TestUniformStaticContextMatchesFull(t *testing.T) {
 						t.Errorf("sheet %d bc=%v el %s: DefaultCollation differs", i, bc, el.Local())
 					}
 					got.DefaultCollation, want.DefaultCollation = nil, nil
+					if bc10 := bc && inBackwardsCompatScope(el); got.DefaultElemNS != xpathDefaultNS(el) || got.BC10 != bc10 || got.DefaultCollationURI != want.DefaultCollationURI {
+						t.Errorf("sheet %d bc=%v el %s: namespace %q, 1.0 %v", i, bc, el.Local(), got.DefaultElemNS, got.BC10)
+					}
 					if !reflect.DeepEqual(got.DecimalFormats, want.DecimalFormats) || got.DefaultElemNS != want.DefaultElemNS || got.BaseURI != want.BaseURI || got.BaseNode != want.BaseNode || got.HomeDoc != want.HomeDoc || got.SchemaTypes != want.SchemaTypes || got.BC10 != want.BC10 {
 						t.Errorf("sheet %d bc=%v el %s (uniform %v): reused static part differs from the fresh one:\n%+v\n%+v", i, bc, el.Local(), sc.uniform, got, want)
 					}

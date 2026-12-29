@@ -70,7 +70,10 @@ func evalFunc(n *FuncCall, ctx *Context, slot *Atomic) (Object, error) {
 		if plan&planSetFunc != 0 {
 			return fusedSetFunc(n.Prefix, n.Local, n.Args[0], ctx)
 		}
-		if plan&(planJoin|planMemoCall|planBareArg|planKeyCall) != 0 {
+		if plan&(planJoin|planMemoCall|planBareArg|planKeyCall|planMade) != 0 {
+			if plan&planMade != 0 && ctx != nil && ctx.XSDVersion != "1.0" {
+				return n.evalMade(ctx)
+			}
 			if plan&(planJoin|planMemoCall) == planJoin && ctx != nil && ctx.ArgStack != nil && !bc {
 				return n.evalJoin(ctx, slot)
 			}
@@ -97,10 +100,7 @@ func evalFunc(n *FuncCall, ctx *Context, slot *Atomic) (Object, error) {
 			stack = ctx.ArgStack
 			args = stack.push(len(n.Args))
 		} else if plan&planHostArgs != 0 && hostArgsOnStack(n, ctx) {
-			// A call of a stylesheet function: its arguments live on
-			// the stack too.
-			stack = ctx.ArgStack
-			args = stack.push(len(n.Args))
+			return n.evalHostCall(ctx)
 		}
 	}
 	if stack == nil {
@@ -394,8 +394,9 @@ const (
 	planBareArg                      // the one argument is a one-step path passed as its bare node (bareArgCall)
 	planMemoCall                     // a call whose result may be remembered (evalMemoCall)
 	planJoin                         // string-join of parts evaluated one by one (evalJoin), with planMemoCall of a path (joinSet)
+	planMade                         // an atomic type's constructor called with a literal (evalMade)
 	// bit planArgShift+i: argument i is a path for an atomic parameter.
-	planArgShift = 9
+	planArgShift = 10
 	planMaxArgs  = 32 - planArgShift
 )
 
@@ -414,6 +415,8 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 		// prefix is bound to (dispatchFunc), so its plan is kept.
 		if n.Prefix == "xs" && n.bareArgCall() {
 			plan |= planBareArg
+		} else if n.Prefix == "xs" && n.madeOfLiteral() {
+			plan |= planMade
 		}
 		switch n.Prefix {
 		case "xs", "map", "array", "math":
@@ -434,6 +437,8 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 		if n.Prefix == "" {
 			if n.Local == "key" && len(n.Args) == 2 {
 				plan |= planKeyCall
+			} else if n.Local == "regex-group" && len(n.Args) == 1 {
+				plan |= planStackArgs // XSLT's; it reads the number and that is all
 			}
 			n.plan.Store(plan)
 		}
@@ -510,6 +515,33 @@ func (n *FuncCall) bareArgCall() bool {
 		return isType
 	}
 	return n.Local == "string"
+}
+
+// madeOfLiteral reports a constructor call such as xs:date('2024-12-31'): the
+// one argument is a literal, and the value the same whenever it is asked for.
+// (A QName would depend on the namespaces in scope.)
+func (n *FuncCall) madeOfLiteral() bool {
+	if len(n.Args) != 1 || n.Local == "QName" {
+		return false
+	}
+	_, isLit := n.Args[0].(*LiteralExpr)
+	_, isType := constructorType(n.Local)
+	return isLit && isType
+}
+
+// evalMade is a call of madeOfLiteral, made once and shared by every run, like
+// the literal itself: an *Atomic is never changed. An error is not kept. The
+// lexical rules of XSD 1.0 for a few types are a host's choice per run, whose
+// values are made each time.
+func (n *FuncCall) evalMade(ctx *Context) (Object, error) {
+	if a := n.made.Load(); a != nil {
+		return a, nil
+	}
+	v, err := dispatchFunc(n.Prefix, n.Local, []Object{n.Args[0].(*LiteralExpr).Val}, ctx)
+	if a, ok := v.(*Atomic); ok && err == nil {
+		n.made.Store(a)
+	}
+	return v, err
 }
 
 // noFnSig marks a FuncCall looked up in the fn: catalogue without result.

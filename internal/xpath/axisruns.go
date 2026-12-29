@@ -311,7 +311,8 @@ func (r *axisRun) build(ctx *Context, siblings bool) bool {
 		all.Axis = "descendant"
 	}
 	sub := scratchCtx(ctx)
-	*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: r.anchor, Pos: 1, Size: 1, CtxItem: r.anchor, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+	sub.derive(ctx)
+	sub.Node, sub.Pos, sub.Size, sub.CtxItem = r.anchor, 1, 1, r.anchor
 	defer ctx.ArgStack.giveCtx(sub)
 	kept, v, err := evalPathNodes(&PathExpr{Steps: []*Step{all}}, sub)
 	if err != nil || v != nil || !ctx.ArgStack.noCarriers(kept) {
@@ -409,7 +410,7 @@ func (s *ArgStack) belowCut(n *PathExpr, ctx *Context, current NodeSet) (NodeSet
 		b := axisRun{path: n, anchor: all[0], dns: ctx.DefaultElemNS, built: true, kept: all}
 		if xmltree.Ascending(all) && !unfinishedTree(all[0]) && s.noCarriers(all) {
 			sub := scratchCtx(ctx)
-			*sub = *ctx
+			sub.copyOf(ctx)
 			sub.captured = false
 			sub.Pos, sub.Size = 1, 1
 			b.nested = true // (perhaps: addBelow tests the order then)

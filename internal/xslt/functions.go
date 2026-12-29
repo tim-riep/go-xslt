@@ -488,6 +488,13 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		default:
 			return nil, true, errAt(nil, "err:XPDY0002: fn:%s has no context item", local)
 		}
+		if ns, ok := in.(xpath.NodeSet); ok && len(ns) == 1 && ns[0].RealItem() == nil {
+			cp, err := eng.copyForFunc(ns[0], local)
+			if err != nil {
+				return nil, true, err
+			}
+			return xpath.NodeSet{cp}, true, nil
+		}
 		var items []xpath.Item
 		for _, it := range xpath.Items(in) {
 			nd, ok := it.(*xmltree.Node)
@@ -495,51 +502,10 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 				items = append(items, it)
 				continue
 			}
-			// XTTE0950: copying an ATTRIBUTE with namespace-sensitive content
-			// (a typed value of xs:QName/xs:NOTATION, or a type derived from
-			// one) without its parent element loses the very bindings the
-			// value's prefix resolves through. fn:copy-of preserves types, so
-			// the rule's "validation='preserve'" precondition always holds
-			// here (copy-of-009).
-			if nd.Kind == xmltree.KindAttribute && nsSensitiveNode(nd) {
-				return nil, true, errAt(nil,
-					"err:XTTE0950: fn:%s cannot copy the attribute %s, whose content is namespace-sensitive, without its parent element",
-					local, nd.Local())
+			cp, err := eng.copyForFunc(nd, local)
+			if err != nil {
+				return nil, true, err
 			}
-			var cp *xmltree.Node
-			if local == "snapshot" {
-				cp = snapshotNode(nd)
-			} else {
-				cp = cloneNode(nd)
-			}
-			materializeInScopeNS(cp, nd)
-			if local != "snapshot" {
-				// A detached fn:copy-of copy is a tree of its own, and until it
-				// is stamped it has none: every node in it keeps the zero order
-				// and the zero tree id, so two unrelated copies compare EQUAL in
-				// document order and all of them sort ahead of every real tree
-				// (whose ids start at 1). That is what put the copies before the
-				// variable's nodes in "$insertion union copy-of(...)". Stamping
-				// it as a constructed tree puts it after every retrieved one
-				// and, among constructed trees, in creation order — the ordering
-				// xmltree's ephemeralTreeBit already defines. Marking the root
-				// Ephemeral is what selects that half: the only other reader of
-				// the flag, fn:document-uri, returns early for anything but a
-				// document node, and a copied DOCUMENT node is already marked by
-				// cloneNode.
-				//
-				// fn:snapshot is excluded because snapshotNode numbers the whole
-				// snapshot — the copied node PLUS the ancestor spine it rebuilds
-				// — from that spine's own root. Re-stamping from the returned
-				// node would renumber its subtree alone and split one tree in
-				// two, which snapshot-0112 catches by checking that every node
-				// in a snapshot has a distinct generate-id().
-				cp.SetEphemeral(true)
-				xmltree.AssignOrder(cp)
-			}
-			// fn:copy-of and fn:snapshot both PRESERVE accumulator values
-			// (XSLT 3.0 §18.2.4, accumulator-046/047).
-			eng.recordAccOrigin(cp, nd)
 			items = append(items, cp)
 		}
 		return xpath.FromItems(items), true, nil
@@ -845,6 +811,11 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	key, memoOK := "", false
 	var held []*xmltree.Node
 	if fd.memoize {
+		for i, a := range args {
+			if nd, bare := a.(*xmltree.Node); bare {
+				args[i] = xpath.NodeSet{nd}
+			}
+		}
 		if key, held, memoOK = funcMemoKey(fd, args); memoOK {
 			if hit, ok := eng.funcMemo[key]; ok {
 				return hit.val, hit.confident, nil
@@ -958,6 +929,9 @@ func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
 			}
 			v = cv
 		}
+		if nd, bare := v.(*xmltree.Node); bare {
+			v = xpath.NodeSet{nd} // (xpath's evalNodeArg)
+		}
 		eng.bindVar(p.name, v)
 	}
 	return nil
@@ -983,7 +957,7 @@ func (eng *engine) evalFuncBody(fd *FuncDef, r rt) (result xpath.Object, err err
 func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err error) {
 	var made xpath.Object // a valued body's value that has to go through the tree
 	if fd.valued && !disableValueBody {
-		v, err := eng.bodyValue(fd.body, r)
+		v, err := eng.bodyValue(fd.body, r, fd.asString)
 		if err != nil {
 			return nil, err
 		}
@@ -1683,6 +1657,56 @@ func xdmRoot(n *xmltree.Node) *xmltree.Node {
 	return n
 }
 
+// copyForFunc is the copy fn:copy-of or fn:snapshot (fn) makes of one node.
+func (eng *engine) copyForFunc(nd *xmltree.Node, fn string) (*xmltree.Node, error) {
+	// XTTE0950: copying an ATTRIBUTE with namespace-sensitive content
+	// (a typed value of xs:QName/xs:NOTATION, or a type derived from
+	// one) without its parent element loses the very bindings the
+	// value's prefix resolves through. fn:copy-of preserves types, so
+	// the rule's "validation='preserve'" precondition always holds
+	// here (copy-of-009).
+	if nd.Kind == xmltree.KindAttribute && nsSensitiveNode(nd) {
+		return nil, errAt(nil,
+			"err:XTTE0950: fn:%s cannot copy the attribute %s, whose content is namespace-sensitive, without its parent element",
+			fn, nd.Local())
+	}
+	var cp *xmltree.Node
+	if fn == "snapshot" {
+		cp = snapshotNode(nd)
+	} else {
+		cp = cloneNode(nd)
+	}
+	materializeInScopeNS(cp, nd)
+	if fn != "snapshot" {
+		// A detached fn:copy-of copy is a tree of its own, and until it
+		// is stamped it has none: every node in it keeps the zero order
+		// and the zero tree id, so two unrelated copies compare EQUAL in
+		// document order and all of them sort ahead of every real tree
+		// (whose ids start at 1). That is what put the copies before the
+		// variable's nodes in "$insertion union copy-of(...)". Stamping
+		// it as a constructed tree puts it after every retrieved one
+		// and, among constructed trees, in creation order — the ordering
+		// xmltree's ephemeralTreeBit already defines. Marking the root
+		// Ephemeral is what selects that half: the only other reader of
+		// the flag, fn:document-uri, returns early for anything but a
+		// document node, and a copied DOCUMENT node is already marked by
+		// cloneNode.
+		//
+		// fn:snapshot is excluded because snapshotNode numbers the whole
+		// snapshot — the copied node PLUS the ancestor spine it rebuilds
+		// — from that spine's own root. Re-stamping from the returned
+		// node would renumber its subtree alone and split one tree in
+		// two, which snapshot-0112 catches by checking that every node
+		// in a snapshot has a distinct generate-id().
+		cp.SetEphemeral(true)
+		xmltree.AssignOrder(cp)
+	}
+	// fn:copy-of and fn:snapshot both PRESERVE accumulator values
+	// (XSLT 3.0 §18.2.4, accumulator-046/047).
+	eng.recordAccOrigin(cp, nd)
+	return cp, nil
+}
+
 // snapshotNode implements fn:snapshot for a single node: a deep copy of the
 // node (attributes, namespaces, descendants) that is ALSO re-attached under
 // shallow copies of its ancestors — each ancestor copied with its own
@@ -1704,6 +1728,13 @@ func xdmRoot(n *xmltree.Node) *xmltree.Node {
 // not resurrected.
 func materializeInScopeNS(cp, src *xmltree.Node) {
 	if cp == nil || src == nil || cp.Kind != xmltree.KindElement || src.Kind != xmltree.KindElement {
+		return
+	}
+	declared := false
+	for p := src; p != nil && !declared; p = p.Parent {
+		declared = p.NSAbove() || len(p.NSDecls()) > 0
+	}
+	if !declared {
 		return
 	}
 	// Only the copy's OWN declarations count as present. fn:snapshot rebuilds
@@ -1734,12 +1765,15 @@ func materializeInScopeNS(cp, src *xmltree.Node) {
 }
 
 func snapshotNode(n *xmltree.Node) *xmltree.Node {
-	var anc []*xmltree.Node
+	var room [16]*xmltree.Node
+	anc := room[:0]
+	size := copySizeHint(n, 64)
 	for p := n.Parent; p != nil; p = p.Parent {
 		if p.Kind == xmltree.KindDocument && p.NoAtomicMerge() {
 			break
 		}
 		anc = append(anc, p)
+		size += 1 + len(p.Attrs)
 		if p.Kind != xmltree.KindElement && p.Kind != xmltree.KindDocument {
 			break
 		}
@@ -1751,31 +1785,37 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 	// (tree identity, document order) — reports the same id for every node in
 	// the snapshot (snapshot-0112 checks exactly that they are all distinct).
 	var parent, snapRoot *xmltree.Node
+	var alloc xmltree.NodeAlloc
+	alloc.Reserve(size)
 	for i := len(anc) - 1; i >= 0; i-- {
 		a := anc[i]
 		var c *xmltree.Node
 		switch a.Kind {
 		case xmltree.KindDocument:
-			c = &xmltree.Node{Kind: xmltree.KindDocument}
+			c = alloc.New()
+			c.Kind = xmltree.KindDocument
 			c.SetBase(xpath.NodeBaseURI(a, ""))
 			c.SetEphemeral(true)
 			mergeUnparsed(c, a)
 		case xmltree.KindElement:
-			c = xmltree.NewElementRef(a.NameRef)
+			c = alloc.New()
+			c.Kind, c.NameRef = xmltree.KindElement, a.NameRef
 			xmltree.CopyTypeInfo(c, a)
 			if !c.ShareNSOf(a) {
 				for _, ns := range a.NSDecls() {
 					c.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: c})
 				}
 			}
+			c.Attrs = alloc.List(len(a.Attrs))
 			for _, at := range a.Attrs {
-				xmltree.CopyTypeInfo(c.SetAttrRef(at.NameRef, at.Value), at)
+				xmltree.CopyTypeInfo(c.SetAttrFrom(&alloc, at.NameRef, at.Value), at)
 			}
 			c.SetBase(a.Base())
 		default:
 			continue
 		}
 		if parent != nil {
+			parent.Children = alloc.List(1)
 			parent.Append(c)
 		}
 		parent = c
@@ -1783,7 +1823,7 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 			snapRoot = c
 		}
 	}
-	copyN := cloneNode(n)
+	copyN := cloneNodeIn(n, &alloc)
 	if parent == nil {
 		xmltree.AssignOrder(copyN)
 		return copyN
@@ -1815,6 +1855,7 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 		parent.AddNS(nsn)
 		return nsn
 	default:
+		parent.Children = alloc.List(1)
 		parent.Append(copyN)
 		return copyN
 	}

@@ -100,6 +100,11 @@ const distinctFew = 8
 // and string-family values compare under the optional collation, whose URI
 // must be supported (K2-SeqDistinctValuesFunc-1, FOCH0002).
 func fnDistinctValues(c *Context, a []Object) (Object, error) {
+	if ns, ok := arg(a, 0).(NodeSet); ok && len(a) < 2 && len(ns) > distinctFew && ctxCollation(c) == nil {
+		if v := distinctPlainNodes(ns); v != nil {
+			return v, nil
+		}
+	}
 	atoms, err := Atomize(arg(a, 0))
 	if err != nil {
 		return nil, err
@@ -151,7 +156,8 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 		}
 	}
 	buckets := map[string][]*Atomic{}
-	var other []*Atomic // the classes with no sound bucket key
+	strs := map[string]struct{}{} // of the string family, where the key is the value
+	var other []*Atomic           // the classes with no sound bucket key
 	var collated *CollatedIndex[struct{}]
 	if coll != nil {
 		collated = NewCollatedIndex[struct{}](coll)
@@ -167,7 +173,17 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 			}
 			continue
 		}
-		key, bucketed := dvBucketKey(x, coll, narrow)
+		class, key, bucketed := dvBucketClass(x, coll, narrow)
+		if class == 's' {
+			if _, has := strs[key]; !has {
+				strs[key] = struct{}{}
+				out = append(out, x)
+			}
+			continue
+		}
+		if bucketed {
+			key = string(class) + "|" + key
+		}
 		cands := other
 		if bucketed {
 			cands = buckets[key]
@@ -192,21 +208,30 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 	return FromItems(out), nil
 }
 
-// dvBucketKey returns a key with the property that two values dvEqual reports
-// EQUAL always share it, or bucketed=false when no such key is available for
-// the value's class.
-func dvBucketKey(x *Atomic, coll func(a, b string) int, narrow bool) (string, bool) {
-	class, key, ok := dvBucketClass(x, coll, narrow)
-	if !ok {
-		return "", false
+// distinctPlainNodes is distinct-values under the codepoint collation of nodes
+// without a type, whose values are equal where their strings are; nil if one of
+// them is something else.
+func distinctPlainNodes(ns NodeSet) Object {
+	seen := make(map[string]struct{}, min(len(ns), 64))
+	var out []Item
+	for _, n := range ns {
+		if !NodeAtomizesUntyped(n) {
+			return nil
+		}
+		s := n.StringValue()
+		if _, has := seen[s]; !has {
+			seen[s] = struct{}{}
+			out = append(out, NewUntyped(s))
+		}
 	}
-	return string(class) + "|" + key, true
+	return FromItems(out)
 }
 
-// dvBucketClass is dvBucketKey in two parts: the class of the key ('n' for
-// a numeric value, 's' for a string-family one) and the key within it, which
-// for a string is its lexical form as it is — a host that files the classes
-// apart looks a string up without building a key.
+// dvBucketClass returns a key with the property that two values dvEqual reports
+// EQUAL always share it, or ok=false when no such key is available for the value's
+// class. It comes in two parts: the class of the key ('n' for a numeric value,
+// 's' for a string-family one) and the key within it, which for a string is its
+// lexical form as it is.
 func dvBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class byte, key string, ok bool) {
 	switch {
 	case x.IsNumeric():
@@ -943,7 +968,7 @@ func fnForEachPair(c *Context, a []Object) (Object, error) {
 // sort is stable.
 func fnSort(c *Context, a []Object) (Object, error) {
 	items := Items(arg(a, 0))
-	var coll func(x, y string) int
+	coll := ctxCollation(c) // also for an empty $collation (F&O 3.1 §16.2.7)
 	if len(a) >= 2 && !numIsEmpty(arg(a, 1)) {
 		cf, err := collationArg(c, arg(a, 1))
 		if err != nil {

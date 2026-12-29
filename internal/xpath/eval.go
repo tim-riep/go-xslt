@@ -126,10 +126,11 @@ type Context struct {
 	// before every evaluation; the few functions that need the static base
 	// pay for the walk, once per context. Copied along with BaseURI into
 	// every derived context, so a derived context computes the same value.
-	BaseNode         *xmltree.Node
-	DecimalFormats   map[string]DecimalFormat // named xsl:decimal-format symbols for format-number (may be nil)
-	DefaultElemNS    string                   // xpath-default-namespace: namespace for unprefixed element name tests
-	DefaultCollation func(a, b string) int    // [xsl:]default-collation in scope (nil = codepoint collation)
+	BaseNode            *xmltree.Node
+	DecimalFormats      map[string]DecimalFormat // named xsl:decimal-format symbols for format-number (may be nil)
+	DefaultElemNS       string                   // xpath-default-namespace: namespace for unprefixed element name tests
+	DefaultCollation    func(a, b string) int    // [xsl:]default-collation in scope (nil = codepoint collation)
+	DefaultCollationURI string                   // its name, for fn:default-collation ("" = the codepoint collation)
 	// The bool fields are kept together (one word of the struct): a bool
 	// between two words costs eight bytes, and a Context is allocated per
 	// predicate, per path step and per simple-map item.
@@ -209,7 +210,7 @@ type Context struct {
 	// "en" behavior.
 	DefaultLanguage string
 	Now             time.Time   // host-supplied fixed "current instant" for a whole transformation/query (zero = fall back to time.Now() lazily) — see nowCache
-	nowCache        *nowBox     // ONE current instant per evaluation (fn:current-*)
+	nowCache        *time.Time  // the ONE current instant (fn:current-*) of this context and those made from it: Now of the outermost (pin)
 	locals          *localScope // for/let/quantified/inline-function bindings
 	evalDepth       int         // recursion guard for evalExpr (prevents stack overflow)
 	// ArgStack, when a host sets it on the root context of an evaluation
@@ -464,7 +465,8 @@ func (s *localScope) lookup(k string) (Object, bool) {
 
 // withLocal returns a child context with an additional local binding.
 func withLocal(ctx *Context, key string, val Object) *Context {
-	c := *ctx
+	var c Context
+	c.copyOf(ctx)
 	c.locals = &localScope{parent: ctx.locals, key: key, val: val}
 	return &c
 }
@@ -1308,7 +1310,7 @@ func evalForOver(binds []VarBind, i int, seqV Object, ctx *Context, body Expr) (
 		if sub == nil || sub.captured {
 			sub = scratchCtx(ctx)
 		}
-		*sub = *ctx
+		sub.copyOf(ctx)
 		sub.captured = false
 		if ls == nil || stack == nil || stack.captures != gen {
 			ls = &localScope{parent: ctx.locals, key: key}
@@ -1445,7 +1447,7 @@ func evalQuantOver(every bool, binds []VarBind, i int, seqV Object, ctx *Context
 		if sub == nil || sub.captured {
 			sub = scratchCtx(ctx)
 		}
-		*sub = *ctx
+		sub.copyOf(ctx)
 		sub.captured = false
 		if ls == nil || stack == nil || stack.captures != gen {
 			ls = &localScope{parent: ctx.locals, key: key}
@@ -1505,14 +1507,39 @@ func evalArray(n *ArrayExpr, ctx *Context) (Object, error) {
 func (c *Context) Captured() bool { return c.captured }
 
 // ClearEvaluationState clears what an evaluation may leave on the context
-// it was given — the current-instant cache, the local bindings, the
+// it was given — the local bindings, the
 // evaluation and inline-call depths, ViaFunctionItem and the pattern top —
 // so a host that keeps a Context across evaluations can reuse it with the
 // same static part and a new focus. A context a function item retained
 // (Captured) is never reused; the host takes a fresh one.
 func (c *Context) ClearEvaluationState() {
-	c.nowCache, c.locals, c.calls, c.PatternTop = nil, nil, nil, nil
+	c.locals, c.calls, c.PatternTop = nil, nil, nil
 	c.evalDepth, c.ViaFunctionItem = 0, false
+}
+
+// derive makes sub a context for evaluations within one of ctx: the static and
+// dynamic context are those of ctx, whole; the focus is for the caller to set.
+func (sub *Context) derive(ctx *Context) {
+	sub.copyOf(ctx)
+	sub.Node, sub.CtxItem, sub.Pos, sub.Size = nil, nil, 0, 0
+	sub.calls, sub.PatternTop = nil, nil
+	sub.evalDepth = 0
+	sub.captured, sub.NoFocus, sub.ViaFunctionItem = false, false, false
+}
+
+// copyOf makes sub a copy of ctx that shares its instant.
+func (sub *Context) copyOf(ctx *Context) {
+	ctx.pin()
+	*sub = *ctx
+}
+
+// pin says, before a context is copied, where the current instant is: every
+// context made from this one then has the same (F&O 3.1 §15.3: the functions
+// are stable during one execution scope).
+func (c *Context) pin() {
+	if c != nil && c.nowCache == nil {
+		c.nowCache = &c.Now
+	}
 }
 
 // reuseFrom readies sub, a scratch context the per-item loops below built
@@ -1527,7 +1554,7 @@ func (c *Context) ClearEvaluationState() {
 // the larger part of a cheap predicate's cost per node.
 func (sub *Context) reuseFrom(ctx *Context) {
 	sub.ClearEvaluationState()
-	sub.nowCache, sub.locals = ctx.nowCache, ctx.locals
+	sub.locals = ctx.locals
 	sub.Node, sub.CtxItem = nil, nil
 }
 
@@ -1578,7 +1605,8 @@ func (c *Context) forItem() *Context {
 	if c == nil || !c.BC10 {
 		return c
 	}
-	d := *c
+	var d Context
+	d.copyOf(c)
 	d.BC10 = false
 	return &d
 }
@@ -1983,7 +2011,8 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context, want int) ([]I
 			sub, fresh = scratchCtx(ctx), true
 		}
 		if fresh {
-			*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+			sub.derive(ctx)
+			sub.Pos, sub.Size = pos, size
 			fresh = false
 		} else if test == nil || test.dirty {
 			sub.reuseFrom(ctx)
@@ -2449,7 +2478,8 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 					sub, fresh = scratchCtx(ctx), true
 				}
 				if fresh {
-					*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: cn, Pos: idx + 1, Size: size, CtxItem: cn, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+					sub.derive(ctx)
+					sub.Node, sub.Pos, sub.Size, sub.CtxItem = cn, idx+1, size, cn
 					fresh = false
 				} else {
 					sub.reuseFrom(ctx)
@@ -3034,7 +3064,8 @@ func plainAxes(ctx *Context) *Context {
 	if ctx.PatternTop == nil {
 		return ctx
 	}
-	plain := *ctx
+	var plain Context
+	plain.copyOf(ctx)
 	plain.PatternTop = nil
 	return &plain
 }
@@ -3108,6 +3139,17 @@ func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (Node
 			}
 		}
 		if err := collectDescendantsFiltered(cn, &step.Test, step.Axis, ctx, pc, &matched); err != nil {
+			return nil, err
+		}
+	case "ancestor", "ancestor-or-self":
+		var err error
+		if len(preds) == 0 && lazyStep(step, ctx) {
+			// Without a list of all candidates.
+			matched, err = axisRange(nil, step, cn, ctx, pc, 1, math.MaxInt)
+		} else {
+			matched, err = appendMatches(nil, axisNodes(step.Axis, cn), step, ctx, pc)
+		}
+		if err != nil {
 			return nil, err
 		}
 	default:
@@ -3249,7 +3291,8 @@ func applyPredicateEach(ns NodeSet, pred Expr, ctx *Context, want int) (NodeSet,
 			sub, fresh = scratchCtx(ctx), true
 		}
 		if fresh {
-			*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: node, Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+			sub.derive(ctx)
+			sub.Node, sub.Pos, sub.Size = node, pos, size
 			fresh = false
 		} else if test != nil && !test.dirty {
 			sub.Node, sub.Pos = node, pos
@@ -3672,7 +3715,8 @@ func evalSimpleMap(n *SimpleMapExpr, ctx *Context) (Object, error) {
 // mapped with; fresh for the first item, or after sub was captured.
 func (sub *Context) mapFocus(ctx *Context, it Item, pos, size int, fresh bool) {
 	if fresh {
-		*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: pos, Size: size, CtxItem: it, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+		sub.derive(ctx)
+		sub.Pos, sub.Size, sub.CtxItem = pos, size, it
 	} else {
 		sub.reuseFrom(ctx)
 		sub.CtxItem, sub.Pos = it, pos

@@ -352,7 +352,11 @@ func (n *Node) Base() string {
 	}
 	return n.extPtr.Base
 }
-func (n *Node) SetBase(v string) { n.ext().Base = v }
+func (n *Node) SetBase(v string) {
+	if v != "" || n.extPtr != nil {
+		n.ext().Base = v
+	}
+}
 
 func (n *Node) EntityBase() string {
 	if n.extPtr == nil {
@@ -475,6 +479,10 @@ func (n *Node) SynthCtx() bool {
 	return n.extPtr.SynthCtx
 }
 func (n *Node) SetSynthCtx(v bool) { n.ext().SynthCtx = v }
+
+// Bare reports whether n has nothing but its kind, name, value, attributes and
+// children: no type, no namespace declarations, none of the marks behind extPtr.
+func (n *Node) Bare() bool { return n.extPtr == nil }
 
 func (n *Node) NoAtomicMerge() bool {
 	if n.extPtr == nil {

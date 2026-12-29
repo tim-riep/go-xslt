@@ -288,7 +288,7 @@ func maArraySort(c *Context, a []Object) (Object, error) {
 	}
 	// $collation (2nd argument) orders string-family keys; nil keeps the
 	// codepoint comparison (fn-function-lookup-800: array:sort#2 caseblind).
-	var coll func(x, y string) int
+	coll := ctxCollation(c)
 	if len(a) > 1 && !numIsEmpty(arg(a, 1)) {
 		c, err := collationArg(c, arg(a, 1))
 		if err != nil {

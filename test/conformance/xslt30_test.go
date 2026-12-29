@@ -1160,6 +1160,7 @@ func runXSLTCase(tc xsltCase, set xsltSet, dir string, cache *ssCache) (string, 
 		if asDocuments && terr == nil {
 			checkResultDocument(tc.Name, rr.Root)
 			checkBothForms(tc.Name, ss, srcXML, e, dir, rr.Output)
+			checkReusedMemory(tc.Name, ss, srcXML, e, dir, rr.Output)
 		}
 		if terr != nil {
 			runErr = terr

@@ -389,7 +389,7 @@ func notationAtomicFor(lex string, ctx *Context) (*Atomic, error) {
 	} else if prefix != "" {
 		return nil, fmt.Errorf("err:FONS0004: no namespace declaration for prefix %q", prefix)
 	}
-	return &Atomic{T: XSnotation, ext: &atomExt{qn: xmltree.Name{Space: uri, Local: local, Prefix: prefix}}}, nil
+	return newAtomRest(XSnotation, atomRest{qn: xmltree.Name{Space: uri, Local: local, Prefix: prefix}}), nil
 }
 
 // lookupSchemaSimpleType resolves an AtomicOrUnionType name against the

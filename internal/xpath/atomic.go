@@ -151,10 +151,35 @@ type Atomic struct {
 }
 
 type atomExt struct {
-	tm  time.Time    // date, dateTime, time
-	dur Duration     // duration family
+	tm   time.Time // date, dateTime, time
+	dur  Duration  // duration family
+	rest *atomRest // the rarer types
+}
+
+type atomRest struct {
 	bin []byte       // binary
 	qn  xmltree.Name // QName / NOTATION
+}
+
+// A date, time, duration, QName or binary value is one allocation with what it
+// keeps beside the Atomic.
+type (
+	atomTime struct {
+		a   Atomic
+		ext atomExt
+	}
+	atomName struct {
+		a    Atomic
+		ext  atomExt
+		rest atomRest
+	}
+)
+
+// newAtomRest is an atom of type t with rest.
+func newAtomRest(t AtomType, rest atomRest) *Atomic {
+	n := &atomName{a: Atomic{T: t}, rest: rest}
+	n.a.ext, n.ext.rest = &n.ext, &n.rest
+	return &n.a
 }
 
 func (a *Atomic) tmv() time.Time {
@@ -170,16 +195,16 @@ func (a *Atomic) durv() Duration {
 	return a.ext.dur
 }
 func (a *Atomic) binv() []byte {
-	if a.ext == nil {
+	if a.ext == nil || a.ext.rest == nil {
 		return nil
 	}
-	return a.ext.bin
+	return a.ext.rest.bin
 }
 func (a *Atomic) qnv() xmltree.Name {
-	if a.ext == nil {
+	if a.ext == nil || a.ext.rest == nil {
 		return xmltree.Name{}
 	}
-	return a.ext.qn
+	return a.ext.rest.qn
 }
 
 // SchemaType returns the user-defined schema type this value was validated
@@ -238,8 +263,8 @@ func NewInteger(n int64) *Atomic { return newIntFast(n) }
 // NewIntegerBig makes the xs:integer of n's value: compact when it fits an
 // int64, else holding n itself.
 func NewIntegerBig(n *big.Int) *Atomic       { return newIntTyped(XSinteger, n) }
-func NewQName(n xmltree.Name) *Atomic        { return &Atomic{T: XSqname, ext: &atomExt{qn: n}} }
-func NewBinary(t AtomType, b []byte) *Atomic { return &Atomic{T: t, ext: &atomExt{bin: b}} }
+func NewQName(n xmltree.Name) *Atomic        { return newAtomRest(XSqname, atomRest{qn: n}) }
+func NewBinary(t AtomType, b []byte) *Atomic { return newAtomRest(t, atomRest{bin: b}) }
 
 // NewDecimal makes an xs:decimal of r's value: compact when it fits
 // (decimal.go), else holding r itself.
@@ -262,10 +287,16 @@ func NewDecimalFromString(s string) (*Atomic, bool) {
 }
 
 func NewDateTime(t AtomType, tm time.Time, hasTZ bool) *Atomic {
-	return &Atomic{T: t, hasTZ: hasTZ, ext: &atomExt{tm: tm}}
+	n := &atomTime{a: Atomic{T: t, hasTZ: hasTZ}, ext: atomExt{tm: tm}}
+	n.a.ext = &n.ext
+	return &n.a
 }
 
-func NewDuration(t AtomType, d Duration) *Atomic { return &Atomic{T: t, ext: &atomExt{dur: d}} }
+func NewDuration(t AtomType, d Duration) *Atomic {
+	n := &atomTime{a: Atomic{T: t}, ext: atomExt{dur: d}}
+	n.a.ext = &n.ext
+	return &n.a
+}
 
 // --- classification ---------------------------------------------------------
 

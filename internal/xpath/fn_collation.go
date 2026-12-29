@@ -13,8 +13,11 @@ import (
 	"golang.org/x/text/language"
 )
 
+// CodepointCollation is the name of the Unicode codepoint collation.
+const CodepointCollation = "http://www.w3.org/2005/xpath-functions/collation/codepoint"
+
 const (
-	collCodepoint = "http://www.w3.org/2005/xpath-functions/collation/codepoint"
+	collCodepoint = CodepointCollation
 	collUCA       = "http://www.w3.org/2013/collation/UCA"
 	collHTMLCase  = "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive"
 	// The QT3 catalog's case-blind collation (fn-function-lookup-800): the

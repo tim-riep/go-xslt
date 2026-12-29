@@ -2,6 +2,7 @@ package xslt
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -17,6 +18,17 @@ import (
 //
 // that part is kept out of the tree, and joined to what is constructed before
 // and after it as "$done, $row" would be.
+
+// isStringType reports whether the declared type as, written on el, is xs:string
+// with or without an occurrence indicator.
+func isStringType(el *xmltree.Node, as string) bool {
+	prefix, local, ok := strings.Cut(strings.TrimRight(xmltree.TrimSpace(as), "?*+"), ":")
+	if !ok || local != "string" {
+		return false
+	}
+	uri, _ := el.LookupPrefix(prefix)
+	return uri == xmltree.XSDNS
+}
 
 // isSequenceSelect reports whether in is an xsl:sequence with a select.
 func isSequenceSelect(in instruction) bool {
@@ -71,21 +83,27 @@ func makesText(in instruction) bool {
 }
 
 // textValue is the text node in makes, on its own: the item an @as-typed body
-// that is this instruction returns, without a tree to collect it in.
-func (eng *engine) textValue(in instruction, r rt) (xpath.Object, error) {
-	var t *xmltree.Node
+// that is this instruction returns, without a tree to collect it in. With str
+// the declared type is xs:string, and the value the node would be converted to.
+func (eng *engine) textValue(in instruction, r rt, str bool) (xpath.Object, error) {
+	var s string
+	doe := false
 	switch n := in.(type) {
 	case *litText:
-		t = textNode(n.text, false)
+		s = n.text
 	case *textInstr:
-		t = textNode(n.text, n.doe)
+		s, doe = n.text, n.doe
 	case *valueOf:
-		s, err := eng.valueOfString(n, r)
-		if err != nil {
+		var err error
+		if s, err = eng.valueOfString(n, r); err != nil {
 			return nil, err
 		}
-		t = textNode(s, n.doe)
+		doe = n.doe
 	}
+	if str {
+		return xpath.NewString(s), nil
+	}
+	t := textNode(s, doe)
 	xmltree.AssignOrder(t)
 	return xpath.NodeSet{t}, nil
 }
@@ -212,7 +230,7 @@ func (eng *engine) valueOfString(n *valueOf, r rt) (string, error) {
 		}
 	}
 	if n.sep == nil && eng.bc10At(n.el) {
-		return xpath.ToString(v), nil
+		return firstString(n.el, v, "xsl:value-of")
 	}
 	return joinSeq(v, sep), nil
 }
@@ -254,7 +272,7 @@ func (eng *engine) execValueBody(body []instruction, r rt, frag *xmltree.Node) (
 		}
 		n := in.(*sequenceInstr)
 		eng.depth++
-		v, err := eng.instrValue(n, r)
+		v, err := eng.instrValue(n, r, false)
 		if err == nil {
 			if ns, isNodes := v.(xpath.NodeSet); isNodes && len(ns) >= longValueMin && allTreeNodes(ns) {
 				base := frag.Base()

@@ -697,8 +697,7 @@ Desktop GUI (**run from `desktop/`**):
   run's `budget` holds the ctx (checked every 1024 steps) and hands XPath an
   `Interrupt` hook (set on the main eval context in `transform.go`); XPath
   polls it in for/some/every/`!`/predicate loops, range building and inline
-  calls — the four explicit sub-context literals in `eval.go` copy it, so a
-  NEW literal `&Context{…}` must copy `Interrupt` too. XSD polls per element
+  calls (`Context.derive` hands it on). XSD polls per element
   (`validateAgainstType`) and leaves by `panic(canceled{…})`, so the
   collector never books a cancellation as a validation error.
   `Limits.MaxOutputBytes` is checked in the facade (`limitWriter` for
@@ -783,8 +782,7 @@ Desktop GUI (**run from `desktop/`**):
   not from the set with the implementations' own result values.
 - **`Context.ArgStack` is LIFO and only for `argStackSafe` built-ins.** The
   XSLT evaluation scratch owns one (`evalScratch.args`); every derived
-  context literal copies the pointer (the four in eval.go, two in
-  pattern.go — like `Interrupt`). A listed function's implementation must
+  context shares the pointer (`Context.derive`). A listed function's implementation must
   read its `a []Object` during the call only: never return `Sequence(a)`,
   wrap `a` in an array/map, keep a sub-slice, or close over it; add a name
   only after reading the implementation AND the helpers it hands `a` to
@@ -943,7 +941,7 @@ Desktop GUI (**run from `desktop/`**):
   collation every string-family value of one bucket is the same grouping
   key as every other, so a key that is one plain node (`evalNodesScratch`,
   `NodeAtomizesUntyped`) takes the first group of its string's bucket
-  (`firstString`) without an atom; keep `dvBucketKey` = class + "|" + key.
+  (`firstString`) without an atom; a group is filed under class and key of `dvBucketClass`.
   `plainStringArg` (string arguments), `castLexical` (a plain node cast to a
   numeric or date/time type: the lexical branches of CastTo, factored as
   `decimalFromLexical`/`integerFromLexical`/`doubleFromLexical`/
@@ -1083,7 +1081,7 @@ Desktop GUI (**run from `desktop/`**):
   xsl:evaluate override nothing is recorded and the release rebuilds the
   constants); `evalWithNodes` itself stores only the focus and calls
   `xpath.Context.ClearEvaluationState`, which clears what an evaluation may
-  leave on the context it was given (nowCache, locals, calls, evalDepth,
+  leave on the context it was given (locals, calls, evalDepth,
   ViaFunctionItem, PatternTop). A new Context field goes into exactly one of
   the three: one xpath writes on a root context into ClearEvaluationState,
   one a function of the element into setStaticContext (never read anything
@@ -1199,7 +1197,7 @@ Desktop GUI (**run from `desktop/`**):
   `Match`'s answer like `ElementName` (`TestElementNamesMatchLikeMatch`);
   xsl:number's `countNames` compares a plain count in place.
 - **Round 19A's shortcuts and their contracts.** `deepCopyNodes` appends a
-  copied element's attributes with `AppendAttrFrom` (no scan for a
+  copied element's attributes as they come (no scan for a
   duplicate name): a source element's attributes have distinct names —
   both readers reject a duplicate, every builder replaces by name through
   `SetAttr` — except a discrete-sequence collector's (`appendAttrItem`'s
@@ -1280,23 +1278,21 @@ Desktop GUI (**run from `desktop/`**):
   `titleCaseWords`' walk testing instead of writing — a change to one is
   made in the other (`TestTitleCaseWordsMatchesBuilt`). `nsMemo` (six
   prefixes, taken in turns) is set on `evalEnv.ns` ONLY on eval's plain
-  path (`sc.el == el`, the evalScratch's) and in `matchingTemplatesCtx` (the
-  run's, `patState.ns`); every other builder of an evalEnv leaves it nil. It
+  path (`sc.el == el`, the evalScratch's) and in `matchPattern`; every other
+  builder of an evalEnv leaves it nil. It
   is kept per namespace scope (`nsScope`, the nearest element that declares
   anything), not per element, and relies on a stylesheet element's in-scope
   namespaces never changing in a run (`TestResolveNSMemoMatchesLookup`).
-  `matchingTemplatesCtx` builds its env and context for the first rule and
+  `matchPattern` (modes.go) keeps one scratch for the rules of a node and
   sets only what depends on the rule's element for the next one, besides
-  `ClearEvaluationState` and `env.focusNode`: a new field of either that
-  depends on the rule, or that an evaluation writes, is set there too
-  (`TestRulesMatchApart`). A name test compares the local name before the
+  `ClearEvaluationState` and `env.focusNode` (`TestRulesMatchApart`). A name test compares the local name before the
   namespace URI, which is long and the same for most elements. `setStaticContext` keeps the
   static part for another element of the same root (`sc.root`) under
-  `uniformStatic` (no xpath-default-namespace or default-collation, no 1.0
-  compatibility in force, one package, no imported schema), storing only
-  `BaseNode = el` when the stylesheet has a base: a NEW element-dependent
-  field of the static part is added to `uniformStatic`'s conditions or
-  stored in that skip path too (`TestUniformStaticContextMatchesFull`
+  `uniformStatic` (one package, no imported schema), storing only
+  `BaseNode = el` when the stylesheet has a base, and what the `staticScope`
+  says where it is another one (Round 75): a NEW element-dependent
+  field of the static part goes into the `staticScope`, into
+  `uniformStatic`'s conditions or into that skip path (`TestUniformStaticContextMatchesFull`
   compares a reused scratch with a fresh one for every element).
 - **Round 20A's shortcuts and their contracts.** `FuncCall.pass` (bit i:
   argument i is a literal whose value `argSpec.fast` accepted, or whose
@@ -1832,7 +1828,7 @@ Desktop GUI (**run from `desktop/`**):
   name (`NameRef *Name`, nil for a text node, a comment, a document): 112 bytes
   instead of 152. The `Name` is shared — by the nodes of one name in a parsed
   document, by copies with their originals (`NewElementRef`, `SetAttrRef`,
-  `AppendAttrFrom`…), by compiled literal elements with every result — so it is
+  `NewAttributeIn`…), by compiled literal elements with every result — so it is
   NEVER changed in place, only replaced (`SetQName`). Read it with `Local()`,
   `Space()`, `Prefix()`, `QName()`; in a loop take `NameRef` once and test it for
   nil. Equal pointers mean equal names, different pointers say nothing. The
@@ -2581,6 +2577,45 @@ Desktop GUI (**run from `desktop/`**):
   the constructor returns, typed, not its text; a typed variable without select and
   content is the empty sequence and must match its type (XTTE0570). Tests:
   joinargs_test.go, keybody_test.go.
+- **Round 75's rules** (memory of result trees; copies; output). *Result nodes* come from
+  `eng.nodes` (`NodeAlloc`): slabs that double from 18 nodes, literal result elements
+  included (`NodeAlloc.Element`; `NewElementFor` serves temporary trees). With a
+  `ParseMemory` (`NodeAlloc.In`) the slabs are kept for the next run and cleared by
+  `Release`, under Round 59's rules; never with an output sink attached, whose nodes
+  die while the run goes on (`In(nil)`). `List(0)` may be an empty list that is not nil:
+  test `cap(…) == 0`. `DOCUMENTS=1` also runs every transformation twice with memory
+  used before and compares the texts (`checkReusedMemory`; best with
+  `GO_XSLT_POISON=1`). `New` and `List` must stay inlinable. *Child lists*: `roomFor` sizes
+  them before a loop adds one node per item. *Computed names*: `madeName` evaluates the
+  name's AVT itself, before the value. *Character maps*: `mapped`/`mappedHigh` say which
+  characters have an entry, filled by `fileMapped`, which every serializer with a map
+  must have called. *Arguments of stylesheet functions* (`evalHostCall`): a path's one
+  plain node arrives as the bare `*xmltree.Node`; `bindArgs` and the memo key put it into a
+  set, and anything else that reads such arguments must know both. *Declared xs:string*
+  (`asString`): `textValue` gives the string where the text node would be converted to it;
+  every other type still gets the node. `distinctPlainNodes` answers fn:distinct-values
+  for plain nodes. *Contexts*: whoever evaluates something for an item, in a predicate
+  or in a pattern makes its context with `Context.derive` or `copyOf`,
+  never with a literal: a field left out was a field the inner expression did not have
+  (`function-lookup` knew no stylesheet function there, `current-dateTime()` gave another
+  instant for each item). `pin` ties the instant to the outermost context.
+  *Patterns* have the static context of their element like any expression: every match
+  goes through `takePattern`/`matchPattern`/`givePattern` (modes.go), never through a
+  context of its own. *The static scope* (staticscope.go) of an element is what the
+  standard attributes of its ancestors say (xpath-default-namespace, default-collation,
+  version), filed per module on the Stylesheet at the first question: ask `scopeAt`
+  during a run, never the walks (`xpathDefaultNSWalk`…), which are for the compiler and
+  for trees still being built. A collation is made once per run (`defaultCollation`; a
+  comparator is not safe for two runs), and the codepoint collation is nil, so that the
+  shorter ways stay open. A function with an optional collation takes `ctxCollation`.
+  *A test* (predicate, assertion, xs:alternative) is taken by `EffectiveBoolErr`, never
+  by `ToBool`, which has an answer for everything: `b[(2, 3)]` matched every b.
+  `evalMade` keeps the value of `xs:T('literal')` on the call. A date, duration, QName or
+  binary atom is one allocation with its `atomExt`. Tests: `TestMapCharsMatchesDefinition`, `TestDistinctPlainNodes`,
+  `TestNodeArgumentsOfFunctions`, `TestBodyValueMatchesTree`,
+  `TestInnerContextsKnowTheOuterOne`, `TestMadeOfLiteral`,
+  `TestPatternsHaveTheStaticContext`, `TestDefaultCollationEverywhere`,
+  `TestPatternPredicatesHaveABooleanValue`, `TestTestsHaveABooleanValue`.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of
