@@ -765,9 +765,12 @@ func integerInRange(n int64, t xpath.AtomType) bool {
 }
 
 // validAnyURI10 checks the XSD 1.0 xs:anyURI lexical space: an RFC 2396
-// URI-reference (with RFC 2732's brackets tolerated), where non-ASCII runes and
-// <, >, " count as pre-escapable per XLink §5.4 (anyURI_a005/a012-a016 use
-// them and are valid). XSD 1.1 dropped the constraint — callers gate on 1.0.
+// URI-reference (with RFC 2732's brackets tolerated) once the characters that
+// XLink §5.4 escapes are escaped: non-ASCII ones and those RFC 2396 §2.4.3
+// excludes, the space among them (Part 2 §3.2.17.1 says so in a note). A
+// backslash is one of those too, but the W3C suite has it invalid (anyURI_b006,
+// a ruling of its task force). XSD 1.1 dropped the constraint — callers gate on
+// 1.0.
 func validAnyURI10(s string) bool {
 	isAlpha := func(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 	isHex := func(c byte) bool {
@@ -778,14 +781,14 @@ func validAnyURI10(s string) bool {
 		switch {
 		case c >= 0x80: // pre-escapable
 		case isAlpha(c), c >= '0' && c <= '9':
-		case strings.IndexByte("-_.!~*'();/?:@&=+$,#[]<>\"", c) >= 0:
+		case strings.IndexByte("-_.!~*'();/?:@&=+$,#[]<>\" {}|^`", c) >= 0:
 		case c == '%':
 			if i+2 >= len(s) || !isHex(s[i+1]) || !isHex(s[i+2]) {
 				return false // a bare '%' is not a uric (anyURI_b004)
 			}
 			i += 2
 		default:
-			return false // space, backslash, ^, `, |, {, } … (anyURI_b006)
+			return false // a backslash (anyURI_b006)
 		}
 	}
 	// A ':' before any '/', '?' or '#' splits off a scheme, which must be

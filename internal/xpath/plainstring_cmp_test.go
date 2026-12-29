@@ -72,6 +72,16 @@ func TestPlainStringGeneralMatchesGeneral(t *testing.T) {
 		if rnd.Intn(4) == 0 {
 			other = strs[rnd.Intn(len(strs))]
 		}
+		if rnd.Intn(4) == 0 { // another set of nodes, a variable's
+			var two NodeSet
+			for i := rnd.Intn(3); i >= 0; i-- {
+				two = append(two, pool[rnd.Intn(len(pool))])
+			}
+			if rnd.Intn(8) == 0 {
+				two = append(two, odd[rnd.Intn(len(odd))])
+			}
+			other = two
+		}
 		ctx := &Context{DefaultCollation: colls[rnd.Intn(len(colls))]}
 		for _, op := range []string{"=", "!="} {
 			for _, swap := range []bool{false, true} {

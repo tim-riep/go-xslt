@@ -30,7 +30,7 @@ const (
 
 // contentSubset compares the model r with the open content ro of a restriction
 // with b and bo of its base. After subsetNo, rc.refused is a shortest sequence that
-// the base refuses.
+// the base refuses. Clause 2 is left out with rc.sequences.
 func (rc *restrictionChecker) contentSubset(r *particle, ro *openContent, b *particle, bo *openContent) subsetAnswer {
 	names, ok := rc.subsetNames(r, ro, b, bo)
 	if !ok {
@@ -100,7 +100,7 @@ func (rc *restrictionChecker) contentSubset(r *particle, ro *openContent, b *par
 				pairs = append(pairs, pair{r: nr, b: nb, by: nn})
 			}
 			pairs[to].from = append(pairs[to].from, i)
-			if !nb.dead() && !rc.bindingSubsumes(bby, rby, nn) {
+			if !rc.sequences && !nb.dead() && !rc.bindingSubsumes(bby, rby, nn) {
 				doubtful = append(doubtful, binding{i, to})
 			}
 		}

@@ -856,26 +856,33 @@ func evalNodeUnaryExpr(n *UnaryExpr, ctx *Context) (Object, error) {
 }
 
 func evalNodeUnionExpr(n *UnionExpr, ctx *Context) (Object, error) {
+	ns, err := evalUnionNodes(n, ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ns, nil
+}
+
+// evalUnionNodes is a union's value.
+func evalUnionNodes(n *UnionExpr, ctx *Context) (NodeSet, error) {
 	if ls, rs := unionStep(n.L), unionStep(n.R); ls != nil && rs != nil &&
 		ctx != nil && ctx.Node != nil && !ctx.Node.SynthCtx() && ctx.PatternTop == nil &&
 		ctx.evalDepth < maxEvalDepth {
 		return evalStepUnion(ls, rs, ctx)
 	}
-	l, err := evalExpr(n.L, ctx)
+	ls, err := unionOperand(n.L, ctx)
 	if err != nil {
 		return nil, err
 	}
-	r, err := evalExpr(n.R, ctx)
+	rs, err := unionOperand(n.R, ctx)
 	if err != nil {
 		return nil, err
 	}
-	ls, err := nodeSetOperand(l, "union")
-	if err != nil {
-		return nil, err
+	if len(rs) == 0 && alreadyNormalized(ls) {
+		return ls[:len(ls):len(ls)], nil
 	}
-	rs, err := nodeSetOperand(r, "union")
-	if err != nil {
-		return nil, err
+	if len(ls) == 0 && alreadyNormalized(rs) {
+		return rs[:len(rs):len(rs)], nil
 	}
 	if u, ok := argStackOf(ctx).joinOrdered(ls, rs); ok {
 		return u, nil
@@ -889,6 +896,21 @@ func evalNodeUnionExpr(n *UnionExpr, ctx *Context) (Object, error) {
 	u = append(u, ls...)
 	u = append(u, rs...)
 	return u.normalize(), nil
+}
+
+// unionOperand is the value of an operand of a union, which has to be nodes.
+func unionOperand(e Expr, ctx *Context) (NodeSet, error) {
+	ns, v, isPath, err := evalNodes(e, ctx)
+	if isPath && err == nil && v == nil {
+		return ns, nil
+	}
+	if !isPath {
+		v, err = evalExpr(e, ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nodeSetOperand(v, "union")
 }
 
 func evalNodePathExpr(n *PathExpr, ctx *Context) (Object, error) {
@@ -1382,14 +1404,11 @@ func evalRange(n *RangeExpr, ctx *Context) (Object, error) {
 	}
 	items := make([]Item, 0, count+1)
 	if from.IsInt64() && to.IsInt64() {
-		lo := from.Int64()
-		for k := int64(0); k <= count; k++ { // by offset: lo+k never overflows past to
-			if k&4095 == 0 {
-				if err := ctx.poll(); err != nil {
-					return nil, err
-				}
+		for k := int64(0); k <= count; k += 4096 { // by offset: lo+k never overflows past to
+			if err := ctx.poll(); err != nil {
+				return nil, err
 			}
-			items = append(items, NewInteger(lo+k))
+			items = appendIntegers(items, from.Int64()+k, int(min(count+1-k, 4096)))
 		}
 	} else {
 		for k := int64(0); k <= count; k++ {
@@ -1406,6 +1425,31 @@ func smallRange(lo int64, n int) Object {
 	for i := range atoms {
 		atoms[i] = *NewInteger(lo + int64(i))
 		items[i] = &atoms[i]
+	}
+	return items
+}
+
+// atomBlock is how many atoms share an allocation where many are made at once:
+// 4 KB with the header the allocator adds, so that one of them that outlives the
+// others does not keep much.
+const atomBlock = 63
+
+// appendIntegers appends the n integers from lo on.
+func appendIntegers(items []Item, lo int64, n int) []Item {
+	var atoms []Atomic
+	for k := range int64(n) {
+		v := lo + k
+		if v >= -16 && v < 1024 {
+			items = append(items, newIntFast(v))
+			continue
+		}
+		if len(atoms) == 0 {
+			atoms = make([]Atomic, min(int64(n)-k, atomBlock))
+		}
+		a := &atoms[0]
+		atoms = atoms[1:]
+		a.T, a.f = XSinteger, math.Float64frombits(uint64(v))
+		items = append(items, a)
 	}
 	return items
 }
@@ -2112,6 +2156,16 @@ func evalNodes(e Expr, ctx *Context) (ns NodeSet, v Object, isPath bool, err err
 			ctx.evalDepth--
 			return ns, v, true, err
 		}
+	case *UnionExpr:
+		if ctx != nil {
+			if ctx.evalDepth++; ctx.evalDepth > maxEvalDepth {
+				ctx.evalDepth--
+				return nil, nil, true, errNesting()
+			}
+			ns, err = evalUnionNodes(n, ctx)
+			ctx.evalDepth--
+			return ns, nil, true, err
+		}
 	}
 	return nil, nil, false, nil
 }
@@ -2682,6 +2736,10 @@ func appendStep(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *pre
 			}
 			return dst, nil
 		default:
+			if step.Axis == "self" {
+				one := [1]*xmltree.Node{cn}
+				return appendMatches(dst, one[:], step, ctx, pc)
+			}
 			return appendMatches(dst, axisNodes(step.Axis, cn), step, ctx, pc)
 		}
 	}
@@ -2825,7 +2883,7 @@ func evalPathPredicate(p *PathExpr, sub *Context) (ns NodeSet, v Object, err err
 // into a third. The caller has checked everything evalPath would reject or
 // treat specially (no context node, an atomic one, a PatternTop, the
 // nesting limit its two nested evalExpr calls would reach).
-func evalStepUnion(ls, rs *Step, ctx *Context) (Object, error) {
+func evalStepUnion(ls, rs *Step, ctx *Context) (NodeSet, error) {
 	if bufs := argStackOf(ctx); bufs != nil && namesOne(&ls.Test) && namesOne(&rs.Test) {
 		// "a|b" keeps few of the children: built in a lent array, and a set of
 		// its own of the size it comes to.
@@ -3200,12 +3258,33 @@ func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (Node
 		} else {
 			candidates = axisNodes(step.Axis, cn)
 		}
+		if len(preds) == 1 && ctx != nil && ctx.ArgStack != nil && step.firstShape(ctx) == predOther {
+			return filterCandidates(step, candidates, ctx, pc)
+		}
 		var err error
 		if matched, err = appendMatches(nil, candidates, step, ctx, pc); err != nil {
 			return nil, err
 		}
 	}
 	return finishStep(step, matched, preds, ctx, len(preds) > 0 && step.firstShape(ctx) == predOther)
+}
+
+// filterCandidates is what the one predicate of step, which does not select by
+// position, leaves of the candidates. The nodes it is asked for are in a lent array.
+func filterCandidates(step *Step, candidates NodeSet, ctx *Context, pc *prefixCache) (NodeSet, error) {
+	buf, err := appendMatches(ctx.ArgStack.takeNodes(), candidates, step, ctx, pc)
+	if err != nil {
+		return nil, err
+	}
+	kept, err := applyPredicateEach(buf, step.Preds[0], ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	ctx.ArgStack.giveNodes(buf, nil)
+	if isReverseAxis(step.Axis) {
+		reverseNodes(kept) // (finishStep)
+	}
+	return kept, nil
 }
 
 // finishStep applies the predicates preds to a step's matched nodes, in axis

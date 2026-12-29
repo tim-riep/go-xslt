@@ -280,8 +280,9 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return err
 	}
-	nodes := itrItemsToNodes(v)
-	size := len(nodes)
+	items := xpath.Items(v)
+	size := len(items)
+	var ctx loopNode
 
 	// Establish the initial iteration-parameter values once, evaluated in the
 	// outer context (before any item is current).
@@ -303,8 +304,8 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 		cur[clark(p.name.Space, p.name.Local)] = val
 	}
 
-	for i, node := range nodes {
-		ir := rt{node: node, pos: i + 1, size: size}
+	for i, it := range items {
+		ir := rt{node: ctx.of(eng, it), pos: i + 1, size: size}
 		// The iteration's frame (the parameters and the body's locals) is
 		// kept for the next iteration when no function item can be holding
 		// it, as a function call keeps its frame (recycleFrame).
@@ -323,6 +324,7 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 		// (The sentinel is the error itself; errors.As, whose target
 		// escapes to the heap, only for a wrapped one.)
 		nx, isNext := err.(*itrNext)
+		plain := isNext
 		if !isNext {
 			var wrapped *itrNext
 			if errors.As(err, &wrapped) {
@@ -334,6 +336,10 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 			// current value.
 			if err := n.carry(eng, cur, nx); err != nil {
 				return err
+			}
+			if plain { // nobody else has it
+				clear(nx.vals)
+				eng.patState().next = nx
 			}
 			continue
 		}
@@ -366,9 +372,17 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node) error {
 }
 
 func (n *itrNextInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
-	nx := &itrNext{keys: n.keys}
+	pat := eng.patState()
+	nx := pat.next
+	pat.next = nil
+	if nx == nil {
+		nx = &itrNext{}
+	}
+	nx.keys = n.keys
 	if len(n.params) <= len(nx.small) {
 		nx.vals = nx.small[:len(n.params)]
+	} else if len(n.params) <= cap(nx.vals) {
+		nx.vals = nx.vals[:len(n.params)]
 	} else {
 		nx.vals = make([]xpath.Object, len(n.params))
 	}
@@ -410,26 +424,4 @@ func (n *itrBreakInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 	}
 	return itrBreak{}
-}
-
-// itrItemsToNodes converts an XPath sequence into nodes for iteration. Atomic
-// items are modelled as synthetic text nodes so "." yields their value, mirroring
-// xsl:for-each.
-func itrItemsToNodes(v xpath.Object) []*xmltree.Node {
-	items := xpath.Items(v)
-	nodes := make([]*xmltree.Node, len(items))
-	for i, it := range items {
-		if nd, ok := it.(*xmltree.Node); ok {
-			nodes[i] = nd
-		} else {
-			// Atomic: true, matching xsl:for-each's own identical wrapper
-			// (execForEach) — without it, re-emitting "." elsewhere (e.g.
-			// xsl:sequence select=".") silently loses the "adjacent atomics
-			// join with a single space" treatment (simpleContentJoin's doc
-			// comment; seqtor-007 is xsl:for-each's version of this same bug).
-			nd := itemText(it, true)
-			nodes[i] = nd
-		}
-	}
-	return nodes
 }

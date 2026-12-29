@@ -682,16 +682,11 @@ func (s *ArgStack) rangeOf(lo int64, n int) Sequence {
 			if n > cap(r.items) {
 				r.items = append(make(Sequence, 0, min(n+n/2, rangeMemoMax)), r.items...)
 			}
-			for k := size; k < int64(n); k++ {
-				r.items = append(r.items, NewInteger(lo+k))
-			}
+			r.items = appendIntegers(r.items, lo+size, n-int(size))
 			return r.items[:n:n]
 		}
 	}
-	items := make(Sequence, 0, n)
-	for k := range int64(n) {
-		items = append(items, NewInteger(lo+k))
-	}
+	items := Sequence(appendIntegers(make([]Item, 0, n), lo, n))
 	r.from, r.items = lo, items
 	return items[:n:n]
 }

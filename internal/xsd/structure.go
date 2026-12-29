@@ -912,8 +912,11 @@ func (c *compiler) parseParticle(ch *xmltree.Node) (_ *particle, err error) {
 		if ok && !c.reachableNS(gn.Space) {
 			return nil, invalidf("src-resolve", "group %s is in a namespace this schema does not import", gn)
 		}
-		if orig, isRedef := c.redefineGroup[gn]; isRedef && withinRedefine(ch) {
-			g, ok = orig, true // reference to a redefined group from inside the redefine
+		if orig, isRedef := c.redefineGroup[gn]; isRedef {
+			if comp := redefinedAround(ch); comp != nil && comp.Local() == "group" && c.isRedefinition(comp, gn) &&
+				slices.Contains(c.selfReferences(comp, "group", gn), ch) {
+				g, ok = orig, true // what the group was, within its redefinition
+			}
 		}
 		if !ok {
 			return nil, invalidf("src-resolve", "unresolved group ref %s", ref)
@@ -1091,6 +1094,10 @@ func (c *compiler) checkContentBaseKind(ct *ComplexType) error {
 			// base's simple one, which a complexContent extension cannot express
 			// even with an empty particle (particlesZ031); 1.0 tolerates the
 			// attribute-only form.
+			if emptyAsWritten(ct.particle) {
+				return invalidf("cos-ct-extends.1.4",
+					"an extension of the simple-content type %s must be written with xs:simpleContent", b.name)
+			}
 			return invalidf("cos-ct-extends.1.4",
 				"an extension of the simple-content type %s cannot add element content", b.name)
 		}
@@ -2247,8 +2254,10 @@ func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcar
 			if ok && !c.reachableNS(agn.Space) {
 				return nil, nil, invalidf("src-resolve", "attributeGroup %s is in a namespace this schema does not import", agn)
 			}
-			if orig, isRedef := c.redefineAttrGroup[agn]; isRedef && withinRedefine(ch) {
-				ag, ok = orig, true // redefined attributeGroup self-reference
+			if orig, isRedef := c.redefineAttrGroup[agn]; isRedef {
+				if comp := redefinedAround(ch); comp != nil && comp.Local() == "attributeGroup" && c.isRedefinition(comp, agn) {
+					ag, ok = orig, true // redefined attributeGroup self-reference
+				}
 			}
 			if !ok {
 				return nil, nil, invalidf("src-resolve", "unresolved attributeGroup ref %s", ref)

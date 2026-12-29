@@ -1427,11 +1427,8 @@ Desktop GUI (**run from `desktop/`**):
   head `engine.frameSpare`): `recycleFrame` pushes under the `captureGen`
   rule as before, `bindVar` pops; `next` is non-nil only on the list. A
   template called WITH parameters (`invokeTemplateSupplied`) recycles its
-  frame like a function call; a rule and a parameterless call do not
-  (`invokeRuleFast`/`invokeTemplateBody`: the gen spill and the test cost
-  template dispatch 0.4 %, for frames that mostly never exist), which is
-  the one place the fast rule path and `invokeTemplateBody` deliberately
-  differ. `TestRecycledFramesKeepCapturedBindings` holds closures over
+  frame like a function call; a rule and a parameterless call do so only
+  where the compiler found something to bind (`Template.keeps`, Round 78). `TestRecycledFramesKeepCapturedBindings` holds closures over
   the parameters and locals of a 50-deep recursion and of recycled
   function frames and fails when the gen check is dropped.
 - **Round 21B's shortcuts and their contracts.** `SimpleType.allValid`
@@ -1574,8 +1571,8 @@ Desktop GUI (**run from `desktop/`**):
   ONLY where the hash lookup is the comparison: `valueIndex`/`eqIndex` take
   strings and untyped values under the codepoint collation and numbers that
   are exact as doubles (`exactDouble`, `maxExactInt` = 2^53−1), and decline a
-  float, a date, a typed node, 1.0 compatibility and anything that could be
-  an error, which the ordinary evaluation then raises. `growBufs` lengthens a
+  float, a date, a typed node, what 1.0 compatibility compares in another way
+  (Round 78) and anything that could be an error, which the ordinary evaluation then raises. `growBufs` lengthens a
   value in place only when it is the very front (or back) of a buffer it
   made, up to the buffer's used end (`within` + the slot's length); a slice
   it handed out is capacity-cut. `dvBucketClass` must give two values
@@ -2700,6 +2697,42 @@ Desktop GUI (**run from `desktop/`**):
   Tests: unreadglobal_test.go, logicerr_test.go, treeid_test.go,
   engine/filerefs_test.go, nestedsheets_test.go, keptdocs_test.go, serialize_params_test.go,
   nameindex_test.go, spaceindex_test.go, homedoc_test.go, textmerge_test.go.
+- **Round 78's rules** (loops over values, 1.0 behavior, variables of text). *Nodes for
+  atomic items* (loopnode.go): the text node that is the context item of a loop over
+  atomic values is used again for the next item while `eng.captureGen` has not moved
+  (`GO_XSLT_POISON=1` gives every item its own); whoever keeps a context node beyond an
+  iteration goes through `ContextCaptured`, like a frame. So does the `itrNext` of an
+  xsl:iterate (`patState.next`). `atomBlock` makes the integers of a long range in blocks.
+  *The shorter ways under 1.0 behavior* (XPath 3.1 §3.7.2, `BC10`): `loopTest`, the
+  `lookupPlan`s, `scanPlan` and `fastGeneralEq` answer there too. Three things differ and
+  each has its place: an ordering compares fn:number of both sides (`loopNode.order`,
+  `column.numbers10`), one single boolean makes the other side a boolean, also where that
+  is empty (`bool1`), and a function takes the first of several items where 3.1 has an
+  error (`lookupPlan.allowed` declines plans by generate-id). `remembers`, `pageRange` and
+  the comparison with a range still decline. The tests of all four run every case both
+  ways; the generator (gen_test.go) writes every third expression with 1.0 behavior.
+  *Variables*: `VarDef.plainText` marks a content that makes nothing but text
+  (`textOnly`, no disable-output-escaping, no @as): document and text node are one
+  allocation (`xmltree.NewTempText`), without a step through a tree; `NewTempDocument` is
+  the general one. Neither is numbered less than any other temporary tree. *Frames*:
+  `Template.keeps` (parameters, a local variable compiled in its body, a tail call) sends
+  a rule or a call through `runFramedTemplate`, which recycles the frame under the
+  `captureGen` rule; an instruction that binds a variable without going through
+  `compileVarDef` must count itself in `compiler.localVars`. xsl:for-each recycles its
+  frame per item. *Sets*: a union hands on an operand's own set where the other is empty
+  (a cut: read only), `filterCandidates` and `predsKeep` gather candidates in lent arrays,
+  which must not leave the call. *xs:anyURI in XSD 1.0* (`validAnyURI10`): what XLink §5.4
+  escapes is allowed, the space included (Datatypes 1.0 §3.2.17.1); a backslash is not,
+  by the W3C suite. *xs:redefine*: only the reference of a redefined component to itself
+  means what it was (`isRedefinition`, in 1.1 for a group not within an xs:element:
+  `selfReferences`), every other one the component as it is now; a document included in one
+  place and redefined in another gives the redefined components in either order; that a
+  group is a restriction of what it was is asked once all groups are there
+  (`checkRedefinedGroups`: in 1.1 by `contentSubset` with `sequences`), and a choice without
+  members restricts every choice (`reading10.nothing`). 2,460 schemas from the field (OGC,
+  DITA, invoices, tax documents) get the verdict of a second validator. Tests:
+  multidoc_test.go, loopnode_test.go, textbody_test.go, looptest_test.go,
+  lookup_test.go, compare_memo_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

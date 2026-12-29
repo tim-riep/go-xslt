@@ -90,8 +90,9 @@ func TestLoopTestsMatchEvaluation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
+		bc := i%3 == 0
 		ev := func() string {
-			v, err := p.Eval(&Context{Node: root, CtxItem: root, Pos: 1, Size: 1, ArgStack: NewArgStack(), Vars: vars, NS: memoNS{}})
+			v, err := p.Eval(&Context{Node: root, CtxItem: root, BC10: bc, Pos: 1, Size: 1, ArgStack: NewArgStack(), Vars: vars, NS: memoNS{}})
 			return growErr(v, err)
 		}
 		got := ev()
@@ -102,7 +103,7 @@ func TestLoopTestsMatchEvaluation(t *testing.T) {
 			continue // the walk ended before the node with the error
 		}
 		if got != want {
-			t.Fatalf("%s: prepared %.300s, evaluated %.300s", src, got, want)
+			t.Fatalf("%s (1.0 %v): prepared %.300s, evaluated %.300s", src, bc, got, want)
 		}
 		if !strings.HasPrefix(want, "err:") {
 			compared[form]++

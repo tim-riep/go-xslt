@@ -358,6 +358,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 					continue
 				}
 			}
+			again := false // redefines a component that another xs:redefine did
 			if ch.Local() == "redefine" {
 				if path == selfPath {
 					// src-redefine.1: a schema document cannot redefine itself.
@@ -376,6 +377,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 					c.redefTargets[path] = map[string]bool{}
 				}
 				for comp := range redefChildNames(ch) {
+					again = again || c.redefTargets[path][comp]
 					c.redefTargets[path][comp] = true
 				}
 				// src-redefine.2 for INDIRECT cycles: documents redefining each
@@ -412,11 +414,13 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 			cached, seen := c.tnsByPath[path]
 			if seen && (cached != "" || visited[path+"\x00"+adopted("")]) {
 				// Already collected via another route — the namespace-consistency
-				// rules still apply to THIS directive (schF6), and a REDEFINE of
-				// an already-collected document is circular or conflicting
-				// (s4_2_4si01, schN7).
-				if ch.Local() == "redefine" {
-					return invalidAt(ch, "src-redefine.2", "xs:redefine targets an already-collected schema document")
+				// rules still apply to THIS directive (schF6). A document that is
+				// included in one place and redefined in another gives the
+				// redefined components, whichever comes first ("only the redefined
+				// components are used", §4.2.2; the schemas of DITA 1.3 are written
+				// so); two redefinitions of one component are a conflict (schN7).
+				if again {
+					return invalidAt(ch, "src-redefine.2", "a component of the schema document %s is redefined twice", loc)
 				}
 				if err := directiveTnsOK(ch, sd.tns, cached, loc); err != nil {
 					return locateSchemaError(err, ch)

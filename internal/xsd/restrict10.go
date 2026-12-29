@@ -26,6 +26,14 @@ func (rc *restrictionChecker) particleRestricts10(r, b *particle) bool {
 			return true
 		}
 	}
+	// A choice without members that is not pointless is a particle like any other,
+	// and a restriction of every choice (RecurseLax: there is nothing to map). The
+	// schemas of DITA redefine groups as such a choice. The base is left with the
+	// choices of more than one member that it is written with.
+	how := reading10{nothing: true}
+	if n := rc.essential10(r, how); rc.memberless {
+		return rc.restricts10(n, rc.essential10(b, how))
+	}
 	return false
 }
 
@@ -33,11 +41,14 @@ func (rc *restrictionChecker) particleRestricts10(r, b *particle) bool {
 type reading10 struct {
 	written bool // a group is a member of its like only where the schema has it so
 	members bool // the choice that stands for an element may be pointless too
+	// a choice without members stays, unless it is optional, and so does one that
+	// has a single member only because others are pointless
+	nothing bool
 }
 
 // essential10 returns p without the pointless groups in it (clause 2.2), nil for
 // one that is pointless and empty. A choice left without members, which matches
-// nothing, counts as such.
+// nothing, counts as such unless how.nothing.
 func (rc *restrictionChecker) essential10(p *particle, how reading10) *particle {
 	if p == nil || p.max == 0 {
 		return nil
@@ -49,8 +60,12 @@ func (rc *restrictionChecker) essential10(p *particle, how reading10) *particle 
 	members := rc.members10(nil, mg, mg.compositor, how)
 	switch {
 	case len(members) == 0:
+		if how.nothing && mg.compositor == cChoice && p.min > 0 {
+			rc.memberless = true
+			return &particle{min: p.min, max: p.max, term: &modelGroup{compositor: cChoice}}
+		}
 		return nil
-	case len(members) == 1 && p.min == 1 && p.max == 1 && emptiable(p) == rc.emptiable10(members[0]):
+	case len(members) == 1 && (!how.nothing || len(mg.particles) == 1) && p.min == 1 && p.max == 1 && emptiable(p) == rc.emptiable10(members[0]):
 		return members[0]
 	}
 	e := &particle{min: p.min, max: p.max, term: &modelGroup{compositor: mg.compositor, particles: members}}

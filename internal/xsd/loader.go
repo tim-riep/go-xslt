@@ -632,6 +632,9 @@ func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *
 	if err := c.checkDuplicateConstraints(); err != nil {
 		return nil, err
 	}
+	if err := c.checkRedefinedGroups(); err != nil {
+		return nil, err
+	}
 	if err := c.checkAllRestrictions(); err != nil {
 		return nil, err
 	}
@@ -740,8 +743,9 @@ type compiler struct {
 	attrGroupRefs map[xname][]xname
 	// alternated are the element declarations with type alternatives.
 	alternated []*ElementDecl
-	valued     []valuedElement // element declarations for checkElementValues
-	inlined    []inlinedSimple // for checkInlinedSimpleTypes
+	valued     []valuedElement  // element declarations for checkElementValues
+	inlined    []inlinedSimple  // for checkInlinedSimpleTypes
+	regrouped  []redefinedGroup // for checkRedefinedGroups
 }
 
 // work is a pending top-level component to compile: its declaration node plus the
@@ -820,22 +824,7 @@ func (c *compiler) checkRedefineSyntax(redefs []work) error {
 			continue
 		}
 		self := xname{w.sd.tns, name}
-		var refs []*xmltree.Node
-		var walk func(n *xmltree.Node)
-		walk = func(n *xmltree.Node) {
-			for _, ch := range n.Children {
-				if ch.Kind != xmltree.KindElement {
-					continue
-				}
-				if isXS(ch, kind) {
-					if ref, ok := ch.AttrLocal("ref"); ok && resolveQName(ch, ref) == self {
-						refs = append(refs, ch)
-					}
-				}
-				walk(ch)
-			}
-		}
-		walk(w.node)
+		refs := c.selfReferences(w.node, kind, self)
 		if len(refs) > 1 {
 			return invalidAt(w.node, selfReferenceRule(kind), "redefined %s %q refers to itself more than once", kind, name)
 		}
@@ -930,14 +919,10 @@ func (c *compiler) applyRedefinitions(redefs []work) error {
 				return err
 			}
 			// src-redefine.6.2.2: with NO self-reference, the redefinition must
-			// be a valid RESTRICTION of the original (schR5, schZ006, mgO013).
-			if !redefineHasSelfRef(w.node, "group", k) {
-				rc := &restrictionChecker{sch: c.sch}
-				rp := &particle{min: 1, max: 1, term: g}
-				bp := &particle{min: 1, max: 1, term: c.redefineGroup[k]}
-				if !rc.particleRestricts(rp, bp) {
-					return invalidAt(w.node, "src-redefine.6.2.2", "redefined group %s is not a valid restriction of the original", k)
-				}
+			// be a valid RESTRICTION of the original (schR5, schZ006, mgO013):
+			// checkRedefinedGroups, once every group is what it will be.
+			if len(c.selfReferences(w.node, "group", k)) == 0 {
+				c.regrouped = append(c.regrouped, redefinedGroup{name: k, node: w.node, now: g, was: c.redefineGroup[k]})
 			}
 			*c.groups[k] = *g
 		case "attributeGroup":
@@ -948,7 +933,7 @@ func (c *compiler) applyRedefinitions(redefs []work) error {
 			// src-redefine.7.2.2: with NO self-reference, the redefinition's
 			// uses must be a valid restriction of the original's (schM10,
 			// attgC028, attgZ002/Z003).
-			if !redefineHasSelfRef(w.node, "attributeGroup", k) {
+			if len(c.selfReferences(w.node, "attributeGroup", k)) == 0 {
 				if err := c.sch.attrGroupRestrictsOK(ag, c.redefineAttrGroup[k], k); err != nil {
 					return locateSchemaError(err, w.node)
 				}
@@ -959,27 +944,22 @@ func (c *compiler) applyRedefinitions(redefs []work) error {
 	return nil
 }
 
-// redefineHasSelfRef reports whether the redefinition node contains a
-// same-kind reference to the name being redefined.
-func redefineHasSelfRef(node *xmltree.Node, kind string, self xname) bool {
-	found := false
-	var walk func(n *xmltree.Node)
-	walk = func(n *xmltree.Node) {
-		for _, ch := range n.Children {
-			if ch.Kind != xmltree.KindElement || found {
-				continue
-			}
-			if isXS(ch, kind) {
-				if ref, ok := ch.AttrLocal("ref"); ok && resolveQName(ch, ref) == self {
-					found = true
-					return
-				}
-			}
-			walk(ch)
+// selfReferences returns the references to self in a redefinition of it (a group
+// or an attribute group). In 1.1 one within an element does not count: it means
+// the group as it is now (Structures 1.1 §4.2.4 clause 6.1).
+func (c *compiler) selfReferences(node *xmltree.Node, kind string, self xname) (refs []*xmltree.Node) {
+	for _, ch := range node.Children {
+		if ch.Kind != xmltree.KindElement || c.sch.version == Version11 && isXS(ch, "element") {
+			continue
 		}
+		if isXS(ch, kind) {
+			if ref, ok := ch.AttrLocal("ref"); ok && resolveQName(ch, ref) == self {
+				refs = append(refs, ch)
+			}
+		}
+		refs = append(refs, c.selfReferences(ch, kind, self)...)
 	}
-	walk(node)
-	return found
+	return refs
 }
 
 // attrGroupRestrictsOK enforces the restriction reading of src-redefine.7.2.2:
@@ -1364,6 +1344,38 @@ func (c *compiler) checkInlinedSimpleTypes() error {
 	return nil
 }
 
+// redefinedGroup is a group that an xs:redefine declares anew without a reference
+// to what it was.
+type redefinedGroup struct {
+	name     xname
+	node     *xmltree.Node
+	now, was *modelGroup
+}
+
+// checkRedefinedGroups checks that each is a restriction of what it was
+// (src-redefine.6.2.2): XSD 1.0 compares the particles (Structures 1.0 §4.2.2), 1.1
+// only asks that every sequence of elements the new group accepts is one the old
+// group accepted (Structures 1.1 §4.2.4). The groups they refer to may be declared
+// further down or in another document, so this waits until all are there.
+func (c *compiler) checkRedefinedGroups() error {
+	for _, g := range c.regrouped {
+		rc := &restrictionChecker{sch: c.sch, sequences: true}
+		now, was := &particle{min: 1, max: 1, term: g.now}, &particle{min: 1, max: 1, term: g.was}
+		ok := false
+		answer := subsetUnknown
+		if c.sch.version == Version11 {
+			answer = rc.contentSubset(now, nil, was, nil)
+		}
+		if ok = answer == subsetYes; answer == subsetUnknown {
+			ok = rc.particleRestricts(now, was)
+		}
+		if !ok {
+			return invalidAt(g.node, "src-redefine.6.2.2", "redefined group %s is not a valid restriction of the original%s", g.name, rc.refusal())
+		}
+	}
+	return nil
+}
+
 // valuedElement is an element declaration with a default or fixed value.
 type valuedElement struct {
 	decl *ElementDecl
@@ -1519,9 +1531,13 @@ func (c *compiler) resolveType(node *xmltree.Node, qname string) (Type, error) {
 		// xs:timeInstant — all 1999-CR relics the suite expects rejected).
 		return nil, invalidf("src-resolve", "unknown built-in type xs:%s", n.Local)
 	}
-	if withinRedefine(node) {
-		if orig, ok := c.redefineType[n]; ok {
-			return orig, nil
+	if comp := redefinedAround(node); comp != nil && (comp.Local() == "simpleType" || comp.Local() == "complexType") && c.isRedefinition(comp, n) {
+		// The base a redefined type gives is what it was; every other reference
+		// to it means what it is now (§4.2.2).
+		if by := node.Parent; by == comp || by != nil && by.Parent == comp && (by.Local() == "complexContent" || by.Local() == "simpleContent") {
+			if orig, ok := c.redefineType[n]; ok {
+				return orig, nil
+			}
 		}
 	}
 	if t, ok := c.sch.types[n]; ok {
@@ -1533,20 +1549,24 @@ func (c *compiler) resolveType(node *xmltree.Node, qname string) (Type, error) {
 	return nil, invalidf("src-resolve", "unresolved type %s", n)
 }
 
-// withinRedefine reports whether node lies inside an xs:redefine element (so a
-// reference to a redefined name denotes the pre-redefine component).
-func withinRedefine(node *xmltree.Node) bool {
-	for p := node.Parent; p != nil; p = p.Parent {
-		if p.Space() == xsNS {
-			switch p.Local() {
-			case "redefine":
-				return true
-			case "schema":
-				return false
-			}
+// redefinedAround returns the child of an xs:redefine that node lies in, nil if
+// there is none.
+func redefinedAround(node *xmltree.Node) *xmltree.Node {
+	for n := node; n != nil && n.Parent != nil; n = n.Parent {
+		if isXS(n.Parent, "redefine") {
+			return n
 		}
 	}
-	return false
+	return nil
+}
+
+// isRedefinition reports whether comp, a child of an xs:redefine in the document
+// being compiled, declares name anew. Only a reference of a component to itself
+// means what it was: "only the redefined components are used, even when
+// referenced from other incorporated components, whether redefined themselves or
+// not" (Structures 1.0 §4.2.2, 1.1 §4.2.4).
+func (c *compiler) isRedefinition(comp *xmltree.Node, name xname) bool {
+	return declName(comp) == name.Local && c.tns == name.Space
 }
 
 func anyType() *ComplexType {

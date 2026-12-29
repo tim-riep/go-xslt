@@ -87,12 +87,12 @@ func markTailCalls(ss *Stylesheet) {
 			switch n := in.(type) {
 			case *callTemplate:
 				if key != "" && n.key == key {
-					n.tail, t.tail = level, true
+					n.tail, t.tail, t.keeps = level, true, true
 				}
 			case *applyTemplates:
 				if t.as == "" && ss.NoNextMatch && len(n.sorts) == 0 && n.sel != nil && n.sel.SelectsFirst() {
 					n.owner = t.el
-					n.tail, t.tail = level, true
+					n.tail, t.tail, t.keeps = level, true, true
 				}
 			}
 		})

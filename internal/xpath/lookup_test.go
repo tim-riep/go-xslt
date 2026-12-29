@@ -75,12 +75,12 @@ func TestLookupsMatchWalk(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", src, err)
 					}
-					stack := NewArgStack()
+					stack, bc := NewArgStack(), r.Intn(3) == 0
 					for i := 0; i < 12; i++ {
 						vars := mapVars{"x": NodeSet{elems[r.Intn(len(elems))]}, "y": NodeSet{elems[r.Intn(len(elems))]}, "all": elems, "n": NewInteger(int64(r.Intn(4))),
 							"many": elems[:3:3], "nums": Sequence{NewInteger(1), NewDouble(2.5), 3.0}, "mixed": Sequence{NewInteger(1), "x", NewUntyped("01")}}
 						ev := func(s *ArgStack) string {
-							v, err := p.Eval(&Context{Node: elems[0], CtxItem: elems[0], Pos: 1, Size: 1, ArgStack: s, Vars: vars})
+							v, err := p.Eval(&Context{Node: elems[0], CtxItem: elems[0], BC10: bc, Pos: 1, Size: 1, ArgStack: s, Vars: vars})
 							return growErr(v, err)
 						}
 						got := ev(stack)
@@ -171,10 +171,10 @@ func TestItemLookupsMatchWalk(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", src, err)
 				}
-				stack := NewArgStack()
+				stack, bc := NewArgStack(), r.Intn(3) == 0
 				for i := 0; i < 8; i++ {
 					ev := func(s *ArgStack) string {
-						v, err := p.Eval(&Context{Pos: 1, Size: 1, ArgStack: s, Vars: vars[i%4], NS: memoNS{}})
+						v, err := p.Eval(&Context{Pos: 1, BC10: bc, Size: 1, ArgStack: s, Vars: vars[i%4], NS: memoNS{}})
 						if err != nil {
 							return err.Error()
 						}

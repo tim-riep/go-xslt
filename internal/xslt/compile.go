@@ -247,6 +247,7 @@ type VarDef struct {
 	as            string // @as sequence type: content form yields the raw sequence, not a doc fragment
 	requiredParam bool   // xsl:param required="yes" (XTDE0700 when not supplied)
 	asString      bool   // as FuncDef.asString
+	plainText     bool   // no @as, and the body makes nothing but text (plainText)
 	importPrec    int    // for global duplicate detection (XTSE0630)
 	// staticVal/hasStatic carry the value the static pass settled for a
 	// static="yes" declaration. It is the variable's value at run time too —
@@ -307,6 +308,7 @@ type Template struct {
 	// ordinary path), also for a template the finishing pass never saw.
 	versionOK bool
 	tail      bool // it calls itself in tail position (markTailCalls)
+	keeps     bool // its body may bind something, or it calls itself: runFramedTemplate
 	asString  bool // as FuncDef.asString
 }
 
@@ -1625,7 +1627,8 @@ func (c *compiler) textInstr(text string, doe bool) *textInstr {
 }
 
 type compiler struct {
-	mem compileMemory
+	localVars int // how many variables and parameters were compiled
+	mem       compileMemory
 
 	// names collects the names of the expression parsed last, openNames those
 	// that no declaration around their expression settles (staticnames.go).
@@ -2423,11 +2426,13 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 			return nil, err
 		}
 	}
+	vars := c.localVars
 	body, err := c.compileSequence(bodyNodes)
 	if err != nil {
 		return nil, err
 	}
 	t.body = body
+	t.keeps = len(t.params) > 0 || c.localVars != vars
 	if t.visibility == "abstract" {
 		// Its parameters stay known to xsl:with-param, and ask for nothing.
 		for i, p := range t.params {
@@ -2440,6 +2445,7 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 }
 
 func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error) {
+	c.localVars++
 	vd := c.mem.varDefs.New()
 	vd.el, vd.isParam = el, isParam
 	name, _ := el.AttrLocal("name") // required: validateXSLTElement
@@ -2491,10 +2497,10 @@ func (c *compiler) compileVarDef(el *xmltree.Node, isParam bool) (*VarDef, error
 		if err != nil {
 			return nil, err
 		}
-		vd.body = body
+		vd.body, vd.plainText = body, vd.as == "" && plainText(body)
 	}
 	if v, ok := el.AttrLocal("visibility"); ok && !isParam && xmltree.TrimSpace(v) == "abstract" {
-		vd.as, vd.sel = "", nil
+		vd.as, vd.sel, vd.plainText = "", nil, false
 		vd.body = []instruction{&abstractBody{el: el, what: "variable", name: clarkName(vd.name)}}
 	}
 	// "If an optional parameter has no select attribute and has an empty

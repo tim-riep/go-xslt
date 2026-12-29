@@ -114,7 +114,7 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 	case compValue:
 		if n.Op == "eq" || n.Op == "ne" {
 			// @k eq 'x': one plain node and a string, or two strings.
-			if l.isNodes && len(l.nodes) == 1 || r.isNodes && len(r.nodes) == 1 || !l.isNodes && !r.isNodes {
+			if l.count() == 1 && r.count() == 1 {
 				if v, ok := plainStringGeneral(valueOpToSym(n.Op), &l, &r, ctx); ok {
 					return v, nil
 				}
@@ -216,15 +216,30 @@ func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
 	if op != "=" && op != "!=" {
 		return nil, false
 	}
-	var nodes NodeSet
-	var other Object
+	nodes, lNodes := l.nodes, l.isNodes
+	if !lNodes { // a variable's nodes, a temporary tree above all
+		nodes, lNodes = l.v.(NodeSet)
+	}
+	rs, rNodes := r.nodes, r.isNodes
+	if !rNodes {
+		rs, rNodes = r.v.(NodeSet)
+	}
+	var s string
+	var ok bool
 	switch {
-	case l.isNodes && !r.isNodes:
-		nodes, other = l.nodes, r.v
-	case r.isNodes && !l.isNodes:
-		nodes, other = r.nodes, l.v
-	case l.isNodes:
-		return nil, false
+	case lNodes && !rNodes:
+		s, ok = plainStringItem(r.v)
+	case rNodes && !lNodes:
+		nodes = rs
+		s, ok = plainStringItem(l.v)
+	case lNodes:
+		// Two untyped values are compared as strings: one node is its string.
+		if len(nodes) == 1 {
+			nodes, rs = rs, nodes
+		}
+		if ok = len(rs) == 1 && rs[0] != nil && rs[0].Untyped(); ok {
+			s = rs[0].StringValue()
+		}
 	default:
 		// Two strings: name() = 'a'.
 		a, ok := plainStringItem(l.v)
@@ -241,7 +256,6 @@ func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
 		}
 		return same == (op == "="), true
 	}
-	s, ok := plainStringItem(other)
 	if !ok {
 		return nil, false
 	}
@@ -463,14 +477,6 @@ func (o *operand) at(i int) Item {
 		return o.nodes[i]
 	}
 	return itemAt(o.v, i)
-}
-
-// nodeSet is ToNodeSet of the operand.
-func (o *operand) nodeSet() (NodeSet, bool) {
-	if o.isNodes {
-		return o.nodes, true
-	}
-	return ToNodeSet(o.v)
 }
 
 // rangeComparison evaluates a general comparison one of whose operands is a

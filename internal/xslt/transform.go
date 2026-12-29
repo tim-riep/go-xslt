@@ -3196,11 +3196,24 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 	//
 	// XSLT 3.0 "temporary output state" (5.7.1): a variable/param value built
 	// from a sequence-constructor BODY forbids xsl:result-document (XTDE1480).
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
-	frag.SetNoAtomicMerge(vd.as != "")
-	frag.SetKeepDocItems(vd.as != "")
-	frag.SetBase(xpath.NodeBaseURI(vd.el, ""))
-	frag.SetEphemeral(true)
+	base := xpath.NodeBaseURI(vd.el, "")
+	if vd.plainText && !disableValueBody {
+		eng.tempOutputDepth++
+		s, err := eng.textOfBody(vd.body, r)
+		eng.tempOutputDepth--
+		if err != nil {
+			return nil, err
+		}
+		return xpath.NodeSet(xmltree.NewTempText(base, s)), nil
+	}
+	var frag *xmltree.Node
+	var set xpath.NodeSet // of frag, when that is the value
+	if vd.as == "" {
+		frag, set = xmltree.NewTempDocument(base)
+	} else {
+		frag = newValueFrag()
+		frag.SetBase(base)
+	}
 	eng.tempOutputDepth++
 	var long xpath.Object
 	var after *xmltree.Node
@@ -3260,7 +3273,7 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 			frag.Children = nil
 		}
 	}
-	return xpath.NodeSet{frag}, nil
+	return set, nil
 }
 
 // fragAsSequence extracts the constructed SEQUENCE from a body executed into a
@@ -4083,7 +4096,7 @@ func (eng *engine) forEachNodes(n *forEach, v xpath.Object, out *xmltree.Node) (
 	// selected sequence contains one, iterate the items directly with the
 	// item carried in rt.item. Sorting is not supported in that shape — a sort
 	// key over a function item is a type error anyway.
-	if len(n.sorts) == 0 && hasOpaqueItem(items) {
+	if len(n.sorts) == 0 {
 		return nil, eng.forEachItems(n, items, out)
 	}
 	nodes := make([]*xmltree.Node, len(items))
@@ -4112,8 +4125,12 @@ func (eng *engine) forEachNodes(n *forEach, v xpath.Object, out *xmltree.Node) (
 func (eng *engine) forEachIteration(body []instruction, r rt, out *xmltree.Node) error {
 	// No defer here or in the other per-call paths below: a panic ends the
 	// run at the facade's recover and the engine is never read again.
+	gen := eng.captureGen
 	eng.pushScope()
 	err := eng.execSequence(body, r, out)
+	if frame := eng.scopes[len(eng.scopes)-1]; frame != nil {
+		eng.recycleFrame(frame, gen)
+	}
 	eng.popScope()
 	return err
 }
@@ -4154,12 +4171,17 @@ func (eng *engine) forEachItems(n *forEach, items []xpath.Item, out *xmltree.Nod
 	savedApply := eng.applyStack
 	eng.applyStack = nil
 	defer func() { eng.applyStack = savedApply }()
+	if len(items) >= roomMin && out != nil && cap(out.Children) == 0 {
+		eng.roomFor(out, len(items))
+	}
+	opaque := hasOpaqueItem(items)
+	var ctx loopNode
 	for i, it := range items {
 		r := rt{pos: i + 1, size: len(items)}
-		if nd, ok := it.(*xmltree.Node); ok {
-			r.node = nd
-		} else {
+		if _, isNode := it.(*xmltree.Node); opaque && !isNode {
 			r.item = it
+		} else {
+			r.node = ctx.of(eng, it)
 		}
 		// Per-iteration scope — see execForEach's own note.
 		if err := eng.forEachIteration(n.body, r, out); err != nil {
@@ -4428,8 +4450,8 @@ func (eng *engine) invokeRuleFast(cands []*Template, idx int, node *xmltree.Node
 		eng.tunnel = tunnelIn
 	}
 	var err error
-	if tmpl.tail {
-		_, err = eng.runTailTemplate(tmpl, r, out, nil)
+	if tmpl.keeps {
+		_, err = eng.runFramedTemplate(tmpl, r, out, nil)
 	} else {
 		_, err = eng.runTemplate(tmpl, r, out, nil)
 	}
@@ -4631,14 +4653,11 @@ func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, s
 	}
 	var v xpath.Object
 	var err error
-	if tmpl.tail {
-		v, err = eng.runTailTemplate(tmpl, r, out, nil)
+	if tmpl.keeps {
+		v, err = eng.runFramedTemplate(tmpl, r, out, nil)
 	} else {
 		v, err = eng.runTemplate(tmpl, r, out, nil)
 	}
-	// (The body's frame is not recycled here, unlike a call with
-	// parameters: a rule or a parameterless call mostly binds nothing,
-	// and the test alone cost template dispatch 0.3 %.)
 	eng.leaveScopes(callerScopes, own)
 	eng.tunnel = prevTunnel
 	return v, err
@@ -4676,26 +4695,31 @@ func (eng *engine) invokeTemplateWith(tmpl *Template, r rt, out *xmltree.Node, s
 	callerScopes := eng.scopes
 	var own bool
 	eng.scopes, own = eng.calleeScopes(callerScopes)
-	gen := eng.captureGen
 	prevTunnel := eng.tunnel
 	if tunnelIn != nil {
 		eng.tunnel = tunnelIn
 	}
-	var v xpath.Object
-	var err error
+	v, err := eng.runFramedTemplate(tmpl, r, out, supplied)
+	eng.leaveScopes(callerScopes, own)
+	eng.tunnel = prevTunnel
+	return v, err
+}
+
+// runFramedTemplate is runTemplate for a template that binds something (keeps) or
+// calls itself: the body's frame, its parameters and locals, is kept for the next
+// call when no function item can be holding it, as a function call keeps its frame
+// (recycleFrame). A template that binds nothing never comes here: the test alone
+// cost template dispatch 0.3 %.
+func (eng *engine) runFramedTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied []suppliedParam) (v xpath.Object, err error) {
+	gen := eng.captureGen
 	if tmpl.tail {
 		v, err = eng.runTailTemplate(tmpl, r, out, supplied)
 	} else {
 		v, err = eng.runTemplate(tmpl, r, out, supplied)
 	}
-	// The body's frame (its parameters and locals) is kept for the next
-	// call when no function item can be holding it, as a function call
-	// keeps its frame (recycleFrame).
 	if len(eng.scopes) > 0 {
 		eng.recycleFrame(eng.scopes[0], gen)
 	}
-	eng.leaveScopes(callerScopes, own)
-	eng.tunnel = prevTunnel
 	return v, err
 }
 
@@ -6781,6 +6805,7 @@ func (eng *engine) analyzeString(n *analyzeString, r rt, out *xmltree.Node) erro
 	}
 
 	size := len(segs)
+	var ctx loopNode
 	for i, sg := range segs {
 		body := n.nonMatching
 		if sg.matching {
@@ -6794,7 +6819,7 @@ func (eng *engine) analyzeString(n *analyzeString, r rt, out *xmltree.Node) erro
 		// with a space against an adjacent atomic from another iteration,
 		// like any other sequence-constructor-contributed atomic value
 		// (analyze-string-091b).
-		synthetic := itemText(xpath.NewString(sg.text), true) // an xs:string (§17.1)
+		synthetic := ctx.of(eng, xpath.NewString(sg.text)) // an xs:string (§17.1)
 		err := eng.execSequence(body, rt{node: synthetic, pos: i + 1, size: size}, out)
 		eng.regexGroups = eng.regexGroups[:len(eng.regexGroups)-1]
 		if err != nil {

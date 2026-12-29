@@ -16,10 +16,12 @@ package xsd
 // recursion so element comparisons can consult substitution groups (and their
 // blocking rules).
 type restrictionChecker struct {
-	sch      *Schema
-	refused  []xname            // see contentSubset
-	optional map[*particle]bool // see emptiable10
-	single   map[*particle]bool // elements without their substitution group (substChoice10)
+	sch        *Schema
+	refused    []xname            // see contentSubset
+	sequences  bool               // only what is accepted counts, not the types (contentSubset)
+	optional   map[*particle]bool // see emptiable10
+	memberless bool               // essential10 has kept a choice without members
+	single     map[*particle]bool // elements without their substitution group (substChoice10)
 }
 
 // normalizeParticle collapses "pointless" particles: a model group occurring

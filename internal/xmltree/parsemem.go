@@ -88,6 +88,9 @@ var parseMemory = sync.Pool{New: func() any { return new(ParseMemory) }}
 // that a use after it shows (GO_XSLT_POISON=1, for the test suites).
 var poisonParseMemory = os.Getenv("GO_XSLT_POISON") == "1"
 
+// Poisoned reports whether memory used again is to be spoilt first (GO_XSLT_POISON=1).
+func Poisoned() bool { return poisonParseMemory }
+
 // NewParseMemory returns a ParseMemory for one document at a time.
 func NewParseMemory() *ParseMemory { return parseMemory.Get().(*ParseMemory) }
 

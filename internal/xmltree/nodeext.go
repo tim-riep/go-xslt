@@ -285,6 +285,12 @@ func NewItemText(value string, typeAnno int32, item interface{}, synth bool) *No
 	return &t.n
 }
 
+// ResetItemText makes t, a node of NewItemText that nobody holds any more, the
+// one of another value.
+func ResetItemText(t *Node, value string, typeAnno int32, item interface{}) {
+	t.Value, t.extPtr.TypeAnno, t.extPtr.RealItem = value, typeAnno, item
+}
+
 // NewItemCollector returns the document node a sequence is built below, item by
 // item: nothing is merged and document nodes stay (NoAtomicMerge, KeepDocItems).
 func NewItemCollector() *Node {
@@ -292,6 +298,41 @@ func NewItemCollector() *Node {
 	t.n.Kind, t.n.extPtr = KindDocument, &t.e
 	t.e.NoAtomicMerge, t.e.KeepDocItems, t.e.Ephemeral = true, true, true
 	return &t.n
+}
+
+// NewTempDocument returns the document node of a temporary tree with the base
+// URI base, and the set that holds it alone, to be handed out once.
+func NewTempDocument(base string) (doc *Node, set []*Node) {
+	t := &struct {
+		n         Node
+		e         nodeExt
+		set, kids [1]*Node
+	}{}
+	t.n.Kind, t.n.extPtr, t.n.Children = KindDocument, &t.e, t.kids[:0]
+	t.e.Base, t.e.Ephemeral = base, true
+	t.set[0] = &t.n
+	return &t.n, t.set[:]
+}
+
+// NewTempText is NewTempDocument of a document whose only content is text,
+// finished and in its order.
+func NewTempText(base, text string) (set []*Node) {
+	if text == "" { // (XSLT 3.0 §5.7.1: no zero-length text node)
+		n, set := NewTempDocument(base)
+		AssignOrder(n)
+		return set
+	}
+	t := &struct {
+		n, text   Node
+		e         nodeExt
+		set, kids [1]*Node
+	}{}
+	t.n.Kind, t.n.extPtr, t.n.Children = KindDocument, &t.e, t.kids[:]
+	t.e.Base, t.e.Ephemeral = base, true
+	t.text.Kind, t.text.Value, t.text.Parent = KindText, text, &t.n
+	t.set[0], t.kids[0] = &t.n, &t.text
+	AssignOrder(&t.n)
+	return t.set[:]
 }
 
 // NewCarrier returns the text node that holds item, a node by reference or a

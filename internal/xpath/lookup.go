@@ -930,15 +930,16 @@ func (e *lookupEntry) findAny(p *lookupPlan, ctx *Context) (places []int32, ok b
 	return slices.Compact(places), true
 }
 
-// lookupAllowed reports whether comparisons in ctx are the index's.
-func lookupAllowed(ctx *Context) bool {
-	return !disableLazy && !ctx.BC10 && ctx.DefaultCollation == nil && ctx.PatternTop == nil && ctx.ArgStack != nil && !ctx.ArgStack.treesReused
+// allowed reports whether comparisons in ctx are the index's. (With 1.0 behavior
+// generate-id takes the first of several nodes, which "is" refuses.)
+func (p *lookupPlan) allowed(ctx *Context) bool {
+	return !disableLazy && !(ctx.BC10 && (p.ids || p.also != nil && p.also.ids)) && ctx.DefaultCollation == nil && ctx.PatternTop == nil && ctx.ArgStack != nil && !ctx.ArgStack.treesReused
 }
 
 // lookupStep answers path n up to and with step p.at, from the node one; done
 // is false when it has to be evaluated.
 func lookupStep(n *PathExpr, p *lookupPlan, ctx *Context, one *xmltree.Node, lim int) (ns NodeSet, done bool, err error) {
-	if !lookupAllowed(ctx) {
+	if !p.allowed(ctx) {
 		return nil, false, nil
 	}
 	s := ctx.ArgStack
@@ -1408,7 +1409,7 @@ func (p *lookupPlan) apply(ns NodeSet, ctx *Context, decided int) (_ NodeSet, er
 // lookupFilter answers the filter n over the nodes of its primary.
 func lookupFilter(n *FilterExpr, nodes NodeSet, ctx *Context) (ns NodeSet, done bool, err error) {
 	p := n.lookupPlan(ctx)
-	if p == noLookup || !lookupAllowed(ctx) {
+	if p == noLookup || !p.allowed(ctx) {
 		return nil, false, nil
 	}
 	ctx.ArgStack.picked = nil
@@ -1451,7 +1452,7 @@ func (n *FilterExpr) lookupPlan(ctx *Context) *lookupPlan {
 // a JSON array ($orders?*[?id = $ref]), or values.
 func lookupItems(n *FilterExpr, items []Item, ctx *Context) (picked []Item, done bool, err error) {
 	p := n.lookupPlan(ctx)
-	if p == noLookup || !lookupAllowed(ctx) {
+	if p == noLookup || !p.allowed(ctx) {
 		return nil, false, nil
 	}
 	s := ctx.ArgStack

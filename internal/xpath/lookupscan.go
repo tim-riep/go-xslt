@@ -280,6 +280,18 @@ func (c *column) numbers() ([]float64, bool) {
 	return c.nums, c.nums != nil
 }
 
+// numbers10 is the column as fn:number gives it, for the orderings of 1.0
+// compatibility mode, the only ones an expression with that behavior makes.
+func (c *column) numbers10() []float64 {
+	if c.nums == nil {
+		c.nums = make([]float64, len(c.strs))
+		for i, s := range c.strs {
+			c.nums[i] = doubleOrNaN(s)
+		}
+	}
+	return c.nums
+}
+
 // scanTest is a comparison with its value.
 type scanTest struct {
 	op   string
@@ -367,6 +379,14 @@ func scanTests(comps []scanComp, cols []column, ctx *Context, tests *[maxScanCom
 				return false, false
 			}
 			t.str, t.strs = s, t.col.strs
+			continue
+		}
+		if ctx.BC10 && !c.value && c.op != "=" && c.op != "!=" {
+			// XPath 3.1 §3.7.2, 1.0 compatibility mode: fn:number of both sides.
+			if isStr {
+				t.num = doubleOrNaN(s)
+			}
+			t.nums = t.col.numbers10()
 			continue
 		}
 		if isStr && t.col.strs != nil {

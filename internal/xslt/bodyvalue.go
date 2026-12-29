@@ -136,6 +136,37 @@ func textOnly(body []instruction) bool {
 	return true
 }
 
+// plainText reports whether body is textOnly and none of it is written with
+// disable-output-escaping, which a node of the text would have to remember.
+func plainText(body []instruction) bool {
+	for _, in := range body {
+		switch n := in.(type) {
+		case *textInstr:
+			if n.doe {
+				return false
+			}
+		case *valueOf:
+			if n.doe {
+				return false
+			}
+		case *ifInstr:
+			if !plainText(n.body) {
+				return false
+			}
+		case *chooseInstr:
+			for _, w := range n.whens {
+				if !plainText(w.body) {
+					return false
+				}
+			}
+			if !plainText(n.otherwise) {
+				return false
+			}
+		}
+	}
+	return len(body) > 0 && textOnly(body)
+}
+
 // textOfBody is the string of a textOnly body: its text nodes, all adjacent, are
 // one (XSLT 3.0 §5.7.2, step 2), so that no separator comes between them.
 func (eng *engine) textOfBody(body []instruction, r rt) (string, error) {
@@ -220,9 +251,13 @@ func (eng *engine) valueOfString(n *valueOf, r rt) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	ns, isNodes := v.(xpath.NodeSet)
 	switch v.(type) {
 	case string, float64, bool, *xpath.Atomic:
 	default:
+		if isNodes && !hasCarrier(ns) {
+			break // (nodes have string values)
+		}
 		for _, it := range xpath.Flatten(xpath.Items(v)) {
 			switch it.(type) {
 			case *xpath.Map, *xpath.Function:

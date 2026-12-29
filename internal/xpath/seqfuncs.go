@@ -214,6 +214,7 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 func distinctPlainNodes(ns NodeSet) Object {
 	seen := make(map[string]struct{}, min(len(ns), 64))
 	var out []Item
+	var atoms []Atomic // room for the next ones
 	for _, n := range ns {
 		if !NodeAtomizesUntyped(n) {
 			return nil
@@ -221,7 +222,12 @@ func distinctPlainNodes(ns NodeSet) Object {
 		s := n.StringValue()
 		if _, has := seen[s]; !has {
 			seen[s] = struct{}{}
-			out = append(out, NewUntyped(s))
+			if len(atoms) == 0 {
+				atoms = make([]Atomic, min(max(len(out), 1), atomBlock))
+			}
+			atoms[0].T, atoms[0].s = XSuntypedAtomic, s
+			out = append(out, &atoms[0])
+			atoms = atoms[1:]
 		}
 	}
 	return FromItems(out)

@@ -318,7 +318,7 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 					}
 					return nil
 				}
-				v, err := p.Eval(&Context{Node: f, CtxItem: f, Pos: 1, Size: 1, ArgStack: s, Interrupt: stop, Vars: mapVars{"c": NodeSet{c}, "all": items, "m": js}})
+				v, err := p.Eval(&Context{Node: f, CtxItem: f, BC10: i%3 == 1, Pos: 1, Size: 1, ArgStack: s, Interrupt: stop, Vars: mapVars{"c": NodeSet{c}, "all": items, "m": js}})
 				if err != nil {
 					return "error"
 				}
@@ -348,7 +348,7 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 				vals++
 			}
 			if got != want {
-				t.Errorf("expression %d, evaluation %d: %s\n remembered %.300s\n evaluated  %.300s", i, k, src, got, want)
+				t.Errorf("expression %d, evaluation %d, 1.0 %v: %s\n remembered %.300s\n evaluated  %.300s", i, k, i%3 == 1, src, got, want)
 				break
 			}
 		}

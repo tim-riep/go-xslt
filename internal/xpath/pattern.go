@@ -1153,9 +1153,12 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	}
 	// Candidate list: the axis siblings passing the node test (n's proximity
 	// position is its index here).
-	var cands []*xmltree.Node
+	var cands NodeSet
+	if ctx.ArgStack != nil {
+		cands = ctx.ArgStack.takeNodes()
+	}
 	if n.Parent == nil || step.Axis == "self" {
-		cands = []*xmltree.Node{n}
+		cands = append(cands, n)
 	} else {
 		on := axisNodes(step.Axis, n.Parent)
 		if step.Axis == "namespace" {
@@ -1171,6 +1174,16 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 			}
 		}
 	}
+	ok, err = predsKeep(step, n, cands, memo, ctx)
+	if err == nil && ctx.ArgStack != nil {
+		ctx.ArgStack.giveNodes(cands, nil)
+	}
+	return ok, err
+}
+
+// predsKeep reports whether step's predicates keep n, one of the candidates, which
+// are in a lent array. The answer for all of them goes into memo, if that is wanted.
+func predsKeep(step *Step, n *xmltree.Node, cands NodeSet, memo *keptMemo, ctx *Context) (bool, error) {
 	pos := 1
 	for i, s := range cands {
 		if sameNode(s, n) {

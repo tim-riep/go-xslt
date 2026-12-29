@@ -2373,8 +2373,14 @@ libxslt's time to where it is now:
   `fn:transform` are kept while their files do not change, which takes 40 % off a
   small document with DocBook xslTNG. `//name` is looked up in a list of the names once a
   stylesheet has asked for a dozen of them.
+- a seventy-eighth round took stylesheets that say `version="1.0"`. Their comparisons
+  compare in a way of their own, and the shortcuts for predicates did not know it; now
+  they do. With variables that hold a text in one allocation, a large stylesheet for ISO
+  documents takes half the time and a fifth of the objects, DocBook to HTML a fifth less
+  time than after the round before. Loops over numbers and strings make a third to a
+  half fewer objects, and long conditions over `1 to $n` take 13 % fewer instructions.
 
-The sixth to seventy-seventh rounds were each measured on Linux (a 4-core x86-64
+The sixth to seventy-eighth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

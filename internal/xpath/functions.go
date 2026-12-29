@@ -1295,6 +1295,19 @@ func fnNumber(c *Context, a []Object) (Object, error) {
 // K-NodeRootFunc-2); an absent focus is XPDY0002.
 func firstNodeOrContextErr(c *Context, a []Object) (*xmltree.Node, error) {
 	if len(a) > 0 {
+		switch v := a[0].(type) {
+		case *xmltree.Node:
+			if v != nil && v.RealItem() == nil {
+				return v, nil
+			}
+		case NodeSet:
+			if len(v) == 0 {
+				return nil, nil
+			}
+			if v[0] != nil && v[0].RealItem() == nil {
+				return v[0], nil
+			}
+		}
 		items := Items(a[0])
 		if len(items) == 0 {
 			return nil, nil
