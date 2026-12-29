@@ -324,7 +324,7 @@ func (n *fegInstr) run(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		// Each group's body is its own sequence constructor and gets its own
 		// variable scope — see execForEach's note on closure capture.
-		if err := eng.forEachIteration(n.body, rt{node: first, pos: i + 1, size: total}, out); err != nil {
+		if err := eng.forEachIteration(n.body, rt{node: first, pos: i + 1, size: total}, out, nil); err != nil {
 			return err
 		}
 	}

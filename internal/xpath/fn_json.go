@@ -2280,10 +2280,7 @@ func jsWriteXML(b *strings.Builder, n *xmltree.Node, keyed bool, e jsEmitOpts) e
 		jsEmitStringOpts(b, s, e)
 	case "number":
 		s = xmltree.TrimSpace(s)
-		f, err := strconv.ParseFloat(s, 64)
-		if err != nil {
-			return fmt.Errorf("err:FOJS0006: invalid number: %v", err)
-		}
+		f := parseNumber(s)
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return fmt.Errorf("err:FOJS0006: number %q is not a valid JSON number", s)
 		}

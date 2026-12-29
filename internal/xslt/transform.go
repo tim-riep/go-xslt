@@ -379,7 +379,7 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 	// XTSE0020: an html/xhtml @html-version that isn't even a number is an
 	// invalid attribute value (output-0230: html-version="five").
 	if (method == "html" || method == "xhtml") && cfg.HTMLVersion != "" {
-		if _, err := strconv.ParseFloat(xmltree.TrimSpace(cfg.HTMLVersion), 64); err != nil {
+		if !isXSDDecimalLexical(xmltree.TrimSpace(cfg.HTMLVersion)) {
 			return fmt.Errorf("err:XTSE0020: invalid html-version %q", cfg.HTMLVersion)
 		}
 	}
@@ -3480,7 +3480,7 @@ func (eng *engine) enterInstr() error {
 		stepProbe()
 	}
 	if eng.budget.steps > eng.budget.maxSteps {
-		return fmt.Errorf("err:XPDY0130: step budget exhausted (possible non-terminating stylesheet)")
+		return eng.budget.exhausted()
 	}
 	if eng.outSink != nil {
 		// The one QUIESCENT point in the whole engine: about to dispatch an
@@ -3495,6 +3495,11 @@ func (eng *engine) enterInstr() error {
 		}
 	}
 	return nil
+}
+
+// exhausted is the error of a run that has carried out all the instructions it may.
+func (b *budget) exhausted() error {
+	return fmt.Errorf("err:XPDY0130: step budget exhausted: the limit of %d instructions is reached (an endless loop, or work that needs a higher limit: Limits.MaxSteps, --max-steps)", b.maxSteps)
 }
 
 func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
@@ -3515,7 +3520,7 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		stepProbe()
 	}
 	if eng.budget.steps > eng.budget.maxSteps {
-		return fmt.Errorf("err:XPDY0130: step budget exhausted (possible non-terminating stylesheet)")
+		return eng.budget.exhausted()
 	}
 	if eng.outSink != nil {
 		if eng.outSink.Tick() {
@@ -3621,7 +3626,7 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 	case *applyTemplates:
 		return eng.execApplyTemplates(n, r, out)
 	case *forEach:
-		return eng.execForEach(n, r, out)
+		return eng.execForEach(n, r, out, nil)
 	case *ifInstr:
 		ok, err := eng.evalTest(n.test, n.el, r)
 		if err != nil {
@@ -4018,14 +4023,19 @@ func appendBuilt(out, nd *xmltree.Node) {
 	out.Append(nd)
 }
 
-func (eng *engine) execForEach(n *forEach, r rt, out *xmltree.Node) error {
+// execForEach carries out n. With value the body is evaluated as a value for each
+// item (forEach.valued), and what it gives goes there and nothing to out.
+func (eng *engine) execForEach(n *forEach, r rt, out *xmltree.Node, value *valueList) error {
 	ns, v, isNodes, err := eng.evalNodes(n.sel, n.el, r)
 	if err != nil {
 		return err
 	}
+	if !isNodes {
+		ns, isNodes = v.(xpath.NodeSet) // of a variable, say
+	}
 	var nodes []*xmltree.Node
 	if isNodes && !hasCarrier(ns) {
-		// A path's nodes, as they are: the loop below only reads the list
+		// The nodes, as they are: the loop below only reads the list
 		// (sortNodes builds a new one), so it needs neither the items copy
 		// nor the nodes copy the general sequence takes.
 		nodes = ns
@@ -4033,16 +4043,21 @@ func (eng *engine) execForEach(n *forEach, r rt, out *xmltree.Node) error {
 		if isNodes {
 			v = ns
 		}
-		nodes, err = eng.forEachNodes(n, v, out)
+		isNodes = false
+		nodes, err = eng.forEachNodes(n, v, out, value)
 		if err != nil || nodes == nil {
 			return err
 		}
 	}
 	if len(n.sorts) > 0 {
-		nodes, err = eng.sortNodes(nodes, n.sorts, n.el, r)
+		nodes, err = eng.sortForEach(n, nodes, r)
 		if err != nil {
 			return err
 		}
+	}
+	if value != nil && n.itself && isNodes {
+		value.nodes = nodes[:len(nodes):len(nodes)]
+		return nil
 	}
 	// The current template rule is ABSENT inside xsl:for-each (XSLT 3.0
 	// §6.7), so xsl:apply-imports / xsl:next-match there is XTDE0560 rather
@@ -4062,7 +4077,7 @@ func (eng *engine) execForEach(n *forEach, r rt, out *xmltree.Node) error {
 		// for a closure that captures it: eng.eval snapshots the scope stack
 		// by copying map POINTERS, so every closure built in the loop saw the
 		// LAST iteration's value (higher-order-functions-042).
-		if err := eng.forEachIteration(n.body, rt{node: node, pos: i + 1, size: size}, out); err != nil {
+		if err := eng.forEachIteration(n.body, rt{node: node, pos: i + 1, size: size}, out, value); err != nil {
 			return err
 		}
 	}
@@ -4086,7 +4101,7 @@ func (eng *engine) roomFor(out *xmltree.Node, n int) {
 // forEachNodes turns the selected sequence v of an xsl:for-each into the
 // nodes its body runs over — or runs the body itself, through forEachItems,
 // and returns nil nodes, for a sequence with an item no node can stand for.
-func (eng *engine) forEachNodes(n *forEach, v xpath.Object, out *xmltree.Node) ([]*xmltree.Node, error) {
+func (eng *engine) forEachNodes(n *forEach, v xpath.Object, out *xmltree.Node, value *valueList) ([]*xmltree.Node, error) {
 	// XSLT 2.0+: for-each iterates any sequence. Atomic items are modelled as
 	// synthetic text nodes so "." yields their value.
 	items := xpath.Items(v)
@@ -4097,7 +4112,7 @@ func (eng *engine) forEachNodes(n *forEach, v xpath.Object, out *xmltree.Node) (
 	// item carried in rt.item. Sorting is not supported in that shape — a sort
 	// key over a function item is a type error anyway.
 	if len(n.sorts) == 0 {
-		return nil, eng.forEachItems(n, items, out)
+		return nil, eng.forEachItems(n, items, out, value)
 	}
 	nodes := make([]*xmltree.Node, len(items))
 	for i, it := range items {
@@ -4122,12 +4137,20 @@ func (eng *engine) forEachNodes(n *forEach, v xpath.Object, out *xmltree.Node) (
 }
 
 // forEachIteration runs one iteration of a loop body in its own variable scope.
-func (eng *engine) forEachIteration(body []instruction, r rt, out *xmltree.Node) error {
+func (eng *engine) forEachIteration(body []instruction, r rt, out *xmltree.Node, value *valueList) error {
 	// No defer here or in the other per-call paths below: a panic ends the
 	// run at the facade's recover and the engine is never read again.
 	gen := eng.captureGen
 	eng.pushScope()
-	err := eng.execSequence(body, r, out)
+	var err error
+	if value == nil {
+		err = eng.execSequence(body, r, out)
+	} else {
+		var v xpath.Object
+		if v, err = eng.bodyValue(body, r, value.str); err == nil {
+			value.add(v)
+		}
+	}
 	if frame := eng.scopes[len(eng.scopes)-1]; frame != nil {
 		eng.recycleFrame(frame, gen)
 	}
@@ -4167,7 +4190,7 @@ func hasOpaqueItem(items []xpath.Item) bool {
 // forEachItems runs an xsl:for-each body over a sequence containing at least
 // one function/map/array item, passing every item through rt.item (and nodes
 // through rt.node as usual).
-func (eng *engine) forEachItems(n *forEach, items []xpath.Item, out *xmltree.Node) error {
+func (eng *engine) forEachItems(n *forEach, items []xpath.Item, out *xmltree.Node, value *valueList) error {
 	savedApply := eng.applyStack
 	eng.applyStack = nil
 	defer func() { eng.applyStack = savedApply }()
@@ -4184,7 +4207,7 @@ func (eng *engine) forEachItems(n *forEach, items []xpath.Item, out *xmltree.Nod
 			r.node = ctx.of(eng, it)
 		}
 		// Per-iteration scope — see execForEach's own note.
-		if err := eng.forEachIteration(n.body, r, out); err != nil {
+		if err := eng.forEachIteration(n.body, r, out, value); err != nil {
 			return err
 		}
 	}
@@ -4882,6 +4905,10 @@ func (eng *engine) bodyValue(body []instruction, r rt, str bool) (xpath.Object, 
 			return eng.bodyValueTree(body, r)
 		}
 	case *ifInstr, *chooseInstr, *callTemplate:
+	case *forEach:
+		if disableValueBody || !n.valued {
+			return eng.bodyValueTree(body, r)
+		}
 	case *localVar:
 		return xpath.EmptySequence, eng.execInstr(in, r, nil)
 	default:
@@ -4921,6 +4948,12 @@ func (eng *engine) instrValue(in instruction, r rt, str bool) (xpath.Object, err
 			return xpath.EmptySequence, nil
 		}
 		return eng.bodyValue(n.body, r, str)
+	case *forEach:
+		value := valueList{str: str}
+		if err := eng.execForEach(n, r, nil, &value); err != nil {
+			return nil, err
+		}
+		return value.object(), nil
 	case *chooseInstr:
 		for _, w := range n.whens {
 			ok, err := eng.evalTest(w.test, w.el, r)
@@ -8073,11 +8106,14 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 	// A numeric column is converted ONCE per item here; compareKey used to
 	// re-parse both strings on every comparison (n log n conversions).
 	anyNumber := false
+	asPart := true
 	for ki := range sorts {
+		asPart = asPart && colls[ki] == nil && (dataTypes[ki] == "text" || dataTypes[ki] == "number" && (sorts[ki].dataType != nil || !types[ki].notDecimal))
 		if dataTypes[ki] == "number" || dataTypes[ki] == sortExactDataType {
 			anyNumber = true
 		}
 	}
+	eng.patState().orderAsPart = asPart
 	if anyNumber {
 		numsFlat := make([]float64, n*nk)
 		for i := range items {

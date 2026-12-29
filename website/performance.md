@@ -2379,8 +2379,14 @@ libxslt's time to where it is now:
   documents takes half the time and a fifth of the objects, DocBook to HTML a fifth less
   time than after the round before. Loops over numbers and strings make a third to a
   half fewer objects, and long conditions over `1 to $n` take 13 % fewer instructions.
+- a seventy-ninth round compiled Schematron rules with SchXslt. An `xsl:for-each`
+  with an `xsl:sort` in the content of a typed variable gives its nodes as they are
+  now, without building a tree, and a list sorted once is not sorted again where a
+  recursion takes one item after the other from it: the rules for electronic
+  invoices (EN 16931) compile in 5 seconds instead of 80. Reading numbers is a
+  little faster, too.
 
-The sixth to seventy-eighth rounds were each measured on Linux (a 4-core x86-64
+The sixth to seventy-ninth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

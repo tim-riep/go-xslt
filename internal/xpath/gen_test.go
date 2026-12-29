@@ -313,13 +313,16 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 			ev := func(p *Parsed, s *ArgStack) string {
 				polls := 0
 				stop := func() error { // (some would take minutes)
-					if polls++; p == plain && polls > 300 {
+					if polls++; polls > 300 && (p == plain || polls > 30000) {
 						return errors.New("too long")
 					}
 					return nil
 				}
 				v, err := p.Eval(&Context{Node: f, CtxItem: f, BC10: i%3 == 1, Pos: 1, Size: 1, ArgStack: s, Interrupt: stop, Vars: mapVars{"c": NodeSet{c}, "all": items, "m": js}})
 				if err != nil {
+					if polls > 300 {
+						return "too long"
+					}
 					return "error"
 				}
 				var out strings.Builder
@@ -338,6 +341,9 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 			disableLazy, disableEqIndex, disableLoopTest = true, true, true
 			want := ev(plain, NewArgStack())
 			disableLazy, disableEqIndex, disableLoopTest = false, false, false
+			if want == "too long" {
+				break
+			}
 			got := ev(p, stack)
 			if want == "error" {
 				errs++

@@ -2792,7 +2792,7 @@ func validReplacement(s string) bool {
 
 // wordComplementC is the explicit class body of XSD's \p{C} (surrogates left
 // out, a Go string cannot contain one), for the \W escape.
-func wordComplementC() string {
+var wordComplementC = sync.OnceValue(func() string {
 	set, _ := categoryRanges("C")
 	return classBody(clipSurrogates(set))
-}
+})

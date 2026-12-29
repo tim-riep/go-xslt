@@ -137,6 +137,10 @@ func fnURIResolveURI(c *Context, args []Object) (Object, error) {
 		}
 		return nil, fmt.Errorf("err:FONS0005: there is no static base URI to resolve %q against", relStr)
 	}
+	// Nothing is relative to a URI without a hierarchy (urn:x:y, mailto:a@b).
+	if b := splitURIRef(baseStr); b.hasScheme && !b.hasAuthority && !strings.Contains(b.path, "/") && !splitURIRef(relStr).hasScheme {
+		return nil, fmt.Errorf("err:FORG0002: %q cannot be resolved against %q, which has no hierarchy", relStr, baseStr)
+	}
 	resolved, err := ResolveURIRef(relStr, baseStr)
 	if err != nil {
 		return nil, err

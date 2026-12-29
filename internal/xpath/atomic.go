@@ -284,9 +284,17 @@ func NewDecimal(r *big.Rat) *Atomic {
 	return &Atomic{T: XSdecimal, d: r}
 }
 
+// NewDecimalFromString gives the xs:decimal s denotes, which holds no white space.
 func NewDecimalFromString(s string) (*Atomic, bool) {
+	// The usual lexical ("12.5", "-3"): the compact form directly.
 	if mant, scale, ok := plainDecimal(s); ok {
 		return newDecFast(mant, scale), true
+	}
+	// big.Rat reads more: 1/2, 0x1F, 1_000, 1e3.
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && c != '.' && c != '+' && c != '-' {
+			return nil, false
+		}
 	}
 	r, ok := new(big.Rat).SetString(s)
 	if !ok {

@@ -477,12 +477,6 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 		if err != nil {
 			return nil, castFailed(err)
 		}
-		if target == XSyearMonthDuration && d.Secs != 0 {
-			return nil, fmt.Errorf("err:FORG0001: yearMonthDuration with time component")
-		}
-		if target == XSdayTimeDuration && d.Months != 0 {
-			return nil, fmt.Errorf("err:FORG0001: dayTimeDuration with year/month component")
-		}
 		return NewDuration(target, d), nil
 
 	case target == XShexBinary:
@@ -903,18 +897,11 @@ func castToDecimal(a *Atomic) (*Atomic, error) {
 // form to xs:decimal.
 func decimalFromLexical(lex string) (*Atomic, error) {
 	s := xmltree.TrimSpace(lex)
-	if strings.ContainsAny(s, "eE") {
-		return nil, fmt.Errorf("err:FORG0001: decimal lexical may not use exponent %q", s)
-	}
-	if mant, scale, ok := plainDecimal(s); ok {
-		// The usual lexical ("12.5", "-3"): the compact form directly.
-		return newDecFast(mant, scale), nil
-	}
-	r, ok := new(big.Rat).SetString(s)
+	a, ok := NewDecimalFromString(s)
 	if !ok {
-		return nil, fmt.Errorf("err:FORG0001: invalid decimal %q", s)
+		return nil, fmt.Errorf("err:FORG0001: invalid xs:decimal %q", s)
 	}
-	return NewDecimal(r), nil
+	return a, nil
 }
 
 // pow10i64 holds the powers of ten an int64 mantissa can be scaled by.
@@ -1002,27 +989,8 @@ func doubleFromLexical(lex string, target AtomType) (*Atomic, error) {
 // xs:untypedAtomic lexical form denotes, or ok false where the cast is
 // FORG0001.
 func doubleOfLexical(lex string) (f float64, ok bool) {
-	s := xmltree.TrimSpace(lex)
-	switch s {
-	case "NaN":
-		return math.NaN(), true
-	case "INF", "+INF":
-		return math.Inf(1), true
-	case "-INF":
-		return math.Inf(-1), true
-	}
-	f = parseNumber(s)
-	if math.IsNaN(f) && s != "NaN" {
-		return 0, false
-	}
-	// Only the canonical INF forms are valid — Go's parser also accepts
-	// "Inf"/"Infinity", which XSD rejects (K2-SeqExprCast-215..218). "+INF"
-	// is valid in XSD 1.1 / XPath 3.1, so it is accepted (K2-SeqExprCast-231
-	// wants the 1.0 rejection, but the engine is 3.1 — net loser to strip).
-	if math.IsInf(f, 0) && s != "INF" && s != "+INF" && s != "-INF" {
-		return 0, false
-	}
-	return f, true
+	f = parseNumber(lex)
+	return f, f == f || xmltree.TrimSpace(lex) == "NaN"
 }
 
 // anyURIWellFormed applies the XPath-level xs:anyURI lexical check (F&O 19.2

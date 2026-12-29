@@ -165,10 +165,10 @@ func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (string,
 			}
 			// read marker up to ']'
 			j := i + 1
-			for j < len(picture) && picture[j] != ']' {
+			for j < len(picture) && picture[j] != ']' && picture[j] != '[' {
 				j++
 			}
-			if j >= len(picture) {
+			if j >= len(picture) || picture[j] == '[' {
 				return "", fmt.Errorf("err:FOFD1340: unclosed '[' in date/time picture %q", picture)
 			}
 			// Whitespace inside a variable marker is ignored (§9.8.4.1:

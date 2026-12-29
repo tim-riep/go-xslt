@@ -407,6 +407,9 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 	if i := strings.IndexByte(path, '#'); i >= 0 {
 		path, fragment = path[:i], path[i+1:]
 	}
+	if fileuri.IsRemote(path) {
+		return nil, "", "", fmt.Errorf("cannot read %s: %w", path, fileuri.ErrRemote)
+	}
 	path = fileuri.Join(baseDir, xmltree.TrimSpace(path))
 	abs, err := filepath.Abs(path)
 	if err != nil {

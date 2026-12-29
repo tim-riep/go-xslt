@@ -212,10 +212,10 @@ func xmlFields(s string) []string {
 }
 
 func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
-	if st == absentType {
+	if st.absent() {
 		// Using a declaration whose type reference never resolved IS the error
 		// the Missing family defers to validation time (cvc-type / src-resolve).
-		return invalidf("cvc-type", "the declaration's type %s is absent from the schema", st.name.Local[1:])
+		return invalidf("cvc-type", "the declaration has a type that the schema does not contain: %s", st.name.Local[1:])
 	}
 	if st == xsErrorType {
 		return invalidf("cvc-type", "xs:error has an empty value space")
@@ -765,61 +765,112 @@ func integerInRange(n int64, t xpath.AtomType) bool {
 }
 
 // validAnyURI10 checks the XSD 1.0 xs:anyURI lexical space: an RFC 2396
-// URI-reference (with RFC 2732's brackets tolerated) once the characters that
+// URI-reference, with RFC 2732's brackets, once the characters that
 // XLink §5.4 escapes are escaped: non-ASCII ones and those RFC 2396 §2.4.3
 // excludes, the space among them (Part 2 §3.2.17.1 says so in a note). A
 // backslash is one of those too, but the W3C suite has it invalid (anyURI_b006,
 // a ruling of its task force). XSD 1.1 dropped the constraint — callers gate on
 // 1.0.
 func validAnyURI10(s string) bool {
-	isAlpha := func(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
-	isHex := func(c byte) bool {
-		return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
-	}
+	colon, head := -1, true // the first ':' before any '/', '?' or '#'
+	path, fragment := true, false
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 0x80: // pre-escapable
-		case isAlpha(c), c >= '0' && c <= '9':
-		case strings.IndexByte("-_.!~*'();/?:@&=+$,#[]<>\" {}|^`", c) >= 0:
-		case c == '%':
-			if i+2 >= len(s) || !isHex(s[i+1]) || !isHex(s[i+2]) {
+		switch uriClass[s[i]] {
+		case uriColon:
+			if head {
+				colon, head = i, false
+			}
+		case uriEnd:
+			head = false
+			if s[i] != '/' {
+				path = false
+				if s[i] == '#' {
+					if fragment {
+						return false // one fragment only, and '#' is not escaped
+					}
+					fragment = true
+				}
+			}
+		case uriBracket:
+			if path && (colon < 0 || s[colon+1] == '/') && !bracketsOK(s) { // (not in "mailto:…")
+				return false
+			}
+		case uriPercent:
+			if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
 				return false // a bare '%' is not a uric (anyURI_b004)
 			}
 			i += 2
-		default:
+		case uriBad:
 			return false // a backslash (anyURI_b006)
 		}
 	}
-	// A ':' before any '/', '?' or '#' splits off a scheme, which must be
-	// ALPHA (alpha|digit|+|-|.)* and be followed by a non-empty part before any
-	// fragment (":a" and "b:" are invalid — anyURI_a003; a leading-digit
-	// pseudo-scheme is an invalid rel_segment — anyURI_a001).
-	head := s
-	if stop := strings.IndexAny(s, "/?#"); stop >= 0 {
-		head = s[:stop]
+	if colon < 0 {
+		return true
 	}
-	if ci := strings.IndexByte(head, ':'); ci >= 0 {
-		scheme := head[:ci]
-		if scheme == "" || !isAlpha(scheme[0]) {
-			return false
+	// The ':' splits off a scheme, which must be ALPHA (alpha|digit|+|-|.)* and
+	// be followed by a non-empty part before any fragment (":a" and "b:" are
+	// invalid — anyURI_a003; a leading-digit pseudo-scheme is an invalid
+	// rel_segment — anyURI_a001).
+	for i := 0; i < colon; i++ {
+		c := s[i]
+		if l := c | 0x20; l >= 'a' && l <= 'z' {
+			continue
 		}
-		for j := 1; j < len(scheme); j++ {
-			c := scheme[j]
-			if !(isAlpha(c) || c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.') {
-				return false
-			}
-		}
-		rest := s[ci+1:]
-		if f := strings.IndexByte(rest, '#'); f >= 0 {
-			rest = rest[:f]
-		}
-		if rest == "" {
+		if i == 0 || c != '+' && c != '-' && c != '.' && (c < '0' || c > '9') {
 			return false
 		}
 	}
-	return true
+	return colon > 0 && colon+1 < len(s) && s[colon+1] != '#'
 }
+
+// bracketsOK reports whether the square brackets before the query and fragment of
+// s stand where RFC 2732 has them, around the IPv6 address of an authority.
+func bracketsOK(s string) bool {
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	i := strings.Index(s, "//")
+	if i < 0 || i > 0 && s[i-1] != ':' {
+		return false
+	}
+	auth, rest, _ := strings.Cut(s[i+2:], "/")
+	auth = auth[strings.LastIndexByte(auth, '@')+1:]
+	end := strings.IndexByte(auth, ']')
+	return end > 1 && auth[0] == '[' && strings.Trim(auth[1:end], "0123456789abcdefABCDEF:.") == "" &&
+		(end+1 == len(auth) || auth[end+1] == ':') && !strings.ContainsAny(s[:i]+auth[end+1:]+rest, "[]")
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'f'
+}
+
+// uriClass sorts the bytes of an xs:anyURI for validAnyURI10.
+const (
+	uriPlain = iota
+	uriColon
+	uriEnd     // '/', '?', '#': no scheme behind it
+	uriPercent // '%'
+	uriBracket // '[', ']'
+	uriBad     // no character of a URI, nor one that XLink §5.4 escapes
+)
+
+var uriClass = func() (t [256]uint8) {
+	for c := range 0x80 {
+		t[c] = uriBad
+	}
+	for c := byte('a'); c <= 'z'; c++ {
+		t[c], t[c-0x20] = uriPlain, uriPlain
+	}
+	for c := byte('0'); c <= '9'; c++ {
+		t[c] = uriPlain
+	}
+	for _, c := range []byte("-_.!~*'();@&=+$,<>\" {}|^`") {
+		t[c] = uriPlain
+	}
+	t[':'], t['%'], t['['], t[']'] = uriColon, uriPercent, uriBracket, uriBracket
+	t['/'], t['?'], t['#'] = uriEnd, uriEnd, uriEnd
+	return
+}()
 
 func checkLexical(ok bool, prim xpath.AtomType, v string) error {
 	if !ok {
@@ -1057,9 +1108,9 @@ func (sch *Schema) cacheSimpleTypes() {
 			// atomic type whose primitive's lexical space is every string
 			// (checkPrimitiveLexical's string family), with no constraining
 			// facet and no assertion at this step, over a base that is the
-			// same (the base was visited first). absentType and xsErrorType
+			// same (the base was visited first). An absentType and xsErrorType
 			// are rejections of their own.
-			tt.allValid = tt.variety == vAtomic && tt != absentType && tt != xsErrorType &&
+			tt.allValid = tt.variety == vAtomic && !tt.absent() && tt != xsErrorType &&
 				tt.noFacets && len(tt.assertions) == 0 && stringFamilyPrim(prim) &&
 				(tt.base == nil || tt.base.allValid)
 		case *ComplexType:

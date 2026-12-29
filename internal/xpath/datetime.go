@@ -385,6 +385,11 @@ func parseDurationValue(t AtomType, s string) (Duration, error) {
 	if !ok {
 		return Duration{}, fmt.Errorf("invalid duration %q", s)
 	}
+	// What the two derived types leave out may not be there even as a zero
+	// (XSD 1.1 Part 2 §3.4.26, §3.4.27).
+	if t == XSyearMonthDuration && m[3]+m[4]+m[5]+m[6] != "" || t == XSdayTimeDuration && m[1]+m[2] != "" {
+		return Duration{}, fmt.Errorf("invalid %s %q", t, s)
+	}
 	neg := m[0] != ""
 	// The months component is an integer: a Y/M field that does not fit, or a
 	// total that overflows an int, is an invalid lexical rather than a silent

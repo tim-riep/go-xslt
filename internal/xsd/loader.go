@@ -737,7 +737,8 @@ type compiler struct {
 	// (inline in element declarations) — so whole-schema checks like the
 	// restriction validator see inline derivations too.
 	allCTs []*ComplexType
-	unread []unreadDoc // documents that could not be read
+	unread []unreadDoc           // documents that could not be read
+	absent map[xname]*SimpleType // see absentType
 	// attrGroupRefs is set (XSD 1.1) where some attribute groups refer to each
 	// other in a circle: which groups each refers to.
 	attrGroupRefs map[xname][]xname
@@ -1264,7 +1265,7 @@ func (c *compiler) fillElementCommon(decl *ElementDecl, node *xmltree.Node) (err
 		if err != nil {
 			return err
 		}
-		if st, ok := t.(*SimpleType); ok && st != absentType {
+		if st, ok := t.(*SimpleType); ok && !st.absent() {
 			if err := c.checkNotationUsable(st); err != nil {
 				return err
 			}
@@ -1435,7 +1436,7 @@ func checkValueConstraint(t Type, node *xmltree.Node, ver Version) error {
 			return invalidf("cos-valid-default.2.1", "a value constraint requires simple or mixed content")
 		}
 	}
-	if st == nil || st == absentType {
+	if st == nil || st.absent() {
 		return nil // complex/empty/absent content type: nothing to validate against
 	}
 	// An ID is unique per document, so a declaration that would hand the same ID
@@ -1463,7 +1464,7 @@ func (c *compiler) attributeType(node *xmltree.Node) (*SimpleType, error) {
 		if !ok {
 			return nil, invalidf("src-resolve", "attribute type must be simple")
 		}
-		if st != absentType {
+		if !st.absent() {
 			if err := c.checkNotationUsable(st); err != nil {
 				return nil, err
 			}
@@ -2316,7 +2317,7 @@ func (c *compiler) parseList(st *SimpleType, l *xmltree.Node) (err error) {
 		if it, ok = t.(*SimpleType); !ok {
 			return invalidf("src-resolve", "expected a simple type, got complex %s", itemRef)
 		}
-		if it != absentType {
+		if !it.absent() {
 			if _, open := c.open[it]; open {
 				return errCircularST()
 			}
@@ -2544,13 +2545,35 @@ func linkBase(st, base *SimpleType) {
 	st.base = base
 }
 
-// absentType is the sentinel bound where an element/attribute @type or a list
+// absentType makes the sentinel bound where an element/attribute @type or a list
 // @itemType names a component the schema set does not contain (the
 // Missing family): XSD 1.0's missing-sub-components rules keep such a schema
 // usable, and the error surfaces only when a declaration carrying the absent
 // type is actually exercised at validation time (SimpleType.check refuses it).
 // restriction/extension bases and every @ref stay fatal at compile time.
-var absentType = &SimpleType{name: xname{Local: "\x00absent"}}
+// There is one per name, and its own name says after a NUL which type is missing
+// and, if a schema document of its namespace was not read, why.
+func (c *compiler) absentType(n xname) *SimpleType {
+	if st := c.absent[n]; st != nil {
+		return st
+	}
+	if c.absent == nil {
+		c.absent = map[xname]*SimpleType{}
+	}
+	st := &SimpleType{name: xname{Local: "\x00" + n.String() + c.whyUnread(n.Space)}}
+	c.absent[n] = st
+	return st
+}
+
+// isAbsent reports whether t stands for a type the schema does not have.
+func isAbsent(t Type) bool {
+	st, ok := t.(*SimpleType)
+	return ok && st.absent()
+}
+
+func (st *SimpleType) absent() bool {
+	return st != nil && st.name.Local != "" && st.name.Local[0] == 0
+}
 
 // xsErrorType is XSD 1.1's xs:error: the type with an EMPTY value space. Any
 // element or attribute it governs is invalid — its whole purpose is the
@@ -2559,7 +2582,7 @@ var absentType = &SimpleType{name: xname{Local: "\x00absent"}}
 var xsErrorType = &SimpleType{name: xname{xsNS, "error"}, variety: vAtomic}
 
 // resolveTypeTolerant resolves a type reference, mapping a clean "no such
-// component" miss to the absentType sentinel. The tolerance never applies to
+// component" miss to an absentType. The tolerance never applies to
 // the XSD namespace (ctZ002: xs:strong) or to a namespace the referring
 // document cannot reach (addB009 stays a src-resolve error).
 func (c *compiler) resolveTypeTolerant(node *xmltree.Node, qname string) (Type, error) {
@@ -2575,7 +2598,7 @@ func (c *compiler) resolveTypeTolerant(node *xmltree.Node, qname string) (Type, 
 	n := resolveQName(node, qname)
 	if _, exists := c.sch.types[n]; !exists && n.Space != xsNS && c.reachableNS(n.Space) &&
 		!errors.Is(err, ErrUnsupported) && validQNameLexical(xmltree.TrimSpace(qname)) {
-		return absentType, nil
+		return c.absentType(n), nil
 	}
 	return nil, err
 }

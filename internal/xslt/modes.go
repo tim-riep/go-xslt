@@ -435,6 +435,9 @@ type patState struct {
 	copied copiedNS
 	// order is sortOrder's array.
 	order []int
+	// sorted is what an xsl:for-each sorted last.
+	sorted      sortMemo
+	orderAsPart bool // of sortOrder's last answer: see sortMemo.asPart
 	// names holds the names xsl:element and xsl:attribute made (madeName).
 	names    map[madeName]*xmltree.Name
 	nameText []byte // madeName's array

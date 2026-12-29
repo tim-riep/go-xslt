@@ -362,6 +362,9 @@ func (s *Schema) hintDocs(root *xmltree.Node) []sourceDoc {
 	}
 	var out []sourceDoc
 	for _, loc := range locs {
+		if fileuri.IsRemote(loc) {
+			continue
+		}
 		path := filepath.Clean(fileuri.Join(s.baseDir, loc))
 		if d, ok := s.loaded[path]; ok && d.err == nil {
 			out = append(out, sourceDoc{d.text, path}) // part of the compiled set
@@ -1335,15 +1338,17 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 // of primitive prim (for a list or a union: of its item or a member).
 func yearZeroPrim(prim xpath.AtomType) bool {
 	switch prim {
-	case xpath.XSdate, xpath.XSdateTime, xpath.XSgYear, xpath.XSgYearMonth, xpath.XSfloat, xpath.XSdouble:
+	case xpath.XSdate, xpath.XSdateTime, xpath.XSgYear, xpath.XSgYearMonth, xpath.XSfloat, xpath.XSdouble, xpath.XSanyURI:
 		return true
 	}
 	return false
 }
 
-// yearZeroOKSimple rejects the year 0000 in the date family under XSD 1.0 (1.1
-// adopts the proleptic calendar where it is valid); a type the
-// compile pass cached answers without resolving its primitive.
+// yearZeroOKSimple rejects what XSD 1.0 has not in the lexical space of a type and
+// 1.1 has: the year 0000 in the date family (1.1 adopts the proleptic calendar
+// where it is valid), "+INF", an xs:anyURI that is no URI reference (Part 2
+// §3.2.17.1). A type the compile pass cached answers without resolving its
+// primitive.
 func (s *Schema) yearZeroOKSimple(st *SimpleType, raw string) error {
 	if s.version != Version10 || st.cacheOK && !st.yearZero {
 		return nil // inlined at the call sites; the rule itself is below
@@ -1353,7 +1358,8 @@ func (s *Schema) yearZeroOKSimple(st *SimpleType, raw string) error {
 
 func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
 	if st.variety != vAtomic {
-		if !strings.Contains(raw, "0000") && !strings.Contains(raw, "+INF") {
+		if !strings.Contains(raw, "0000") && !strings.Contains(raw, "+INF") &&
+			validAnyURI10(raw) && (st.variety == vUnion || !strings.Contains(raw, ":")) {
 			return nil
 		}
 		if st.variety == vList {
@@ -1394,6 +1400,10 @@ func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
 		// (float018/double018; the 1.1-valid twins are version-gated).
 		if xmltree.TrimSpace(raw) == "+INF" {
 			return invalidf("cvc-datatype-valid", "\"+INF\" is not a valid float/double lexical in XSD 1.0")
+		}
+	case xpath.XSanyURI:
+		if v := collapseWhiteSpace(raw); !validAnyURI10(v) {
+			return invalidf("cvc-datatype-valid", "%q is not a valid xs:anyURI in XSD 1.0", v)
 		}
 	}
 	return nil

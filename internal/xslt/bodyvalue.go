@@ -38,7 +38,7 @@ func isSequenceSelect(in instruction) bool {
 
 // valueShaped reports whether every way through body is variables and then no
 // more than one xsl:sequence with a select or, with text, one instruction that
-// makes a text node (textOf).
+// makes a text node (textOf); the body of an xsl:for-each is such a way too.
 func valueShaped(body []instruction, text bool) bool {
 	for i, in := range body {
 		switch n := in.(type) {
@@ -49,6 +49,10 @@ func valueShaped(body []instruction, text bool) bool {
 				return false
 			}
 		case *ifInstr:
+			if !valueShaped(n.body, text) {
+				return false
+			}
+		case *forEach:
 			if !valueShaped(n.body, text) {
 				return false
 			}
@@ -337,4 +341,62 @@ func (eng *engine) joinValue(frag *xmltree.Node, long xpath.Object, after *xmltr
 	}
 	xmltree.AssignOrder(after)
 	return eng.argStack.Join(xpath.Items(fragAsSequence(frag)), long, xpath.Items(fragAsSequence(after)))
+}
+
+// A valueList gathers the values an xsl:for-each's body gives for one item after the
+// other into a sequence.
+type valueList struct {
+	str   bool // see textValue
+	nodes xpath.NodeSet
+	items xpath.Sequence // instead of nodes, once there is something else
+}
+
+func (l *valueList) add(v xpath.Object) {
+	if ns, ok := v.(xpath.NodeSet); ok && l.items == nil && !hasCarrier(ns) {
+		l.nodes = append(l.nodes, ns...)
+		return
+	}
+	switch v := v.(type) {
+	case xpath.Sequence:
+		if len(v) == 0 {
+			return
+		}
+		l.toItems()
+		l.items = append(l.items, v...)
+	case *xpath.Atomic:
+		l.toItems()
+		l.items = append(l.items, v)
+	default:
+		l.toItems()
+		l.items = append(l.items, xpath.Items(v)...)
+	}
+}
+
+func (l *valueList) toItems() {
+	if l.items == nil {
+		l.items = make(xpath.Sequence, len(l.nodes), len(l.nodes)+4)
+		for i, n := range l.nodes {
+			l.items[i] = n
+		}
+		l.nodes = nil
+	}
+}
+
+func (l *valueList) object() xpath.Object {
+	switch {
+	case len(l.items) > 0:
+		return xpath.FromItems(l.items)
+	case len(l.nodes) > 0:
+		return l.nodes
+	}
+	return xpath.EmptySequence
+}
+
+// isContextItem reports whether body is <xsl:sequence select="."/>.
+func isContextItem(body []instruction) bool {
+	if len(body) != 1 {
+		return false
+	}
+	s, ok := body[0].(*sequenceInstr)
+	return ok && s.sel != nil && s.tail == 0 && s.sel.IsContextItem()
 }

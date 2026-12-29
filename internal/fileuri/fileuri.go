@@ -9,6 +9,7 @@
 package fileuri
 
 import (
+	"errors"
 	"net/url"
 	"path/filepath"
 	"runtime"
@@ -55,6 +56,16 @@ func Join(dir, ref string) string {
 		}
 	}
 	return filepath.Join(dir, p)
+}
+
+// ErrRemote is the error of a reference to something on the network where only files
+// are read: the modules of a stylesheet, the documents of a schema.
+var ErrRemote = errors.New("only files are read here, not http or https URIs; use a local copy")
+
+// IsRemote reports whether ref is an http or https URI.
+func IsRemote(ref string) bool {
+	ref = strings.TrimLeft(ref, " \t\r\n")
+	return len(ref) > 7 && (strings.EqualFold(ref[:7], "http://") || strings.EqualFold(ref[:8], "https://"))
 }
 
 func fromPath(p string, windows bool) string {

@@ -22,6 +22,10 @@ The settings are in the `Security` field of `engine.Request`,
 it was compiled with, also for the schema documents an instance names in
 `xsi:schemaLocation`.
 
+A document whose `DOCTYPE` names a DTD of XHTML by its public identifier can use
+the entities of XHTML (`&nbsp;`, `&eacute;`) although the DTD is not read: they
+are built in.
+
 ```go
 res := engine.Transform(engine.Request{
 	Stylesheet: src,
@@ -95,7 +99,7 @@ A stylesheet can loop or recurse without end. `Limits` (a field of
 
 | Field | Default | Bounds |
 |---|---|---|
-| `MaxSteps` | 20,000,000 instructions | endless loops, e.g. an unbounded `xsl:iterate` |
+| `MaxSteps` | 20,000,000 instructions | endless loops, e.g. an unbounded `xsl:iterate`; a very large job may need more |
 | `MaxDepth` | 10,000 levels | endless recursion of templates and functions; it can only be lowered |
 | `MaxOutputBytes` | no limit | the size of the results: the principal result and all `xsl:result-document` outputs together |
 

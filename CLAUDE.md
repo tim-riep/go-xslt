@@ -679,7 +679,7 @@ Desktop GUI (**run from `desktop/`**):
   `maxParseDepth` (5,000 nested ExprSingle in the XPath parser),
   `maxCallDepth` (10,000 inline-function calls; the counter travels with the
   function value, `Context.calls`), and the XSLT engine's per-run `budget`
-  (`Limits` — MaxSteps 20 M, MaxDepth 10,000, lower only), which nested
+  (`Limits` — MaxSteps 20 M, MaxDepth 10,000, the depth lower only), which nested
   `fn:transform` runs SHARE. All limit errors are XPDY0130 (not XTDE0040,
   which means "no such initial template"). `engine/limits_test.go`'s
   The regex backtracker keeps a stack of its own, bounded in steps and size.
@@ -2733,6 +2733,29 @@ Desktop GUI (**run from `desktop/`**):
   DITA, invoices, tax documents) get the verdict of a second validator. Tests:
   multidoc_test.go, loopnode_test.go, textbody_test.go, looptest_test.go,
   lookup_test.go, compare_memo_test.go.
+- **Round 79's rules** (SchXslt, stylesheets of the npm registry, notations of values).
+  *Notations*: a string becomes a number only through `parseNumber` (xs:double, INF beyond the
+  largest value) and `NewDecimalFromString`: never strconv.ParseFloat or big.Rat.SetString on a
+  text of the user, which read 0x1F, 1_000, 1/2 and Infinity as well.
+  `parseDurationValue` knows which components its type has (P0M is no xs:dayTimeDuration).
+  `ietfScanner` is the grammar of fn:parse-ietf-date, production by production. Compared with
+  another processor on tens of thousands of changed literals of every type and picture.
+  *XSD 1.0's own lexical spaces* are asked for in `yearZeroOKSimple` (the year 0000, "+INF"),
+  xs:anyURI too (`validAnyURI10`; before, only the values of an enumeration were).
+  *Loops as values* (bodyvalue.go): `forEach.valued` is an xsl:for-each whose body gives a
+  value (`valueShaped`); inside a typed body it fills a `valueList` instead of a tree, and
+  with `itself` (`<xsl:sequence select="."/>`) the sorted list is the value. A `sortMemo`
+  (sortmemo.go) keeps the last list sorted by keys that depend on the node alone
+  (`Parsed.OfNode`, `fixedOrder`): the same list again, or a part of the result, is not
+  sorted again. `orderAsPart` says that the columns compare alike in a part: a new way to
+  compare a column that depends on the OTHER keys of the list must clear it.
+  *What is not read says so*: an http(s) location where only files are read is
+  `fileuri.ErrRemote`; `compiler.absentType(name)` is the type nothing declares (one per
+  name; ask `st.absent()`), and its message names the schema document that was not used.
+  *XHTML's entities* (xmltree/xhtmlents.go): a DTD named by one of XHTML's public
+  identifiers and not read supplies its 248 characters (XML 1.0 §4.2.2); entities are looked
+  up with `dtd.lookup`, never in the map. Tests: numberlex_test.go, sortmemo_test.go,
+  anyuri_test.go, xhtmlents_test.go, `TestBodyValueMatchesTree`, engine/remoterefs_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

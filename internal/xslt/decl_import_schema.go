@@ -348,6 +348,9 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	if !hasLoc || loc == "" {
 		return c.hostSchemaFor(ns)
 	}
+	if fileuri.IsRemote(loc) {
+		return c.hostSchemaFor(ns)
+	}
 	path := loc
 	if dir != "" {
 		path = fileuri.Join(dir, path)

@@ -89,7 +89,7 @@ func (s *strbGrpState) close(eng *engine, out *xmltree.Node) error {
 	// size is the number of groups closed SO FAR, never the real total: how
 	// many groups a forward-only stream still holds is unknowable. It is
 	// unobservable because strbExprSafe rejects last().
-	err := eng.forEachIteration(s.feg.body, rt{node: group[0], pos: s.idx, size: s.idx}, out)
+	err := eng.forEachIteration(s.feg.body, rt{node: group[0], pos: s.idx, size: s.idx}, out, nil)
 	eng.curGroup, eng.curGroupOK, eng.curKey, eng.curKeyOK = prevGroup, prevOK, prevKey, prevKeyOK
 	if s.release != nil {
 		for _, n := range group {

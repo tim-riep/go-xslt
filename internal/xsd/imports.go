@@ -221,11 +221,14 @@ func vcTypeAvailable(name xname, ver Version) bool {
 	return ok && (ver == Version11 || !xsd11OnlyBuiltin[name.Local])
 }
 
-// readSchema reads the schema document at path behind the Schema's file guard,
+// readSchema reads the schema document at path, which loc names, behind the Schema's file guard,
 // once per compile, and records the outcome in Schema.loaded. A merge with an
 // instance's hints starts from the record of the compiled schema, a failed
 // read included: the documents of the compiled set are not read again.
-func (c *compiler) readSchema(path string) (string, error) {
+func (c *compiler) readSchema(loc, path string) (string, error) {
+	if fileuri.IsRemote(loc) {
+		return "", fileuri.ErrRemote
+	}
 	if d, ok := c.sch.loaded[path]; ok {
 		return d.text, d.err
 	}
@@ -251,16 +254,34 @@ func (c *compiler) explainUnread(err error) {
 	}
 	for _, d := range c.unread {
 		if d.ns != "" && strings.Contains(e.Message, "{"+d.ns+"}") || d.ns == "" && !strings.Contains(e.Message, "{") {
-			why := "it does not exist"
-			if errors.Is(d.err, fsaccess.ErrOutsideRoots) {
-				why = "it is outside of the allowed directories"
-			} else if !errors.Is(d.err, fs.ErrNotExist) {
-				why = "it could not be read"
-			}
-			e.Message += " (the schema document " + strconv.Quote(xmltree.TrimSpace(d.loc)) + " was not used: " + why + ")"
+			e.Message += d.why()
 			return
 		}
 	}
+}
+
+// whyUnread says which schema document of the namespace ns was not read, and why, or
+// nothing.
+func (c *compiler) whyUnread(ns string) string {
+	for _, d := range c.unread {
+		if d.ns == ns {
+			return d.why()
+		}
+	}
+	return ""
+}
+
+func (d unreadDoc) why() string {
+	why := "it could not be read"
+	switch {
+	case errors.Is(d.err, fileuri.ErrRemote):
+		why = "it is not a local file"
+	case errors.Is(d.err, fsaccess.ErrOutsideRoots):
+		why = "it is outside of the allowed directories"
+	case errors.Is(d.err, fs.ErrNotExist):
+		why = "it does not exist"
+	}
+	return " (the schema document " + strconv.Quote(xmltree.TrimSpace(d.loc)) + " was not used: " + why + ")"
 }
 
 func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*schemaDoc, visited map[string]bool, adoptNs string) error {
@@ -431,7 +452,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				continue // it could not be read
 			}
 			visited[path] = true
-			data, err := c.readSchema(path)
+			data, err := c.readSchema(loc, path)
 			if err != nil {
 				ns, _ := ch.AttrLocal("namespace")
 				if ch.Local() != "import" {
@@ -504,7 +525,7 @@ func (c *compiler) collectOverride(ch *xmltree.Node, sd *schemaDoc, path, loc st
 		return nil
 	}
 	visited[key] = true
-	data, err := c.readSchema(path)
+	data, err := c.readSchema(loc, path)
 	if err != nil {
 		c.unread = append(c.unread, unreadDoc{sd.tns, loc, err})
 		return nil // unresolvable location: components simply unavailable

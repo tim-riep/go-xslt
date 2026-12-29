@@ -31,6 +31,7 @@ type entity struct {
 	name     string
 	text     string // the replacement text (§4.5)
 	path     string // the file of an external one
+	public   string // and its public identifier
 	external bool
 	unparsed bool
 	loaded   bool // text was read, or missing is set
@@ -133,7 +134,7 @@ func (e *entity) referenced() []string {
 // nothing declares it. Entities may refer to each other in a chain of any
 // length: the walk keeps a stack of its own.
 func (d *dtd) resolve(name string, files *fsaccess.Guard, xml11 bool) (*entity, error) {
-	root := d.entities[name]
+	root := d.lookup(name)
 	if root == nil || root.state == entityDone {
 		return root, nil
 	}
@@ -170,7 +171,7 @@ func (d *dtd) resolve(name string, files *fsaccess.Guard, xml11 bool) (*entity, 
 			stack = stack[:len(stack)-1]
 			continue
 		}
-		next := d.entities[top.refs[0]]
+		next := d.lookup(top.refs[0])
 		top.refs = top.refs[1:]
 		if next == nil {
 			continue
@@ -222,7 +223,7 @@ func (d *dtd) finish(e *entity, xml11 bool) error {
 		if predefined[name] != "" {
 			continue
 		}
-		f := d.entities[name]
+		f := d.lookup(name)
 		if f == nil {
 			e.bad = "the entity " + name + ", which the entity " + e.name + " refers to, is not declared"
 			return nil
@@ -276,7 +277,7 @@ func (d *dtd) finish(e *entity, xml11 bool) error {
 			value.WriteString(char)
 			attr.WriteString(char)
 		} else {
-			f := d.entities[ref]
+			f := d.lookup(ref)
 			value.WriteString(f.value)
 			attr.WriteString(f.attr)
 			spaces = spaces || f.attr != f.value
@@ -311,7 +312,7 @@ func (d *dtd) splice(e *entity) error {
 			if n == 0 || i+1+n >= len(e.text) || e.text[i+1+n] != ';' {
 				continue // a character reference, or what the tokenizer refuses
 			}
-			f := d.entities[e.text[i+1:i+1+n]]
+			f := d.lookup(e.text[i+1 : i+1+n])
 			if f == nil || !f.markup {
 				continue
 			}
@@ -449,7 +450,7 @@ func (r *dtdReader) attrValue(lit string, xml11 bool) (string, error) {
 // for the values of attributes. Where nothing declares an entity the reference
 // stays, and the tokenizer reports it.
 func (d *dtd) expand(src string, files *fsaccess.Guard, xml11 bool) (out string, err error) {
-	if len(d.entities) == 0 {
+	if len(d.entities) == 0 && d.unread == "" && !d.xhtml {
 		return src, nil
 	}
 	fail := func(at int, msg string) error {
@@ -475,6 +476,8 @@ func (d *dtd) expand(src string, files *fsaccess.Guard, xml11 bool) (out string,
 		switch {
 		case err != nil:
 			return next, err
+		case e == nil && d.unread != "":
+			return next, fail(i, "the entity "+name+" is not declared: the external subset "+d.unread+" of the DTD was not read")
 		case e == nil:
 			return next, nil
 		case e.bad != "":

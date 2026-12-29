@@ -588,6 +588,10 @@ type forEach struct {
 	sorts []sortKey
 	body  []instruction
 	el    *xmltree.Node
+	// valued says that body is valueShaped, itself that it is no more than
+	// <xsl:sequence select="."/>, and fixed that the order of the sorts depends on
+	// nothing but the nodes sorted (sortMemo).
+	valued, itself, fixed bool
 }
 type ifInstr struct {
 	test *xpath.Parsed
@@ -3029,6 +3033,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 			return nil, err
 		}
 		fe.body = body
+		fe.valued, fe.itself, fe.fixed = valueShaped(body, true), isContextItem(body), fixedOrder(sorts)
 		return fe, nil
 	case "if":
 		test, err := c.requireExpr(el, "test")

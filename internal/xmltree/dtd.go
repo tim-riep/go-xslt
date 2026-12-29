@@ -30,7 +30,9 @@ type dtd struct {
 	elemOnly map[string]bool
 	unparsed map[string]UnparsedEntity
 
-	external bool // declares or refers to something outside the document
+	external bool   // declares or refers to something outside the document
+	xhtml    bool   // has the character entities of XHTML (see lookup)
+	unread   string // the external subset, if it was not read
 	baseDir  string
 	repair   *strings.Replacer // see parseRepairing
 	budget   *expansion
@@ -97,8 +99,9 @@ type dtdReader struct {
 	params  map[string]*entity
 	files   *fsaccess.Guard
 	xml11   bool
-	include int // open INCLUDE sections
-	bad     int // how far entityValue or attrValue came in the literal
+	include int    // open INCLUDE sections
+	public  string // the public identifier of the external subset
+	bad     int    // how far entityValue or attrValue came in the literal
 }
 
 // doctypeAt returns the offset of src's document type declaration, -1 if there
@@ -323,6 +326,7 @@ func (r *dtdReader) load(e *entity) error {
 	e.loaded = true
 	text, ok, err := r.loadFile(e.path, r.files)
 	e.text, e.missing = text, !ok
+	r.xhtml = r.xhtml || !ok && xhtmlPublic(e.public)
 	return err
 }
 
@@ -373,10 +377,11 @@ func (r *dtdReader) document() (sys string, err error) {
 		return "", err
 	}
 	if got && (r.at() == 'S' || r.at() == 'P') {
-		if _, sys, err = r.externalID(false); err != nil {
+		public := ""
+		if public, sys, err = r.externalID(false); err != nil {
 			return "", err
 		}
-		r.external = true
+		r.external, r.public = true, public
 		if _, err := r.space(); err != nil {
 			return "", err
 		}
@@ -402,6 +407,7 @@ func (r *dtdReader) externalSubset(sys string) error {
 	path := entityPath(r.baseDir, sys)
 	text, ok, err := r.loadFile(path, r.files)
 	if err != nil || !ok {
+		r.unread, r.xhtml = sys, r.xhtml || xhtmlPublic(r.public)
 		return err
 	}
 	r.in = append(r.in, dtdInput{text: text, dir: filepath.Dir(path), file: true, between: true, what: "in the external subset " + sys})
@@ -729,7 +735,7 @@ func (r *dtdReader) entityDecl() error {
 		if err != nil {
 			return err
 		}
-		e.external, e.path = true, entityPath(dir, sys)
+		e.external, e.path, e.public = true, entityPath(dir, sys), public
 		got, err := r.space()
 		if err != nil {
 			return err

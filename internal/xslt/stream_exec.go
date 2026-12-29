@@ -1701,7 +1701,7 @@ func (run *strbRun) processOne(eng *engine, inner instruction, it *strbIterState
 	r := rt{node: rec, pos: run.idx, size: run.idx}
 	switch c := inner.(type) {
 	case *forEach:
-		return false, eng.forEachIteration(c.body, r, out)
+		return false, eng.forEachIteration(c.body, r, out, nil)
 	case *applyTemplates:
 		return false, eng.applyToNodes(xpath.NodeSet{rec}, eng.resolveMode(c.mode), out, nil)
 	case *copyOf:

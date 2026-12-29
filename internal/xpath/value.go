@@ -153,13 +153,32 @@ func ToNumber(o Object) float64 {
 	return math.NaN()
 }
 
+// parseNumber gives the xs:double a string denotes, NaN for one that denotes
+// none. strconv reads more than the lexical space of xs:double, all of it with
+// a letter or an underscore: 0x1p3, 1_000, Infinity. A number beyond the largest
+// double is an infinity (XSD 1.1 Part 2 §3.3.5.2, floatingPointRound).
 func parseNumber(s string) float64 {
 	t := xmltree.TrimSpace(s)
-	if t == "" {
-		return math.NaN()
+	// Up to 15 digits: both numbers are exact, so the quotient is rounded once.
+	if m, scale, ok := plainDecimal(t); ok && m < 1e15 && m > -1e15 && (m != 0 || t[0] != '-') {
+		if scale == 0 {
+			return float64(m)
+		}
+		return float64(m) / float64(pow10i64[scale])
+	}
+	for i := 0; i < len(t); i++ {
+		if c := t[i]; c > '9' && c|0x20 != 'e' {
+			switch t {
+			case "INF", "+INF":
+				return math.Inf(1)
+			case "-INF":
+				return math.Inf(-1)
+			}
+			return math.NaN()
+		}
 	}
 	f, err := strconv.ParseFloat(t, 64)
-	if err != nil {
+	if err != nil && !math.IsInf(f, 0) {
 		return math.NaN()
 	}
 	return f

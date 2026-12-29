@@ -2658,7 +2658,7 @@ func (c *compiler) checkSubstitutionGroups() error {
 			if m.typ == nil || typeIdentityEqual(m.typ, h.typ) {
 				continue
 			}
-			if m.typ == absentType || h.typ == absentType {
+			if isAbsent(m.typ) || isAbsent(h.typ) {
 				continue
 			}
 			// e-props-correct.4

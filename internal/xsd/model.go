@@ -729,7 +729,7 @@ func (v *SchemaView) Unresolved() []string {
 		if t == nil {
 			return
 		}
-		if t == absentType {
+		if t.absent() {
 			out = append(out, where)
 			return
 		}

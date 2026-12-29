@@ -34,6 +34,18 @@ func TestBodyValueMatchesTree(t *testing.T) {
 		`<xsl:variable name="v" select="$n"/><xsl:value-of select="$v, @id"/>`,
 		`<xsl:choose><xsl:when test="$n = 1"><xsl:text>5</xsl:text></xsl:when><xsl:when test="$n = 2"><xsl:value-of select="()"/></xsl:when><xsl:otherwise><xsl:value-of select="$n, $n" separator=""/></xsl:otherwise></xsl:choose>`,
 		`<xsl:value-of select="map{}"/>`,
+		`<xsl:for-each select="$many"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:for-each select="$many"><xsl:sort select="string-length(@id)" order="descending"/><xsl:sort select="@id"/><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:for-each select="$many/a"><xsl:sort select="number(substring(@id, 2)) mod 7" data-type="number"/><xsl:variable name="v" select=".."/><xsl:sequence select="$v/@id, $v"/></xsl:for-each>`,
+		`<xsl:for-each select="1 to $n"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:for-each select="3, 'b', 2.5"><xsl:if test="position() ne $n"><xsl:sequence select="., position(), last()"/></xsl:if></xsl:for-each>`,
+		`<xsl:for-each select="1 to $n"><xsl:sort select="-."/><xsl:value-of select="."/></xsl:for-each>`,
+		`<xsl:for-each select="$many[position() le $n]"><xsl:variable name="i" select="."/><xsl:for-each select="1 to 2"><xsl:choose><xsl:when test=". = 1"><xsl:sequence select="$i"/></xsl:when><xsl:otherwise>x</xsl:otherwise></xsl:choose></xsl:for-each></xsl:for-each>`,
+		`<xsl:for-each select="map{'a': 1}, [1, 2], 3"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:for-each select="$many/text(), $many/a/text()"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:for-each select="$many"><xsl:sequence select="1 div 0"/></xsl:for-each>`,
+		`<xsl:for-each select="()"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:variable name="v" select="2"/><xsl:for-each select="$many[@id = $v]/@id"><xsl:sequence select="."/></xsl:for-each>`,
 	}
 	types := []string{"item()*", "xs:string", "xs:string?", "node()*", "element()*", "xs:string*", "xs:integer*", "xs:anyAtomicType*", "element()?", ""}
 	holders := map[string]string{
