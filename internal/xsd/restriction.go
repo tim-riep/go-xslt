@@ -1,6 +1,7 @@
 package xsd
 
-// Particle Valid (Restriction) — XSD 1.0 §3.9.6 / 1.1 §3.9.6. When a complex type
+// Particle Valid (Restriction) by the particles, for XSD 1.1 (that of 1.0 is in
+// restrict10.go). When a complex type
 // derives another by restriction, the derived content model must be a valid
 // restriction of the base's: an order/structure-preserving mapping where each
 // derived particle restricts a corresponding base particle and every unmapped
@@ -13,14 +14,12 @@ package xsd
 
 // restrictionChecker carries the schema through the particle-restriction
 // recursion so element comparisons can consult substitution groups (and their
-// blocking rules). The zero flags are the default comparison context.
+// blocking rules).
 type restrictionChecker struct {
-	sch *Schema
-	// inMapAndSum marks that the comparison sits inside a MapAndSum mapping
-	// (seq restricting choice); XSD 1.0 does not grant substitution-group
-	// equivalence there (particlesZ028 is invalid in 1.0, valid in 1.1).
-	inMapAndSum bool
-	refused     []xname // see contentSubset
+	sch      *Schema
+	refused  []xname            // see contentSubset
+	optional map[*particle]bool // see emptiable10
+	single   map[*particle]bool // elements without their substitution group (substChoice10)
 }
 
 // normalizeParticle collapses "pointless" particles: a model group occurring
@@ -92,16 +91,6 @@ func flattenSeq(p *particle) *particle {
 // false rejection (a 1..1 group ref wrapping one element restricting that
 // element) but can never newly reject a mapping the raw pass accepted.
 func (rc *restrictionChecker) particleRestrictsOK(r, b *particle) bool {
-	if rc.sch != nil && rc.sch.version == Version10 {
-		// Nothing but a wildcard has one as its restriction (the table of §3.9.6),
-		// where a sequence or choice of one member is that member (clause 2.2.2).
-		if nr, nb := normalizeParticle(r), normalizeParticle(b); nr != nil && nb != nil {
-			_, any := nr.term.(*wildcard)
-			if _, group := nb.term.(*modelGroup); any && group && nr.max != 0 {
-				return false
-			}
-		}
-	}
 	if rc.particleRestrictsOKRaw(r, b) {
 		return true
 	}
@@ -344,18 +333,8 @@ func (rc *restrictionChecker) groupRestrictsGroup(r, b *modelGroup) bool {
 			return rc.recurseSeq(r.particles, b.particles) ||
 				rc.recurseSeqLenient(r.particles, b.particles)
 		case cChoice:
-			// rcase-RecurseLax is ORDER-PRESERVING in 1.0 (particlesT002/T009);
-			// 1.1 subsumption is order-free.
-			if rc.sch != nil && rc.sch.version == Version10 {
-				return rc.recurseChoiceOrdered(r.particles, b.particles)
-			}
 			return rc.recurseChoice(r.particles, b.particles)
 		case cAll:
-			// rcase-Recurse (all:all) is order-preserving in 1.0 too
-			// (particlesS002); 1.1 keeps the unordered mapping (all221 fan-in).
-			if rc.sch != nil && rc.sch.version == Version10 {
-				return rc.recurseSeq(r.particles, b.particles)
-			}
 			return rc.recurseUnordered(r.particles, b.particles)
 		}
 	}
@@ -363,11 +342,7 @@ func (rc *restrictionChecker) groupRestrictsGroup(r, b *modelGroup) bool {
 		return rc.recurseUnordered(r.particles, b.particles)
 	}
 	if r.compositor == cSeq && b.compositor == cChoice {
-		prev := rc.inMapAndSum
-		rc.inMapAndSum = true
-		ok := rc.mapAndSumMapping(r, b)
-		rc.inMapAndSum = prev
-		return ok
+		return rc.mapAndSumMapping(r, b)
 	}
 	// Every other compositor pairing (choice:seq, all:seq, all:choice, choice:all)
 	// is Forbidden by the Particle Valid (Restriction) case table (§3.9.6).
@@ -429,13 +404,9 @@ func (rc *restrictionChecker) elementRestrictsElement(re, bt *ElementDecl) bool 
 
 // substitutableFor reports whether derived element re may stand in for base
 // element bt through bt's substitution group (transitive, honoring @block and
-// abstract). In XSD 1.0 this equivalence is not granted inside a MapAndSum
-// mapping (particlesZ028).
+// abstract).
 func (rc *restrictionChecker) substitutableFor(re, bt *ElementDecl) bool {
 	if rc.sch == nil {
-		return false
-	}
-	if rc.inMapAndSum && rc.sch.version == Version10 {
 		return false
 	}
 	return rc.sch.matchesElementName(bt, re.name)
@@ -454,13 +425,7 @@ func (rc *restrictionChecker) leavesSubstitutableFor(r *particle, bt *ElementDec
 		switch t := p.term.(type) {
 		case *ElementDecl:
 			if t.name == bt.name {
-				// The base element itself as a leaf: the 1.0 case table holds
-				// group:elt Forbidden unless the group is the head's
-				// substitution expansion (particlesHb011 invalid, elemZ027a
-				// valid); 1.1 subsumption admits it.
-				if rc.sch != nil && rc.sch.version == Version10 {
-					ok = false
-				} else if !typeRestrictsFrom(t.typ, bt.typ) {
+				if !typeRestrictsFrom(t.typ, bt.typ) {
 					ok = false
 				}
 			} else if !rc.substitutableFor(t, bt) {
@@ -638,31 +603,6 @@ func particleElementBounds(p *particle) (min, max int) {
 		max = cmax * p.max
 	}
 	return
-}
-
-// recurseChoiceOrdered: every R branch restricts some B branch, in an
-// order-preserving mapping where each base branch is used at most once
-// (XSD 1.0 rcase-RecurseLax).
-func (rc *restrictionChecker) recurseChoiceOrdered(rs, bs []*particle) bool {
-	bi := 0
-	for _, rp := range rs {
-		if matchesOnlyEmpty(rp) {
-			continue // a removed branch just drops that option
-		}
-		matched := false
-		for bi < len(bs) {
-			if rc.particleRestrictsOK(rp, bs[bi]) {
-				matched = true
-				bi++
-				break
-			}
-			bi++
-		}
-		if !matched {
-			return false
-		}
-	}
-	return true
 }
 
 // recurseChoice: every R branch restricts some B branch (order-independent).

@@ -2318,8 +2318,12 @@ libxslt's time to where it is now:
   gives for them, a test may name only types and functions of the language, names
   in enumerations are compared with their namespaces, and an extension that adds
   nothing no longer makes optional content required.
+- a seventieth round wrote the rules of XSD 1.0 for restricting a content model
+  anew, by the table of the specification, and compared 100,000 random pairs of
+  types with a second validator: three more cases of the W3C suite pass, two of
+  39,401 are left.
 
-The sixth to sixty-ninth rounds were each measured on Linux (a 4-core x86-64
+The sixth to seventieth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

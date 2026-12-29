@@ -335,3 +335,83 @@ func TestOpenContentRules(t *testing.T) {
 		{"extension-unites", ver11, base(open("suffix", `<any namespace="u" processContents="lax"/>`)) + ext(open("suffix", `<any namespace="##local" processContents="lax"/>`)+ruleSeq(ruleB)), "", []string{`+<t:r><a/><b/><x/><u:x/></t:r>`, `-<t:r><a/><b/><t:x/></t:r>`}},
 	})
 }
+
+// TestParticleRestriction10 covers Particle Valid (Restriction) of XSD 1.0
+// (Structures 1.0 §3.9.6): what groups the clause calls pointless, and the table
+// of the two kinds of particles.
+func TestParticleRestriction10(t *testing.T) {
+	ch := func(body string) string { return "<choice>" + body + "</choice>" }
+	occ := func(o, group string) string { return strings.Replace(group, ">", " "+o+">", 1) }
+	opt := func(name string) string { return `<element name="` + name + `" minOccurs="0"/>` }
+	wild := `<any namespace="##other" processContents="lax"/>`
+	subst := `<element name="h"/><element name="m" substitutionGroup="t:h"/><element name="n" substitutionGroup="t:h"/>`
+	h, m, n := `<element ref="t:h"/>`, `<element ref="t:m"/>`, `<element ref="t:n"/>`
+	many := `minOccurs="0" maxOccurs="unbounded"`
+	ruleC := `<element name="c"/>`
+	const no = "derivation-ok-restriction"
+	var rules []schemaRule
+	for _, r := range []struct {
+		name, base, own string
+		ok              bool
+	}{
+		{"same", ruleSeq(ruleA + ruleB), ruleSeq(ruleA + ruleB), true},
+		{"optional-left-out", ruleSeq(ruleA + opt("b")), ruleSeq(ruleA), true},
+		{"required-left-out", ruleSeq(ruleA + ruleB), ruleSeq(ruleA), false},
+		{"other-order", ruleSeq(opt("a") + opt("b")), ruleSeq(opt("b") + opt("a")), false},
+		{"wider-occurrence", ruleSeq(ruleA), ruleSeq(opt("a")), false},
+		// Choices: branches may go, their order may not change.
+		{"branch-left-out", ch(ruleA + ruleB + ruleC), ch(ruleA + ruleC), true},
+		{"branches-turned", ch(ruleA + ruleB), ch(ruleB + ruleA), false},
+		{"two-for-one-branch", ch(ruleA + ruleB), ch(ruleA + ruleA), false},
+		// A choice of one member is that member.
+		{"one-element-branch", ch(ruleA + ruleB), ch(ruleA), true},
+		{"one-sequence-branch", ch(ruleSeq(opt("a")+opt("b")) + ruleSeq(opt("c")+opt("d"))), ch(ruleSeq(opt("a") + opt("b"))), false},
+		{"one-sequence-branch-of-required", ch(ruleSeq(ruleA+ruleB) + ruleSeq(ruleC)), ch(ruleSeq(ruleA + ruleB)), false},
+		{"one-repeated-branch", ch(occ(many, ruleSeq(ruleA+ruleB)) + ruleC), ch(occ(many, ruleSeq(ruleA+ruleB))), false},
+		{"sequence-in-a-choice-that-is-not-once", ch(ruleSeq(ruleA+ruleB) + ruleC), occ(`maxOccurs="1" minOccurs="1"`, ch(ruleSeq(ruleA+ruleB)+ruleC)), true},
+		{"choice-around", ruleSeq(ruleA + ruleSeq(ruleB+ruleC)), ruleSeq(ruleA + ch(ruleSeq(ruleB+ruleC))), true},
+		{"choice-for-sequence", ruleSeq(opt("a") + opt("b")), ch(opt("a") + opt("b")), false},
+		{"choice-left-alone", ruleSeq(ch(ruleA+ruleB) + opt("c")), ruleSeq(ch(ruleA + ruleB)), false},
+		// Groups among their like, and empty ones.
+		{"flat", ruleSeq(ruleSeq(ruleA+ruleB) + ruleC), ruleSeq(ruleA + ruleB + ruleC), true},
+		{"nested", ruleSeq(ruleA + ruleB + ruleC), ruleSeq(ruleA + ruleSeq(ruleB+ruleC)), true},
+		{"flat-choice", ch(ch(ruleA+ruleB) + ruleC), ch(ruleB + ruleC), true},
+		{"empty-group", ruleSeq(ruleA), ruleSeq("<sequence/>" + ruleA), true},
+		{"nothing", ruleSeq(opt("a")), ruleSeq(""), true},
+		{"nothing-for-a-choice-with-an-empty-branch", ch("<sequence/>" + ruleA), ruleSeq(""), true},
+		{"choice-with-an-empty-branch-left-out", ruleSeq(ch("<sequence/>"+ruleA) + ruleB), ruleSeq(ruleB), true},
+		{"empty-branch-added", ruleSeq(ruleA + ruleB), ruleSeq(ch("<sequence/>"+ruleA) + ruleB), false},
+		// A sequence for a choice: every member for a branch, their number within
+		// the occurrence of the choice.
+		{"unfolded", occ(`maxOccurs="3"`, ch(ruleA+ruleB)), ruleSeq(ruleB + ruleA), true},
+		{"unfolded-too-often", ch(ruleA + ruleB), ruleSeq(ruleB + ruleA), false},
+		{"unfolded-other", occ(many, ch(ruleA+ruleB)), ruleSeq(ruleA + ruleC), false},
+		// An element for a group.
+		{"element-for-sequence", ruleSeq(ruleA + opt("b")), ch(ruleA), true},
+		{"element-for-repeated-choice", occ(many, ch(ruleA+ruleB)), ruleSeq(strings.Replace(ruleA, " ", " "+many+" ", 1)), true},
+		{"element-for-choice-too-often", ch(ruleA + ruleB), ruleSeq(strings.Replace(ruleA, " ", ` maxOccurs="2" `, 1)), false},
+		// All: the order stays, for a sequence it is free.
+		{"all-left-out", ruleAll(ruleA + opt("b")), ruleAll(ruleA), true},
+		{"all-turned", ruleAll(ruleA + ruleB), ruleAll(ruleB + ruleA), false},
+		{"sequence-for-all", ruleAll(ruleA + ruleB + opt("c")), ruleSeq(ruleB + ruleA), true},
+		{"sequence-for-all-twice", ruleAll(ruleA + ruleB), ruleSeq(ruleA + ruleA), false},
+		{"choice-for-all", ruleAll(opt("a") + opt("b")), ch(ruleA + ruleB), false},
+		// Wildcards.
+		{"wildcard-for-element", ruleSeq(ruleA), ruleSeq(wild), false},
+		{"element-of-its-own-namespace-for-other", ruleSeq(wild), ruleSeq(h), false},
+		// A head stands for the choice of its group.
+		{"member-for-head", ruleSeq(h), ruleSeq(m), true},
+		{"members-for-head", ruleSeq(h), ch(m + n), true},
+		{"head-for-member", ruleSeq(m), ruleSeq(h), false},
+		{"members-in-a-choice-with-head", ch(ruleA + h), ch(m + n), true},
+		{"members-beside-a-choice-with-head", occ(many, ch(h)), occ(many, ch(ch(m+n))), true},
+	} {
+		code := ""
+		if !r.ok {
+			code = no
+		}
+		s := subst + ruleCT("B", r.base) + ruleCT("R", `<complexContent><restriction base="t:B">`+r.own+`</restriction></complexContent>`)
+		rules = append(rules, schemaRule{r.name, ver10, s, code, nil})
+	}
+	runSchemaRules(t, rules)
+}

@@ -1474,7 +1474,10 @@ func (c *compiler) contentRestricts(rc *restrictionChecker, ct, base *ComplexTyp
 	}
 	// An empty {content type} restricts one that is empty or can be
 	// (derivation-ok-restriction 5.3), however the emptiness is written.
-	return emptyAsWritten(ct.particle) && (baseP == nil || emptiable(baseP)) || rc.particleRestrictsOK(ct.particle, baseP)
+	if emptyAsWritten(ct.particle) && (baseP == nil || emptiable(baseP)) {
+		return true
+	}
+	return rc.particleRestricts(ct.particle, baseP)
 }
 
 // wcNameSubsetOK checks the QName-level half of Wildcard Subset (1.1): the

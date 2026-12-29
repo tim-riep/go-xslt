@@ -1,6 +1,6 @@
 # XSD (`xsdtests`): failing cases
 
-XSD 1.0: 39,396 of 39,401 pass, 5 fail. XSD 1.1: 41,550 of 41,553 pass,
+XSD 1.0: 39,399 of 39,401 pass, 2 fail. XSD 1.1: 41,550 of 41,553 pass,
 3 fail. Nothing is reported as unsupported. The full investigation history
 is in `tools/xsd_results.txt` (sections M28 and M30).
 
@@ -8,18 +8,13 @@ is in `tools/xsd_results.txt` (sections M28 and M30).
 
 ### `particlesZ001.i`
 **Status:** Accepted (suite contradiction).
-The schema is expected to be invalid, but the valid twin test in the same
-`schemaTest` needs the opposite reading of the RecurseAsIfGroup rule.
-go-xslt follows the reading the suite needs elsewhere (wrapper group keeps
-the occurrence range only when the base group repeats without bound, see
-`internal/xsd/restriction.go`). Changing it is a net loss of one case.
-
-### `particlesZ023`, `particlesZ024`, `groupH021v`
-**Status:** Accepted (suite contradiction).
-A choice restricted by dropping branches. The same mapping with element
-branches is expected *valid* by the version-independent tests
-`particlesT003`, `particlesT005` and `particlesT006`. No XSD 1.0 clause makes
-these three invalid and those three valid.
+The case expects the schema to be valid and its instance to be invalid, for
+which no reason can be seen but that the restriction is not valid. By the letter
+of RecurseAsIfGroup (Structures 1.0 §3.9.6) it is not: `<element minOccurs="0"
+maxOccurs="unbounded"/>` for an element occurring once in a choice that repeats
+without bound. go-xslt accepts the schema, as the suite says, and so the
+instance is valid (`internal/xsd/restrict10.go`). Refusing it would lose the
+schema case and win this one.
 
 ### `idB005`
 **Status:** Accepted.

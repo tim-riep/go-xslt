@@ -133,7 +133,7 @@ func TestParticleRestrictionIsSound(t *testing.T) {
 				}
 			}
 			verdict := (&restrictionChecker{sch: s11}).contentSubset(r, nil, b, nil)
-			ok := (&restrictionChecker{sch: s}).particleRestrictsOK(r, b)
+			ok := (&restrictionChecker{sch: s}).particleRestricts(r, b)
 			switch {
 			case ok && verdict == subsetNo:
 				t.Errorf("%s: %s is accepted as a restriction of %s", v, showModel(r), showModel(b))

@@ -910,7 +910,7 @@ func (c *compiler) applyRedefinitions(redefs []work) error {
 				rc := &restrictionChecker{sch: c.sch}
 				rp := &particle{min: 1, max: 1, term: g}
 				bp := &particle{min: 1, max: 1, term: c.redefineGroup[k]}
-				if !rc.particleRestrictsOK(rp, bp) {
+				if !rc.particleRestricts(rp, bp) {
 					return invalidAt(w.node, "src-redefine.6.2.2", "redefined group %s is not a valid restriction of the original", k)
 				}
 			}

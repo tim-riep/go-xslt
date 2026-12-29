@@ -2474,6 +2474,16 @@ Desktop GUI (**run from `desktop/`**):
   must keep an attribute beside its element for descendant-or-self. Tests:
   contentorder_test.go, xpathnames_test.go, anyelement_test.go, attrcontext_test.go,
   `localtests/xsd/documents`.
+- **Round 70's rules** (restriction of content in XSD 1.0). `restrict10.go` is the
+  table of Structures 1.0 §3.9.6 by its letter, on particles from which `essential10`
+  has taken the pointless groups (clause 2.2): a choice of one member IS that member,
+  so a restriction to one sequence branch of a choice is not valid (particlesZ023/Z024,
+  groupH021v), however harmless. The clause leaves the order of its parts open:
+  `reading10` lists the readings, one that accepts is enough. `restriction.go` is for
+  1.1 only, where `contentSubset` has no answer; `particleRestricts` picks.
+  Deliberately more lenient than the letter: particlesZ001 (an element for a choice
+  that repeats without bound). Compared with a second validator on 100,000 random
+  pairs; `TestParticleRestriction10`, `TestParticleRestrictionIsSound`.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of
@@ -2833,9 +2843,9 @@ Desktop GUI (**run from `desktop/`**):
     the identical shape legitimately evaluates to an empty sequence outside
     that opt-in feature.
 - 🟡 **XSD 1.0 / 1.1 validation** (`internal/xsd`, `test/conformance/xsd_test.go`
-  `TestXSD` vs the W3C `xsdtests` suite). **1.0: 99.99% (39,396/39,401). 1.1:
+  `TestXSD` vs the W3C `xsdtests` suite). **1.0: 99.99% (39,399/39,401). 1.1:
   99.99% (41,550/41,553)** — `unsupported` is zero in both versions, so
-  of-ran and of-applicable coincide; the 8 remaining fails across both
+  of-ran and of-applicable coincide; the 5 remaining fails across both
   versions are documented suite self-contradictions (disputed/`queried`
   status, TSTF-implementation-determined cases), not engine gaps.
   An EMPTY schema set compiles (built-ins only; `internal/xsd` `Compile(nil,
