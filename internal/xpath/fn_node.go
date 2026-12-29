@@ -32,6 +32,15 @@ func focusNode(c *Context) (*xmltree.Node, error) {
 	return firstNodeOrContextErr(c, nil)
 }
 
+// FocusNode is focusNode for the functions of a host: a node, or an error.
+func FocusNode(c *Context) (*xmltree.Node, error) {
+	n, err := focusNode(c)
+	if n == nil && err == nil {
+		err = fmt.Errorf("err:XPDY0002: the context item is absent")
+	}
+	return n, err
+}
+
 // ndNodes flattens an Object argument into the list of *xmltree.Node items it
 // contains, preserving order. Non-node items are skipped.
 func ndNodes(o Object) []*xmltree.Node {

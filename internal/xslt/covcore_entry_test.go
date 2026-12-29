@@ -77,7 +77,8 @@ func TestCoreEntryPoints(t *testing.T) {
 		// Global context item (§9.5, §3.5.2).
 		{"global context item, atomic", `<xsl:variable name="g" select=". + 1"/><xsl:template match="/"><xsl:value-of select="$g"/></xsl:template>`, src, Entry{GlobalContextItem: xpath.NewInteger(4)}, `5`, ""},
 		{"global variable with an error", `<xsl:param name="g" required="yes"/><xsl:template match="/"/>`, src, Entry{}, "", "XTDE0050"},
-		{"absent global context item", `<xsl:global-context-item use="absent"/><xsl:template match="/"><xsl:value-of select="1"/></xsl:template>`, src, Entry{}, "", "XTSE3088"},
+		{"absent global context item", `<xsl:global-context-item use="absent"/><xsl:variable name="g" select="1"/><xsl:template match="/"><xsl:value-of select="$g"/></xsl:template>`, src, Entry{}, "1", ""},
+		{"absent global context item read", `<xsl:global-context-item use="absent"/><xsl:variable name="g" select="."/><xsl:template match="/"><xsl:value-of select="$g"/></xsl:template>`, src, Entry{}, "", "XPDY0002"},
 		{"required global context item", `<xsl:global-context-item use="required"/><xsl:template name="xsl:initial-template"/>`, "", Entry{}, "", "XTDE3086"},
 		// A source that is not well-formed.
 		{"source not well-formed", `<xsl:template match="/"/>`, `<a>`, Entry{}, "", "source:"},

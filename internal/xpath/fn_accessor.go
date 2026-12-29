@@ -76,16 +76,14 @@ func fnNilled(c *Context, a []Object) (Object, error) {
 		}
 		n = nd
 	} else {
-		n = c.Node
-		if n == nil {
-			if nd, ok := c.CtxItem.(*xmltree.Node); ok {
-				n = nd
-			} else if c.CtxItem != nil {
-				return nil, fmt.Errorf("err:XPTY0004: the context item is not a node")
-			} else {
-				return nil, fmt.Errorf("err:XPDY0002: the context item is absent")
-			}
+		nd, err := focusNode(c)
+		if err != nil {
+			return nil, err
 		}
+		if nd == nil {
+			return nil, fmt.Errorf("err:XPDY0002: the context item is absent")
+		}
+		n = nd
 	}
 	if n.Kind != xmltree.KindElement {
 		return emptySeq, nil
@@ -114,16 +112,11 @@ func fnData(c *Context, a []Object) (Object, error) {
 func fnBaseURI(c *Context, a []Object) (Object, error) {
 	var node *xmltree.Node
 	if len(a) == 0 {
-		node = c.Node
-		if node == nil && c.CtxItem != nil {
-			// (1 to 100)[base-uri()]: a non-node context item is XPTY0004
-			// (fn-base-uri-2).
-			if nd, ok := c.CtxItem.(*xmltree.Node); ok {
-				node = nd
-			} else {
-				return nil, fmt.Errorf("err:XPTY0004: the context item is not a node")
-			}
+		nd, err := focusNode(c)
+		if err != nil {
+			return nil, err
 		}
+		node = nd
 	} else {
 		if numIsEmpty(arg(a, 0)) {
 			return emptySeq, nil

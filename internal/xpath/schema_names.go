@@ -528,15 +528,16 @@ func lexicalNameOf(t NodeTest) string {
 // in-scope schema components but is deliberately withholding them —
 // xsl:evaluate without schema-aware="yes". It is exactly Parse, except that a
 // user type name it cannot resolve is XTDE3160 rather than the usual lenient
-// "treat an unknown prefixed name as xs:anyAtomicType".
-func ParseWithheldSchema(src string) (*Parsed, error) {
+// "treat an unknown prefixed name as xs:anyAtomicType". The names src uses are
+// added to u unless that is nil.
+func ParseWithheldSchema(src string, u *NameUses) (*Parsed, error) {
 	tp, err := lex(src)
 	if err != nil {
 		return nil, syntaxError(src, err)
 	}
 	defer releaseTokens(tp)
 	toks := *tp
-	p := &parser{toks: toks, schemaWithheld: true}
+	p := &parser{toks: toks, schemaWithheld: true, names: u}
 	e, err := p.parseExpr()
 	if err != nil {
 		return nil, syntaxError(src, err)

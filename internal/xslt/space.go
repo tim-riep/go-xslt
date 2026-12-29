@@ -19,7 +19,7 @@ var keepAllSpace = &spaceRules{}
 
 // spaceRulesFor is the set a declaration goes into.
 func (c *compiler) spaceRulesFor(ss *Stylesheet, decl *xmltree.Node) *spaceRules {
-	if !c.multiPkg || c.inPrincipalPackage(topElement(decl)) {
+	if c.pkgKey(decl) == "" {
 		return &ss.space
 	}
 	pk := c.pkgKey(decl)
@@ -41,7 +41,7 @@ func (ss *Stylesheet) stripsSpace() bool {
 
 // spaceRulesAt are the rules of the package el is written in.
 func (ss *Stylesheet) spaceRulesAt(el *xmltree.Node) *spaceRules {
-	if !ss.multiPkg || el == nil || ss.inPrincipal(el) {
+	if ss.pkgs == nil || el == nil || ss.inPrincipal(el) {
 		return &ss.space
 	}
 	if r := ss.spacePkg[ss.pkgKey(el)]; r != nil {
@@ -53,7 +53,7 @@ func (ss *Stylesheet) spaceRulesAt(el *xmltree.Node) *spaceRules {
 // resolverAt is the resolver whose documents have the white space the package
 // of el wants. It is the run's own but where packages differ about it.
 func (eng *engine) resolverAt(el *xmltree.Node) xpath.ResourceResolver {
-	if eng.sheet == nil || !eng.sheet.multiPkg || !eng.sheet.stripsSpace() {
+	if eng.sheet == nil || eng.sheet.pkgs == nil || !eng.sheet.stripsSpace() {
 		return eng.resolver
 	}
 	if fr, ok := eng.resolver.(*fileResolver); ok {

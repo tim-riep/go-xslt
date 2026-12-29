@@ -31,7 +31,7 @@ func TestExposeConsistencyTable(t *testing.T) {
 	for _, c := range cases {
 		root := exposeRoot(t, `<xsl:template name="a" visibility="`+c.declared+`"/>
 			<xsl:expose component="template" names="a" visibility="`+c.exposed+`"/>`)
-		vis, _, err := packageExposure(root)
+		vis, _, err := packageExposure(elementChildren(root), nil)
 		switch {
 		case c.want == "" && err != nil:
 			t.Errorf("expose %s on declared %s: %v", c.exposed, c.declared, err)
@@ -57,7 +57,7 @@ func TestExposeMoreErrors(t *testing.T) {
 			<xsl:expose component="variable" names="a" visibility="public"/>`, "XTSE3020"},
 	}
 	for _, c := range cases {
-		_, _, err := packageExposure(exposeRoot(t, c.body))
+		_, _, err := packageExposure(elementChildren(exposeRoot(t, c.body)), nil)
 		if err == nil || !strings.Contains(err.Error(), c.code) {
 			t.Errorf("%s: got %v, want %s", c.name, err, c.code)
 		}
@@ -74,7 +74,7 @@ func TestExposeImplicitMode(t *testing.T) {
 		<xsl:template match="b" mode="p:implicit"/>
 		<xsl:expose component="mode" names="p:implicit" visibility="final"/>
 		<xsl:expose component="mode" names="*" visibility="public"/>`)
-	vis, implicit, err := packageExposure(root)
+	vis, implicit, err := packageExposure(elementChildren(root), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

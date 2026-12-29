@@ -1,7 +1,6 @@
 package xslt
 
 import (
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -12,12 +11,8 @@ import (
 // ---------------------------------------------------------------------------
 // Static checks on xsl:use-package / xsl:accept / xsl:override (XSLT 3.0 §3.5).
 //
-// These need a COMPONENT MODEL of the used package — which components it
-// exposes and with what visibility — even though execution itself uses the
-// flattened import-precedence model (packages.go). The model built here is
-// deliberately limited to what the static rules need: the package's own
-// top-level declarations plus whatever its own xsl:use-package/xsl:accept
-// children explicitly re-expose.
+// They are checked against what the used package exports and keeps to itself
+// (findExports, link.go).
 // ---------------------------------------------------------------------------
 
 // pkgComponent is one component in a package's manifest. kind is the
@@ -40,6 +35,9 @@ func (c pkgComponent) symbolic() string {
 	}
 	return c.kind + "#" + c.name
 }
+
+// isParam reports whether the component is declared by an xsl:param.
+func (c pkgComponent) isParam() bool { return c.el != nil && c.el.Local() == "param" }
 
 func itoa(n int) string {
 	if n == 0 {
@@ -126,133 +124,6 @@ func isExposed(vis string) bool {
 	return false
 }
 
-// packageExports returns the components package module abs exposes: its own
-// public/final/abstract declarations, plus components it explicitly re-exposes
-// from packages IT uses via an xsl:accept with an exposed visibility. Results
-// are cached per compile because a package graph is commonly a diamond
-// (use-package-160 reaches generalVariables by four distinct routes).
-func (c *compiler) packageExports(abs string, root *xmltree.Node, stack map[string]bool) ([]pkgComponent, error) {
-	if c.pkgExports == nil {
-		c.pkgExports = map[string][]pkgComponent{}
-	}
-	if got, ok := c.pkgExports[abs]; ok {
-		return got, nil
-	}
-	if stack[abs] {
-		return nil, nil // recursive use; the cycle itself is reported elsewhere
-	}
-	stack[abs] = true
-	defer delete(stack, abs)
-
-	exposure, _, err := packageExposure(root)
-	if err != nil {
-		return nil, err
-	}
-	var out, private []pkgComponent
-	for _, ch := range elementChildren(root) {
-		if ch.Space() != NS {
-			continue
-		}
-		if ch.Local() == "use-package" {
-			sub, subAbs, err := c.usedPackageExports(ch, stack)
-			if err != nil {
-				return nil, err
-			}
-			_ = subAbs
-			// A component declared in an xsl:override is this package's own, with
-			// the visibility it states, else private (§3.5.3.3).
-			overridden := map[string]bool{}
-			for _, ov := range elementChildren(ch) {
-				if ov.Space() != NS || ov.Local() != "override" {
-					continue
-				}
-				for _, d := range elementChildren(ov) {
-					comp, ok := componentOf(d)
-					if !ok {
-						continue
-					}
-					overridden[comp.symbolic()] = true
-					if isExposed(comp.visibility) {
-						out = append(out, comp)
-					} else {
-						comp.visibility = "private"
-						private = append(private, comp)
-					}
-				}
-			}
-			// Only an explicit xsl:accept re-exposes a used component further;
-			// without one the component is usable here but not part of THIS
-			// package's manifest.
-			for _, ac := range elementChildren(ch) {
-				if ac.Space() != NS || ac.Local() != "accept" {
-					continue
-				}
-				vis := xmltree.TrimSpace(attrOr(ac, "visibility", ""))
-				if !isExposed(vis) {
-					continue
-				}
-				for _, comp := range sub {
-					if !overridden[comp.symbolic()] && acceptMatches(ac, comp) {
-						comp.visibility = vis
-						out = append(out, comp)
-					}
-				}
-			}
-			continue
-		}
-		comp, ok := componentOf(ch)
-		if !ok {
-			continue
-		}
-		if v, has := exposure[ch]; has {
-			comp.visibility = v // xsl:expose decided (expose.go)
-		}
-		if !isExposed(comp.visibility) {
-			if ch.Local() != "param" {
-				comp.visibility = "private"
-				private = append(private, comp)
-			}
-			continue
-		}
-		out = append(out, comp)
-	}
-	c.pkgExports[abs] = out
-	if len(private) > 0 {
-		if c.pkgPrivate == nil {
-			c.pkgPrivate = map[string][]pkgComponent{}
-		}
-		c.pkgPrivate[abs] = private
-	}
-	return out, nil
-}
-
-// usedPackageExports resolves one xsl:use-package element to the component
-// manifest of the package it names.
-func (c *compiler) usedPackageExports(el *xmltree.Node, stack map[string]bool) ([]pkgComponent, string, error) {
-	name := xmltree.TrimSpace(attrOr(el, "name", ""))
-	verSpec := "*"
-	if v, ok := el.AttrLocal("package-version"); ok {
-		verSpec = xmltree.TrimSpace(v)
-	}
-	src, err := c.resolvePackage(name, verSpec)
-	if err != nil {
-		return nil, "", errAt(el, "%v", err)
-	}
-	abs, err := filepath.Abs(src.Path)
-	if err != nil {
-		return nil, "", errAt(el, "%v", err)
-	}
-	if got, ok := c.pkgExports[abs]; ok {
-		return got, abs, nil
-	}
-	root, err := c.loadPackageRoot(abs)
-	if err != nil {
-		return nil, "", errAt(el, "%v", err)
-	}
-	comps, err := c.packageExports(abs, root, stack)
-	return comps, abs, err
-}
-
 func attrOr(el *xmltree.Node, name, def string) string {
 	if v, ok := el.AttrLocal(name); ok {
 		return v
@@ -268,21 +139,21 @@ func isWildcardToken(tok string) bool { return strings.Contains(tok, "*") }
 // @component covers the component's kind and one of its @names tokens matches
 // the component's name.
 func acceptMatches(ac *xmltree.Node, comp pkgComponent) bool {
-	kinds := xmltree.TrimSpace(attrOr(ac, "component", ""))
-	if kinds != "*" {
-		found := false
-		for _, k := range xmltree.Fields(kinds) {
-			if k == comp.kind || k == "*" {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
+	if !acceptKindMatches(ac, comp) {
+		return false
 	}
 	for _, tok := range xmltree.Fields(attrOr(ac, "names", "")) {
 		if acceptTokenMatches(ac, tok, comp) {
+			return true
+		}
+	}
+	return false
+}
+
+// acceptKindMatches reports whether ac's @component names comp's kind.
+func acceptKindMatches(ac *xmltree.Node, comp pkgComponent) bool {
+	for _, k := range xmltree.Fields(attrOr(ac, "component", "")) {
+		if k == comp.kind || k == "*" {
 			return true
 		}
 	}
@@ -298,6 +169,9 @@ func acceptMatches(ac *xmltree.Node, comp pkgComponent) bool {
 // xsl:override's own function matching and F&O's named-function-reference
 // syntax both use).
 func acceptTokenMatches(ac *xmltree.Node, tok string, comp pkgComponent) bool {
+	if comp.isParam() {
+		return false // "No xsl:accept element ever matches a variable declared using xsl:param"
+	}
 	clark := comp.name
 	wantArity := -1
 	if comp.kind == "function" {
@@ -351,12 +225,8 @@ func parseArityDigits(s string) (int, bool) {
 }
 
 // checkUsePackage applies the static rules that govern one xsl:use-package
-// element against the manifest of the package it uses (usedAbs is that used
-// package's own resolved abs path — its identity for XTSE3050 purposes).
-// accepted accumulates the symbolic names already accepted, keyed by the abs
-// path of the used package they came from, from EARLIER xsl:use-package
-// elements of the same package manifest.
-func checkUsePackage(el *xmltree.Node, usedAbs string, exports, private []pkgComponent, accepted map[string]string) error {
+// element against the components of the package it uses.
+func checkUsePackage(el *xmltree.Node, exports, private []pkgComponent) error {
 	byName := map[string]pkgComponent{}
 	for _, comp := range private {
 		byName[comp.symbolic()] = comp // so that naming one is told from naming none
@@ -388,42 +258,21 @@ func checkUsePackage(el *xmltree.Node, usedAbs string, exports, private []pkgCom
 		}
 		vis := xmltree.TrimSpace(attrOr(ac, "visibility", ""))
 		toks := xmltree.Fields(attrOr(ac, "names", ""))
-		allWild := true
-		matchedAny := false
 		for _, tok := range toks {
 			if isWildcardToken(tok) {
-				for _, comp := range exports {
-					if acceptMatches(ac, comp) {
-						matchedAny = true
-						break
-					}
-				}
 				continue
 			}
-			allWild = false
 			if xmltree.TrimSpace(attrOr(ac, "component", "")) == "*" {
 				return errAt(ac, "err:XTSE3032: xsl:accept component=\"*\" requires a wildcard in @names, not %q", tok)
 			}
-			// XTSE3051: a non-wildcard token naming a component that this same
-			// xsl:use-package overrides.
 			hit := false
 			for _, comp := range exports {
-				if !acceptTokenMatches(ac, tok, comp) {
+				if !acceptKindMatches(ac, comp) || !acceptTokenMatches(ac, tok, comp) {
 					continue
 				}
-				if kinds := xmltree.TrimSpace(attrOr(ac, "component", "")); kinds != "*" {
-					ok := false
-					for _, k := range xmltree.Fields(kinds) {
-						if k == comp.kind || k == "*" {
-							ok = true
-							break
-						}
-					}
-					if !ok {
-						continue
-					}
-				}
-				hit, matchedAny = true, true
+				hit = true
+				// XTSE3051: it names a component that this same
+				// xsl:use-package overrides.
 				if overridden[comp.symbolic()] {
 					return errAt(ac, "err:XTSE3051: xsl:accept names %q, a component overridden by the same xsl:use-package", tok)
 				}
@@ -433,35 +282,20 @@ func checkUsePackage(el *xmltree.Node, usedAbs string, exports, private []pkgCom
 					return errAt(ac, "err:XTSE3040: cannot accept %s %q (visibility %s) with visibility %q", comp.kind, tok, comp.visibility, vis)
 				}
 			}
-			if !hit {
-				// A token that names a private component of the used package
-				// asks for a visibility it cannot have (§3.5.3.2); one that
-				// names nothing is left to the XTSE3030 test below.
-				for _, comp := range private {
-					if acceptTokenMatches(ac, tok, comp) && acceptMatches(ac, comp) {
-						return errAt(ac, "err:XTSE3040: cannot accept %s %q (private in the used package) with visibility %q", comp.kind, tok, vis)
-					}
+			if hit {
+				continue
+			}
+			// One that names a private component of the used package asks for
+			// a visibility it cannot have (§3.5.3.2).
+			for _, comp := range private {
+				if acceptKindMatches(ac, comp) && acceptTokenMatches(ac, tok, comp) {
+					return errAt(ac, "err:XTSE3040: cannot accept %s %q (private in the used package) with visibility %q", comp.kind, tok, vis)
 				}
 			}
-		}
-		// XTSE3030: the xsl:accept matched no component at all, and not every
-		// token was a wildcard.
-		if !matchedAny && !allWild {
-			return errAt(ac, "err:XTSE3030: xsl:accept matches no component of the used package")
+			return errAt(ac, "err:XTSE3030: xsl:accept names %q, which is no component of the used package", tok)
 		}
 	}
 
-	// --- XTSE3050: homonymous components accepted from two used packages ---
-	for _, comp := range exports {
-		sym := comp.symbolic()
-		if final, _ := acceptFinal(el, comp); final == "hidden" {
-			continue // not part of what this package accepts, so no homonym
-		}
-		if prev, dup := accepted[sym]; dup && prev != usedAbs {
-			return errAt(el, "err:XTSE3050: %s %q is accepted from more than one used package", comp.kind, comp.name)
-		}
-		accepted[sym] = usedAbs
-	}
 	return nil
 }
 

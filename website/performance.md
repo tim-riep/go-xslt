@@ -2235,8 +2235,20 @@ libxslt's time to where it is now:
 - a fifty-sixth round added library packages to the public interface
   (`Request.Packages`, `--package`) and gave the components declared in an
   `xsl:override` the visibility they state.
+- a fifty-seventh round compared 600 random package graphs with another
+  processor and gave every `xsl:use-package` a copy of the package of its own: a
+  package reached on two ways, overridden on one of them, and modes of one name
+  in two packages were mixed up. Global variables, keys and accumulators no
+  longer see anything of the code that asks for them first: a local variable of
+  the caller could take the place of a global one.
+- a fifty-eighth round read `xsl:evaluate` and `fn:transform` against the text of
+  their specifications and compared 1,500 calls with another processor. The
+  static errors of an expression are reported although the part in question is
+  never evaluated, the variables and functions of the stylesheet that are not
+  public stay hidden, `fn:transform` checks its options and takes packages, and an
+  atomic context item is refused by every function that asks for a node.
 
-The sixth to fifty-sixth rounds were each measured on Linux (a 4-core x86-64
+The sixth to fifty-eighth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

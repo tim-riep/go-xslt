@@ -105,12 +105,50 @@ func TestInsTransformOptions(t *testing.T) {
 		{name: "no map", sheet: insOne(`<xsl:sequence select="transform(1)"/>`), code: "XPTY0004"},
 		{name: "no stylesheet", sheet: insOne(`<xsl:sequence select="transform(map{})"/>`), code: "FOXT0002"},
 		{name: "two stylesheets", sheet: call(main(``), `, 'stylesheet-location':'inner.xsl'`, `1`), code: "FOXT0002"},
-		{name: "a package location", sheet: insOne(`<xsl:sequence select="transform(map{'package-location':'pkg.xsl'})"/>`), code: "FOXT0002"},
+		// The option parameter conventions (F&O 3.1 §1.5): the values are
+		// converted to the types of the options, whatever else is there is ignored.
+		{name: "untyped values", sheet: `<xsl:template match="/"><xsl:value-of select="transform(map{xs:untypedAtomic('stylesheet-text'):parse-xml('&lt;t/>')/t/string() || ` + main(`<a b="1"/>`) + `, 'delivery-format':parse-xml('&lt;t>serialized&lt;/t>'), 'xslt-version':3, 'unknown':1, 7:8})?output => contains('&lt;a')"/></xsl:template>`, want: "true"},
+		{name: "no post-processing function", sheet: call(main(``), `, 'post-process':'x'`, `1`), code: "XPTY0004"},
+		{name: "a post-processing function of one argument", sheet: call(main(``), `, 'post-process':function($a) {1}`, `1`), code: "XPTY0004"},
+		{name: "two locations", sheet: insOne(`<xsl:sequence select="transform(map{'stylesheet-location':('inner.xsl', 'inner.xsl')})"/>`), code: "XPTY0004"},
+		{name: "a mode that is a string", sheet: call(main(``), `, 'source-node':., 'initial-mode':'m'`, `1`), code: "XPTY0004"},
+		{name: "no source node", sheet: call(main(``), `, 'source-node':()`, `1`), code: "XPTY0004"},
+		{name: "function parameters that are no array", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','p:f'), 'function-params':(1, 2)`, `1`), code: "XPTY0004"},
+		{name: "a version above 3.0", sheet: call(main(``), `, 'xslt-version':4.0`, `1`), code: "FOXT0001"},
+		{name: "an earlier version", sheet: call(main(`ok`), `, 'xslt-version':2.0`, `$r?output`), want: "ok"},
+
+		// Packages by location, node and text.
+		{name: "a package location", sheet: insOne(`<xsl:value-of select="transform(map{'package-location':'pkg.xsl'})?output"/>`), want: "pkg"},
+		{name: "a package node", sheet: insOne(`<xsl:value-of select="transform(map{'package-node':doc('pkg.xsl')})?output"/>`), want: "pkg"},
+		{name: "a package text", sheet: insOne(`<xsl:value-of select="transform(map{'package-text':unparsed-text('pkg.xsl')})?output"/>`), want: "pkg"},
+		{name: "a private template of a package text", sheet: insOne(`<xsl:value-of select="transform(map{'package-text':unparsed-text('pkg.xsl'), 'initial-template':QName('','priv')})?output"/>`), code: "XTDE0040"},
+		{name: "a package location and a stylesheet", sheet: call(main(``), `, 'package-location':'pkg.xsl'`, `1`), code: "FOXT0002"},
+
+		// Assertions are evaluated on demand only.
+		{name: "assertions by default", sheet: call(main(`<xsl:assert test="false()"/>ok`), ``, `$r?output`), want: "ok"},
+		{name: "assertions disabled", sheet: call(main(`<xsl:assert test="1 div 0"/>ok`), `, 'enable-assertions':false()`, `$r?output`), want: "ok"},
+		{name: "assertions enabled", sheet: call(main(`<xsl:assert test="false()"/>ok`), `, 'enable-assertions':true()`, `$r?output`), code: "XTMM9001"},
+
+		// The global context item (XSLT 3.0 §3.5.6, §2.3.3, §2.3.4).
+		{name: "a required global context item", sheet: call(insInner(`<xsl:global-context-item use="required"/><xsl:variable name="g" select="."/><xsl:template match=".">x</xsl:template>`), `, 'initial-match-selection':1`, `$r?output`), code: "XTDE3086"},
+		{name: "the type of the global context item", sheet: call(insInner(`<xsl:global-context-item as="element()"/><xsl:variable name="g" select=". + 1"/><xsl:template match=".">x</xsl:template>`), `, 'initial-match-selection':1, 'global-context-item':1`, `$r?output`), code: "XTTE0590"},
+		{name: "a converted global context item", src: `<r>7</r>`, sheet: call(insInner(`<xsl:global-context-item as="xs:integer"/><xsl:variable name="g" select=". instance of xs:integer, . + 1"/><xsl:template match="."><xsl:sequence select="$g"/></xsl:template>`), raw+`, 'initial-match-selection':1, 'global-context-item':r`, `$r?output`), want: "true 8"},
+		{name: "a map as the global context item", sheet: call(insInner(`<xsl:variable name="g" select="?a"/><xsl:template match=".[. instance of array(*)]"><xsl:sequence select="$g, ?2"/></xsl:template>`), raw+`, 'initial-match-selection':[1, 2], 'global-context-item':map{'a':5}`, `$r?output`), want: "5 2"},
+		{name: "a selection is no global context item", sheet: call(insInner(`<xsl:variable name="g" select="."/><xsl:template match="."><xsl:sequence select="$g"/></xsl:template>`), raw+`, 'initial-match-selection':1`, `$r?output`), code: "XPDY0002"},
+		{name: "the context item of an initial template", src: `<r><a/></r>`, sheet: call(insInner(`<xsl:template name="t"><xsl:sequence select=". instance of document-node()"/></xsl:template>`), raw+`, 'initial-template':QName('','t'), 'source-node':r/a`, `$r?output`), want: "true"},
+		{name: "an empty selection", sheet: call(insInner(`<xsl:template match=".">x</xsl:template><xsl:template name="xsl:initial-template">y</xsl:template>`), raw+`, 'initial-match-selection':()`, `count($r?output)`), want: "0"},
+		{name: "no invocation and no initial template", sheet: call(insInner(`<xsl:template match=".">x</xsl:template>`), ``, `$r?output`), code: "XTDE0040"},
+		{name: "an initial mode that is not declared", sheet: call(insInner(`<xsl:mode name="p:m"/><xsl:template match="." mode="p:m">x</xsl:template>`), `, 'source-node':., 'initial-mode':QName('urn:q','m')`, `$r?output`), code: "XTDE0045"},
+		{name: "a function wins over a template", sheet: call(fun, raw+`, 'initial-function':QName('urn:p','p:none'), 'initial-template':QName('','none')`, `$r?output`), want: "none"},
+
+		// The keys of secondary results are absolute URIs.
+		{name: "keys without a base output URI", sheet: call(sec, `, 'stylesheet-base-uri':'http://example.org/a/b.xsl'`, `sort(map:keys($r)[. != 'output'])`), want: "http://example.org/a/three http://example.org/a/two.xml"},
+		{name: "keys with one", sheet: call(sec, `, 'base-output-uri':'http://example.org/x/y'`, `sort(map:keys($r))`), want: "http://example.org/x/three http://example.org/x/two.xml http://example.org/x/y"},
 		{name: "a template and a mode", sheet: call(main(``), `, 'initial-template':QName('','a'), 'initial-mode':QName('','a')`, `1`), code: "FOXT0002"},
 		{name: "a source and a selection", sheet: call(main(``), `, 'source-node':., 'initial-match-selection':1`, `1`), code: "FOXT0002"},
 		{name: "a version that is no number", sheet: call(main(``), `, 'xslt-version':'3.0'`, `1`), code: "XPTY0004"},
 		{name: "a delivery format that is none", sheet: call(main(``), `, 'delivery-format':'text'`, `1`), code: "FOXT0002"},
-		{name: "no document stylesheet-node", sheet: insOne(`<xsl:sequence select="transform(map{'stylesheet-node':()})"/>`), code: "FOXT0002"},
+		{name: "no document stylesheet-node", sheet: insOne(`<xsl:sequence select="transform(map{'stylesheet-node':/comment()})"/>`), src: `<!--c--><r/>`, code: "FOXT0002"},
 		{name: "static-params that are no map", sheet: call(main(``), `, 'static-params':1`, `1`), code: "XPTY0004"},
 		{name: "stylesheet-params that are no map", sheet: call(main(``), `, 'stylesheet-params':1`, `1`), code: "XPTY0004"},
 		{name: "a parameter name that is a string", sheet: call(main(``), `, 'stylesheet-params':map{'d':1}`, `1`), code: "FOXT0002"},
@@ -131,7 +169,10 @@ func TestInsTransformOptions(t *testing.T) {
 		{name: "a private template of a package", sheet: insOne(`<xsl:value-of select="transform(map{'package-name':'urn:pkg', 'initial-template':QName('','priv')})?output"/>`), code: "XTDE0040"},
 
 		// Requested properties.
-		{name: "properties it has", sheet: call(main(`ok`), `, 'requested-properties':map{QName('http://www.w3.org/1999/XSL/Transform','supports-namespace-axis'):true(), QName('http://www.w3.org/1999/XSL/Transform','supports-backwards-compatibility'):true(), QName('http://www.w3.org/1999/XSL/Transform','vendor'):'x', QName('urn:x','p'):1, 'other':2}`, `$r?output`), want: "ok"},
+		{name: "properties it has", sheet: call(main(`ok`), `, 'requested-properties':map{QName('http://www.w3.org/1999/XSL/Transform','supports-namespace-axis'):true(), QName('http://www.w3.org/1999/XSL/Transform','vendor'):'x', QName('urn:x','p'):1}`, `$r?output`), want: "ok"},
+		{name: "properties as strings", sheet: call(main(`ok`), `, 'requested-properties':map{QName('http://www.w3.org/1999/XSL/Transform','supports-streaming'):'yes', QName('http://www.w3.org/1999/XSL/Transform','is-schema-aware'):'no'}`, `$r?output`), want: "ok"},
+		{name: "a property it has not wanted", sheet: call(main(`ok`), `, 'requested-properties':map{QName('http://www.w3.org/1999/XSL/Transform','supports-dynamic-evaluation'):'no'}`, `$r?output`), code: "FOXT0001"},
+		{name: "a property named by a string", sheet: call(main(`ok`), `, 'requested-properties':map{'other':2}`, `$r?output`), code: "FOXT0002"},
 		{name: "a property it lacks", sheet: call(main(`ok`), `, 'requested-properties':map{QName('http://www.w3.org/1999/XSL/Transform','supports-namespace-axis'):false()}`, `$r?output`), code: "FOXT0001"},
 
 		// Values go in and come out as they are.
@@ -154,7 +195,7 @@ func TestInsTransformOptions(t *testing.T) {
 		{name: "nodes of a typed template", sheet: call(insInner(`<xsl:template name="xsl:initial-template" as="element()*"><e><f/></e><e/></xsl:template>`), raw, `count(distinct-values($r?output/generate-id())), $r?output[1] &lt;&lt; $r?output[2]`), want: "2 true"},
 		{name: "no result", sheet: call(main(``), ``, `map:size($r)`), want: "0"},
 		{name: "a global context item", sheet: call(insInner(`<xsl:variable name="g" select="."/><xsl:template match="." mode="#all"><xsl:sequence select="., $g"/></xsl:template>`), raw+`, 'initial-match-selection':(1,2), 'global-context-item':'G'`, `$r?output`), want: "1 G 2 G"},
-		{name: "a source that is no node", sheet: call(insInner(`<xsl:variable name="g" select="."/><xsl:template match="."><xsl:sequence select="., $g"/></xsl:template>`), raw+`, 'source-node':5`, `$r?output`), want: "5 5"},
+		{name: "a source that is no node", sheet: call(insInner(`<xsl:variable name="g" select="."/><xsl:template match="."><xsl:sequence select="., $g"/></xsl:template>`), raw+`, 'source-node':5`, `$r?output`), code: "XPTY0004"},
 		{name: "an initial mode", sheet: call(insInner(`<xsl:mode name="p:m" visibility="public"/><xsl:template match="." mode="p:m">m</xsl:template>`), `, 'source-node':., 'initial-mode':QName('urn:p','m')`, `$r?output`), want: "m"},
 
 		// How the results are delivered.

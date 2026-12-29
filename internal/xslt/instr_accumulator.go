@@ -347,12 +347,11 @@ func (eng *engine) restrictInitialAccumulators(sel xpath.NodeSet, mode string) {
 	}
 	set := map[string]bool{}
 	if md := eng.sheet.modes[mode]; md != nil {
-		pk := eng.sheet.pkgKey(eng.sheet.principalRoot)
 		for _, tok := range xmltree.Fields(md.attrs["use-accumulators"]) {
 			if tok == "#all" {
 				return
 			}
-			set[scopedName(pk, tok)] = true
+			set[tok] = true
 		}
 	}
 	if eng.accApplicable == nil {
@@ -574,9 +573,19 @@ func (eng *engine) acc2ensure(def *acc2Def, root *xmltree.Node) error {
 // a value that depends on it signals, and nothing else does (XSLT 3.0 §18.2.5).
 type accFailure struct{ err error }
 
+// unnamedMode is the key of the unnamed mode of the package def is declared in.
+func (def *acc2Def) unnamedMode() string {
+	if pk, _ := splitScoped(def.clarkN); pk != "" {
+		return scopedName(pk, "")
+	}
+	return ""
+}
+
 // acc2initial is the initial value of def over the tree of root.
 func (eng *engine) acc2initial(def *acc2Def, root *xmltree.Node) xpath.Object {
+	st := eng.enterInitial(def.unnamedMode())
 	v, err := eng.eval(def.initial, def.el, rt{node: root, pos: 1, size: 1})
+	eng.leaveInitial(st)
 	if err == nil {
 		v, err = def.coerce(v)
 	}
@@ -761,9 +770,15 @@ func (eng *engine) acc2match(rule *acc2Rule, node *xmltree.Node) (bool, error) {
 // def is the owning declaration, whose @as decides how a body-valued rule's
 // result is collected (see the non-node branch below).
 func (eng *engine) acc2eval(def *acc2Def, rule *acc2Rule, node *xmltree.Node, value xpath.Object) (xpath.Object, error) {
+	st := eng.enterInitial(def.unnamedMode())
+	v, err := eng.acc2evalIn(rule, node, value)
+	eng.leaveInitial(st)
+	return v, err
+}
+
+func (eng *engine) acc2evalIn(rule *acc2Rule, node *xmltree.Node, value xpath.Object) (xpath.Object, error) {
 	eng.pushScope()
 	eng.bindVar(acc2valueVar, value)
-	defer eng.popScope()
 
 	r := rt{node: node, pos: 1, size: 1}
 	if rule.sel != nil {

@@ -116,6 +116,7 @@ func init() {
 			}
 			md.attrs[a] = v
 		}
+		md.name = c.modeKey(el, md.name)
 		md.importPrec = c.importPrec
 		ss.modeDecls[md.name] = append(ss.modeDecls[md.name], md)
 		return nil
@@ -173,7 +174,7 @@ func resolveModeDecls(ss *Stylesheet) error {
 				if at == nil {
 					val, at = v, d.el
 				} else if v != val {
-					return errAt(d.el, "err:XTSE0545: conflicting xsl:mode/@%s declarations for mode %q", a, name)
+					return errAt(d.el, "err:XTSE0545: conflicting xsl:mode/@%s declarations for mode %q", a, showName(name))
 				}
 			}
 			eff.attrs[a] = val
@@ -194,8 +195,19 @@ func resolveModeDecls(ss *Stylesheet) error {
 // #default) — must be declared by an xsl:mode declaration. The pseudo-modes
 // #all and #current name no particular mode and are not checked.
 func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
+	for _, r := range roots {
+		if err := checkModeNames(r, func(name string) bool { return ss.modes[name] != nil }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkModeNames is checkDeclaredModes for the module r, where known says
+// whether a mode is declared.
+func checkModeNames(r *xmltree.Node, known func(name string) bool) error {
 	check := func(el *xmltree.Node, name string) error {
-		if _, ok := ss.modes[name]; !ok {
+		if !known(name) {
 			shown := name
 			if shown == "" {
 				shown = "#unnamed"
@@ -254,12 +266,7 @@ func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
 		}
 		return nil
 	}
-	for _, r := range roots {
-		if err := walk(r); err != nil {
-			return err
-		}
-	}
-	return nil
+	return walk(r)
 }
 
 // knownModeName reports whether mode (already resolved to Clark form, or the
@@ -920,7 +927,12 @@ func (t *Template) matchesMode(mode string) bool {
 	for _, tok := range t.modeToks {
 		switch tok {
 		case "#all":
-			return true
+			if t.pkg == "" && !scopedMode(mode) {
+				return true
+			}
+			if pk, _ := splitScoped(mode); pk == t.pkg {
+				return true
+			}
 		case "#default", "#unnamed":
 			if mode == "" {
 				return true

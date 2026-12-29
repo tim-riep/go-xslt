@@ -21,16 +21,12 @@ import (
 // name URI and package-version; xsl:use-package selects one of them by name
 // plus a package-version-ranges expression.
 //
-// This processor implements the "flattened" model: a used package's modules
-// are spliced into the module list at LOWER import precedence than the using
-// module, exactly as xsl:import does, and an xsl:override child's declarations
-// join the USING module at its own precedence. That reproduces the observable
-// semantics the spec prescribes for the features tested here — an overriding
-// template rule beats the overridden one, xsl:next-match/xsl:apply-imports
-// walk from the overriding rule down through the used package's rules, and a
-// component declared in both packages resolves to the using package's — while
-// leaving the one aspect this model cannot express (visibility hiding a
-// PRIVATE component of a used package from the using package) unenforced.
+// The modules of a used package are compiled with those of the using one, at
+// LOWER import precedence, exactly as xsl:import does, and an xsl:override
+// child's declarations join the USING module at its own precedence: an
+// overriding template rule beats the overridden one, and xsl:next-match and
+// xsl:apply-imports walk from it down through the used package's rules. Which
+// component a name means, and which are hidden, is settled in link.go.
 // ---------------------------------------------------------------------------
 
 // PackageSource describes one library package the host makes available to

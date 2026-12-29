@@ -65,7 +65,7 @@ func TestInsEvaluate(t *testing.T) {
 		{"parameters", ev(`xpath="'$x + $f:y'" with-params="map{xs:QName('f:y'): 1}"`, `<xsl:with-param name="x" select=". * 10"/>`), "", "11;21;", ""},
 		{"with-params no map", ev(`xpath="'1'" with-params="1"`, ``), "", "", "XTTE3165"},
 		{"with-params, a string as key", ev(`xpath="'1'" with-params="map{'x': 1}"`, ``), "", "", "XTTE3165"},
-		{"as", ev(`xpath="'1, 2'" as="xs:string"`, ``), "", "", "XTTE3165"},
+		{"as", ev(`xpath="'1, 2'" as="xs:string"`, ``), "", "", "XPTY0004"},
 		{"as is no type", ev(`xpath="'1, 2'" as="xs:none"`, ``), "", "", "XPST0051"},
 		{"syntax error", ev(`xpath="'1 +'"`, ``), "", "", "XTDE3160"},
 		{"unknown variable", ev(`xpath="'$zz'"`, ``), "", "", "XTDE3160"},

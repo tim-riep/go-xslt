@@ -200,7 +200,7 @@ func TestFnTransformErrors(t *testing.T) {
 		{"source-and-selection", `transform(map{'stylesheet-node': /, 'source-node': ` + mtESrc + `, 'initial-match-selection': ` + mtESrc + `})`, "FOXT0002"},
 		{"bad-delivery-format", `transform(map{'stylesheet-node': /, 'source-node': ` + mtESrc + `, 'delivery-format': 'doc'})`, "FOXT0002"},         // fn-transform-err-13
 		{"param-key-not-qname", `transform(map{'stylesheet-node': /, 'source-node': ` + mtESrc + `, 'stylesheet-params': map{'g': 1}})`, "FOXT0002"}, // fn-transform-err-18
-		{"empty-stylesheet-node", `transform(map{'stylesheet-node': ()})`, "FOXT0002"},
+		{"empty-stylesheet-node", `transform(map{'stylesheet-node': ()})`, "XPTY0004"},
 		{"unknown-package", `transform(map{'package-name': 'urn:no-such-package'})`, "FOXT0002"},
 		// xslt-version is xs:decimal: a string is a type error (fn-transform-err-4).
 		{"xslt-version-string", `transform(map{'stylesheet-node': /, 'source-node': ` + mtESrc + `, 'xslt-version': '3.0'})`, "XPTY0004"},

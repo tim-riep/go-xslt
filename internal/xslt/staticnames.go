@@ -160,7 +160,8 @@ func (c *compiler) checkOpenNames(ss *Stylesheet) error {
 					o.name.Ref.Local = h
 				}
 			}
-			if globals[xmltree.Name{Space: o.uri, Local: o.name.Local}] || inForwardsCompatScope(o.el) {
+			name := xmltree.Name{Space: o.uri, Local: o.name.Local}
+			if p := ss.pkgAt(o.el); p != nil && p.vars[name] != "" || p == nil && globals[name] || inForwardsCompatScope(o.el) {
 				continue
 			}
 			if declAround(o.el, o.uri, o.name.Local) == nil {
@@ -173,7 +174,9 @@ func (c *compiler) checkOpenNames(ss *Stylesheet) error {
 			funcs = map[funcRef]bool{}
 		}
 		ok, seen := funcs[ref]
-		if !seen {
+		if ss.pkgs != nil {
+			_, ok = ss.funcFor(o.el, o.uri, o.name.Local, o.name.Arity)
+		} else if !seen {
 			_, ok = ss.functions[funcKey(o.uri, o.name.Local, o.name.Arity)]
 			funcs[ref] = ok
 		}

@@ -53,11 +53,14 @@ type funcRef struct {
 // userFunc is Stylesheet.funcFor for a call, remembered per run by (uri,
 // local, arity) — funcFor's key is their concatenation, which was built (one
 // allocation for a namespaced name) on every call of a stylesheet function.
-// With package-local functions in play the answer depends on the calling
-// package, so it is looked up as before.
+// With several packages the answer depends on the calling one, which has a
+// table of its own.
 func (eng *engine) userFunc(el *xmltree.Node, uri, local string, arity int) (*FuncDef, bool) {
-	if len(eng.sheet.pkgFuncs) > 0 {
-		return eng.sheet.funcFor(el, funcKey(uri, local, arity))
+	if eng.sheet.pkgs != nil {
+		if eng.evalHome != nil && eng.sheet.pkgs[topElement(el)] == nil {
+			el = eng.evalHome // el is an @namespace-context, a node of a source document
+		}
+		return eng.sheet.funcFor(el, uri, local, arity)
 	}
 	ref := funcRef{uri, local, arity}
 	if fd, seen := eng.userFuncs[ref]; seen {
@@ -90,18 +93,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			// function via Q{http://app.com/}count-elements).
 			uri = prefix
 		}
-		if uri == NS && local == "original" {
-			if fd := eng.sheet.originalFunc(env.el, len(args)); fd != nil {
-				return eng.callUserFunc(fd, args, env)
-			}
-		}
 		if fd, ok := eng.userFunc(env.el, uri, local, len(args)); ok {
-			if len(eng.sheet.hiddenAt) > 0 && eng.sheet.hiddenRef(env.el, "function#"+clark(uri, local)+"#"+itoa(len(args))) {
-				return nil, false, nil // hidden by the used package: undeclared here (XPST0017)
-			}
-			if err := eng.checkEvaluateVisibility(fd); err != nil {
-				return nil, true, err
-			}
 			return eng.callUserFunc(fd, args, env)
 		}
 		if uri == xpathFunctionsNS {
@@ -113,9 +105,6 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			return eng.callFunc("", local, args, env, ctx)
 		}
 		return nil, false, nil
-	}
-	if eng.evaluateDepth > 0 && evNotAvailable[local] {
-		return nil, true, errAt(nil, "err:XTDE3160: %s() is not available in the static context of xsl:evaluate", local)
 	}
 	// The arguments of an XSLT-defined function meet the function
 	// conversion rules (XPath 3.1 §3.1.5.2) like those of any built-in.
@@ -640,14 +629,12 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		if local == "unparsed-entity-public-id" {
 			notInDoc = "XTDE1380"
 		}
-		node := env.current
+		var node *xmltree.Node
 		if len(args) > 1 {
-			if ns, ok := xpath.ToNodeSet(args[1]); ok && len(ns) > 0 {
-				node = ns[0]
-			}
-		}
-		if node == nil {
-			return nil, true, errAt(nil, "err:%s: %s() requires a context node in a document", notInDoc, local)
+			ns, _ := xpath.ToNodeSet(args[1])
+			node = ns[0]
+		} else if node, err = xpath.FocusNode(ctx); err != nil {
+			return nil, true, err
 		}
 		root := xdmRoot(node)
 		if root == nil || root.Kind != xmltree.KindDocument {
@@ -823,7 +810,7 @@ func (eng *engine) callUserFunc(fd *FuncDef, args []xpath.Object, env *evalEnv) 
 		// before it can ever actually be CALLED (use-package-295: the
 		// override never happens, and the call is reached only through
 		// another function, so this can only be caught here, dynamically,
-		// not by the static XTSE3080 checks, finishHidden and
+		// not by the static XTSE3080 checks, checkPackage and
 		// checkOwnAbstract).
 		return nil, true, errAt(fd.el, "err:XTDE3052: function %s#%d is abstract and has no implementation", clarkName(fd.name), len(fd.params))
 	}
@@ -939,7 +926,7 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	// function body means the unnamed mode, not the mode the caller happened
 	// to be running in (mode-1401).
 	savedMode := eng.curMode
-	eng.curMode = ""
+	eng.curMode = fd.unnamed
 	// The current template rule is cleared inside xsl:function (XSLT 3.0
 	// §6.8), so xsl:next-match / xsl:apply-imports in a function body is
 	// XTDE0560 rather than a continuation of the caller's rule.
@@ -1492,8 +1479,14 @@ func (eng *engine) funcAvailable(env *evalEnv, name string, arity int, hasArity 
 	}
 	uri, local := funcAvailableName(el, name)
 	if hasArity {
-		if _, ok := eng.sheet.functions[funcKey(uri, local, arity)]; ok {
+		if _, ok := eng.sheet.funcFor(el, uri, local, arity); ok {
 			return true
+		}
+	} else if p := eng.sheet.pkgAt(el); p != nil {
+		for ref := range p.funcs {
+			if ref.uri == uri && ref.local == local {
+				return true
+			}
 		}
 	} else {
 		want := clark(uri, local)

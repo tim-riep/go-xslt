@@ -268,6 +268,9 @@ func (n *msgMessage) exec(eng *engine, r rt, out *xmltree.Node) error {
 // exec evaluates @test; a value that is false, or an error, makes the assertion
 // fail, which is what xsl:message terminate="yes" does (XSLT 3.0 §23.2).
 func (n *msgAssert) exec(eng *engine, r rt, out *xmltree.Node) error {
+	if eng.noAssertions {
+		return nil
+	}
 	v, err := eng.eval(n.test, n.el, r)
 	holds := false
 	if err == nil {

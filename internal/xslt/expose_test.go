@@ -45,7 +45,7 @@ func TestPackageExposureOrder(t *testing.T) {
 		<xsl:expose component="template" names="a" visibility="final"/>
 		<xsl:expose component="template" names="a" visibility="private"/>
 		<xsl:expose component="function" names="p:f#0" visibility="public"/>`)
-	vis, _, err := packageExposure(root)
+	vis, _, err := packageExposure(elementChildren(root), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestPackageExposureErrors(t *testing.T) {
 			<xsl:expose component="variable" names="v" visibility="private"/>`, "XTSE3020"},
 	}
 	for _, c := range cases {
-		_, _, err := packageExposure(exposeRoot(t, c.body))
+		_, _, err := packageExposure(elementChildren(exposeRoot(t, c.body)), nil)
 		if err == nil || !strings.Contains(err.Error(), c.code) {
 			t.Errorf("%s: got %v, want %s", c.name, err, c.code)
 		}

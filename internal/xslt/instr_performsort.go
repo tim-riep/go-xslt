@@ -98,7 +98,7 @@ func psNodes(items []xpath.Item) []*xmltree.Node {
 			nodes[i] = nd
 			continue
 		}
-		nd := itemText(it, false)
+		nd := itemText(it, true)
 		nodes[i] = nd
 	}
 	return nodes

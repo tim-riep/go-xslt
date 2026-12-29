@@ -654,15 +654,9 @@ type Entry struct {
 	// OutputAndDocument asks for both (TransformEntry only); it wins over
 	// ResultDocument.
 	OutputAndDocument bool
-	// GlobalContextItem overrides the item global variables are evaluated
-	// against — fn:transform's own "global-context-item" option (XSLT 3.0
-	// §21.2). By default this is the SAME node the initial match selection
-	// runs against (InitialItems[0], or — per F&O 3.1 §16.3.2's own
-	// source-node row — the ROOT of the tree containing it), but fn:transform
-	// lets a caller supply a DIFFERENT global context item than the one
-	// apply-templates/call-template actually starts from (fn-transform-82c/
-	// 82d). Nil means "no override": the pre-existing default (ctxNode)
-	// applies, so every other caller of TransformEntry is unaffected.
+	// GlobalContextItem is the global context item of fn:transform. With it or
+	// InitialItems, which are the initial match selection then, the two have
+	// nothing to do with each other: nil means that there is none.
 	GlobalContextItem xpath.Item
 	// Fetcher retrieves http and https URIs for document()/fn:doc/
 	// fn:unparsed-text/xsl:source-document under the host's network policy.
@@ -696,6 +690,8 @@ type Entry struct {
 	// unserialized: the host wants the result tree or value only, so nothing
 	// is written and no serialization error can come of it.
 	unserialized bool
+	// noAssertions disables xsl:assert, the default of fn:transform.
+	noAssertions bool
 	// output, when set, is the output definition of the principal result in
 	// place of the stylesheet's (fn:transform's serialization-params).
 	output *Output
@@ -886,13 +882,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 			initialNodes = append(initialNodes, nd)
 			continue
 		}
-		nd := &xmltree.Node{Kind: xmltree.KindText,
-			Value: xpath.ToString(xpath.FromItems([]xpath.Item{it}))}
-		nd.SetSynthCtx(true)
-		if tag, ok := xpath.ItemAtomTypeTag(it); ok {
-			nd.SetTypeAnno(tag)
-		}
-		initialNodes = append(initialNodes, nd)
+		initialNodes = append(initialNodes, itemText(it, true))
 	}
 	if len(initialNodes) > 0 {
 		ctxNode = initialNodes[0]
@@ -926,17 +916,17 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	// it came from — so the context item must be settled before they are
 	// evaluated.
 	eng.globalCtx = ctxNode
-	if e.GlobalContextItem != nil {
+	if e.InitialItems != nil || e.GlobalContextItem != nil {
+		// fn:transform says what the global context item is, or that there is
+		// none. It is also that of an initial named template (§2.3.4).
+		eng.globalCtx = nil
 		if nd, ok := e.GlobalContextItem.(*xmltree.Node); ok {
 			eng.globalCtx = nd
-		} else {
-			gc := &xmltree.Node{Kind: xmltree.KindText,
-				Value: xpath.ToString(xpath.FromItems([]xpath.Item{e.GlobalContextItem}))}
-			gc.SetSynthCtx(true)
-			if tag, ok := xpath.ItemAtomTypeTag(e.GlobalContextItem); ok {
-				gc.SetTypeAnno(tag)
-			}
-			eng.globalCtx = gc
+		} else if e.GlobalContextItem != nil {
+			eng.globalCtx = itemText(e.GlobalContextItem, true)
+		}
+		if e.Template != "" {
+			ctxNode = eng.globalCtx
 		}
 	}
 	// When the initial mode is declared streamable the principal source is read
@@ -953,18 +943,11 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 			eng.streamedVarsNoFocus = true
 		}
 	}
-	if err := eng.resolveGlobals(e.Params); err != nil {
+	eng.noAssertions = e.noAssertions
+	if err := eng.checkGlobalContext(); err != nil {
 		return nil, nil, err
 	}
-	// xsl:global-context-item use="required" makes supplying a global context
-	// item a precondition of running the stylesheet at all (glob-cxt-item-012).
-	if ss.globalCtxUse == "required" && ctxNode == nil {
-		return nil, nil, fmt.Errorf("err:XTDE3086: the stylesheet requires a global context item, but none was supplied")
-	}
-	if ss.globalCtxUse == "absent" && ctxNode != nil {
-		return nil, nil, fmt.Errorf("err:XTSE3088: the stylesheet declares use=\"absent\" for the global context item, but one was supplied")
-	}
-	if err := ss.checkGlobalContextType(ctxNode); err != nil {
+	if err := eng.resolveGlobals(e.Params); err != nil {
 		return nil, nil, err
 	}
 	r := rt{node: ctxNode, pos: 1, size: 1}
@@ -1004,11 +987,14 @@ entryKind:
 		if uri, local, braced := bracedEQName(key); braced {
 			key = clark(uri, local)
 		}
+		if k, visible := ss.refKey(ss.principalRoot, "template", key); visible {
+			key = k
+		}
 		tmpl, ok := ss.named[key]
 		if !ok {
 			// The name as the stylesheet writes it, prefix included.
 			for _, t := range ss.named {
-				if t.name == e.Template && (tmpl == nil || t.order > tmpl.order) {
+				if t.name == e.Template && t.pkg == "" && (tmpl == nil || t.order > tmpl.order) {
 					tmpl, ok = t, true
 				}
 			}
@@ -1017,11 +1003,7 @@ entryKind:
 		// package only if an xsl:accept said so: otherwise the component is not
 		// part of what this package makes available (accept-913).
 		if ok && ss.principalRoot != nil && tmpl.el != nil {
-			top := tmpl.el
-			for top.Parent != nil && top.Parent.Kind == xmltree.KindElement {
-				top = top.Parent
-			}
-			if top != ss.principalRoot && !ss.principalMods[top] && !ss.acceptedExplicit["template#"+clarkName(resolveQName(tmpl.el, tmpl.name))] {
+			if tmpl.pkg != "" && !ss.shows("template#"+clarkName(resolveQName(tmpl.el, tmpl.name))) {
 				ok = false
 			}
 		}
@@ -1081,6 +1063,12 @@ entryKind:
 		}
 	default: // initial mode (named or unnamed)
 		callerNamedMode := e.Mode != "" && e.Mode != "#default"
+		if p := ss.pkgAt(ss.principalRoot); p != nil && callerNamedMode {
+			name := e.Mode
+			if e.Mode = modeKey(p, name); scopedMode(e.Mode) && !ss.shows("mode#"+name) {
+				return nil, nil, fmt.Errorf("err:XTDE0045: initial mode %q is private to the stylesheet: no xsl:accept makes it public", name)
+			}
+		}
 		if !callerNamedMode {
 			// No initial mode named by the caller: use the stylesheet's
 			// DEFAULT initial mode (XSLT 3.0 [xsl:]default-mode on the
@@ -1091,18 +1079,14 @@ entryKind:
 			e.Mode = ss.defaultMode
 		}
 		if callerNamedMode && e.Mode != "#unnamed" && e.Mode != ss.defaultMode &&
-			!strings.Contains(e.Mode, ":") && !ss.knownModeName(e.Mode) {
+			(e.Mode[0] == '{' || !strings.Contains(e.Mode, ":")) && !ss.knownModeName(e.Mode) {
 			// XTDE0045: the initial mode named on invocation must be a mode
 			// the stylesheet actually declares — either via xsl:mode or as
 			// the explicit @mode of some template. A template's mode="#all"
 			// matches every mode dynamically but does not itself DECLARE any
 			// particular mode name, so it does not make an arbitrary initial
-			// mode name valid (initial-mode-002, per WG bug 3690). Only a
-			// bare (unprefixed) initial-mode name is checked here: a
-			// prefixed one needs resolving against the CATALOG XML's own
-			// namespace scope (not the stylesheet's), which this entry point
-			// does not have available, so it is left unvalidated rather than
-			// risk a false XTDE0045 on a real match under a different prefix.
+			// mode name valid (initial-mode-002, per WG bug 3690). A name with a
+			// prefix is not checked: the host has not said what it stands for.
 			return nil, nil, fmt.Errorf("err:XTDE0045: initial mode %q is not declared in the stylesheet", e.Mode)
 		}
 		if e.Mode == "#unnamed" {
@@ -1163,7 +1147,7 @@ entryKind:
 		}
 		var sel xpath.NodeSet
 		switch {
-		case len(initialNodes) > 0:
+		case e.InitialItems != nil:
 			// Host-supplied REAL XDM items (Entry.InitialItems, e.g.
 			// fn:transform's source-node/initial-match-selection options) —
 			// the caller already has the value, a node must keep its
@@ -1284,9 +1268,16 @@ func (eng *engine) lookupInitialFunction(name string, arity int) *FuncDef {
 	}
 	want = strings.TrimPrefix(want, "{}") // clark() writes no-namespace as the bare local name
 	lexical := !strings.HasPrefix(want, "{") && strings.Contains(want, ":")
-	for _, fd := range eng.sheet.functions {
+	for key, fd := range eng.sheet.functions {
 		if len(fd.params) != arity {
 			continue
+		}
+		// One of a used package only as far as the top-level package shows it.
+		if ss := eng.sheet; ss.pkgs != nil && scopedMode(key) {
+			_, name := splitScoped(key)
+			if k, _ := ss.refKey(ss.principalRoot, "function", name); k != key || !ss.shows("function#"+name) {
+				continue
+			}
 		}
 		// Only a PUBLIC or FINAL function is an eligible entry point: the
 		// initial function is selected from outside the package, so a private
@@ -1345,12 +1336,10 @@ func (ss *Stylesheet) transformInto(srcXML string, params map[string]string, bas
 		principalSealedAt: -1,
 		globalCtx:         doc,
 	}
-	if err := eng.resolveGlobals(params); err != nil {
+	if err := eng.checkGlobalContext(); err != nil {
 		return nil, nil, err
 	}
-	// The source document is the global context item here, so it must match
-	// xsl:global-context-item/@as just as on the Entry path (XTTE0590).
-	if err := ss.checkGlobalContextType(doc); err != nil {
+	if err := eng.resolveGlobals(params); err != nil {
 		return nil, nil, err
 	}
 
@@ -1383,14 +1372,29 @@ func (ss *Stylesheet) transformInto(srcXML string, params map[string]string, bas
 	return eng, resultRoot, nil
 }
 
-// checkGlobalContextType checks a supplied global context item (nil when
-// there is none) against xsl:global-context-item/@as: XTTE0590 on a mismatch.
-func (ss *Stylesheet) checkGlobalContextType(ctxNode *xmltree.Node) error {
-	if ss.globalCtxAs != "" && ctxNode != nil {
-		if st, perr := xpath.ParseSeqTypeString(ss.globalCtxAs); perr == nil {
-			if !xpath.MatchesSeqTypeCtx(st, ctxNode, asTypeCtx(ss.globalCtxEl)) {
-				return fmt.Errorf("err:XTTE0590: the global context item does not match the declared type %s", ss.globalCtxAs)
-			}
+// checkGlobalContext applies xsl:global-context-item (XSLT 3.0 §3.5.6) to the
+// global context item before anything is evaluated with it: one is required
+// (XTDE3086), or converted to the declared type (XTTE0590), or absent for the
+// stylesheet whatever was supplied.
+func (eng *engine) checkGlobalContext() error {
+	ss := eng.sheet
+	switch {
+	case ss.globalCtxUse == "absent":
+		eng.globalCtx = nil
+	case eng.globalCtx == nil:
+		if ss.globalCtxUse == "required" {
+			return errAt(ss.globalCtxEl, "err:XTDE3086: the stylesheet requires a global context item, but none was supplied")
+		}
+	case ss.globalCtxAs != "":
+		v, ok := eng.coerceAs(ss.globalCtxAs, xpath.NodeSet{eng.globalCtx}, ss.globalCtxEl)
+		items := xpath.Items(v)
+		if !ok || len(items) != 1 {
+			return errAt(ss.globalCtxEl, "err:XTTE0590: the global context item does not match the declared type %s", ss.globalCtxAs)
+		}
+		if nd, isNode := items[0].(*xmltree.Node); isNode {
+			eng.globalCtx = nd
+		} else {
+			eng.globalCtx = itemText(items[0], true)
 		}
 	}
 	return nil
@@ -1454,18 +1458,18 @@ type engine struct {
 	// streamedVarsNoFocus: the initial mode is streamable, so global VARIABLES
 	// have no context item (streamable-116).
 	streamedVarsNoFocus bool
-	origGlobals         map[*VarDef]xpath.Object // cached values of overridden globals read as $xsl:original
-	params              *suppliedParams          // top-level params supplied as expressions, documents or values (nil: none)
-	evaluateDepth       int                      // >0 while evaluating an xsl:evaluate @xpath expression
-	pendingErr          error                    // error raised in a context without an error channel
-	regexGroups         [][]string               // xsl:analyze-string group stack
-	baseDir             string                   // workspace dir for resolving/writing files
-	resolver            xpath.ResourceResolver   // fn:doc / unparsed-text / document() resolver
-	srcSchemas          []string                 // Entry.SourceSchemas: the host's schema documents for SOURCE validation (see applySourceDocValidation)
-	messages            []string                 // xsl:message output
-	secondary           []SecondaryDoc           // xsl:result-document output
-	rdOutput            *Output                  // serialization override from an empty-href xsl:result-document
-	principalRoot       *xmltree.Node            // the true top-level result tree (a nested/empty-href xsl:result-document always redirects here)
+	noAssertions        bool                   // xsl:assert does nothing (fn:transform's enable-assertions)
+	params              *suppliedParams        // top-level params supplied as expressions, documents or values (nil: none)
+	evalHome            *xmltree.Node          // the xsl:evaluate whose target expression was entered last
+	pendingErr          error                  // error raised in a context without an error channel
+	regexGroups         [][]string             // xsl:analyze-string group stack
+	baseDir             string                 // workspace dir for resolving/writing files
+	resolver            xpath.ResourceResolver // fn:doc / unparsed-text / document() resolver
+	srcSchemas          []string               // Entry.SourceSchemas: the host's schema documents for SOURCE validation (see applySourceDocValidation)
+	messages            []string               // xsl:message output
+	secondary           []SecondaryDoc         // xsl:result-document output
+	rdOutput            *Output                // serialization override from an empty-href xsl:result-document
+	principalRoot       *xmltree.Node          // the true top-level result tree (a nested/empty-href xsl:result-document always redirects here)
 	// grouping/merge runtime context (set during for-each-group / merge):
 	curGroup        xpath.Object // the current group, a NodeSet boxed once per group rather than per current-group() call
 	curGroupOK      bool
@@ -1796,7 +1800,7 @@ func (eng *engine) resolveGlobals(params map[string]string) error {
 	// see CompileFrom), so a plain last-write-wins pass picks the winner.
 	eng.globalDefs = map[string]*VarDef{}
 	for _, vd := range eng.sheet.globals {
-		eng.globalDefs[clark(vd.name.Space, vd.name.Local)] = vd
+		eng.globalDefs[vd.key] = vd
 	}
 	// Evaluate each name's winning declaration in its natural (ascending)
 	// declaration order, skipping any definition that import precedence has
@@ -1806,24 +1810,21 @@ func (eng *engine) resolveGlobals(params map[string]string) error {
 	// would force such variables through the on-demand forward-reference path
 	// for no benefit, since shadowed definitions are skipped outright here.
 	for _, vd := range eng.sheet.globals {
-		key := clark(vd.name.Space, vd.name.Local)
+		key := vd.key
 		if eng.globalDefs[key] != vd {
 			continue // shadowed by a higher import-precedence declaration
 		}
 		if _, done := eng.globals[key]; done {
 			continue // already evaluated on demand (forward reference)
 		}
+		if eng.sheet.pkgs != nil && eng.sheet.pkgKey(vd.el) != "" {
+			// A variable of a used package is evaluated when something reads
+			// it: most are not, and one that fails, as those that need an
+			// abstract component nobody overrode, is no error until then.
+			continue
+		}
 		val, err := eng.evalGlobal(key, vd)
 		if err != nil {
-			// A global of a USED package that fails to evaluate is only an
-			// error if something actually reads it (globals may be evaluated
-			// lazily): an abstract variable nobody overrode makes its proxies
-			// fail, and that must stay silent while they are unreferenced
-			// (accept-042/043a). Not stored, so a later reference re-evaluates
-			// it and reports the error then.
-			if top := topElement(vd.el); eng.sheet.principalRoot != nil && top != eng.sheet.principalRoot && !eng.sheet.principalMods[top] {
-				continue
-			}
 			return err
 		}
 		eng.globals[key] = val
@@ -1849,7 +1850,10 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 	if vd.hasStatic {
 		return vd.staticVal, nil
 	}
-	if vd.isParam {
+	// The host gives values for the parameters of the top-level package, which
+	// has those of the packages it uses too, unless it overrides or cannot see
+	// them.
+	if vd.isParam && (eng.sheet.pkgs == nil || eng.sheet.pkgAt(eng.sheet.principalRoot).vars[xmltree.Name{Space: vd.name.Space, Local: vd.name.Local}] == vd.key) {
 		if v, ok, err := eng.suppliedValue(vd); ok {
 			return v, err
 		}
@@ -1885,6 +1889,8 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 			}
 			return v, nil
 		}
+	}
+	if vd.isParam {
 		if vd.requiredParam {
 			// No caller-supplied value for a required global parameter —
 			// either explicit required="yes", or an implicitly-required one
@@ -1902,15 +1908,19 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 	}
 	eng.globalBusy[key] = true
 	defer delete(eng.globalBusy, key)
+	r, unnamed := rt{node: eng.globalCtx, pos: 1, size: 1, noFocus: eng.globalCtx == nil}, ""
 	// A global of a USED library package has no global context item: its
 	// initializer cannot read the source document (package-912, spec 2.3.2).
-	if ss := eng.sheet; ss.multiPkg && !ss.inPrincipal(vd.el) {
-		return eng.evalVarDef(vd, rt{noFocus: true})
+	if ss := eng.sheet; ss.pkgs != nil && !ss.inPrincipal(vd.el) {
+		r, unnamed = rt{noFocus: true}, modeKey(ss.pkgAt(vd.el), "")
 	}
 	if eng.streamedVarsNoFocus && !vd.isParam {
-		return eng.evalVarDef(vd, rt{noFocus: true})
+		r = rt{noFocus: true}
 	}
-	return eng.evalVarDef(vd, rt{node: eng.globalCtx, pos: 1, size: 1, noFocus: eng.globalCtx == nil})
+	st := eng.enterInitial(unnamed)
+	v, err := eng.evalVarDef(vd, r)
+	eng.leaveInitial(st)
+	return v, err
 }
 
 // --- variable scope ---------------------------------------------------------
@@ -2119,7 +2129,7 @@ func (eng *engine) varsResolvable(refs []string) bool {
 			if found {
 				break
 			}
-			if localOf(key) == ref {
+			if localOf(showName(key)) == ref {
 				found = true
 			}
 		}
@@ -2456,29 +2466,6 @@ func (e *evalEnv) ContextCaptured() {
 	}
 }
 
-// packageGlobal is the value of a global variable that another declaration of
-// its name hides: the one an override replaces ($xsl:original), or a package's
-// own in a graph of packages. It has a key of its own, since the declaration
-// that hides it may be under evaluation, which is no circular reference. Like
-// lookupVarIn it leaves an error on the engine.
-func (eng *engine) packageGlobal(role string, vd *VarDef) (xpath.Object, bool) {
-	if v, ok := eng.origGlobals[vd]; ok {
-		return v, true
-	}
-	v, err := eng.evalGlobal(fmt.Sprintf("\x00%s:%p", role, vd), vd)
-	if err != nil {
-		if eng.pendingErr == nil {
-			eng.pendingErr = err
-		}
-		return nil, false
-	}
-	if eng.origGlobals == nil {
-		eng.origGlobals = map[*VarDef]xpath.Object{}
-	}
-	eng.origGlobals[vd] = v
-	return v, true
-}
-
 // noScopes is the scopes of an env that sees no local variables.
 var noScopes = []*scopeFrame{}
 
@@ -2504,35 +2491,35 @@ func (e *evalEnv) ResolveVar(prefix, local string) (xpath.Object, bool) {
 	} else if prefix != "" {
 		uri, _ = e.el.LookupPrefix(prefix)
 	}
-	if uri == NS && local == "original" {
-		if vd := e.eng.sheet.originalVar(e.el); vd != nil {
-			return e.eng.packageGlobal("original", vd)
-		}
-	}
-	if ss := e.eng.sheet; ss.multiPkg {
-		key := clark(uri, local)
-		scopes := e.scopes
-		if scopes == nil {
-			scopes = e.eng.scopes
-		}
-		if v, ok := lookupLocal(scopes, key); ok {
-			return v, true // a local variable hides any global one
-		}
-		pk, winner := ss.pkgKey(e.el), e.eng.globalDefs[key]
-		if vd := ss.overrideVars[pk][key]; vd != nil && winner != vd {
-			return e.eng.packageGlobal("override", vd)
-		}
-		if vd := ss.globalFromUsedPackage(pk, key, winner); vd != nil {
-			return e.eng.packageGlobal("used", vd)
-		}
-	}
-	if len(e.eng.sheet.hiddenAt) > 0 && e.eng.sheet.hiddenRef(e.el, "variable#"+clark(uri, local)) {
-		return nil, false // hidden by the used package: undeclared here (XPST0008)
+	if e.eng.sheet.pkgs != nil {
+		return e.packageVar(uri, local)
 	}
 	if e.scopes != nil {
 		return e.eng.lookupVarIn(e.scopes, clark(uri, local))
 	}
 	return e.eng.lookupVar(clark(uri, local))
+}
+
+// packageVar is ResolveVar where several packages take part: which declaration
+// a global name means depends on the package (link.go).
+func (e *evalEnv) packageVar(uri, local string) (xpath.Object, bool) {
+	ss := e.eng.sheet
+	if uri == NS && local == "original" {
+		if key, ok := ss.original(e.el, "variable", "param"); ok {
+			return e.eng.lookupVar(key)
+		}
+	}
+	scopes := e.scopes
+	if scopes == nil {
+		scopes = e.eng.scopes
+	}
+	if v, ok := lookupLocal(scopes, clark(uri, local)); ok {
+		return v, true // a local variable hides any global one
+	}
+	if key, ok := ss.pkgAt(e.el).vars[xmltree.Name{Space: uri, Local: local}]; ok {
+		return e.eng.lookupVar(key)
+	}
+	return nil, false
 }
 
 func (e *evalEnv) ResolveFunc(prefix, local string, args []xpath.Object, ctx *xpath.Context) (xpath.Object, bool, error) {
@@ -2628,7 +2615,7 @@ type evalScratch struct {
 func (eng *engine) uniformStatic() bool {
 	ss := eng.sheet
 	return !ss.hasXPathDefaultNS && !ss.hasDefaultCollation &&
-		!(ss.hasBackwardsCompat && ss.feat.BackwardsCompatible) && !ss.multiPkg && !anySchemaImported.Load()
+		!(ss.hasBackwardsCompat && ss.feat.BackwardsCompatible) && ss.pkgs == nil && !anySchemaImported.Load()
 }
 
 // checkoutEvalScratch takes a pair off the free list, or builds one.
@@ -2889,26 +2876,13 @@ func (eng *engine) resolveNamedFunction(env *evalEnv) func(ns, local string, ari
 
 func (eng *engine) resolveFunctionAs(env *evalEnv, lookup bool) func(ns, local string, arity int) (*xpath.Function, bool) {
 	return func(ns, local string, arity int) (*xpath.Function, bool) {
-		fd, ok := eng.sheet.funcFor(env.el, funcKey(ns, local, arity))
-		if ns == NS && local == "original" {
-			if orig := eng.sheet.originalFunc(env.el, arity); orig != nil {
-				fd, ok = orig, true
-			}
+		fd, ok := eng.sheet.funcFor(env.el, ns, local, arity)
+		if p := eng.sheet.pkgAt(env.el); lookup && p != nil && p.id != "" && ns != NS {
+			fd = p.lookupFunc[funcRef{ns, local, arity}]
+			ok = fd != nil
 		}
 		if !ok {
 			return nil, false
-		}
-		if len(eng.sheet.hiddenAt) > 0 && eng.sheet.hiddenRef(env.el, "function#"+clark(ns, local)+"#"+itoa(arity)) {
-			return nil, false // function-lookup() cannot see what the used package hides
-		}
-		if lookup {
-			if ss := eng.sheet; ss.multiPkg && !ss.inPrincipal(env.el) && ss.inPrincipal(fd.el) {
-				orig := ss.originalFuncs[fd.el]
-				if orig == nil || ss.pkgKey(orig.el) != ss.pkgKey(env.el) {
-					return nil, false
-				}
-				fd = orig
-			}
 		}
 		if fd.visibility == "abstract" {
 			return nil, false
@@ -4203,11 +4177,11 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 				// Reached unconditionally in a non-schema-aware run, where
 				// nothing can ever annotate a node (mode-1439).
 				return errAt(nil, "err:XTTE3100: mode %q is declared typed=%q but %s is untyped",
-					mode, typedKind, node.Local())
+					showName(mode), typedKind, node.Local())
 			}
 			if wantUntyped && nodeIsTyped(node) {
 				return errAt(nil, "err:XTTE3110: mode %q is declared typed=\"no\" but %s carries a type annotation",
-					mode, node.Local())
+					showName(mode), node.Local())
 			}
 		}
 		r := rt{node: node, pos: i + 1, size: size}
@@ -4815,9 +4789,6 @@ func (eng *engine) callTarget(n *callTemplate, r rt) (*Template, map[string]xpat
 	tmpl := eng.sheet.templateFor(n.el, n.key)
 	if tmpl == nil {
 		return nil, nil, errAt(n.el, "err:XTSE0650: no template named %q", n.name)
-	}
-	if len(eng.sheet.hiddenAt) > 0 && eng.sheet.hiddenRef(n.el, "template#"+n.key) {
-		return nil, nil, errAt(n.el, "err:XTSE0650: no template named %q is visible here (it is hidden by the used package)", n.name)
 	}
 	// XTSE0680: every non-tunnel xsl:with-param must name a parameter the
 	// called template actually declares (error-0680a) — unless backwards-
@@ -6582,6 +6553,17 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 // keyIndexBuild is keyIndexOn without its memo: the cached index of (name,
 // root), or the index built now and cached.
 func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]*xmltree.Node, error) {
+	unnamed := ""
+	if pk, _ := splitScoped(name); pk != "" {
+		unnamed = scopedName(pk, "")
+	}
+	st := eng.enterInitial(unnamed)
+	idx, err := eng.keyIndexBuildIn(name, root)
+	eng.leaveInitial(st)
+	return idx, err
+}
+
+func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string][]*xmltree.Node, error) {
 	eng.depth++
 	defer func() { eng.depth-- }()
 	if eng.tooDeep() || root == nil {
@@ -7208,7 +7190,14 @@ func (eng *engine) sortKeyValue(sk sortKey, outerEl *xmltree.Node, ctx rt, pre x
 		}
 		frag := newValueFrag()
 		eng.tempOutputDepth++ // no xsl:result-document here (XTDE1480)
+		// Nor is there a current mode but the unnamed one (§5.3.4).
+		mode := eng.curMode
+		eng.curMode = ""
+		if ss := eng.sheet; ss.pkgs != nil {
+			eng.curMode = modeKey(ss.pkgAt(sk.el), "")
+		}
 		err := eng.execSequence(sk.body, ctx, frag)
+		eng.curMode = mode
 		eng.tempOutputDepth--
 		if err != nil {
 			return nil, "", err

@@ -122,9 +122,8 @@ dragging in the GUI's Wails/CGo dependencies:
   above), `schema_validation.go` (runtime `[xsl:]validation`/`[xsl:]type`
   dispatch into `internal/xsd`'s `ValidateNode` bridge), `packages.go`/
   `pkgcheck.go` (`xsl:use-package`/`xsl:override`/`xsl:accept`; a package is
-  a valid top-level module root just like `xsl:stylesheet`, but execution is
-  currently **flattened** — cross-package component visibility/isolation is
-  only partially enforced), `fn_transform.go` (F&O `fn:transform`, real
+  a valid top-level module root just like `xsl:stylesheet`), `link.go` (what a
+  name means where several packages take part, Round 57), `fn_transform.go` (F&O `fn:transform`, real
   XSLT-engine-backed, reachable both in-stylesheet and as a standalone
   XPath function via `internal/xpath/fn_transform.go`'s injected
   `TransformFunc` hook), `backcompat_property.go`
@@ -2246,6 +2245,46 @@ Desktop GUI (**run from `desktop/`**):
   A component declared in an `xsl:override` is the using package's own, with the
   visibility it states, else private (§3.5.3.3). Tests: `TestRequestPackages`,
   `TestCLIPackage`.
+- **Round 57's rules** (packages; internal/xslt/link.go; XSLT 3.0 §3.5). Every
+  xsl:use-package loads a copy of the package, so a package graph is a TREE of
+  `pkgInst`. All copies are compiled into one `Stylesheet`, where a component is
+  filed under `scopedName(pkgKey(el), name)`: templates, functions, attribute
+  sets, globals (`VarDef.key`), modes (`modeKey`; "#all" means the modes of the
+  template's package). The names of the principal package, and of every
+  stylesheet without packages, are plain (`Stylesheet.pkgs` is nil then: test
+  that first). What a reference means is asked with the ELEMENT it is written on,
+  never by a name alone: `templateFor`, `funcFor`, `attrSetAt`, `refKey`,
+  `pkgAt(el).vars`, `original` for xsl:original. `linkPackages` settles it once:
+  down to the copy that declares the component, then up through the overrides of
+  the packages using it, as long as they see it (§3.5.3.5); the references of a
+  component reached through xsl:original are rebound like any other. A key shown
+  to a person goes through `showName`. What the host names (initial template,
+  function, mode) must be among the exports of the principal package (`shows`),
+  and its parameters are those the principal package sees. Differences to the
+  other processor that the text settles: a package used on two ways is two
+  copies, homonyms accepted from two packages are XTSE3050.
+  *Initial setting* (initialctx.go; §5.3.4): global variables, keys and
+  accumulators are evaluated between `enterInitial` and `leaveInitial`, which hide
+  the local variables, group, mode, tunnel parameters and captured substrings of
+  whatever asks first: a new component of the dynamic context joins them. Tests:
+  link_test.go.
+- **Round 58's rules** (`xsl:evaluate`, XSLT 3.0 §10.4; `fn:transform`, F&O 3.1).
+  The static context of a target expression is its own: `evCheckNames` tests every
+  name when the text is parsed (`ParseWithheldSchema`; XTDE3160, also in a branch
+  that is never evaluated): no variable of the stylesheet, only public functions,
+  none of the functions XSLT defines (`evNotAvailable`). A public function it calls
+  sees everything as usual; `engine.evalHome` says which package that is. The
+  result goes out as that of xsl:sequence. In fn_transform.go `xfOptionTypes` is
+  THE table of options (option parameter conventions: XPTY0004 for a wrong type, an
+  unknown option is ignored); a new option goes in there. Assertions are off there
+  unless `enable-assertions` is true. `checkGlobalContext` decides about the global
+  context item before anything is resolved. *An atomic context item* is a text node
+  marked `SynthCtx`: whoever makes a value the focus uses `itemText(it, true)`, and a
+  function that defaults to the context node asks `focusNode` (`xpath.FocusNode` for
+  the host's), never `c.Node`. Differences to the other processor that the text
+  settles: `xsl:unnamed` names no mode (XTDE0045), secondary results are resolved
+  against the base output URI, a relative one made absolute. Tests:
+  `TestEvaluateStaticContext`, `TestAtomicContextItem`, ins_transform_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of
@@ -2397,27 +2436,18 @@ Desktop GUI (**run from `desktop/`**):
   - `xsl:expose` is real (`internal/xslt/expose.go`): the §3.5.3.1 precedence
     (explicit name > declared `@visibility` > partial wildcard > `*` >
     private), XTSE0020/3010/3020/3022/3025, implicit modes, and it feeds
-    `packageExports`. A used package's non-exported components (private, or
-    lowered to hidden by `xsl:accept`) are now hidden from the using package's
-    own code at the points a name is resolved (`hiddenAt`/`hiddenRef`:
-    function calls, variable references, `xsl:call-template`,
-    `xsl:use-attribute-sets`) — execution is still flattened, so this is a
-    resolution-time check, not isolation. Also in `expose.go`/`pkgcheck.go`:
-    XTSE3050 (redeclaring an accepted component outside `xsl:override`),
+    `findExports`. Also in `expose.go`/`pkgcheck.go`/`link.go`: XTSE3050 (an
+    accepted component redeclared outside `xsl:override`, or accepted twice),
     XTSE3060 for template rules in final/private modes, XTSE3008
     (`xsl:use-package` reached through `xsl:import`), XTSE3087/XTTE0590/
-    XTSE3088 for `xsl:global-context-item`, and `xsl:original` for
-    functions (`originalFuncs`), global variables (`originalVars`) and
-    attribute sets (an override REPLACES the set). Package-local declarations (`scope.go`): when more than one package
-    takes part (`multiPkg`), keys, decimal formats, accumulators, namespace
-    aliases, named `xsl:output` formats and character maps are filed per
-    package, and only the principal package's UNNAMED `xsl:output` counts.
-    Diamond graphs: a package that overrides (or whose used package declares)
-    a global variable sees its own (`overrideVars`/`globalFromUsedPackage`);
-    a used package's globals have no context item. A namespace that is the
-    result of an `xsl:namespace-alias` is not removed by
+    XTSE3088 for `xsl:global-context-item`, XTSE3085 per package. An attribute
+    set in an override REPLACES the set. Keys, decimal formats, accumulators,
+    namespace aliases, named `xsl:output` formats and character maps are filed
+    per package (`scope.go`), and only the principal package's UNNAMED
+    `xsl:output` counts. A used package's globals have no context item. A
+    namespace that is the result of an `xsl:namespace-alias` is not removed by
     `exclude-result-prefixes`. `fn:function-lookup` inside a used package
-    sees that package's own functions (`ResolveLookupFunction`), unlike a
+    sees that package's own functions (`pkgInst.lookup`), unlike a
     static `f#N` reference. XTSE3070 covers `as`, parameters (name/tunnel/
     required/type), context item and function `new-each-time`. Abstract components: a top-level package may
     contain none (XTSE3080 — declared abstract, or accepted as abstract and

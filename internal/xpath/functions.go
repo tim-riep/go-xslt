@@ -1227,10 +1227,14 @@ func firstNodeOrContextErr(c *Context, a []Object) (*xmltree.Node, error) {
 		}
 		return nd, nil
 	}
-	if c.Node != nil {
-		return c.Node, nil
+	n := c.Node
+	if n == nil {
+		n, _ = c.CtxItem.(*xmltree.Node)
 	}
-	if c.CtxItem != nil {
+	if n != nil && !n.SynthCtx() {
+		return n, nil
+	}
+	if n != nil || c.CtxItem != nil {
 		return nil, fmt.Errorf("err:XPTY0004: the context item is not a node")
 	}
 	if c.NoFocus {
@@ -1727,16 +1731,14 @@ func idSearchRoot(c *Context, a []Object) (*xmltree.Node, error) {
 		}
 		return n.Root(), nil
 	}
-	if c.Node != nil {
-		return c.Node.Root(), nil
+	n, err := focusNode(c)
+	if err != nil {
+		return nil, err
 	}
-	if n, ok := c.CtxItem.(*xmltree.Node); ok {
-		return n.Root(), nil
+	if n == nil {
+		return nil, fmt.Errorf("err:XPDY0002: fn:id/idref has no context node")
 	}
-	if c.CtxItem != nil {
-		return nil, fmt.Errorf("err:XPTY0004: fn:id/idref context item is not a node")
-	}
-	return nil, fmt.Errorf("err:XPDY0002: fn:id/idref has no context node")
+	return n.Root(), nil
 }
 
 // idTokenSet collects the whitespace-separated candidate id values from every
@@ -2610,14 +2612,15 @@ func fnLang(c *Context, a []Object) (Object, error) {
 			return nil, fmt.Errorf("err:XPTY0004: fn:lang second argument must be a node")
 		}
 		node = n
-	} else if c.Node != nil {
-		node = c.Node
-	} else if n, ok := c.CtxItem.(*xmltree.Node); ok {
-		node = n
-	} else if c.CtxItem != nil {
-		return nil, fmt.Errorf("err:XPTY0004: fn:lang context item is not a node")
 	} else {
-		return nil, fmt.Errorf("err:XPDY0002: fn:lang has no context node")
+		n, err := focusNode(c)
+		if err != nil {
+			return nil, err
+		}
+		if n == nil {
+			return nil, fmt.Errorf("err:XPDY0002: fn:lang has no context node")
+		}
+		node = n
 	}
 	for n := node; n != nil; n = n.Parent {
 		if v, ok := n.Attr("http://www.w3.org/XML/1998/namespace", "lang"); ok {

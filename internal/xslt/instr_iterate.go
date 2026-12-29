@@ -419,7 +419,7 @@ func itrItemsToNodes(v xpath.Object) []*xmltree.Node {
 			// xsl:sequence select=".") silently loses the "adjacent atomics
 			// join with a single space" treatment (simpleContentJoin's doc
 			// comment; seqtor-007 is xsl:for-each's version of this same bug).
-			nd := itemText(it, false)
+			nd := itemText(it, true)
 			nodes[i] = nd
 		}
 	}

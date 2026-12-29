@@ -244,6 +244,7 @@ type Template struct {
 	importPrec  int      // import precedence (higher = wins); from the module
 	importLo    int      // lowest precedence this template's module imports (see modChildren.importLo)
 	modeToks    []string // parsed @mode list (nil when mode is a single plain name)
+	pkg         string   // its package (Stylesheet.pkgKey): "#all" means the modes of that one
 	as          string   // @as declared return sequence type (XTTE0505 on mismatch)
 	// visibility is @visibility as written ("" = the default, private). Only
 	// consulted when a template is selected as the entry point ACROSS a
@@ -298,18 +299,15 @@ type Stylesheet struct {
 	modeRules    modeRuleSet // the template rules by mode, filed as runs need them
 	// named holds the named templates by expanded name ("{uri}local"); see
 	// templateFor.
-	named     map[string]*Template
-	output    Output
-	globals   []*VarDef
-	space     spaceRules             // the principal package's xsl:strip-space and xsl:preserve-space
-	spacePkg  map[string]*spaceRules // those of the packages it uses, by package key (space.go)
-	keys      []*KeyDef
-	functions map[string]*FuncDef   // by funcKey(name, arity) — see funcKey
-	modes     map[string]*ModeDef   // mode name ("" = unnamed) -> EFFECTIVE declaration (populated by resolveModeDecls)
-	modeDecls map[string][]*ModeDef // every raw xsl:mode declaration, by name, before precedence resolution
-	// attrSetsPkg holds, by package key, the declarations of a set that more
-	// than one package declares (splitAttrSets).
-	attrSetsPkg map[string]map[string][]attrSetDecl
+	named       map[string]*Template
+	output      Output
+	globals     []*VarDef
+	space       spaceRules             // the principal package's xsl:strip-space and xsl:preserve-space
+	spacePkg    map[string]*spaceRules // those of the packages it uses, by package key (space.go)
+	keys        []*KeyDef
+	functions   map[string]*FuncDef                       // by funcKey(name, arity) — see funcKey
+	modes       map[string]*ModeDef                       // mode name ("" = unnamed) -> EFFECTIVE declaration (populated by resolveModeDecls)
+	modeDecls   map[string][]*ModeDef                     // every raw xsl:mode declaration, by name, before precedence resolution
 	attrSets    map[string][]attrSetDecl                  // xsl:attribute-set name -> its declarations, in document order
 	decFmts     map[string]xpath.DecimalFormat            // xsl:decimal-format name ("" = default) — final, resolved values (checkDecimalFormatConflicts)
 	decFmtsPkg  map[string]map[string]xpath.DecimalFormat // per-package formats when several packages take part (scope.go)
@@ -393,42 +391,11 @@ type Stylesheet struct {
 	// non-effect forwards-compatible processing promises). Consulted only
 	// by the one check this narrowly needs — see its use in TransformEntry.
 	exposedIgnored map[string]bool
-	// hiddenAt: per package manifest root, the symbolic names of used-package
-	// components that code in that package may not reference (expose.go).
-	hiddenAt map[*xmltree.Node]map[string]bool
-	// pkgFuncs: per package root, a function of that package that lost the
-	// flattened ss.functions slot to a visible homonym from another used
-	// package (expose.go, loseHomonym). Code written in that package still
-	// calls its own (funcFor); pkgNamed is the same for named templates.
-	pkgFuncs map[*xmltree.Node]map[string]*FuncDef
-	pkgNamed map[*xmltree.Node]map[string]*Template
-	// originalFuncs maps an overriding xsl:function declaration to the function
-	// it overrides, for xsl:original() calls written inside it.
-	originalFuncs map[*xmltree.Node]*FuncDef
-	// principalRoot is the principal package's root element; acceptedExplicit
-	// the symbolic names some xsl:accept stated a visibility for.
+	// principalRoot is the principal package's root element.
 	principalRoot *xmltree.Node
-	principalMods map[*xmltree.Node]bool
-	// pkgOf maps each module root to the root of the package it belongs to;
-	// multiPkg is set when more than one package takes part, which is when
-	// keys, decimal formats, accumulators, aliases and character maps must be
-	// scoped to their package (scope.go).
-	pkgOf            map[*xmltree.Node]*xmltree.Node
-	multiPkg         bool
-	acceptedExplicit map[string]bool
-	// originalVars is the same for an overriding global variable/param, read
-	// as $xsl:original.
-	originalVars map[*xmltree.Node]*VarDef
-	// overrideVars: per package, the variables it overrides (diamond graphs).
-	overrideVars map[string]map[string]*VarDef
-	// pkgGlobals: per package, the global variables its own modules declare;
-	// usesPkg: per package, the packages it uses (both for graphs where two
-	// used packages declare the same name, use-package-176).
-	pkgGlobals map[string]map[string]*VarDef
-	usesPkg    map[string][]string
-	// keptFrom: per using and used package, the symbolic names of the
-	// components the used one keeps to itself (hiddenFrom, scope.go).
-	keptFrom map[[2]string]map[string]bool
+	// pkgs maps the top element of each module to the copy of the package it
+	// belongs to; nil unless several packages take part (link.go).
+	pkgs map[*xmltree.Node]*pkgInst
 	// implicitPrivateModes: modes named only by a template's @mode that an
 	// xsl:expose made private (so they are not eligible initial modes).
 	implicitPrivateModes map[string]bool
@@ -464,10 +431,8 @@ type KeyDef struct {
 	match        *xpath.Pattern
 	use          *xpath.Parsed
 	body         []instruction
-	composite    bool // @composite="yes"/"1"/"true": the use value's items form ONE compound tuple key, not a multi-value key (key-096/097)
-	hasComposite bool // whether @composite was explicitly specified (XTSE1222)
-	collation    string
-	hasCollation bool
+	composite    bool   // @composite="yes"/"1"/"true": the use value's items form ONE compound tuple key, not a multi-value key (key-096/097)
+	hasComposite bool   // whether @composite was explicitly specified (XTSE1222)
 	collURI      string // resolved @collation, else in-scope default-collation ("" = codepoint)
 	el           *xmltree.Node
 }
@@ -495,6 +460,9 @@ type FuncDef struct {
 	// valued marks a body whose value is computed without a temporary tree
 	// (valueShaped); wantsNodes is xpath.SeqTypeWantsNodes(as).
 	valued, wantsNodes bool
+	// unnamed is the key of the unnamed mode of its package, the current mode
+	// of its body (modeKey).
+	unnamed string
 }
 
 // instruction is one compiled template-body item.
@@ -952,35 +920,14 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	if err != nil {
 		return nil, err
 	}
-	ss.hiddenAt = c.hiddenAt
 	ss.principalRoot = root
-	ss.pkgOf = c.pkgOf
-	distinct := map[*xmltree.Node]bool{}
-	for _, p := range c.pkgOf {
-		distinct[p] = true
-	}
-	ss.multiPkg = len(distinct) > 1
-	c.multiPkg = ss.multiPkg
-	if ss.multiPkg {
-		ss.usesPkg = map[string][]string{}
-		for using, usedRoots := range c.usesOf {
-			up := pkgKeyOf(true, c.pkgOf, using)
-			for _, ur := range usedRoots {
-				ss.usesPkg[up] = append(ss.usesPkg[up], pkgKeyOf(true, c.pkgOf, ur))
-			}
+	if len(c.uses[root]) > 0 || root.Local() == "package" {
+		if _, err := c.newPackage("", root, mods); err != nil {
+			return nil, err
 		}
-		ss.keptFrom = map[[2]string]map[string]bool{}
-		for using, vis := range c.useVis {
-			for _, uv := range vis {
-				ss.keptFrom[[2]string{pkgKeyOf(true, c.pkgOf, using), pkgKeyOf(true, c.pkgOf, uv.root)}] = uv.hidden
-			}
-		}
+		c.linkPackages(ss)
+		ss.defaultMode = c.modeKey(root, ss.defaultMode)
 	}
-	ss.principalMods = map[*xmltree.Node]bool{root: true}
-	for _, r := range c.incRoots[root] {
-		ss.principalMods[r] = true
-	}
-	ss.acceptedExplicit = c.acceptedExplicit
 	// Shadow attributes ("_select" etc — resolveShadowAttrs' own doc comment
 	// carries the full rationale) are resolved here: every module's static
 	// params (c.staticParams) are now fully populated (gatherModules calls
@@ -1048,8 +995,8 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	}
 	// XTSE3085: inside an xsl:package, declared-modes defaults to "yes" and
 	// every mode used must then be declared by an xsl:mode declaration.
-	if root.Local() == "package" {
-		if err := applyExposure(ss, root); err != nil {
+	if p := c.insts[root]; root.Local() == "package" {
+		if err := applyExposure(ss, p.decls, c.overrideNodes); err != nil {
 			return nil, err
 		}
 		var roots []*xmltree.Node
@@ -1061,11 +1008,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 		if err := checkOwnAbstract(append([]*xmltree.Node{root}, c.incRoots[root]...)); err != nil {
 			return nil, err
 		}
-		declared := true
-		if v, ok := root.AttrLocal("declared-modes"); ok {
-			declared = isXSLTTrue(xmltree.TrimSpace(v))
-		}
-		if declared {
+		if modesDeclared(root) && c.pkgs == nil {
 			if len(roots) == 0 {
 				roots = append(roots, root)
 			}
@@ -1074,10 +1017,13 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 			}
 		}
 	}
+	if err := c.checkLinkedModes(); err != nil {
+		return nil, err
+	}
 	if err := checkStripPreserveConflict(ss); err != nil {
 		return nil, err
 	}
-	ss.splitAttrSets()
+	ss.finishLinks()
 	if err := checkStaticRefs(ss, mods); err != nil {
 		return nil, err
 	}
@@ -1345,26 +1291,7 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 		c.memo.startDecl()
 		switch child.Local() {
 		case "template":
-			// If this template is an xsl:override declaration that shadows an
-			// already-compiled component of the used package (registered under
-			// its plain name below, lower precedence, at the same point this
-			// pass reaches the override), stash the shadowed original under a
-			// synthesized name for the duration of compiling this override's
-			// body — xsl:original resolves to it (XSLT 3.0 §3.6.3.2). Scoped
-			// per override, not a single global slot, so a package with several
-			// overrides never lets one's xsl:original reach another's original.
-			savedOriginal := c.overrideOriginalName
-			c.overrideOriginalName = ""
-			if name, hasName := child.AttrLocal("name"); hasName && c.overrideNodes[child] {
-				if prev, ok := ss.named[clarkName(resolveQName(child, name))]; ok {
-					c.overrideCounter++
-					synth := fmt.Sprintf("\x00xsl:original#%d", c.overrideCounter)
-					ss.named[synth] = prev
-					c.overrideOriginalName = synth
-				}
-			}
 			t, err := c.compileTemplate(child, c.order)
-			c.overrideOriginalName = savedOriginal
 			if err != nil {
 				return err
 			}
@@ -1403,17 +1330,10 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 				}
 			}
 			if t.name != "" {
-				key := clarkName(resolveQName(child, t.name))
+				key := scopedName(c.pkgKey(child), clarkName(resolveQName(child, t.name)))
 				prev := ss.named[key]
 				if prev != nil && prev.importPrec == t.importPrec {
 					return errAt(child, "err:XTSE0660: duplicate named template %q at the same import precedence", t.name)
-				}
-				if prev != nil && c.losesSlot(child, "template#"+key) {
-					stashFor(&ss.pkgNamed, pkgRootOf(c.pkgOf, child))[key] = t
-					break
-				}
-				if prev != nil && c.losesSlot(prev.el, "template#"+key) {
-					stashFor(&ss.pkgNamed, pkgRootOf(c.pkgOf, prev.el))[key] = prev
 				}
 				ss.named[key] = t // higher precedence compiled later overrides
 			}
@@ -1421,7 +1341,7 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 			// xsl:output of a used library package does not shape THIS
 			// package's result (use-package-108/108b).
 			if name, ok := child.AttrLocal("name"); ok && name == "" || !ok {
-				if c.multiPkg && !c.inPrincipalPackage(topElement(child)) {
+				if c.pkgKey(child) != "" {
 					continue // only the principal package's UNNAMED format is the result format
 				}
 			}
@@ -1456,8 +1376,7 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 				return err
 			}
 			c.bindSettledStatic(vd, child)
-			c.noteOriginalVar(ss, vd, child)
-			c.notePkgGlobal(ss, vd, child)
+			vd.key = scopedName(c.pkgKey(child), clarkName(vd.name))
 			ss.globals = append(ss.globals, vd)
 		case "variable":
 			vd, err := c.compileVarDef(child, false)
@@ -1471,8 +1390,7 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 				return err
 			}
 			c.bindSettledStatic(vd, child)
-			c.noteOriginalVar(ss, vd, child)
-			c.notePkgGlobal(ss, vd, child)
+			vd.key = scopedName(c.pkgKey(child), clarkName(vd.name))
 			ss.globals = append(ss.globals, vd)
 		case "strip-space":
 			if err := addNames(&c.spaceRulesFor(ss, child).strip, child, c.importPrec); err != nil {
@@ -1499,18 +1417,10 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 			if err != nil {
 				return err
 			}
-			key := funcKey(fd.name.Space, fd.name.Local, len(fd.params))
+			fd.unnamed = c.modeKey(child, "")
+			key := scopedName(c.pkgKey(child), funcKey(fd.name.Space, fd.name.Local, len(fd.params)))
 			if prev, ok := ss.functions[key]; ok && prev.importPrec == fd.importPrec {
 				return errAt(child, "err:XTSE0770: duplicate function %s#%d at the same import precedence", fd.name.Local, len(fd.params))
-			}
-			// An xsl:override of a used package's function keeps the function it
-			// replaces reachable as xsl:original(...) from inside its own body
-			// (XSLT 3.0 §3.6.3.2); see originalFunc.
-			if prev, ok := ss.functions[key]; ok && c.overrideNodes[child] {
-				if ss.originalFuncs == nil {
-					ss.originalFuncs = map[*xmltree.Node]*FuncDef{}
-				}
-				ss.originalFuncs[child] = prev
 			}
 			// A one-argument stylesheet function must not take the name of a
 			// CONSTRUCTOR FUNCTION either: XPath 3.1 §3.14.4 gives every
@@ -1529,9 +1439,6 @@ func (c *compiler) compileTopLevel(ss *Stylesheet, children []*xmltree.Node) err
 							fd.name.Local, fd.name.Local)
 					}
 				}
-			}
-			if c.shadowedByVisibleHomonym(ss, key, fd, child) {
-				break
 			}
 			ss.functions[key] = fd
 		case "decimal-format":
@@ -1628,29 +1535,20 @@ type compiler struct {
 	// when a declaration's own @schema-location hint resolves to nothing
 	// (see SchemaSource).
 	hostSchemas []SchemaSource
-	// pkgExports caches each library package's component manifest by absolute
-	// path (pkgcheck.go) — a package graph is commonly a diamond.
-	pkgExports map[string][]pkgComponent
-	pkgPrivate map[string][]pkgComponent // the private ones a package declares itself, for error messages
-	// useVis / hiddenAt: what each package's xsl:use-package elements keep
-	// from their using package (expose.go).
-	useVis   map[*xmltree.Node][]usedVisibility
-	hiddenAt map[*xmltree.Node]map[string]bool
-	// loseHomonym: per used package root, the symbolic names of components
-	// that a using package hides from that package while another used
-	// package makes a homonym visible — the visible one is the one a
-	// reference means (§3.5.3.2), so these must not win the flattened slot.
-	loseHomonym map[*xmltree.Node]map[string]bool
+	// uses holds the xsl:use-package elements of a package (or, until it is put
+	// together, of a module), insts the copies of packages made, by their root,
+	// and pkgs what linkPackages made of them (link.go).
+	uses     map[*xmltree.Node][]*usedPkg
+	insts    map[*xmltree.Node]*pkgInst
+	pkgs     map[*xmltree.Node]*pkgInst
+	pkgOrder []*pkgInst // the same in the order they were made: used before using
 	// incRoots: the included/imported module roots of each package module root.
 	incRoots map[*xmltree.Node][]*xmltree.Node
 	pkgOf    map[*xmltree.Node]*xmltree.Node
-	multiPkg bool
-	usesOf   map[*xmltree.Node][]*xmltree.Node // package/module root -> the package roots its xsl:use-package elements name
 	// principalRoot is the root of the module being compiled as the principal
 	// package/stylesheet; globalCtxDecls the xsl:global-context-item seen.
-	principalRoot    *xmltree.Node
-	acceptedExplicit map[string]bool
-	globalCtxDecls   []globalCtxDecl
+	principalRoot  *xmltree.Node
+	globalCtxDecls []globalCtxDecl
 	// staticDecls records the effective binding of each static variable/param
 	// established by the cross-module tree-order pass (staticdecl.go), with
 	// the import precedence that set it. A name present here is already
@@ -1690,13 +1588,6 @@ type compiler struct {
 	// children of an xsl:override (gatherUsedPackage) — the population that
 	// may legitimately call xsl:original (XSLT 3.0 §3.6.3.2).
 	overrideNodes map[*xmltree.Node]bool
-	// overrideOriginalName is the synthesized ss.named key that
-	// xsl:call-template name="xsl:original" resolves to WHILE compiling one
-	// override template's body ("" outside such a body). Scoped per override
-	// (not a single global slot) so two different overrides in the same
-	// compile each reach their OWN original, never each other's.
-	overrideOriginalName string
-	overrideCounter      int
 }
 
 // outputAttrSeen records the last explicit value seen for one xsl:output
@@ -2317,18 +2208,19 @@ func (c *compiler) compileTemplate(el *xmltree.Node, order int) (*Template, erro
 					// XSLT 3.0: #default means "the default mode", which is
 					// whatever [xsl:]default-mode is in scope (the unnamed
 					// mode when none is).
-					toks[i] = defaultModeWalk(el)
+					toks[i] = c.modeKey(el, defaultModeWalk(el))
 					continue
 				}
-				toks[i] = resolveModeName(el, tok)
+				toks[i] = c.modeKey(el, resolveModeName(el, tok))
 			}
 			t.modeToks = toks
 		} else {
-			t.mode = resolveModeName(el, mode)
+			t.mode = c.modeKey(el, resolveModeName(el, mode))
 		}
 	} else {
-		t.mode = defaultModeWalk(el)
+		t.mode = c.modeKey(el, defaultModeWalk(el))
 	}
+	t.pkg = c.pkgKey(el)
 	if p, ok := el.AttrLocal("priority"); ok {
 		trimmed := xmltree.TrimSpace(p)
 		if !isXSDDecimalLexical(trimmed) {
@@ -2931,12 +2823,12 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		}
 		if mode, ok := el.AttrLocal("mode"); ok {
 			if xmltree.TrimSpace(mode) == "#default" {
-				at.mode = defaultModeWalk(el)
+				at.mode = c.modeKey(el, defaultModeWalk(el))
 			} else {
-				at.mode = resolveModeName(el, xmltree.TrimSpace(mode))
+				at.mode = c.modeKey(el, resolveModeName(el, xmltree.TrimSpace(mode)))
 			}
 		} else {
-			at.mode = defaultModeWalk(el)
+			at.mode = c.modeKey(el, defaultModeWalk(el))
 		}
 		sorts, params, err := c.compileSortsAndParams(el)
 		if err != nil {
@@ -2992,13 +2884,6 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		_, params, err := c.compileSortsAndParams(el)
 		if err != nil {
 			return nil, err
-		}
-		// xsl:original, called from within an xsl:override's own body, invokes
-		// the component it overrides (XSLT 3.0 §3.6.3.2) — redirected at
-		// compile time to the synthesized name compileTopLevel registered the
-		// shadowed original template under.
-		if c.overrideOriginalName != "" && clarkName(resolveQName(el, name)) == clark(NS, "original") {
-			return &callTemplate{name: name, key: c.overrideOriginalName, params: params, el: el}, nil
 		}
 		return &callTemplate{name: name, key: clarkName(resolveQName(el, name)), params: params, el: el}, nil
 	case "attribute":

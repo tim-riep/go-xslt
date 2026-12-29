@@ -37,20 +37,6 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 	var mods []modChildren
 	var own []*xmltree.Node
 	var incRoots []*xmltree.Node
-	// Components accepted by the xsl:use-package elements of THIS package
-	// manifest, for XTSE3050: symbolic name -> the abs path of the used
-	// package it came from. Keyed by PACKAGE IDENTITY rather than by which
-	// xsl:use-package element did the accepting, because the same package can
-	// legitimately be named by two separate xsl:use-package elements of one
-	// manifest (package-017/018, "a package using a package twice" — WG bug
-	// 29233): that is one logical import, not a homonym collision, even
-	// though it is two distinct xsl:use-package AST nodes. It must not be
-	// shared across DIFFERENT package manifests: two different packages each
-	// using the same library package is normal (use-package-160's diamond),
-	// only two use-package elements of the SAME manifest accepting a homonym
-	// FROM DIFFERENT PACKAGES is an error.
-	accepted := map[string]string{}
-
 	if v, ok := root.AttrLocal("input-type-annotations"); ok && v != "unspecified" {
 		if c.inputTypeAnn == "" {
 			c.inputTypeAnn = v
@@ -61,7 +47,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 
 	for _, child := range elementChildren(root) {
 		if child.Space() == NS && child.Local() == "use-package" {
-			sub, overrides, err := c.gatherUsedPackage(child, seen, accepted)
+			sub, overrides, err := c.gatherUsedPackage(child, seen)
 			if err != nil {
 				return nil, err
 			}
@@ -137,7 +123,9 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 			}
 			incRoots = append(incRoots, subRoot)
 			incRoots = append(incRoots, c.incRoots[subRoot]...)
-			c.useVis = mergeUseVis(c.useVis, root, subRoot)
+			if u := c.uses[subRoot]; len(u) > 0 {
+				c.uses[root] = append(c.uses[root], u...)
+			}
 			// Un-mark abs once this subtree is fully gathered: "seen" guards
 			// against a TRUE cycle (a module transitively importing/including
 			// itself, still on the current load stack), not against the same
@@ -175,12 +163,16 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 	if c.pkgOf == nil {
 		c.pkgOf = map[*xmltree.Node]*xmltree.Node{}
 	}
-	c.pkgOf[root] = root
+	// The top element of an embedded module is another one, and so is that of
+	// a simplified stylesheet, which keeps its place in its document.
+	c.pkgOf[root], c.pkgOf[topElement(root)] = root, root
 	for _, r := range incRoots {
-		c.pkgOf[r] = root
-	}
-	if err := c.finishHidden(root, own, incRoots); err != nil {
-		return nil, err
+		c.pkgOf[r], c.pkgOf[topElement(r)] = root, root
+		if len(r.Children) == 1 && len(r.Children[0].Children) == 1 {
+			if lit := r.Children[0].Children[0]; lit.Parent != r.Children[0] {
+				c.pkgOf[topElement(lit)] = root // simplifiedModuleRoot's
+			}
+		}
 	}
 	// This module sits above everything gathered so far, all of which it
 	// imported (directly, or indirectly through an xsl:include).
@@ -194,10 +186,8 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 // packages works), and returns them lowest-precedence-first together with the
 // declarations contributed by any xsl:override children.
 //
-// Every component of the used package is made visible to the using module.
-// This processor does not enforce the @visibility hiding rules across a
-// package boundary — see the note in packages.go.
-func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, accepted map[string]string) ([]modChildren, []*xmltree.Node, error) {
+// What a name means across the boundary is settled in link.go.
+func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool) ([]modChildren, []*xmltree.Node, error) {
 	if err := validateXSLTElement(el); err != nil {
 		return nil, nil, err
 	}
@@ -229,17 +219,14 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 	if err != nil {
 		return nil, nil, err
 	}
-	// The static rules on xsl:accept / xsl:override need the used package's
-	// COMPONENT MANIFEST, which the flattened module list above deliberately
-	// does not preserve; build it separately (pkgcheck.go).
-	exports, err := c.packageExports(abs, root, map[string]bool{})
+	child, err := c.newPackage(abs, root, sub)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := checkUsePackage(el, abs, exports, c.pkgPrivate[abs], accepted); err != nil {
+	if err := checkUsePackage(el, child.exports, child.private); err != nil {
 		return nil, nil, err
 	}
-	c.noteUsedVisibility(el, root, exports)
+	c.newUsedPkg(el, child)
 	var overrides []*xmltree.Node
 	for _, ch := range elementChildren(el) {
 		switch ch.Local() { // no other child: validateXSLTElement

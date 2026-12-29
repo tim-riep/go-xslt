@@ -23,22 +23,9 @@ import (
 // base-output-uri names it otherwise) plus one entry per xsl:result-document
 // secondary output, keyed by that document's absolute URI.
 //
-// Options implemented (Recommendation's own option table): stylesheet-
-// location / stylesheet-node / stylesheet-text, stylesheet-base-uri,
-// stylesheet-params, static-params, source-node, initial-match-selection,
-// global-context-item, initial-template, initial-mode, initial-function,
-// function-params, template-params, tunnel-params, delivery-format
-// ("document" | "serialized" | "raw"), base-output-uri, serialization-params,
-// post-process, xslt-version (type-checked only — this engine has one XSLT
-// implementation and always runs the stylesheet's own declared version).
-// package-name (+ package-version) is implemented for an in-stylesheet call,
-// which has a package registry to search (xsl:use-package); package-location/
-// package-node are NOT implemented (no package manager) and reported as
-// FOXT0002, matching what a processor without them must say. requested-
-// properties, vendor-options, cache, enable-messages/-trace/-assertions are
-// accepted and, per the Recommendation's own "may ignore the request" leave,
-// silently ignored — this is a single, fixed XSLT engine with nothing to
-// negotiate.
+// Every option of the Recommendation's table is known (xfOptionTypes). Those that
+// have no effect are vendor-options, cache and enable-trace. package-name needs
+// the packages of a calling stylesheet, which a bare call does not have.
 //
 // All private helpers in this file are prefixed with "xf".
 
@@ -141,23 +128,20 @@ func xfOptsArg(args []xpath.Object) (*xpath.Map, error) {
 // call fn:transform to decide what the enclosing stylesheet should contain,
 // transform-004) and from a bare/standalone XPath expression.
 func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
-	nStyle := 0
-	for _, k := range [...]string{"stylesheet-location", "stylesheet-node", "stylesheet-text"} {
+	opts, err := xfOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	nStyle, pkg := 0, false
+	for _, k := range [...]string{"stylesheet-location", "stylesheet-node", "stylesheet-text",
+		"package-name", "package-location", "package-node", "package-text"} {
 		if xfHas(opts, k) {
 			nStyle++
+			pkg = strings.HasPrefix(k, "package")
 		}
-	}
-	if xfHas(opts, "package-name") {
-		nStyle++
 	}
 	if nStyle > 1 {
 		return nil, fmt.Errorf("err:FOXT0002: transform(): the stylesheet/package options are mutually exclusive")
-	}
-	if xfHas(opts, "package-location") || xfHas(opts, "package-node") {
-		// Only package-NAME invocation is supported: locating a package by
-		// URI or taking it from a node needs a package manager this
-		// processor does not have.
-		return nil, fmt.Errorf("err:FOXT0002: transform(): package-location/package-node invocation is not supported by this processor")
 	}
 	if xfHas(opts, "initial-template") && xfHas(opts, "initial-mode") {
 		return nil, fmt.Errorf("err:FOXT0002: transform(): initial-template and initial-mode are mutually exclusive")
@@ -165,12 +149,8 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	if xfHas(opts, "source-node") && xfHas(opts, "initial-match-selection") {
 		return nil, fmt.Errorf("err:FOXT0002: transform(): source-node and initial-match-selection are mutually exclusive")
 	}
-	if xfHas(opts, "xslt-version") {
-		v := opts.Get(xpath.NewString("xslt-version"))
-		items := xpath.Items(v)
-		if len(items) != 1 || !xfIsNumeric(items[0]) {
-			return nil, fmt.Errorf("err:XPTY0004: transform(): xslt-version must be a single numeric value")
-		}
+	if xfHas(opts, "xslt-version") && xpath.ToNumber(opts.Get(xpath.NewString("xslt-version"))) > 3 {
+		return nil, fmt.Errorf("err:FOXT0001: transform(): this is an XSLT 3.0 processor, version %s was asked for", xfString(opts, "xslt-version"))
 	}
 	if xfHas(opts, "delivery-format") {
 		switch xfString(opts, "delivery-format") {
@@ -179,13 +159,17 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 			return nil, fmt.Errorf("err:FOXT0002: transform(): invalid delivery-format %q", xfString(opts, "delivery-format"))
 		}
 	}
-	if err := xfCheckRequestedProperties(opts); err != nil {
+	if err := xfCheckRequestedProperties(opts, host.feat); err != nil {
 		return nil, err
 	}
 
 	// --- locate and compile the stylesheet -----------------------------------
 	var src, selfPath string
-	packageEntry := false
+	// A package comes from a location, a node or a text like a stylesheet.
+	form := "stylesheet"
+	if pkg {
+		form = "package"
+	}
 	switch {
 	case xfHas(opts, "package-name"):
 		// Package-based invocation: resolve the named package (and optional
@@ -205,17 +189,17 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 		if rerr != nil {
 			return nil, fmt.Errorf("err:FOXT0002: transform(): cannot retrieve package %q", name)
 		}
-		src, selfPath, packageEntry = string(b), srcPkg.Path, true
-	case xfHas(opts, "stylesheet-location"):
-		loc := xfString(opts, "stylesheet-location")
+		src, selfPath = string(b), srcPkg.Path
+	case xfHas(opts, form+"-location"):
+		loc := xfString(opts, form+"-location")
 		uri := xpath.ResolveAgainstBase(host.baseURI, loc)
 		text, ok := xfFetchText(uri, host)
 		if !ok {
-			return nil, fmt.Errorf("err:FOXT0002: transform(): cannot retrieve stylesheet %q", loc)
+			return nil, fmt.Errorf("err:FOXT0002: transform(): cannot retrieve %s %q", form, loc)
 		}
 		src, selfPath = text, xfFinalizeSelfPath(uri, host)
-	case xfHas(opts, "stylesheet-text"):
-		src = xfString(opts, "stylesheet-text")
+	case xfHas(opts, form+"-text"):
+		src = xfString(opts, form+"-text")
 		// No inherent base at all for bare stylesheet text: only an explicit
 		// stylesheet-base-uri gives it one (fn-transform-18/22); with
 		// neither, selfPath stays "" — genuinely unresolved, so a relative
@@ -224,10 +208,10 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 		if xfHas(opts, "stylesheet-base-uri") {
 			selfPath = xfFinalizeSelfPath(xpath.ResolveAgainstBase(host.baseURI, xfString(opts, "stylesheet-base-uri")), host)
 		}
-	case xfHas(opts, "stylesheet-node"):
-		nodes, _ := xpath.ToNodeSet(opts.Get(xpath.NewString("stylesheet-node")))
-		if len(nodes) == 0 {
-			return nil, fmt.Errorf("err:FOXT0002: transform(): stylesheet-node is empty")
+	case xfHas(opts, form+"-node"):
+		nodes, _ := xpath.ToNodeSet(opts.Get(xpath.NewString(form + "-node")))
+		if len(nodes) != 1 || nodes[0].Kind != xmltree.KindDocument && nodes[0].Kind != xmltree.KindElement {
+			return nil, fmt.Errorf("err:FOXT0002: transform(): %s-node is neither a document nor an element node", form)
 		}
 		src = xmltree.Serialize(nodes[0], xmltree.SerializeOptions{Method: "xml", OmitXMLDeclaration: true})
 		// The node's OWN base URI is the default for stylesheet-base-uri
@@ -247,11 +231,7 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	}
 
 	statics := map[string]string{}
-	if xfHas(opts, "static-params") {
-		m, ok := xfMap(opts, "static-params")
-		if !ok {
-			return nil, fmt.Errorf("err:XPTY0004: transform(): static-params must be a map")
-		}
+	if m, ok := xfMap(opts, "static-params"); ok {
 		for _, k := range m.Keys() {
 			lit, err := xfLiteralOf(m.Get(k))
 			if err != nil {
@@ -266,7 +246,7 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	}
 
 	// --- build the entry point -----------------------------------------------
-	e := Entry{RequirePublicEntry: packageEntry}
+	e := Entry{RequirePublicEntry: pkg}
 	// A nested transformation runs under its caller's network policy, and
 	// shares its caller's fetched resources (one execution scope).
 	if fr, ok := host.resolver.(*fileResolver); ok {
@@ -278,28 +258,26 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	if runDir == "." || runDir == "" {
 		runDir = host.baseDir
 	}
-	if xfHas(opts, "initial-template") {
-		e.Template = xfFirstKey(opts, "initial-template")
-	}
-	if xfHas(opts, "initial-mode") {
-		e.Mode = xfFirstKey(opts, "initial-mode")
-	}
-	if xfHas(opts, "initial-function") {
+	// The first of these that applies says how the stylesheet is invoked.
+	switch {
+	case xfHas(opts, "initial-function"):
 		e.Function = xfFirstKey(opts, "initial-function")
 		if arr, ok := xfArray(opts, "function-params"); ok {
 			e.funcValues = append(e.funcValues, arr.Members()...)
 		}
-	}
-	if xfHas(opts, "stylesheet-params") {
-		m, ok := xfMap(opts, "stylesheet-params")
-		if !ok {
-			return nil, fmt.Errorf("err:XPTY0004: transform(): stylesheet-params must be a map")
+	case xfHas(opts, "initial-template"):
+		e.Template = xfFirstKey(opts, "initial-template")
+	case xfHas(opts, "source-node"), xfHas(opts, "initial-match-selection"):
+		if xfHas(opts, "initial-mode") {
+			e.Mode = xfFirstKey(opts, "initial-mode")
 		}
+	default:
+		e.Template = clark(NS, "initial-template")
+	}
+	e.noAssertions = !xfHas(opts, "enable-assertions") || !xpath.ToBool(opts.Get(xpath.NewString("enable-assertions")))
+	if m, ok := xfMap(opts, "stylesheet-params"); ok {
 		e.paramValues = map[string]xpath.Object{}
 		for _, k := range m.Keys() {
-			if !xfIsQName(k) {
-				return nil, fmt.Errorf("err:FOXT0002: transform(): stylesheet-params keys must be xs:QName")
-			}
 			e.paramValues[xfQNameKey(k)] = m.Get(k)
 		}
 	}
@@ -315,38 +293,26 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 			}
 		}
 	}
-	// The initial context item / match selection. A node travels as a real
-	// node (InitialItems); anything else is handed over as an expression.
-	// F&O 3.1's source-node row: the global context item defaults to the
-	// ROOT of the tree containing the supplied node (fn-transform-82b), not
-	// the node itself — computed here, distinctly from the match selection,
-	// so an explicit global-context-item option can still override it
-	// (fn-transform-82c/82d).
-	var globalItem xpath.Item
-	switch {
-	case xfHas(opts, "source-node"):
-		its := xpath.Items(opts.Get(xpath.NewString("source-node")))
-		e.InitialItems = its
-		if len(its) == 1 {
-			if nd, ok := its[0].(*xmltree.Node); ok {
-				globalItem = rootOfNode(nd)
-			} else {
-				globalItem = its[0]
-			}
-		}
-	case xfHas(opts, "initial-match-selection"):
-		e.InitialItems = xpath.Items(opts.Get(xpath.NewString("initial-match-selection")))
+	// The global context item is the root of the tree with the source node,
+	// unless it is given; an initial match selection has nothing to do with it.
+	if items := xpath.Items(opts.Get(xpath.NewString("source-node"))); len(items) == 1 {
+		e.InitialItems = items
+		e.GlobalContextItem = rootOfNode(items[0].(*xmltree.Node))
+	} else if xfHas(opts, "initial-match-selection") {
+		e.InitialItems = append([]xpath.Item{}, xpath.Items(opts.Get(xpath.NewString("initial-match-selection")))...)
 	}
 	if xfHas(opts, "global-context-item") {
-		its := xpath.Items(opts.Get(xpath.NewString("global-context-item")))
-		if len(its) == 1 {
-			globalItem = its[0]
-		}
+		e.GlobalContextItem = xpath.Items(opts.Get(xpath.NewString("global-context-item")))[0]
 	}
-	e.GlobalContextItem = globalItem
 
+	primaryKey := "output"
 	if xfHas(opts, "base-output-uri") {
 		e.BaseOutputURI = xpath.ResolveAgainstBase(host.baseURI, xfString(opts, "base-output-uri"))
+		primaryKey = e.BaseOutputURI
+	} else if e.BaseOutputURI = xfURIOf(selfPath); e.BaseOutputURI == "" {
+		// The keys of the secondary results are absolute URIs: without a base
+		// they are resolved against that of the stylesheet, or of the call.
+		e.BaseOutputURI = xfURIOf(host.baseURI)
 	}
 
 	format := ""
@@ -382,10 +348,6 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	}
 
 	// --- assemble the result map ---------------------------------------------
-	primaryKey := "output"
-	if e.BaseOutputURI != "" {
-		primaryKey = e.BaseOutputURI
-	}
 	var postProcess *xpath.Function
 	if xfHas(opts, "post-process") {
 		items := xpath.Items(opts.Get(xpath.NewString("post-process")))
@@ -447,23 +409,81 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 	return out, nil
 }
 
-// xfIsNumeric reports whether it is a single numeric atomic value (F&O 3.1's
-// xslt-version option is typed xs:decimal — a plain string is a type error,
-// fn-transform-err-4).
-func xfIsNumeric(it xpath.Item) bool {
-	a, err := xpath.AtomicFromItem(it)
-	return err == nil && a.IsNumeric()
+// xfOptionTypes are the options of F&O 3.1 §16.3.2 with their types.
+var xfOptionTypes = [...]struct{ name, as string }{
+	{"base-output-uri", "xs:string"},
+	{"cache", "xs:boolean"},
+	{"delivery-format", "xs:string"},
+	{"enable-assertions", "xs:boolean"},
+	{"enable-messages", "xs:boolean"},
+	{"enable-trace", "xs:boolean"},
+	{"function-params", "array(*)"},
+	{"global-context-item", "item()"},
+	{"initial-function", "xs:QName"},
+	{"initial-match-selection", "item()*"},
+	{"initial-mode", "xs:QName"},
+	{"initial-template", "xs:QName"},
+	{"package-location", "xs:string"},
+	{"package-name", "xs:string"},
+	{"package-node", "node()"},
+	{"package-text", "xs:string"},
+	{"package-version", "xs:string"},
+	{"post-process", "function(xs:string, item()*) as item()*"},
+	{"requested-properties", "map(*)"},
+	{"serialization-params", "map(*)"},
+	{"source-node", "node()"},
+	{"static-params", "map(*)"},
+	{"stylesheet-base-uri", "xs:string"},
+	{"stylesheet-location", "xs:string"},
+	{"stylesheet-node", "node()"},
+	{"stylesheet-params", "map(*)"},
+	{"stylesheet-text", "xs:string"},
+	{"template-params", "map(*)"},
+	{"tunnel-params", "map(*)"},
+	{"vendor-options", "map(*)"},
+	{"xslt-version", "xs:decimal"},
 }
 
-// xfIsQName reports whether an item is an xs:QName (stylesheet-params keys
-// must be, fn-transform-err-18).
-func xfIsQName(it xpath.Item) bool {
-	a, err := xpath.AtomicFromItem(it)
-	if err != nil {
-		return false
+// xfOptions returns the options fn:transform knows with their values converted
+// to their types by the function conversion rules (F&O 3.1 §1.5, the option
+// parameter conventions). A key of a map of parameters that is not an xs:QName
+// is an error in the supplied parameters, FOXT0002.
+func xfOptions(opts *xpath.Map) (*xpath.Map, error) {
+	out := xpath.NewMap()
+	for _, o := range xfOptionTypes {
+		key := xpath.NewString(o.name)
+		if !opts.Contains(key) {
+			continue
+		}
+		v, ok := xpath.CoerceToDeclaredType(o.as, opts.Get(key))
+		if !ok {
+			return nil, fmt.Errorf("err:XPTY0004: transform(): the value of the option %s is not of the type %s", o.name, o.as)
+		}
+		if m, isMap := v.(*xpath.Map); isMap && o.as == "map(*)" && o.name != "serialization-params" {
+			for _, k := range m.Keys() {
+				a, isAtomic := k.(*xpath.Atomic)
+				if isAtomic {
+					_, isAtomic = a.QNameValue()
+				}
+				if !isAtomic {
+					return nil, fmt.Errorf("err:FOXT0002: transform(): the keys of the option %s must be xs:QName values", o.name)
+				}
+			}
+		}
+		out.Put(key, v)
 	}
-	_, ok := a.QNameValue()
-	return ok
+	return out, nil
+}
+
+// xfURIOf returns a path or URI as an absolute URI, or "".
+func xfURIOf(s string) string {
+	switch {
+	case s == "" || !xfLooksAbsolute(s):
+		return ""
+	case filepath.IsAbs(s):
+		return fileuri.FromPath(s)
+	}
+	return s
 }
 
 // xfFinalizeSelfPath resolves an already-non-empty, possibly-relative
@@ -529,49 +549,31 @@ func xfFetchText(uri string, host xfHost) (string, bool) {
 	return "", false
 }
 
-// xfCheckRequestedProperties honors the "requested-properties" option (F&O
-// 3.1 §16.3.2, keyed by the xsl:system-property QNames the request names) for
-// the small set of properties this engine's characteristics are genuinely
-// FIXED for, rather than silently ignoring a request this one, single XSLT
-// implementation cannot actually vary per call. Per the Recommendation's own
-// text this is a deliberate choice ("it may be appropriate to ignore the
-// request... in other cases it may be more appropriate to raise an error
-// [err:FOXT0001]") — this engine chooses to raise it whenever the request
-// asks for a capability toggle it has no way to honor, rather than quietly
-// running as if the request had never been made. Every other requested
-// property (vendor/product-name, is-schema-aware, xpath-version, …) is left
-// alone: this engine's actual behavior already happens to satisfy every such
-// request the W3C catalog exercises, or the request is for a capability
-// (e.g. a specific vendor extension) that already fails naturally with a
-// real error if unmet.
-func xfCheckRequestedProperties(opts *xpath.Map) error {
+// xfCheckRequestedProperties reports FOXT0001 for the option requested-properties
+// if it asks for another value of a yes-or-no property than this processor has.
+// What else it asks for (a product, a version) is ignored, as F&O 3.1 §16.3.2
+// leaves it to the implementation.
+func xfCheckRequestedProperties(opts *xpath.Map, feat *Features) error {
 	m, ok := xfMap(opts, "requested-properties")
 	if !ok {
 		return nil
 	}
+	f := DefaultFeatures()
+	if feat != nil {
+		f = *feat
+	}
 	for _, k := range m.Keys() {
-		a, err := xpath.AtomicFromItem(k)
-		if err != nil || a.T != xpath.XSqname {
-			continue
-		}
-		qn, _ := a.QNameValue()
+		qn, _ := k.(*xpath.Atomic).QNameValue()
 		if qn.Space != NS {
-			continue // only xsl:-namespaced properties are ones this engine has a fixed answer for
-		}
-		requested := xpath.ToBool(m.Get(k))
-		var have bool
-		switch qn.Local {
-		case "supports-backwards-compatibility":
-			have = true // XSLT 1.0 backwards-compatibility mode is always honored
-		case "supports-namespace-axis":
-			have = true // the namespace:: axis is always implemented
-		case "supports-streaming":
-			have = false // fn:transform does not itself enforce/guarantee bounded-memory execution
-		default:
 			continue
 		}
-		if requested != have {
-			return fmt.Errorf("err:FOXT0001: transform(): requested-properties xsl:%s=%v is not available", qn.Local, requested)
+		have := xsltSystemProperty(qn.Local, f)
+		if have != "yes" && have != "no" {
+			continue
+		}
+		want := xpath.ToString(m.Get(k)) // true() and false() are the same as "yes" and "no"
+		if (want == "yes" || want == "true") && have != "yes" || (want == "no" || want == "false") && have != "no" {
+			return fmt.Errorf("err:FOXT0001: transform(): the property xsl:%s is %q, not %q", qn.Local, have, want)
 		}
 	}
 	return nil
@@ -696,11 +698,14 @@ func xfPathOf(uri string) string {
 }
 
 // xfMergeAdjacentText merges text nodes side by side below a result document.
-// An atomic value and the carrier of a map, array or function, which a raw
-// result may hold, are left alone.
+// Those of a raw result are items of a sequence and stay as they are.
 func xfMergeAdjacentText(n *xmltree.Node) {
 	plainText := func(c *xmltree.Node) bool {
 		return c.Kind == xmltree.KindText && !c.Atomic() && !c.SynthCtx() && c.RealItem() == nil
+	}
+	if n.KeepDocItems() {
+		xmltree.AssignOrder(n) // a sequence: its text nodes stay apart
+		return
 	}
 	merged := make([]*xmltree.Node, 0, len(n.Children))
 	for _, c := range n.Children {

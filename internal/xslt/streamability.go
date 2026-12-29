@@ -1103,7 +1103,7 @@ func (a *strmAnalyzer) StreamFunc(prefix, local string, arity int) (xpath.Stream
 	if !ok {
 		uri = prefix
 	}
-	fd := a.ss.functions[funcKey(uri, local, arity)]
+	fd, _ := a.ss.funcFor(a.el, uri, local, arity)
 	if fd == nil {
 		return xpath.StreamFuncSig{}, false
 	}
@@ -2088,6 +2088,7 @@ func strmTemplateModes(t *Template) []string {
 }
 
 func strmModeName(name string) string {
+	name = showName(name)
 	if name == "" {
 		return "#unnamed"
 	}
@@ -2377,6 +2378,7 @@ func (n *evEvaluate) strmShape() strmShape {
 			{expr: n.withParams, usage: xpath.UsageNavigation},
 			{expr: n.nsCtx, usage: xpath.UsageInspection},
 			{avt: n.baseURI, usage: xpath.UsageAbsorption},
+			{avt: n.schemaAware, usage: xpath.UsageAbsorption},
 			{params: n.params},
 		}}
 }

@@ -179,7 +179,7 @@ func TestXSLTFuncUnparsedEntity(t *testing.T) {
 		{name: "second argument selects the document", src: src, want: "http://example.com/pic.gif",
 			sheet: `<xsl:template match="/"><xsl:value-of select="unparsed-entity-uri('pic', /)"/></xsl:template>`},
 		// XTDE1370: no context node.
-		{name: "absent focus", src: src, code: "XTDE1370",
+		{name: "absent focus", src: src, code: "XPDY0002",
 			sheet: `<xsl:function name="f:u"><xsl:sequence select="unparsed-entity-uri('pic')"/></xsl:function>
 <xsl:template match="/"><xsl:value-of select="f:u()"/></xsl:template>`},
 		{name: "tree not rooted in a document", src: src, code: "XTDE1370",
