@@ -2294,8 +2294,9 @@ func (c *ChunkWriter) Attach(root *Node) { c.root = root }
 // Tick is the caller's "this is a quiescent point" signal, to be called as
 // often as convenient — it is a counter test, and only every Every-th call does
 // any work, so it is cheap enough to sit on a hot dispatch path. See the
-// ChunkWriter doc comment for what "quiescent" has to mean.
-func (c *ChunkWriter) Tick() {
+// ChunkWriter doc comment for what "quiescent" has to mean. It reports whether it
+// wrote.
+func (c *ChunkWriter) Tick() bool {
 	c.since++
 	every := c.Every
 	if every <= 0 {
@@ -2304,7 +2305,9 @@ func (c *ChunkWriter) Tick() {
 	if c.since >= every {
 		c.since = 0
 		c.Sync()
+		return true
 	}
+	return false
 }
 
 // begin writes the one-off prologue (BOM, XML declaration).

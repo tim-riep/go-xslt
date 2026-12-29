@@ -166,15 +166,15 @@ func monthWeekdayNames(opts *dtOptions) ([]string, []string) {
 // formatDateTimePicture renders a date/time per the XPath [component] picture.
 func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (string, error) {
 	tm := at.tmv()
-	var b strings.Builder
-	b.WriteString(opts.calPrefix)
+	var room [64]byte
+	b := append(room[:0], opts.calPrefix...)
 	// The brackets are ASCII, so the picture is scanned by byte; the text
 	// between markers is copied as it is.
 	for i := 0; i < len(picture); i++ {
 		switch picture[i] {
 		case '[':
 			if i+1 < len(picture) && picture[i+1] == '[' { // escaped "[["
-				b.WriteByte('[')
+				b = append(b, '[')
 				i++
 				continue
 			}
@@ -193,24 +193,24 @@ func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (string,
 			if err != nil {
 				return "", err
 			}
-			b.WriteString(out)
+			b = append(b, out...)
 			i = j
 		case ']':
 			if i+1 < len(picture) && picture[i+1] == ']' { // escaped "]]"
-				b.WriteByte(']')
+				b = append(b, ']')
 				i++
 				continue
 			}
 			// §9.8.4.1: a bracket in a literal substring must be doubled.
 			return "", fmt.Errorf("err:FOFD1340: unmatched ']' in date/time picture %q", picture)
 		default:
-			b.WriteByte(picture[i])
+			b = append(b, picture[i])
 		}
 	}
 	if opts.langFallback && opts.usedLang {
-		return "[Language: en]" + b.String(), nil
+		return "[Language: en]" + string(b), nil
 	}
-	return b.String(), nil
+	return string(b), nil
 }
 
 // dtComponentLetters are the component specifiers of F&O §9.8.4.1.
@@ -352,10 +352,10 @@ func splitWidthModifier(rest string) (mod string, wmin, wmax int, err error) {
 	if k < 0 {
 		return mod, 0, 0, nil
 	}
-	parts := strings.SplitN(rest[k+1:], "-", 2)
-	vals := make([]int, len(parts))
-	for i, p := range parts {
-		if p == "*" {
+	low, high, two := strings.Cut(rest[k+1:], "-")
+	var vals [2]int
+	for i, p := range [2]string{low, high} {
+		if p == "*" || i == 1 && !two {
 			continue
 		}
 		n, e := strconv.Atoi(p)
@@ -368,10 +368,7 @@ func splitWidthModifier(rest string) (mod string, wmin, wmax int, err error) {
 		}
 		vals[i] = n
 	}
-	wmin = vals[0]
-	if len(vals) == 2 {
-		wmax = vals[1]
-	}
+	wmin, wmax = vals[0], vals[1]
 	if wmin > 0 && wmax > 0 && wmin > wmax {
 		return "", 0, 0, fmt.Errorf("err:FOFD1340: width modifier min %d exceeds max %d", wmin, wmax)
 	}

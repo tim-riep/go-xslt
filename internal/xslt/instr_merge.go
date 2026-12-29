@@ -399,40 +399,36 @@ func (eng *engine) mrgKeyValueOf(k *mrgKey, node *xmltree.Node, orig xpath.Item)
 		if isNodes {
 			kv = ns
 		}
-		// A merge key must be a SINGLETON (XSLT 3.0 §15.1): xsl:merge-key's
-		// declared type is xs:anyAtomicType?, so a multi-item selection is a
-		// type error rather than silently taking the first item (merge-038's
-		// select="country" picks five elements).
-		if a, ok := kv.(*xpath.Atomic); ok && a != nil {
-			return mrgItemKey(a, xpath.ToString(a))
-		}
-		its := xpath.Items(kv)
-		if n := len(its); n > 1 {
-			return mrgKeyVal{}, errAt(k.el, "err:XTTE2230: xsl:merge-key selects %d items, but a merge key must be a single atomic value", n)
-		}
-		if len(its) == 0 {
-			return mrgKeyVal{s: xpath.ToString(kv)}, nil
-		}
-		if nd, ok := its[0].(*xmltree.Node); ok {
-			return mrgNodeKey(nd, node, orig)
-		}
-		return mrgItemKey(its[0], xpath.ToString(kv))
+		return mrgValueKey(k, kv, node, orig)
 	case k.body != nil:
-		// No @select: the key value is "constructed simple content" from the
-		// xsl:merge-key body — XSLT 3.0 "temporary output state" (5.7.1)
-		// forbids xsl:result-document there (err:XTDE1480 —
-		// result-document-1143).
-		frag := &xmltree.Node{Kind: xmltree.KindDocument}
-		eng.tempOutputDepth++
-		err := eng.execSequence(k.body, r, frag)
-		eng.tempOutputDepth--
+		kv, err := eng.keyBody(k.body, k.el, r)
 		if err != nil {
 			return mrgKeyVal{}, err
 		}
-		return mrgKeyVal{s: frag.StringValue(), text: true}, nil
+		return mrgValueKey(k, kv, node, orig)
 	default:
 		return mrgNodeKey(node, node, orig)
 	}
+}
+
+// mrgValueKey is the merge key a value gives. It must be a SINGLETON (XSLT 3.0
+// §15.1): a value of several items is a type error rather than silently its first
+// item (merge-038's select="country" picks five elements).
+func mrgValueKey(k *mrgKey, kv xpath.Object, node *xmltree.Node, orig xpath.Item) (mrgKeyVal, error) {
+	if a, ok := kv.(*xpath.Atomic); ok && a != nil {
+		return mrgItemKey(a, xpath.ToString(a))
+	}
+	its := xpath.Items(kv)
+	if n := len(its); n > 1 {
+		return mrgKeyVal{}, errAt(k.el, "err:XTTE2230: xsl:merge-key selects %d items, but a merge key must be a single atomic value", n)
+	}
+	if len(its) == 0 {
+		return mrgKeyVal{s: xpath.ToString(kv)}, nil
+	}
+	if nd, ok := its[0].(*xmltree.Node); ok {
+		return mrgNodeKey(nd, node, orig)
+	}
+	return mrgItemKey(its[0], xpath.ToString(kv))
 }
 
 // mrgNodeKey is the merge key a node gives. The item itself, when it is a

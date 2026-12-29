@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -88,11 +89,11 @@ func SerializeJSON(items []Item, p OutputParams) (string, error) {
 	default:
 		return "", fmt.Errorf("err:SERE0023: the json output method cannot serialize a sequence of %d items", len(items))
 	}
-	v, err := jsToJSONValue(FromItems(items[:1]), &sp)
-	if err != nil {
+	var b strings.Builder
+	if err := jsWriteValue(&b, items[0], &sp, jsEmitOpts{maxRune: serMaxRune(p.Encoding), charMap: p.CharacterMap, indent: p.Indent}); err != nil {
 		return "", err
 	}
-	return jsMarshalOpts(v, jsEmitOpts{maxRune: serMaxRune(p.Encoding), charMap: p.CharacterMap, indent: p.Indent})
+	return b.String(), nil
 }
 
 // SerializeAdaptive renders a raw result sequence under the adaptive output

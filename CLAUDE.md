@@ -1146,9 +1146,9 @@ Desktop GUI (**run from `desktop/`**):
   tested inside the evaluation loop cost the calls that gain nothing 0.2
   to 0.4 % (live variables). `matchesMode` compares two mode names by
   length first (two unnamed modes equal without memequal). The key index
-  stores an entry again only if `NormalizeNodes` changed its length or
-  array (normalize sorts in place and returns the set it was given when it
-  is in order). Comparing two short names as words in Go (`nameEq`, round
+  is a `keyIndex` (keyindex.go): the map gives a key's NUMBER, the lists stand in
+  pages by that number and are normalized once, in `finish`; `value` hands out one
+  boxed value per list, never written to. Comparing two short names as words in Go (`nameEq`, round
   17A-3) cost 10 % MORE on deep recursion than the runtime's
   memequal/memeqbody: a Go leaf with a frame and index arithmetic is not
   shorter than the assembly; dropped, do not retry; the empty-string case
@@ -1237,9 +1237,7 @@ Desktop GUI (**run from `desktop/`**):
   child list from one array of (`jsNodeCount` − 1) pointers: a node added
   to `build` is added to `jsNodeCount` (the array runs short otherwise and
   `list` falls back to make). An object's duplicate keys are found by
-  scanning its entries up to `jsSeenLinear` members, which is sound only
-  while every stored key is its decoded form: the set is built at the first
-  escaped key (`putRaw`) or past the bound. `Atomic.Lexical` dispatches on
+  scanning its entries up to `jsSeenLinear` members, by a set past the bound. `Atomic.Lexical` dispatches on
   `lexClass[uint8(a.T)]`, built from `lexClassOf`'s predicates
   (`TestLexClassTableMatchesPredicates`): a new atomic type is classed
   there, and a new `Lexical` branch gets a class. `allValidXMLChars` reads
@@ -2425,7 +2423,7 @@ Desktop GUI (**run from `desktop/`**):
   (`c0`), and only then does `piContainsGT` look for its place.
 - **Round 67's rules** (less garbage in what templates write).
   *Slabs*: nodes of the final output may share an allocation (`eng.nodes`,
-  `eng.nodeList`, `eng.textNode`, `deepCopyFrom`, `cloneTreeIn`), but only while
+  `eng.nodes.List`, `eng.textNode`, `deepCopyFrom`, `cloneTreeIn`), but only while
   `eng.tempOutputDepth == 0`: a part of a temporary tree that is kept would keep the
   whole block. `childrenOf` hands out a capacity-cut list, read only.
   *Names*: `patState.names` remembers what xsl:element and xsl:attribute computed
@@ -2559,6 +2557,30 @@ Desktop GUI (**run from `desktop/`**):
   The readers hand out the XSD namespace as `xmltree.XSDNS`, like the XSLT one.
   `schemaElems` (schemavalid.go) is what `checkSchemaElement` looks up once per element,
   made in `init` from the tables: a new rule goes into those.
+- **Round 74's rules** (JSON, string-join and lists of nodes without intermediate
+  values). *string-join* (internal/xpath/joinargs.go): with a literal separator or none
+  over a sequence, a `for`, a two-step `!`, an `if` or a path the parts are evaluated one
+  after the other and only their strings kept, on `ArgStack.parts` (a stack: whoever
+  adds takes off what it added). It must give what the plain call gives, errors
+  included, except which of several is met first (XPath 3.1 §2.3.4;
+  `TestJoinPartsMatchPlain`). `mapFocus`/`evalSimpleMapOver` and `ForExpr.evalOver` are
+  the loops of `!` and `for` with the reader of each result as a parameter.
+  *Conditions* are read by `evalBool`: a path stops at its first node and needs no set.
+  *Filters* hand out their nodes unboxed (`evalFilterNodes`; `evalFilter` is that with
+  the Object). *JSON* is written straight into one buffer (`jsWriteValue`; `jsWriteXML`
+  for xml-to-json and json's nodes), and `json-to-xml` builds its tree while it reads
+  (`jsTreeBuilder.read`); `build` from decoded values remains for duplicates="reject" and
+  "use-first" and for a text the fast scanner declines, and both must make the same tree
+  (`jsTreeText` in the scanner's test). *Lists*: `NodeAlloc.List(k)` carves the attribute
+  and child lists of result nodes from blocks of 511 pointers. Blocks are linked by the
+  nodes in them (Parent, Children), so ONE reachable node may keep every block: where
+  output is written before the run ends, `ChunkWriter.Tick` says that something was
+  written and `eng.nodes.Cut()` starts new blocks; without it, streamed output whose
+  records filled a block exactly was never freed (`TestChunkedOutputOfSlabSizedRecords`).
+  *Keys from sequence constructors* (`keyBody`; xsl:sort and xsl:merge-key): the sequence
+  the constructor returns, typed, not its text; a typed variable without select and
+  content is the empty sequence and must match its type (XTTE0570). Tests:
+  joinargs_test.go, keybody_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

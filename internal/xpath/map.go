@@ -669,3 +669,9 @@ func (m *Map) Range(f func(key Item, val Object) bool) {
 
 // Size returns the number of entries.
 func (m *Map) Size() int { return len(m.order) }
+
+// stringKeys reports whether every key is a string, an xs:anyURI or untyped, so
+// that no two of them have the same string.
+func (m *Map) stringKeys() bool {
+	return m.keysOne && (m.kt == XSuntypedAtomic || m.kt == XSanyURI || isStringType(m.kt))
+}

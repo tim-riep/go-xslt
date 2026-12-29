@@ -268,24 +268,16 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			}
 		}
 		if len(values) == 1 && scope == nil {
-			// The common lookup — one search value, no scoping: the index's
-			// entry list itself, with its capacity cut so an append copies
-			// (EXPERIMENT: shared read-only; the guard below checks nothing
-			// writes it). keyIndexOn stored it normalized already, so this
-			// is what Unique would return.
-			lst := idx[values[0]]
-			if len(lst) == 0 {
-				return xpath.NodeSet{}, true, nil
-			}
-			return xpath.NodeSet(lst[:len(lst):len(lst)]), true, nil
+			// The common lookup — one search value, no scoping: the index's own
+			// list, which nothing writes to.
+			return idx.value(values[0]), true, nil
 		}
 		var out xpath.NodeSet
 		if len(values) == 1 {
-			out = idx[values[0]]
-			out = out[:len(out):len(out)] // (read-only, as above)
+			out = idx.list(values[0])
 		} else {
 			for _, v := range values {
-				out = append(out, idx[v]...)
+				out = append(out, idx.list(v)...)
 			}
 		}
 		if len(scope) == 1 && len(values) == 1 && len(out) >= keyScopeMin {

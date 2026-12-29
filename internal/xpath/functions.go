@@ -70,18 +70,23 @@ func evalFunc(n *FuncCall, ctx *Context, slot *Atomic) (Object, error) {
 		if plan&planSetFunc != 0 {
 			return fusedSetFunc(n.Prefix, n.Local, n.Args[0], ctx)
 		}
-		if plan&planMemoCall != 0 {
-			if v, ok, err := n.evalMemoCall(ctx, plan&planStackArgs != 0, plan>>planArgShift&1 != 0, slot); ok {
-				return v, err
+		if plan&(planJoin|planMemoCall|planBareArg|planKeyCall) != 0 {
+			if plan&(planJoin|planMemoCall) == planJoin && ctx != nil && ctx.ArgStack != nil && !bc {
+				return n.evalJoin(ctx, slot)
 			}
-		}
-		if plan&planBareArg != 0 {
-			if v, ok, err := n.evalBareArgCall(ctx, slot); ok {
-				return v, err
+			if plan&planMemoCall != 0 {
+				if v, ok, err := n.evalMemoCall(ctx, plan&planStackArgs != 0, plan>>planArgShift&1 != 0, slot); ok {
+					return v, err
+				}
 			}
-		}
-		if plan&planKeyCall != 0 && ctx != nil && ctx.ArgStack != nil {
-			return n.evalKeyCall(ctx)
+			if plan&planBareArg != 0 {
+				if v, ok, err := n.evalBareArgCall(ctx, slot); ok {
+					return v, err
+				}
+			}
+			if plan&planKeyCall != 0 && ctx != nil && ctx.ArgStack != nil {
+				return n.evalKeyCall(ctx)
+			}
 		}
 		if plan&planFuseArgs != 0 {
 			// (1.0 compatibility passes every argument as it is, a string
@@ -388,8 +393,9 @@ const (
 	planKeyCall                      // key() of two arguments (evalKeyCall)
 	planBareArg                      // the one argument is a one-step path passed as its bare node (bareArgCall)
 	planMemoCall                     // a call whose result may be remembered (evalMemoCall)
+	planJoin                         // string-join of parts evaluated one by one (evalJoin), with planMemoCall of a path (joinSet)
 	// bit planArgShift+i: argument i is a path for an atomic parameter.
-	planArgShift = 8
+	planArgShift = 9
 	planMaxArgs  = 32 - planArgShift
 )
 
@@ -443,6 +449,12 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 		}
 		if n.memoCall(ctx) {
 			plan |= planMemoCall
+		}
+		if n.joinCall() {
+			plan |= planJoin
+			if _, isPath := n.Args[0].(*PathExpr); !isPath {
+				plan &^= planMemoCall
+			}
 		}
 		var scratch, pass uint32
 		for i, a := range n.Args {

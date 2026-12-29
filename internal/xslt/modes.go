@@ -832,7 +832,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		// (Out of the run's slabs, with room for what the original has: copyNodeInstr.)
 		el := eng.nodes.New()
 		el.Kind, el.NameRef = xmltree.KindElement, node.NameRef
-		el.Attrs, el.Children = eng.nodeList(len(node.Attrs)), eng.nodeList(len(node.Children))
+		el.Attrs, el.Children = eng.nodes.List(len(node.Attrs)), eng.nodes.List(len(node.Children))
 		// The shallow copy is a COPY, so — exactly like xsl:copy, whose
 		// semantics the built-in rule reproduces — it retains the original's
 		// base-uri, but only when it is the raw, unwrapped result of an

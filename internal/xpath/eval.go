@@ -230,6 +230,9 @@ type ArgStack struct {
 	// in, texts are the slots (textslot.go).
 	out   *Atomic
 	texts []*Atomic
+	// parts are the strings of the string-join calls being evaluated
+	// (evalJoin), those of an inner one above those of the outer.
+	parts []string
 	// nodes is the array a single predicate-free child or attribute step is
 	// evaluated into when its node set is read on the spot and then dropped
 	// (evalStepScratch): an argument converted to its declared atomic type,
@@ -1061,11 +1064,7 @@ func evalNodeNamedFuncRef(n *NamedFuncRef, ctx *Context) (Object, error) {
 }
 
 func evalNodeIfExpr(n *IfExpr, ctx *Context) (Object, error) {
-	cond, err := evalExpr(n.Cond, ctx)
-	if err != nil {
-		return nil, err
-	}
-	cb, err := EffectiveBoolErr(cond)
+	cb, err := evalBool(n.Cond, ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1417,11 +1416,7 @@ func singleItem(it Item) Object {
 
 func evalQuant(every bool, binds []VarBind, i int, ctx *Context, test Expr) (bool, error) {
 	if i == len(binds) {
-		v, err := evalExpr(test, ctx)
-		if err != nil {
-			return false, err
-		}
-		return EffectiveBoolErr(v)
+		return evalBool(test, ctx)
 	}
 	seqV, err := evalExpr(binds[i].Seq, ctx)
 	if err != nil {
@@ -1848,43 +1843,54 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 }
 
 func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
+	ns, v, err := evalFilterNodes(n, ctx)
+	if err != nil || v != nil {
+		return v, err
+	}
+	return ns, nil
+}
+
+// evalFilterNodes is evalFilter with the nodes as they are: v is nil where ns is
+// the value.
+func evalFilterNodes(n *FilterExpr, ctx *Context) (ns NodeSet, v Object, err error) {
 	if p, ok := n.Primary.(*PathExpr); ok && ctx != nil {
 		// "(//item)[1]": the path need not be walked past the position.
 		if lit, ok := n.Preds[0].(*LiteralExpr); ok {
 			if num, ok := asPositionalInt(lit.Val); ok && num >= 1 {
 				ns, v, _, err := evalPathCountedInto(p, ctx, nil, num)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				if v == nil {
 					for i, pred := range n.Preds {
 						if ns, err = applyPredicateOrdered(ns, pred, ctx, wantedOf(n.Preds, i, len(ns), ctx)); err != nil {
-							return nil, err
+							return nil, nil, err
 						}
 					}
-					return ns, nil
+					return ns, nil, nil
 				}
 				items := Items(v)
 				for i, pred := range n.Preds {
 					if items, err = applyPredicateToItems(items, pred, ctx, wantedOf(n.Preds, i, len(items), ctx)); err != nil {
-						return nil, err
+						return nil, nil, err
 					}
 				}
-				return FromItems(items), nil
+				return nil, FromItems(items), nil
 			}
 		}
 	}
-	v, done, err := n.primaryMemo(ctx)
+	done := false
+	v, done, err = n.primaryMemo(ctx)
 	if !done && err == nil {
 		v, err = evalExpr(n.Primary, ctx)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if ns, ok := v.(NodeSet); ok {
 		if len(ns) >= lookupMin && ctx != nil && n.look.Load() != noLookup {
 			if picked, done, err := lookupFilter(n, ns, ctx); done {
-				return picked, err
+				return picked, nil, err
 			}
 		}
 		if _, isVar := n.Primary.(*VarRef); isVar {
@@ -1893,26 +1899,26 @@ func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
 		for i, pred := range n.Preds {
 			ns, err = applyPredicateOrdered(ns, pred, ctx, wantedOf(n.Preds, i, len(ns), ctx))
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
-		return ns, nil
+		return ns, nil, nil
 	}
 	// General sequence: filter items, modelling the context item as a node
 	// (atomics are wrapped in a synthetic text node so "." works).
 	items := Items(v)
 	if len(items) >= lookupMin && ctx != nil && n.look.Load() != noLookup {
 		if picked, done, err := lookupItems(n, items, ctx); done {
-			return FromItems(picked), err
+			return nil, FromItems(picked), err
 		}
 	}
 	for i, pred := range n.Preds {
 		items, err = applyPredicateToItems(items, pred, ctx, wantedOf(n.Preds, i, len(items), ctx))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return FromItems(items), nil
+	return nil, FromItems(items), nil
 }
 
 // applyPredicateToItems is applyPredicateOrdered for items of any kind.
@@ -2061,12 +2067,22 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context, want int) ([]I
 // nodes: that value comes back as v (ns is then unused), as evalExpr would
 // return it.
 func evalNodes(e Expr, ctx *Context) (ns NodeSet, v Object, isPath bool, err error) {
-	p, ok := e.(*PathExpr)
-	if !ok {
-		return nil, nil, false, nil
+	switch n := e.(type) {
+	case *PathExpr:
+		ns, v, err = evalPathCounted(n, ctx)
+		return ns, v, true, err
+	case *FilterExpr:
+		if ctx != nil {
+			if ctx.evalDepth++; ctx.evalDepth > maxEvalDepth {
+				ctx.evalDepth--
+				return nil, nil, true, errNesting()
+			}
+			ns, v, err = evalFilterNodes(n, ctx)
+			ctx.evalDepth--
+			return ns, v, true, err
+		}
 	}
-	ns, v, err = evalPathCounted(p, ctx)
-	return ns, v, true, err
+	return nil, nil, false, nil
 }
 
 // evalPathCounted is evalPathNodes under evalExpr's nesting count: what
@@ -2384,7 +2400,7 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 			if step.Postfix == nil {
 				// Exactly the len(current) == 1 case of the loop below.
 				var pc prefixCache
-				direct := directStep(step, ctx)
+				direct := directStep(step, ctx) || (len(step.Preds) == 1 && nthStep(step, ctx) != 0)
 				if dst != nil && last && direct {
 					matched, err := appendStep((*dst)[:0], step, cn, ctx, &pc)
 					if err != nil {
@@ -2488,7 +2504,7 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 			continue
 		}
 		var pc prefixCache // one prefix resolution for this step across ALL its context nodes
-		direct := directStep(step, ctx)
+		direct := directStep(step, ctx) || (len(step.Preds) == 1 && nthStep(step, ctx) != 0)
 		if len(step.Preds) == 0 && len(current) > 1 {
 			current = essentialContexts(step.Axis, current)
 			if (step.Axis == "ancestor" || step.Axis == "ancestor-or-self") && len(current) > 1 && !disableLazy && lazyStep(step, ctx) && xmltree.Ascending(current) {
@@ -2617,13 +2633,8 @@ func appendStep(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *pre
 			return appendMatches(dst, axisNodes(step.Axis, cn), step, ctx, pc)
 		}
 	}
-	if len(step.Preds) == 1 && lazyStep(step, ctx) {
-		// "item[1]": the one node is appended without a set of its own.
-		if lit, ok := step.Preds[0].(*LiteralExpr); ok {
-			if num, ok := asPositionalInt(lit.Val); ok {
-				return axisRange(dst, step, cn, ctx, pc, num, num)
-			}
-		}
+	if num := nthStep(step, ctx); num != 0 {
+		return axisRange(dst, step, cn, ctx, pc, num, num)
 	}
 	matched, err := evalStep(step, cn, ctx, pc)
 	if err != nil {
@@ -2644,6 +2655,19 @@ func directStep(step *Step, ctx *Context) bool {
 		return true
 	}
 	return false
+}
+
+// nthStep is the position a step selects one node by, "item[1]", which appendStep
+// takes without a set of its own; 0 for any other step.
+func nthStep(step *Step, ctx *Context) int {
+	if len(step.Preds) == 1 {
+		if lit, ok := step.Preds[0].(*LiteralExpr); ok {
+			if num, ok := asPositionalInt(lit.Val); ok && num > 0 && lazyStep(step, ctx) {
+				return num
+			}
+		}
+	}
+	return 0
 }
 
 // unionStep returns e's step when e is a relative path of one predicate-free
@@ -3186,10 +3210,13 @@ func applyPredicateOrdered(ns NodeSet, pred Expr, ctx *Context, want int) (NodeS
 	// (key('k', .)[1] over a large key group paid that for the whole group).
 	if lit, ok := pred.(*LiteralExpr); ok {
 		if num, ok := asPositionalInt(lit.Val); ok {
-			if num >= 1 && num <= size {
-				return NodeSet{ns[num-1]}, nil
+			if num < 1 || num > size {
+				return nil, nil
 			}
-			return nil, nil
+			if size <= 16 { // (nothing to speak of is kept)
+				return ns[num-1 : num : num], nil
+			}
+			return NodeSet{ns[num-1]}, nil
 		}
 	}
 	return applyPredicateEach(ns, pred, ctx, want)
@@ -3290,50 +3317,60 @@ func applyPredicateEach(ns NodeSet, pred Expr, ctx *Context, want int) (NodeSet,
 	return out, nil
 }
 
+// evalBool is the effective boolean value of e. The nodes of a path are looked at
+// where they are gathered, and one is enough (evalPathPredicate).
+func evalBool(e Expr, ctx *Context) (bool, error) {
+	if p, ok := e.(*PathExpr); ok && ctx != nil {
+		ns, v, err := evalPathPredicate(p, ctx)
+		if err != nil {
+			return false, err
+		}
+		if v == nil {
+			return nodeSetEBV(ns)
+		}
+		return EffectiveBoolErr(v)
+	}
+	v, err := evalExpr(e, ctx)
+	if err != nil {
+		return false, err
+	}
+	return EffectiveBoolErr(v)
+}
+
 func evalBinary(n *BinaryExpr, ctx *Context) (Object, error) {
-	switch n.Op {
-	case "or":
-		l, err := evalExpr(n.L, ctx)
-		if err != nil {
-			return nil, err
+	if or := n.Op == "or"; or || n.Op == "and" {
+		var ok bool
+		var err error
+		if p, isPath := n.L.(*PathExpr); isPath {
+			if ok, err = evalBool(p, ctx); err != nil {
+				return nil, err
+			}
+		} else {
+			v, err := evalExpr(n.L, ctx)
+			if err != nil {
+				return nil, err
+			}
+			if ok, err = EffectiveBoolErr(v); err != nil {
+				return nil, err
+			}
 		}
-		lb, err := EffectiveBoolErr(l)
-		if err != nil {
-			return nil, err
+		if ok == or {
+			return ok, nil
 		}
-		if lb {
-			return true, nil
+		if p, isPath := n.R.(*PathExpr); isPath {
+			if ok, err = evalBool(p, ctx); err != nil {
+				return nil, err
+			}
+		} else {
+			v, err := evalExpr(n.R, ctx)
+			if err != nil {
+				return nil, err
+			}
+			if ok, err = EffectiveBoolErr(v); err != nil {
+				return nil, err
+			}
 		}
-		r, err := evalExpr(n.R, ctx)
-		if err != nil {
-			return nil, err
-		}
-		rb, err := EffectiveBoolErr(r)
-		if err != nil {
-			return nil, err
-		}
-		return rb, nil
-	case "and":
-		l, err := evalExpr(n.L, ctx)
-		if err != nil {
-			return nil, err
-		}
-		lb, err := EffectiveBoolErr(l)
-		if err != nil {
-			return nil, err
-		}
-		if !lb {
-			return false, nil
-		}
-		r, err := evalExpr(n.R, ctx)
-		if err != nil {
-			return nil, err
-		}
-		rb, err := EffectiveBoolErr(r)
-		if err != nil {
-			return nil, err
-		}
-		return rb, nil
+		return ok, nil
 	}
 
 	l, err := evalExpr(n.L, ctx)
@@ -3628,6 +3665,25 @@ func evalSimpleMap(n *SimpleMapExpr, ctx *Context) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	return evalSimpleMapOver(n, cur, ctx)
+}
+
+// mapFocus makes the scratch context sub the one item it, at pos of size, is
+// mapped with; fresh for the first item, or after sub was captured.
+func (sub *Context) mapFocus(ctx *Context, it Item, pos, size int, fresh bool) {
+	if fresh {
+		*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: pos, Size: size, CtxItem: it, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+	} else {
+		sub.reuseFrom(ctx)
+		sub.CtxItem, sub.Pos = it, pos
+	}
+	if nd, ok := it.(*xmltree.Node); ok {
+		sub.Node = nd
+	}
+}
+
+// evalSimpleMapOver is evalSimpleMap with the value of the first step.
+func evalSimpleMapOver(n *SimpleMapExpr, cur Object, ctx *Context) (Object, error) {
 	var m *callMemo
 	if longID(cur).at != nil && remembers(ctx) {
 		if d := n.depsOf(ctx, nil, nil, n.Steps); d.closed {
@@ -3657,16 +3713,8 @@ func evalSimpleMap(n *SimpleMapExpr, ctx *Context) (Object, error) {
 			if sub.captured {
 				sub, fresh = scratchCtx(ctx), true
 			}
-			if fresh {
-				*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: i + 1, Size: n, CtxItem: it, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
-				fresh = false
-			} else {
-				sub.reuseFrom(ctx)
-				sub.CtxItem, sub.Pos = it, i+1
-			}
-			if nd, ok := it.(*xmltree.Node); ok {
-				sub.Node = nd
-			}
+			sub.mapFocus(ctx, it, i+1, n, fresh)
+			fresh = false
 			r, err := evalExpr(step, sub)
 			if err != nil {
 				return nil, err

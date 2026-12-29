@@ -294,8 +294,10 @@ func NewAttribute(name Name, value string) *Node {
 // later one holds nodeAllocSlab nodes — which bounds what one retained node
 // can keep alive.
 type NodeAlloc struct {
-	slab []Node
-	next int // size of the next slab (0: nodeAllocSlab)
+	slab  []Node
+	lists []*Node
+	next  int32 // size of the next slab (0: nodeAllocSlab)
+	room  int32 // of the next slab of lists (0: nodeAllocLists)
 }
 
 // nodeAllocSlab is the size of a NodeAlloc slab after the first: a couple of
@@ -306,13 +308,14 @@ const nodeAllocSlab = 73
 // Reserve sizes the first slab for n nodes (at most nodeAllocSlab), so a copy
 // of a few nodes takes no more than it needs. Call it before the first New.
 func (a *NodeAlloc) Reserve(n int) {
-	a.next = min(max(n, 1), nodeAllocSlab)
+	a.next = int32(min(max(n, 1), nodeAllocSlab))
+	a.room = a.next
 }
 
 // New returns a zeroed node.
 func (a *NodeAlloc) New() *Node {
 	if len(a.slab) == 0 {
-		n := a.next
+		n := int(a.next)
 		if n <= 0 {
 			n = nodeAllocSlab
 		}
@@ -323,6 +326,37 @@ func (a *NodeAlloc) New() *Node {
 	a.slab = a.slab[1:]
 	return n
 }
+
+// nodeAllocLists is the size of a NodeAlloc's slab of lists after the first:
+// with the allocator's header 4 KB.
+const nodeAllocLists = 511
+
+// List returns an empty list with room for exactly k nodes (nil for none): an
+// append past it moves it, as any slice.
+func (a *NodeAlloc) List(k int) []*Node {
+	switch {
+	case k == 0:
+		return nil
+	case k > 32:
+		return make([]*Node, 0, k)
+	}
+	if cap(a.lists) < k {
+		n := int(a.room)
+		if n == 0 {
+			n = nodeAllocLists
+		}
+		a.lists = make([]*Node, 0, max(n, k))
+		a.room = 0
+	}
+	s := a.lists[:0:k]
+	a.lists = a.lists[k:cap(a.lists)]
+	return s
+}
+
+// Cut leaves what is left of the slabs. A slab keeps its nodes, and through
+// them those of the slabs before and after it: where a tree is written and
+// dropped piece by piece, a new piece begins with slabs of its own.
+func (a *NodeAlloc) Cut() { a.slab, a.lists = nil, nil }
 
 // TreeAlloc carves one tree whose size is known before it is built from
 // slabs — its nodes, the pointer slices of their children and attributes,

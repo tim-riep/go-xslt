@@ -460,11 +460,8 @@ func (t *loopTest) eval(at int8, sub *Context) (bool, error) {
 			return hit, err
 		}
 	}
-	v, err := t.value(n.e, sub)
-	if err != nil {
-		return false, err
-	}
-	return EffectiveBoolErr(v)
+	t.dirty = true
+	return evalBool(n.e, sub)
 }
 
 // members evaluates the set of n; ok is false when it is not one of nodes.

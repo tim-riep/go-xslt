@@ -1600,17 +1600,12 @@ type engine struct {
 	// evaluated, and the step itself evaluates nothing, so one array serves
 	// them all.
 	pathBuf xpath.NodeSet
-	// keyChunk is the pool of one-slot entry lists keyAppend hands out while
-	// a key index is built. (The engine is 1024 bytes, the end of its size
-	// class: a field added here costs 128 bytes per run.)
-	keyChunk []*xmltree.Node
 	// selBufs holds spare node lists for staticSelect, taken and given back
 	// around one xsl:apply-templates (see execApplyTemplates).
 	selBufs []xpath.NodeSet
-	// nodes hands out the nodes xsl:copy builds, lists the room for their
-	// attributes and children (nodeList).
+	// nodes hands out the nodes xsl:copy builds and the room for their
+	// attributes and children.
 	nodes xmltree.NodeAlloc
-	lists []*xmltree.Node
 	// accApplicable restricts, per document root, the accumulators
 	// applicable to that tree (XSLT 3.0 §18.2.2): the Clark names listed by the
 	// use-accumulators attribute of the xsl:source-document or xsl:merge-source
@@ -3119,6 +3114,9 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 			// insignificant whitespace, stripped like any other stylesheet
 			// text) is the empty SEQUENCE — matched by a "?"/"*" occurrence —
 			// not a one-item empty string (as-0129: @as="document-node()?").
+			if _, ok := eng.coerceAs(vd.as, xpath.EmptySequence, vd.el); !ok {
+				return nil, errAt(vd.el, "err:XTTE0570: $%s has no value, and its declared type %q does not allow that", vd.name.Local, vd.as)
+			}
 			return xpath.EmptySequence, nil
 		}
 		return "", nil
@@ -3444,7 +3442,9 @@ func (eng *engine) enterInstr() error {
 		// xmltree.ChunkWriter. (Notifying on every Node.Append instead is not
 		// safe: execCopyOf appends its copies and only then revisits them by
 		// index, and a flush in between renumbers them.)
-		eng.outSink.Tick()
+		if eng.outSink.Tick() {
+			eng.nodes.Cut()
+		}
 	}
 	return nil
 }
@@ -3470,7 +3470,9 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 		return fmt.Errorf("err:XPDY0130: step budget exhausted (possible non-terminating stylesheet)")
 	}
 	if eng.outSink != nil {
-		eng.outSink.Tick()
+		if eng.outSink.Tick() {
+			eng.nodes.Cut()
+		}
 	}
 	// Registry-based instructions implement execer.
 	// The core instructions are dispatched by their concrete type; the
@@ -4996,7 +4998,7 @@ func (eng *engine) addAttr(out *xmltree.Node, name *xmltree.Name, val string, mo
 		return appendAttrItem(out, name, val)
 	}
 	if out.Attrs == nil && out.Kind == xmltree.KindElement {
-		out.Attrs = eng.nodeList(more)
+		out.Attrs = eng.nodes.List(more)
 	}
 	return appendAttrItemFrom(&eng.nodes, out, name, val)
 }
@@ -5137,7 +5139,7 @@ func (eng *engine) execElement(n *elemInstr, r rt, out *xmltree.Node) error {
 		el = eng.nodes.New()
 		el.Kind, el.NameRef = xmltree.KindElement, qn
 		if len(n.body) > 0 {
-			el.Children = eng.nodeList(1)
+			el.Children = eng.nodes.List(1)
 		}
 	} else {
 		el = xmltree.NewElementRef(qn)
@@ -5389,8 +5391,8 @@ func (eng *engine) copyNodeInstr(n *copyInstr, node *xmltree.Node, r rt, out *xm
 		el.Kind, el.NameRef = xmltree.KindElement, node.NameRef
 		// Room for as many attributes and children as the original has (what
 		// an identity-style body copies), carved from a shared slab.
-		el.Attrs = eng.nodeList(len(node.Attrs))
-		el.Children = eng.nodeList(len(node.Children))
+		el.Attrs = eng.nodes.List(len(node.Attrs))
+		el.Children = eng.nodes.List(len(node.Children))
 		if !n.noCopyNS {
 			eng.copyScope(el, node, out, !n.noInheritNS && len(n.useSets) == 0)
 		}
@@ -5569,7 +5571,7 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 			before := len(out.Children)
 			for i, nd := range ns {
 				if i == 0 && nd.Kind == xmltree.KindAttribute && out.Attrs == nil && out.Kind == xmltree.KindElement && eng.tempOutputDepth == 0 {
-					out.Attrs = eng.nodeList(len(ns))
+					out.Attrs = eng.nodes.List(len(ns))
 				}
 				if err := eng.emitNode(nd, out, false, false); err != nil {
 					return err
@@ -5743,14 +5745,14 @@ func cloneTreeIn(n *xmltree.Node, alloc *xmltree.NodeAlloc) *xmltree.Node {
 			}
 		}
 		if len(n.Attrs) > 0 {
-			el.Attrs = make([]*xmltree.Node, 0, len(n.Attrs))
+			el.Attrs = alloc.List(len(n.Attrs))
 		}
 		for _, a := range n.Attrs {
 			xmltree.CopyTypeInfo(el.SetAttrFrom(alloc, a.NameRef, a.Value), a)
 		}
 		el.SetBase(retainedBase(el, n))
 		if len(n.Children) > 0 {
-			el.Children = make([]*xmltree.Node, 0, len(n.Children))
+			el.Children = alloc.List(len(n.Children))
 		}
 		for _, c := range n.Children {
 			ch := cloneTreeIn(c, alloc)
@@ -6228,12 +6230,7 @@ func deepCopyNodes(node *xmltree.Node, out *xmltree.Node, alloc *xmltree.NodeAll
 		// The copy gets exactly the original's attributes and (an adjacent
 		// atomic text merging aside) one child per original child: size both
 		// lists once instead of growing them by append.
-		if n := len(node.Attrs); n > 0 {
-			el.Attrs = make([]*xmltree.Node, 0, n)
-		}
-		if n := len(node.Children); n > 0 {
-			el.Children = make([]*xmltree.Node, 0, n)
-		}
+		el.Attrs, el.Children = alloc.List(len(node.Attrs)), alloc.List(len(node.Children))
 		// The original's attributes have distinct names — a parsed element's
 		// (either reader rejects a duplicate), or a built one's, where SetAttr
 		// replaced by name — so the copy appends each without SetAttrFrom's
@@ -6396,24 +6393,6 @@ func renamePrefix(el *xmltree.Node, pfx, uri string) {
 	for _, a := range el.Attrs {
 		rename(a)
 	}
-}
-
-// nodeList returns an empty node list with room for k nodes (nil for none):
-// small ones are carved from a shared slab, capacity exactly k, so appending
-// past it reallocates just as it would from make.
-func (eng *engine) nodeList(k int) []*xmltree.Node {
-	switch {
-	case k == 0:
-		return nil
-	case k > 32:
-		return make([]*xmltree.Node, 0, k)
-	}
-	if cap(eng.lists) < k {
-		eng.lists = make([]*xmltree.Node, 0, 511) // and the allocator's header: 4 KB
-	}
-	s := eng.lists[:0:k]
-	eng.lists = eng.lists[k:cap(eng.lists)]
-	return s
 }
 
 // appendAttrItemFrom is appendAttrItem taking a new attribute node of an
@@ -6634,7 +6613,7 @@ type keyCacheKey struct {
 // call repeats the one before it, and each probed two maps and walked the
 // declarations for the same answer.
 type keyState struct {
-	index    map[keyCacheKey]map[string][]*xmltree.Node
+	index    map[keyCacheKey]*keyIndex
 	building map[string]bool
 	// last: the indexes of the last two (name, root) pairs keyIndexOn
 	// served, most recent first; decl: the declarations of the last two
@@ -6655,7 +6634,7 @@ type keyState struct {
 type keyMemo struct {
 	name string
 	root *xmltree.Node
-	idx  map[string][]*xmltree.Node
+	idx  *keyIndex
 }
 
 // keyDecl is what key() gathers from a name's xsl:key declarations.
@@ -6667,7 +6646,7 @@ type keyDecl struct {
 }
 
 // remember files (name, root, idx) as the most recent answer.
-func (ks *keyState) remember(name string, root *xmltree.Node, idx map[string][]*xmltree.Node) {
+func (ks *keyState) remember(name string, root *xmltree.Node, idx *keyIndex) {
 	ks.last[1] = ks.last[0]
 	ks.last[0] = keyMemo{name, root, idx}
 }
@@ -6675,7 +6654,7 @@ func (ks *keyState) remember(name string, root *xmltree.Node, idx map[string][]*
 // keyState returns eng.keys, made on first use.
 func (eng *engine) keyState() *keyState {
 	if eng.keys == nil {
-		eng.keys = &keyState{index: map[keyCacheKey]map[string][]*xmltree.Node{}, building: map[string]bool{}}
+		eng.keys = &keyState{index: map[keyCacheKey]*keyIndex{}, building: map[string]bool{}}
 	}
 	return eng.keys
 }
@@ -6766,49 +6745,15 @@ func (eng *engine) evalKeyUse(kd *KeyDef, r rt) (xpath.Object, error) {
 	return fragAsSequence(frag), nil
 }
 
-// keyAppend adds node to a key index entry of an index that has entries
-// keys already. Once the index has keyChunkFrom entries, a new entry is a
-// one-slot list carved from a shared chunk (eng.keyChunk, keyChunkSlots
-// pointers), capacity one: the first node of each key — most keys of a
-// large index have one or two — then costs no allocation of its own, and a
-// second node reallocates the list exactly as it would from a one-slot list
-// of its own. The first keyChunkFrom entries are allocated singly, so a
-// small index (a short document, transformed many times) allocates exactly
-// what it did; a large one allocates at most one chunk's tail more. A chunk
-// stays at 512 bytes: a larger object with pointers carries an allocation
-// header and lands in the next size class, which cost 1,280 bytes per 8 KB
-// chunk. The chunk holds only pointers the index holds anyway. An entry
-// handed out by key() is still a COPY (callFunc): nothing here changes that.
-func (eng *engine) keyAppend(list []*xmltree.Node, node *xmltree.Node, entries int) []*xmltree.Node {
-	if list != nil {
-		return append(list, node)
-	}
-	if entries < keyChunkFrom {
-		return []*xmltree.Node{node}
-	}
-	if len(eng.keyChunk) == 0 {
-		eng.keyChunk = make([]*xmltree.Node, keyChunkSlots)
-	}
-	list = eng.keyChunk[:1:1]
-	eng.keyChunk = eng.keyChunk[1:]
-	list[0] = node
-	return list
-}
-
-const (
-	keyChunkFrom  = 1024 // entries allocated singly before chunks are used
-	keyChunkSlots = 64   // pointers per chunk (512 bytes)
-)
-
 // keyIndexOn lazily builds (and caches) the index for an xsl:key over the tree
 // rooted at root (the source document or a temporary tree). A circular key
 // definition (the key's match/use referencing itself) is XTDE0640.
-func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xmltree.Node, error) {
+func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (*keyIndex, error) {
 	// The index of the last call, when nothing the full path checks could
 	// answer otherwise: the same name and root, no key being built, the
 	// root not being streamed, and the depth within its limit.
 	if ks := eng.keys; ks != nil && len(ks.building) == 0 {
-		var idx map[string][]*xmltree.Node
+		var idx *keyIndex
 		if m := &ks.last[0]; root == m.root && name == m.name {
 			idx = m.idx
 		} else if m := &ks.last[1]; root == m.root && name == m.name {
@@ -6828,7 +6773,7 @@ func (eng *engine) keyIndexOn(name string, root *xmltree.Node) (map[string][]*xm
 
 // keyIndexBuild is keyIndexOn without its memo: the cached index of (name,
 // root), or the index built now and cached.
-func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]*xmltree.Node, error) {
+func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (*keyIndex, error) {
 	unnamed := ""
 	if pk, _ := splitScoped(name); pk != "" {
 		unnamed = scopedName(pk, "")
@@ -6839,11 +6784,11 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (map[string][]
 	return idx, err
 }
 
-func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string][]*xmltree.Node, error) {
+func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (*keyIndex, error) {
 	eng.depth++
 	defer func() { eng.depth-- }()
 	if eng.tooDeep() || root == nil {
-		return map[string][]*xmltree.Node{}, nil
+		return newKeyIndex(), nil
 	}
 	// Building a key index means walking the entire tree (walkAll below). Over
 	// a document being read incrementally right now that walk sees only the one
@@ -6866,7 +6811,7 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string]
 	}
 	ks.building[name] = true
 	defer delete(ks.building, name)
-	idx := map[string][]*xmltree.Node{}
+	idx := newKeyIndex()
 	bc := eng.keyBC(name)
 	var walkErr error
 	for _, kd := range eng.sheet.keys {
@@ -6949,7 +6894,7 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string]
 				// compound tuple key (key-096/097), not a multi-value key —
 				// the opposite of the composite="no" default just below.
 				k := ks.canon(xpath.CompositeKeyString(xpath.Items(val)), kd.collURI)
-				idx[k] = eng.keyAppend(idx[k], node, len(idx))
+				idx.add(k, node)
 				return
 			}
 			if !isNodes {
@@ -6960,12 +6905,12 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string]
 				for _, u := range useNodes {
 					if u.Untyped() { // keyNodeStrings: one key, the string value
 						k := ks.canon(u.StringValue(), kd.collURI)
-						idx[k] = eng.keyAppend(idx[k], node, len(idx))
+						idx.add(k, node)
 						continue
 					}
 					for _, k := range keyNodeStrings(buf[:0], u, bc) {
 						k = ks.canon(k, kd.collURI)
-						idx[k] = eng.keyAppend(idx[k], node, len(idx))
+						idx.add(k, node)
 					}
 				}
 			} else {
@@ -6985,7 +6930,7 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string]
 				}
 				for _, it := range items {
 					k := ks.canon(keyItemString(it, bc), kd.collURI)
-					idx[k] = eng.keyAppend(idx[k], node, len(idx))
+					idx.add(k, node)
 				}
 			}
 		}
@@ -6999,19 +6944,7 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string]
 			eng.walkAllNS(root, visit, withNS)
 		}
 	}
-	// Each entry is put in document order without duplicates once, here,
-	// rather than by every key() lookup that hands it out (see the fast path
-	// there): normalizing is idempotent, and every other use of an entry
-	// normalizes what it assembles anyway.
-	// The walk visits the tree in document order, so nearly every entry is
-	// normalized as it is (normalize returns it unchanged, same array and
-	// length); only an entry that changed is stored again — a map assignment
-	// per key, hashing and probing, was a sixth of building the index.
-	for k, list := range idx {
-		if nl := xpath.NormalizeNodes(list); len(nl) != len(list) || (len(nl) > 0 && &nl[0] != &list[0]) {
-			idx[k] = nl
-		}
-	}
+	idx.finish()
 	ks.index[ck] = idx
 	ks.remember(name, root, idx)
 	if walkErr == nil && eng.pendingErr != nil {
@@ -7450,47 +7383,13 @@ func (eng *engine) sortKeyValue(sk sortKey, outerEl *xmltree.Node, ctx rt, pre x
 				return nil, "", err
 			}
 		}
-		// XSLT 1.0 backwards-compatible processing takes only the FIRST item
-		// of a multi-item sort key instead of raising XTTE1020
-		// (backwards-012: select="(-., 'banana')" sorts by -POSITION alone).
-		if eng.bc10At(sk.el) {
-			if xpath.ItemCount(v) > 1 {
-				v = xpath.FromItems(xpath.Items(v)[:1])
-			}
-		}
-		return v, xpath.ToString(v), nil
+		return eng.firstUnder10(v, sk.el)
 	case len(sk.body) > 0:
-		// Fast path: a body of exactly one xsl:sequence[@select] contributes
-		// its raw evaluated value directly — mirrors evalVarDef's identical
-		// shortcut, for the same reason: the general tree round-trip below
-		// cannot preserve an item's exact atomic type (needed here so a
-		// numeric key computed this way, e.g. sort-051's round(.), is still
-		// recognized as numeric for the default data-type inference).
-		if len(sk.body) == 1 {
-			if si, ok := sk.body[0].(*sequenceInstr); ok && si.sel != nil {
-				v, err := eng.eval(si.sel, si.el, ctx)
-				if err != nil {
-					return nil, "", err
-				}
-				return v, xpath.ToString(v), nil
-			}
-		}
-		frag := newValueFrag()
-		eng.tempOutputDepth++ // no xsl:result-document here (XTDE1480)
-		// Nor is there a current mode but the unnamed one (§5.3.4).
-		mode := eng.curMode
-		eng.curMode = ""
-		if ss := eng.sheet; ss.pkgs != nil {
-			eng.curMode = modeKey(ss.pkgAt(sk.el), "")
-		}
-		err := eng.execSequence(sk.body, ctx, frag)
-		eng.curMode = mode
-		eng.tempOutputDepth--
+		v, err := eng.keyBody(sk.body, sk.el, ctx)
 		if err != nil {
 			return nil, "", err
 		}
-		v := fragAsSequence(frag)
-		return v, xpath.ToString(v), nil
+		return eng.firstUnder10(v, sk.el)
 	default: // select="."
 		if ctx.node == nil {
 			return nil, "", nil
@@ -7501,6 +7400,41 @@ func (eng *engine) sortKeyValue(sk sortKey, outerEl *xmltree.Node, ctx rt, pre x
 		}
 		return v, xpath.ToString(v), nil
 	}
+}
+
+// firstUnder10 is a sort key's value and its string: with 1.0 behavior the first
+// item of it, where any other sequence of several is an error (XSLT 3.0
+// §13.1.2, XTTE1020; backwards-012).
+func (eng *engine) firstUnder10(v xpath.Object, el *xmltree.Node) (xpath.Object, string, error) {
+	if eng.bc10At(el) && xpath.ItemCount(v) > 1 {
+		v = xpath.FromItems(xpath.Items(v)[:1])
+	}
+	return v, xpath.ToString(v), nil
+}
+
+// keyBody is the value of an xsl:sort or xsl:merge-key that el is and that has a
+// sequence constructor: the sequence it returns, whose items keep their types.
+func (eng *engine) keyBody(body []instruction, el *xmltree.Node, ctx rt) (xpath.Object, error) {
+	if len(body) == 1 {
+		if si, ok := body[0].(*sequenceInstr); ok && si.sel != nil {
+			return eng.eval(si.sel, si.el, ctx)
+		}
+	}
+	frag := newValueFrag()
+	eng.tempOutputDepth++ // no xsl:result-document here (XTDE1480)
+	// Nor is there a current mode but the unnamed one (§5.3.4).
+	mode := eng.curMode
+	eng.curMode = ""
+	if ss := eng.sheet; ss.pkgs != nil {
+		eng.curMode = modeKey(ss.pkgAt(el), "")
+	}
+	err := eng.execSequence(body, ctx, frag)
+	eng.curMode = mode
+	eng.tempOutputDepth--
+	if err != nil {
+		return nil, err
+	}
+	return fragAsSequence(frag), nil
 }
 
 // sortKeyIsNumeric reports whether v is a single, genuinely numeric atomic

@@ -223,6 +223,11 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack, nested bool, slot *Atomic
 				return nil, true, err
 			}
 			if arg == nil && len(ns) < callMemoMin {
+				if n.plan.Load()&planJoin != 0 {
+					if v, ok := n.joinSet(ns, ctx, slot); ok {
+						return v, true, nil
+					}
+				}
 				if c, ok := p.convertNodes(ns, ctx); ok {
 					arg = c
 				} else if len(ns) == 1 && p.stringy && plainNode(ns[0]) && ns[0].RealItem() == nil {
@@ -568,11 +573,17 @@ func evalForExpr(n *ForExpr, ctx *Context) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	return n.evalOver(d, over, ctx)
+}
+
+// evalOver is evalForExpr of a closed loop over the value of its first sequence.
+func (n *ForExpr) evalOver(d *loopDeps, over Object, ctx *Context) (Object, error) {
 	v, m, done := loopMemo(n, d, over, ctx)
 	if done {
 		return v, nil
 	}
-	if v, err = evalForOver(n.Binds, 0, over, ctx, n.Body); err == nil && m != nil {
+	v, err := evalForOver(n.Binds, 0, over, ctx, n.Body)
+	if err == nil && m != nil {
 		ctx.ArgStack.keep(m, v)
 	}
 	return v, err

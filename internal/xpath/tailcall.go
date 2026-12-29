@@ -40,11 +40,7 @@ func (p *Parsed) EvalTail(ctx *Context, args []Object) (v Object, call []Object,
 	for e := p.root; ; {
 		switch n := e.(type) {
 		case *IfExpr:
-			cond, err := evalExpr(n.Cond, ctx)
-			if err != nil {
-				return nil, nil, err
-			}
-			yes, err := EffectiveBoolErr(cond)
+			yes, err := evalBool(n.Cond, ctx)
 			if err != nil {
 				return nil, nil, err
 			}

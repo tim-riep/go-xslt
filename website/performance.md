@@ -2340,8 +2340,15 @@ libxslt's time to where it is now:
   half the time, one of 300 types a tenth of the objects and half the time. An
   attribute that a wildcard admits must now equal the fixed value of its global
   declaration.
+- a seventy-fourth round writes and reads JSON without the values in between: a
+  round trip from XML to JSON and back makes less than a third of the objects and
+  takes a quarter fewer instructions. `string-join` takes its parts one after the
+  other instead of gathering them first, and deep copies of a document make 4 % of
+  the allocations. Streamed output whose records had just the size of a memory
+  block kept the whole output in memory; now it does not. The key of an
+  `xsl:merge-key` with content keeps its type, so numbers are merged as numbers.
 
-The sixth to seventy-third rounds were each measured on Linux (a 4-core x86-64
+The sixth to seventy-fourth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.
