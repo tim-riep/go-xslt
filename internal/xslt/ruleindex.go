@@ -247,6 +247,7 @@ type modeRules struct {
 	rules []*Template    // in the stylesheet's order
 	all   bool           // see modeKinds
 	cands [8][]*Template // see modeKinds
+	best  bool           // the first match is all that is ever asked for
 	runs  atomic.Int32   // the runs that have asked
 	filed sync.Once      // index is made
 	index *ruleIndex

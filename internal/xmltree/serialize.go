@@ -11,9 +11,9 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// outWriter is what the serializer writes through. strings.Builder (Serialize)
+// outWriter is what the serializer writes through. A textOut (Serialize)
 // and bufio.Writer (WriteTo, ChunkWriter) both satisfy it; neither reports an
-// error mid-walk — a Builder cannot fail and a bufio.Writer latches its first
+// error mid-walk — a textOut cannot fail and a bufio.Writer latches its first
 // error and turns every later write into a no-op — so the walk itself stays
 // error-free and the single error check happens at Flush.
 type outWriter interface {
@@ -423,9 +423,8 @@ func escapeHTMLURIAttr(s string) string {
 // Serialize renders a node (document, element, or synthetic result-tree root)
 // to a string according to opts.
 func Serialize(n *Node, opts SerializeOptions) string {
-	var b strings.Builder
-	writeDoc(&b, n, opts)
-	return b.String()
+	out, _ := SerializeChecking(n, opts)
+	return out
 }
 
 // SerializeChecking is Serialize, also reporting whether the tree holds a
@@ -443,9 +442,9 @@ func Serialize(n *Node, opts SerializeOptions) string {
 // on it. The text, html and xhtml methods never scan (false): only the xml
 // method's result is the question (the xhtml method keeps its walk).
 func SerializeChecking(n *Node, opts SerializeOptions) (out string, c0 bool) {
-	var b strings.Builder
-	c0 = writeDoc(&b, n, opts)
-	return b.String(), c0
+	t := textOuts.Get().(*textOut)
+	c0 = writeDoc(t, n, opts)
+	return t.finish(), c0 // (after a panic it is garbage)
 }
 
 // WriteTo serializes n to w exactly as Serialize does, but incrementally \u2014
@@ -482,13 +481,17 @@ const xmlNS = "http://www.w3.org/XML/1998/namespace"
 
 func newSerializer(out outWriter, opts SerializeOptions) *serializer {
 	s := &serializer{b: out, opts: opts,
+		html:  opts.Method == "html",
+		xhtml: opts.Method == "xhtml"}
+	if t, ok := out.(*textOut); ok {
+		t.lend(s)
+	} else {
 		// Allocated once at its flush size: grown by appending, the buffer
 		// cost a dozen allocations on its way there.
-		out:      make([]byte, 0, outFlushSize),
-		declared: map[string]string{xmlNS: "xml"},
-		prefixes: map[string]string{"xml": xmlNS},
-		html:     opts.Method == "html",
-		xhtml:    opts.Method == "xhtml"}
+		s.out = make([]byte, 0, outFlushSize)
+		s.declared, s.prefixes = map[string]string{}, map[string]string{}
+	}
+	s.declared[xmlNS], s.prefixes["xml"] = "xml", xmlNS
 	switch opts.NormalizationForm {
 	case "NFC", "NFD", "NFKC", "NFKD":
 	default:
@@ -618,6 +621,9 @@ func writeDoc(out outWriter, n *Node, opts SerializeOptions) (c0 bool) {
 		s.node(c, 0)
 	}
 	s.flush()
+	if t, ok := out.(*textOut); ok {
+		t.takeBack(s)
+	}
 	return s.c0
 }
 
@@ -636,6 +642,7 @@ type serializer struct {
 	// how startTag decides indentation without rescanning siblings.
 	child    childPos
 	b        outWriter
+	qnames   *QNames
 	opts     SerializeOptions
 	declared map[string]string // uri -> prefix currently in scope
 	prefixes map[string]string // prefix -> uri currently in scope
@@ -1626,7 +1633,10 @@ func (s *serializer) startTagPlain(n *Node, depth int) (qname string, indent boo
 		if cur, ok := s.prefixes[n.Prefix()]; !ok || cur != n.Space() {
 			return "", false, false
 		}
-		qname = n.Prefix() + ":" + n.Local()
+		if s.qnames == nil {
+			s.qnames = new(QNames)
+		}
+		qname = s.qnames.Of(n.NameRef)
 	}
 	buf := s.out
 	if s.opts.Indent {

@@ -45,6 +45,7 @@ func TestModeKindsMatchWalk(t *testing.T) {
 		if err != nil {
 			t.Fatalf("case %d: %v", i, err)
 		}
+		ss.NoNextMatch = false // whole lists, not only the winning rule
 		for _, mode := range []string{"", "m"} {
 			eng := &engine{sheet: ss}
 			want := c.unnamed
@@ -56,7 +57,7 @@ func TestModeKindsMatchWalk(t *testing.T) {
 			}
 			for _, n := range nodes {
 				a := eng.matchingTemplates(n, mode)
-				b := eng.matchingTemplatesWalk(n, ss.modeRules.of(mode).rules)
+				b := eng.matchingTemplatesWalk(n, ss.modeRules.of(mode).rules, false)
 				if len(a) != len(b) {
 					t.Errorf("case %d mode %q node kind %d: memo %d candidates, walk %d", i, mode, n.Kind, len(a), len(b))
 					continue

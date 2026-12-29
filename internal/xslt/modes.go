@@ -1,6 +1,7 @@
 package xslt
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -416,7 +417,7 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 	if mk.all {
 		return mk.cands[xpath.MatchKind(node)]
 	}
-	return eng.matchingTemplatesWalk(node, mk.rulesFor(node))
+	return eng.matchingTemplatesWalk(node, mk.rulesFor(node), mk.shared.best)
 }
 
 // patState is the engine's per-run pattern-matching state (engine.pat): the
@@ -524,6 +525,9 @@ func (mk *modeKinds) decide(eng *engine, mode string) {
 // walk's answer for a node of each kind. The lists are the walk's own, their
 // capacity cut (a caller only reads them; an append would copy).
 func (mr *modeRules) make(eng *engine, mode string) {
+	// Only xsl:next-match and xsl:apply-imports go on to the other rules, and
+	// only on-multiple-match="fail" asks whether there are any.
+	mr.best = eng.sheet.NoNextMatch && eng.sheet.modeDef(mode).attrs["on-multiple-match"] != "fail"
 	all := true
 	for _, t := range eng.sheet.templates {
 		if t.pattern == nil || !t.matchesMode(mode) {
@@ -542,14 +546,15 @@ func (mr *modeRules) make(eng *engine, mode string) {
 		if n.Kind == xpath.KindItem {
 			n = itemText("", true)
 		}
-		c := eng.matchingTemplatesWalk(n, mr.rules)
+		c := eng.matchingTemplatesWalk(n, mr.rules, false)
 		mr.cands[k] = c[:len(c):len(c)]
 	}
 	mr.all = true
 }
 
-// matchingTemplatesWalk is matchingTemplates over the rules themselves.
-func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) []*Template {
+// matchingTemplatesWalk is matchingTemplates over the rules themselves; with best
+// it returns no more than the first of the list.
+func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template, best bool) []*Template {
 	// A pattern that reads no more of a context than its default element
 	// namespace (Template.ctxFree) — node(), @*, text(), order, … — is
 	// matched against the engine's one minimal Context (staticMatchCtx). The
@@ -559,10 +564,13 @@ func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) 
 	// one, so never touches the pool or the regex groups and sets up no
 	// deferred restoration (which was a measurable share of every call).
 	var cands []*Template
-	var first *Template // the only match so far (cands stays nil until a second)
+	var first *Template // the only match so far (cands stays nil until a second), or the best
 	for i, t := range rules {
+		if best && first != nil && !t.before(first) {
+			continue // it need not be matched at all
+		}
 		if !t.ctxFree {
-			return eng.matchingTemplatesCtx(node, rules[i:], first, cands)
+			return eng.matchingTemplatesCtx(node, rules[i:], best, first, cands)
 		}
 		// A pattern that reads only a node's kind (@*|node(), text(), *)
 		// is answered from its kind mask; anything else is matched.
@@ -573,7 +581,7 @@ func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) 
 		} else if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
 			continue
 		}
-		if first == nil {
+		if first == nil || best {
 			first = t
 			continue
 		}
@@ -601,7 +609,7 @@ func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) 
 // The pair itself comes from a per-engine free list: a matchingTemplates
 // call checks one out and returns it on exit, so a nested call (a pattern
 // predicate that applies templates) gets its own and never sees ours.
-func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, first *Template, cands []*Template) []*Template {
+func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, best bool, first *Template, cands []*Template) []*Template {
 	// XSLT §5.5: a pattern is evaluated with an empty "current captured
 	// substrings" (see fegMatches).
 	savedGroups := eng.regexGroups
@@ -625,6 +633,9 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 	item := realItemOf(node)
 	built := false // env and ctx are those of an earlier template
 	for _, t := range rules {
+		if best && first != nil && !t.before(first) {
+			continue
+		}
 		if t.ctxFree {
 			if mask, kindOnly := t.pattern.KindMask(); kindOnly {
 				if mask&(1<<xpath.MatchKind(node)) == 0 {
@@ -633,7 +644,7 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 			} else if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
 				continue
 			}
-			if first == nil {
+			if first == nil || best {
 				first = t
 				continue
 			}
@@ -671,7 +682,7 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 		if !ok {
 			continue
 		}
-		if first == nil {
+		if first == nil || best {
 			first = t
 			continue
 		}
@@ -721,15 +732,14 @@ func rankTemplates(first *Template, cands []*Template) []*Template {
 		}
 		return []*Template{first}
 	}
-	sort.SliceStable(cands, func(i, j int) bool {
-		a, b := cands[i], cands[j]
-		if a.importPrec != b.importPrec {
-			return a.importPrec > b.importPrec
+	slices.SortStableFunc(cands, func(a, b *Template) int {
+		switch {
+		case a.before(b):
+			return -1
+		case b.before(a):
+			return 1
 		}
-		if a.priority != b.priority {
-			return a.priority > b.priority
-		}
-		return a.order > b.order
+		return 0
 	})
 	return cands
 }
@@ -955,4 +965,15 @@ func (eng *engine) resolveMode(mode string) string {
 		return ""
 	}
 	return mode
+}
+
+// before reports whether t wins over u when both match a node (XSLT 3.0 §6.4).
+func (t *Template) before(u *Template) bool {
+	if t.importPrec != u.importPrec {
+		return t.importPrec > u.importPrec
+	}
+	if t.priority != u.priority {
+		return t.priority > u.priority
+	}
+	return t.order > u.order
 }

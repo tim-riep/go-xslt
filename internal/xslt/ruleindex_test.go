@@ -80,8 +80,14 @@ func TestRuleIndexMatchesWalk(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v\n%s", err, s.String())
 		}
+		// (Without xsl:next-match only the winning rule is looked for, and
+		// must be the first of all that match.)
+		ss.NoNextMatch = round%2 == 0
 		list := func(ts []*Template) string {
 			var o []string
+			if ss.NoNextMatch && len(ts) > 1 {
+				ts = ts[:1]
+			}
 			for _, t := range ts {
 				o = append(o, fmt.Sprint(t.order))
 			}
@@ -94,7 +100,7 @@ func TestRuleIndexMatchesWalk(t *testing.T) {
 				for i, n := range nodes {
 					got := list(eng.matchingTemplates(n, mode))
 					disableRuleIndex = true
-					want := list(plain.matchingTemplates(n, mode))
+					want := list(plain.matchingTemplatesWalk(n, ss.modeRules.of(mode).rules, false))
 					disableRuleIndex = false
 					if got != want {
 						t.Fatalf("mode %q node %d <%s>: indexed %s, walked %s\n%s", mode, i, n.Local(), got, want, s.String())

@@ -2304,6 +2304,19 @@ Desktop GUI (**run from `desktop/`**):
   stays. The automata do not: their work counter would make a verdict depend on
   the calls before. `EvalXPath` and the QT3 harness evaluate with an `ArgStack`;
   `QT3_PLAIN=1` takes it away. `TestParseMemoryLeavesNothingBehind`.
+- **Round 60's rules** (less garbage in results). `Serialize` writes into a pooled
+  `textOut` (internal/xmltree/textout.go), which lends the serializer its buffer,
+  its two maps and its `QNames` and takes them back EMPTIED: whatever is lent
+  there must not keep a node or a name of the document (ParseMemory).
+  `NewElementFor` makes a literal result element with its attributes and the slot
+  for its first child in one allocation; attributes put in with `NewAttributeIn`
+  need their parent set like any other. `modeRules.best`: without
+  `xsl:next-match`/`xsl:apply-imports` (`NoNextMatch`) and without
+  `on-multiple-match="fail"`, `matchingTemplates` gives the winning rule ALONE and
+  does not even try one that could not win (an error in the pattern of such a rule
+  is not raised): a new reader of the other candidates clears it. `Template.before`
+  is THE order of rules (XSLT 3.0 §6.4). `QNames` keeps `prefix:local` strings by
+  the name's pointer.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

@@ -138,3 +138,29 @@ func IsName(s string) bool {
 	}
 	return true
 }
+
+// QNames remembers the written form prefix:local of the names used last, which is
+// a string of its own for every request otherwise. It keeps the names themselves
+// (a Name never changes), so it must not outlive the documents whose names it was
+// asked for (ParseMemory).
+type QNames struct {
+	at [16]struct {
+		name *Name
+		text string
+	}
+}
+
+// Of returns n.Prefix + ":" + n.Local; the local part is not empty.
+func (c *QNames) Of(n *Name) string {
+	l := n.Local
+	e := &c.at[(len(l)*7+int(l[0])+int(l[len(l)-1]))&15]
+	if e.name != n {
+		// (Another Name for the same name: every literal result element of a
+		// stylesheet has its own.)
+		if e.name == nil || e.name.Local != l || e.name.Prefix != n.Prefix {
+			e.text = n.Prefix + ":" + l
+		}
+		e.name = n
+	}
+	return e.text
+}

@@ -1194,6 +1194,12 @@ func fnNumber(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s, ok := plainStringArg(o); ok { // (its cast, without the atoms and the slice)
+		if f, ok := doubleOfLexical(s); ok {
+			return NewDouble(f), nil
+		}
+		return NewDouble(math.NaN()), nil
+	}
 	items, err := Atomize(o)
 	if err != nil {
 		return nil, err
@@ -1286,7 +1292,13 @@ func fnName(c *Context, a []Object) (Object, error) {
 			}
 			return best + ":" + n.Local(), nil
 		}
-		return n.Prefix() + ":" + n.Local(), nil
+		if c.ArgStack == nil || n.Local() == "" {
+			return n.Prefix() + ":" + n.Local(), nil
+		}
+		if c.ArgStack.qnames == nil {
+			c.ArgStack.qnames = new(xmltree.QNames)
+		}
+		return c.ArgStack.qnames.Of(n.NameRef), nil
 	}
 	return n.Local(), nil
 }

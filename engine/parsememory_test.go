@@ -52,6 +52,8 @@ func reuseInstances() []string {
 		doc(many(3) + `<x xmlns="urn:x">`),                                 // not well-formed
 		"<doc xmlns=\"urn:i\"><line id=\"l1\"><n xsi:nil=\"true\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"/><t/></line></doc>",
 		"<!DOCTYPE doc [<!ATTLIST doc xmlns CDATA #FIXED 'urn:i'><!ENTITY e '<n xmlns=\"urn:i\">7</n>'>]><doc><line id='l1'>&e;<t/></line></doc>",
+		`<p:doc xmlns:p="urn:i"><p:line id="a"><p:n>1</p:n><p:t/></p:line><p:line id="b" up="a"><p:n>1</p:n><p:t/></p:line></p:doc>`,
+		`<i:doc xmlns:i="urn:i"><i:line id="a"><i:n>1</i:n><i:t/></i:line><i:head/></i:doc>`,
 		"<other/>",
 		"",
 	}
@@ -99,7 +101,7 @@ func TestParseMemoryLeavesNothingBehind(t *testing.T) {
 		want[i] = ask(in)
 	}
 	// The verdicts themselves, so that not everything is refused.
-	for i, valid := range []bool{true, true, true, false, false, false, false, true, false, true, false, true, true, false, false} {
+	for i, valid := range []bool{true, true, true, false, false, false, false, true, false, true, false, true, true, true, false, false, false} {
 		if want[i].valid[0].Valid != valid {
 			t.Errorf("instance %d: valid %v, want %v: %v", i, !valid, valid, want[i].valid[0].Diagnostics)
 		}

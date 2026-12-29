@@ -177,7 +177,7 @@ func TestInsCircularKeyInPattern(t *testing.T) {
 		{name: "any count", sheet: insOne(`<xsl:for-each select="//p[1]"><xsl:number level="any" count="` + p + `"/></xsl:for-each>`)},
 		{name: "any from", sheet: insOne(`<xsl:for-each select="//p[1]"><xsl:number level="any" from="` + p + `"/></xsl:for-each>`)},
 		{name: "template rule", sheet: insOne(`<xsl:apply-templates select="//p[1]"/>`) + `<xsl:template match="` + p + `"/>`},
-		{name: "template rule after a match", sheet: insOne(`<xsl:apply-templates select="//p[1]"/>`) + `<xsl:template match="p" priority="9"/><xsl:template match="` + p + `"/>`},
+		{name: "template rule after a match", sheet: insOne(`<xsl:apply-templates select="//p[1]"/>`) + `<xsl:template match="p"/><xsl:template match="` + p + `"/>`},
 		{name: "template rule of a key", sheet: insOne(`<xsl:apply-templates select="//p[1]"/>`) + `<xsl:template match="key('circ', '1')"/>`},
 		{name: "group-starting-with", sheet: insOne(`<xsl:for-each-group select="//p" group-starting-with="` + p + `">1</xsl:for-each-group>`)},
 		{name: "group-ending-with", sheet: insOne(`<xsl:for-each-group select="//p" group-ending-with="` + p + `">1</xsl:for-each-group>`)},

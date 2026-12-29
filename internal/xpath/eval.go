@@ -260,6 +260,7 @@ type ArgStack struct {
 	memoBusy  *PathExpr
 	// eqs holds the index of the long operand each comparison saw last.
 	eqs      map[*CompareExpr]*eqCache
+	qnames   *xmltree.QNames // of fn:name
 	lastText textMemo
 	// loopNode is the focus of the last long loop (for, some, every), at
 	// which the loop's body evaluates every relative path again (memoFocus).

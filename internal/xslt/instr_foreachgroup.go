@@ -147,6 +147,7 @@ func fegHasAttr(el *xmltree.Node, name string) bool {
 // fegGroup is one formed group: its member nodes and (for by/adjacent) its key.
 type fegGroup struct {
 	nodes []*xmltree.Node
+	value xpath.Object // the nodes as a value, once asked for (enterGroup)
 	key   xpath.Object // nil for starting/ending-with
 	// atoms are a composite key's component atomic values, the whole
 	// (possibly empty) sequence. The key of any other group is one atomic.
@@ -701,7 +702,10 @@ func (n *fegInstr) fegSortGroups(eng *engine, groups []*fegGroup, ctx rt) ([]*fe
 
 // enterGroup makes g the current group, with its key the current grouping key.
 func (eng *engine) enterGroup(g *fegGroup) {
-	eng.curGroup, eng.curGroupOK = xpath.NodeSet(g.nodes), true
+	if g.value == nil {
+		g.value = xpath.NodeSet(g.nodes)
+	}
+	eng.curGroup, eng.curGroupOK = g.value, true
 	eng.curKey, eng.curKeyOK = nil, g.hasKey
 	if g.hasKey {
 		eng.curKey = g.key

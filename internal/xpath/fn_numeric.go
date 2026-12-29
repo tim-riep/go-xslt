@@ -249,31 +249,38 @@ func fmtNumInput(o Object) fmtNum {
 	if numIsEmpty(o) {
 		return fmtNum{nan: true}
 	}
-	if items, err := Atomize(o); err == nil && len(items) > 0 {
-		if at, ok := items[0].(*Atomic); ok {
-			switch {
-			case isIntegerType(at.T):
-				if m, ok := at.intFast(); ok {
-					if m < 0 {
-						return fmtNum{compact: true, cm: -uint64(m), neg: true}
-					}
-					return fmtNum{compact: true, cm: uint64(m)}
+	at, ok := o.(*Atomic) // (is its own typed value: no slice for it)
+	if !ok {
+		if _, plain := plainStringArg(o); plain {
+			return fmtNumFromFloat(ToNumber(o), 64)
+		}
+		if items, err := Atomize(o); err == nil && len(items) > 0 {
+			at, ok = items[0].(*Atomic)
+		}
+	}
+	if ok {
+		switch {
+		case isIntegerType(at.T):
+			if m, ok := at.intFast(); ok {
+				if m < 0 {
+					return fmtNum{compact: true, cm: -uint64(m), neg: true}
 				}
-				return fmtNum{abs: new(big.Rat).SetInt(new(big.Int).Abs(at.i)), neg: at.i.Sign() < 0}
-			case at.T == XSdecimal:
-				if m, s, ok := at.decFast(); ok {
-					if m < 0 {
-						return fmtNum{compact: true, cm: -uint64(m), cs: s, neg: true}
-					}
-					return fmtNum{compact: true, cm: uint64(m), cs: s}
-				}
-				r := at.rat()
-				return fmtNum{abs: new(big.Rat).Abs(r), neg: r.Sign() < 0}
-			case at.T == XSfloat:
-				return fmtNumFromFloat(at.f, 32)
-			case at.T == XSdouble:
-				return fmtNumFromFloat(at.f, 64)
+				return fmtNum{compact: true, cm: uint64(m)}
 			}
+			return fmtNum{abs: new(big.Rat).SetInt(new(big.Int).Abs(at.i)), neg: at.i.Sign() < 0}
+		case at.T == XSdecimal:
+			if m, s, ok := at.decFast(); ok {
+				if m < 0 {
+					return fmtNum{compact: true, cm: -uint64(m), cs: s, neg: true}
+				}
+				return fmtNum{compact: true, cm: uint64(m), cs: s}
+			}
+			r := at.rat()
+			return fmtNum{abs: new(big.Rat).Abs(r), neg: r.Sign() < 0}
+		case at.T == XSfloat:
+			return fmtNumFromFloat(at.f, 32)
+		case at.T == XSdouble:
+			return fmtNumFromFloat(at.f, 64)
 		}
 	}
 	return fmtNumFromFloat(ToNumber(o), 64)

@@ -3639,7 +3639,7 @@ func rejectValueOfItems(el *xmltree.Node, v xpath.Object) error {
 }
 
 func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error {
-	el := xmltree.NewElementRef(&n.name)
+	el, room := xmltree.NewElementFor(&n.name, len(n.attrs), len(n.body) > 0)
 	// n.ns is this element's own literal xmlns:* plus any in-scope stylesheet
 	// namespaces copied per XSLT's literal-result-element rule. Every result
 	// of this instruction shares the list (xmltree.NSList); an element inside
@@ -3656,16 +3656,14 @@ func (eng *engine) execLitElement(n *litElement, r rt, out *xmltree.Node) error 
 		// which could make two names one — namespace-alias-1909 aliases
 		// a:bar to bar beside a literal bar) and the element has none yet,
 		// so each is appended, into a list of their number, without
-		// SetAttr's scan of the ones set so far and the list's growth by
-		// doubling.
-		el.Attrs = make([]*xmltree.Node, 0, len(n.attrs))
+		// SetAttr's scan of the ones set so far.
 		for i := range n.attrs {
 			a := &n.attrs[i]
 			val, err := eng.evalAVT(a.value, n.el, r)
 			if err != nil {
 				return err
 			}
-			at := xmltree.NewAttributeRef(&a.name, val)
+			at := xmltree.NewAttributeIn(room, i, &a.name, val)
 			at.Parent = el
 			el.Attrs = append(el.Attrs, at)
 		}
@@ -5833,7 +5831,7 @@ func (eng *engine) emitNode(nd, out *xmltree.Node, keepRaw, byRef bool) error {
 		return nil
 	}
 	deepCopyInto(nd, out)
-	if nd.Kind == xmltree.KindElement && out.Children != nil {
+	if nd.Kind == xmltree.KindElement && len(out.Children) > 0 {
 		// The copy gets every namespace in scope for the original, not only
 		// what the element itself declares (XSLT 3.0 §5.7.1, §11.9.2: copy-3702).
 		// (The suite's copy-1220 and copy-1221 want it to inherit nothing from

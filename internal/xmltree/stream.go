@@ -668,6 +668,37 @@ type streamElem2T struct {
 	kid   [1]*Node
 }
 
+// NewElementFor makes the element of a literal result element: with room for its
+// attrs attributes (attr hands them out) and, if it has content, for a first
+// child, in one allocation where that is no larger than several.
+func NewElementFor(name *Name, attrs int, content bool) (el *Node, attr []Node) {
+	if attrs == 0 && !content || attrs > 3 {
+		el = NewElementRef(name)
+		if attrs > 0 {
+			el.Attrs = make([]*Node, 0, attrs)
+		}
+		if attrs > 3 && attrs <= 6 { // (their sum ends just below a size class)
+			attr = make([]Node, attrs)
+		}
+		return el, attr
+	}
+	nodes, list, kids, _ := streamElementSlab(attrs, false)
+	el = &nodes[0]
+	el.Kind, el.NameRef, el.Attrs, el.Children = KindElement, name, list, kids
+	return el, nodes[1:]
+}
+
+// NewAttributeIn is NewAttributeRef for the attribute i of an element, in its
+// allocation if there is room (NewElementFor).
+func NewAttributeIn(attr []Node, i int, name *Name, value string) *Node {
+	if i >= len(attr) {
+		return NewAttributeRef(name, value)
+	}
+	a := &attr[i]
+	a.Kind, a.NameRef, a.Value = KindAttribute, name, value
+	return a
+}
+
 // streamElementSlab allocates an element node followed by nAttrs attribute
 // nodes, the empty attribute list to append them to (nil for none), the
 // empty child list to append the first child to (nil for the shapes that

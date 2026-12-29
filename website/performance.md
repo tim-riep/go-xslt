@@ -2255,8 +2255,14 @@ libxslt's time to where it is now:
   take 15 % less time and leave 138 MB instead of 245 MB. And `EvalXPath` got the
   indexes the stylesheets have had for long: `//a[@id = //a/@ref]` on 2,000
   elements took 1.6 seconds and now takes 4 ms.
+- a sixtieth round went on with the garbage of a transformation. A literal result
+  element is one allocation with its attributes, the serializer's buffers serve
+  the next text, only the winning template rule is looked for where no
+  `xsl:next-match` asks for the others, and a prefixed name is put together once.
+  A validator of business rules leaves 35 % fewer objects and executes 7 % fewer
+  instructions, an HTML page 42 % and 7 %.
 
-The sixth to fifty-ninth rounds were each measured on Linux (a 4-core x86-64
+The sixth to sixtieth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.
