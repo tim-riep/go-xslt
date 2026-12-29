@@ -965,6 +965,105 @@ func selectRange(pred Expr, ctx *Context, n int, first Item) (lo, hi int, ok boo
 	return lo, min(hi, n), true, nil
 }
 
+// wantedMin is the number of items from which on the next predicate is
+// looked at before one is applied.
+const wantedMin = 16
+
+// wantedOf says which of the items that predicate i selects from n the one
+// after it can select: 0 any, k > 0 the k-th only, -1 the last only. In
+// $rates[@from le $day][last()] the last one that qualifies is looked for from
+// the end. (An error that i would raise on an item that is not looked at is then
+// not raised, as XPath 3.1 §2.3.4 allows.)
+func wantedOf(preds []Expr, i, n int, ctx *Context) int {
+	if i+1 >= len(preds) || n < wantedMin {
+		return 0
+	}
+	return wantedBy(preds[i+1], ctx)
+}
+
+func wantedBy(next Expr, ctx *Context) int {
+	if disableLazy || ctx == nil {
+		return 0
+	}
+	switch p := next.(type) {
+	case *LiteralExpr:
+		if k, ok := asPositionalInt(p.Val); ok && k >= 1 {
+			return k
+		}
+		return 0
+	case *FuncCall:
+		if isPlainCall(p, "last") {
+			return -1
+		}
+	}
+	if predShapeOf(next, ctx) != predValue {
+		return 0
+	}
+	if v, err := evalExpr(next, ctx); err == nil {
+		if k, ok := asPositionalInt(v); ok && k >= 1 {
+			return k
+		}
+	}
+	return 0
+}
+
+// keepWanted is the loop of applyPredicateEach and applyPredicateToItems for
+// a next predicate that wants one of the survivors only (wantedOf): from the
+// first item on until there are want of them, or from the last until there is
+// one.
+func keepWanted[T comparable, S ~[]T](items S, pred Expr, ctx *Context, want int) (out S, err error) {
+	size := len(items)
+	i, step := 0, 1
+	if want < 0 {
+		i, step, want = size-1, -1, 1
+	}
+	test := newLoopTest(pred, ctx)
+	sub := scratchCtx(ctx)
+	fresh := true
+	for left := size; left > 0 && len(out) < want; left, i = left-1, i+step {
+		if err := ctx.poll(); err != nil {
+			return nil, err
+		}
+		if sub.captured {
+			sub, fresh = scratchCtx(ctx), true
+		}
+		if fresh {
+			*sub, fresh = Context{SchemaTypes: ctx.SchemaTypes, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}, false
+		} else {
+			sub.reuseFrom(ctx)
+		}
+		var it Item = items[i]
+		sub.Node, sub.CtxItem, sub.Pos, sub.Size = nil, nil, i+1, size
+		if nd, isNode := it.(*xmltree.Node); isNode {
+			sub.Node = nd
+		} else {
+			sub.CtxItem = it
+		}
+		var keep bool
+		if test != nil && !(sub.Node != nil && isCarrier(sub.Node)) {
+			keep, err = test.holds(sub)
+		} else {
+			var v Object
+			if v, err = evalExpr(pred, sub); err == nil {
+				if num, ok := asPositionalInt(v); ok {
+					keep = num == i+1
+				} else {
+					keep, err = EffectiveBoolErr(v)
+				}
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			out = append(out, items[i])
+		}
+	}
+	ctx.ArgStack.giveLoop(test)
+	ctx.ArgStack.giveCtx(sub)
+	return out, nil
+}
+
 // Many context nodes ------------------------------------------------------------
 
 // essentialContexts returns the context nodes a predicate-free step on axis

@@ -3,6 +3,7 @@ package xpath
 import (
 	"math"
 	"slices"
+	"sort"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -43,9 +44,10 @@ type lookupPlan struct {
 	scan   []scanComp // instead of key and other: comparisons read off columns
 	each   bool       // the predicates after the first are applied parent by parent
 
-	also     *lookupPlan // key, other and value of a second comparison, or nil
-	decided  int         // the leading predicates that the two decide
-	restOnly bool        // the steps after at are a function of its nodes
+	any      []*lookupPlan // [@a = $x or @b = $x]: key, other and value of the others
+	also     *lookupPlan   // key, other and value of a second comparison, or nil
+	decided  int           // the leading predicates that the two decide
+	restOnly bool          // the steps after at are a function of its nodes
 }
 
 // lookupMin is the number of candidates from which an index is made.
@@ -145,6 +147,9 @@ func comparisonPlan(pred Expr, ctx *Context) *lookupPlan {
 		}
 		return nil
 	}
+	if b, ok := pred.(*BinaryExpr); ok && b.Op == "or" {
+		return p.eitherOf(b, ctx)
+	}
 	if b, ok := pred.(*BinaryExpr); ok && (b.Op != "and" || exprPosUse(pred)&(posReads|posLast) != 0) {
 		return nil // (a position is one among all the candidates)
 	}
@@ -161,10 +166,36 @@ func comparisonPlan(pred Expr, ctx *Context) *lookupPlan {
 	return p
 }
 
+// maxAnyOf bounds the comparisons of a disjunction.
+const maxAnyOf = 6
+
+// eitherOf makes the comparisons joined by "or" the plan, nil when one of
+// them is no lookup.
+func (p *lookupPlan) eitherOf(b *BinaryExpr, ctx *Context) *lookupPlan {
+	var add func(e Expr) bool
+	first := true
+	add = func(e Expr) bool {
+		if b, ok := e.(*BinaryExpr); ok && b.Op == "or" {
+			return add(b.L) && add(b.R)
+		}
+		q := p
+		if !first {
+			q = new(lookupPlan)
+			p.any = append(p.any, q)
+		}
+		first = false
+		return q.compare(e, ctx) && !q.sole && !q.node && !q.ids && len(p.any) < maxAnyOf
+	}
+	if !add(b) {
+		return nil
+	}
+	return p
+}
+
 // addSecond looks for a second comparison beside p's: x[@a = $u and @b = $v],
 // x[@a = $u][@b = $v].
 func (p *lookupPlan) addSecond(ctx *Context) {
-	if p.key == nil {
+	if p.key == nil || p.any != nil {
 		return
 	}
 	var second Expr
@@ -734,8 +765,9 @@ type lookupEntry struct {
 
 	lists map[int32]*valueList // of values looked up by a place in the list
 
-	second *valueIndex // of the plan's second comparison
-	tried  bool        // second was looked at
+	second *valueIndex   // of the plan's second comparison
+	tried  bool          // second was looked at
+	any    []*valueIndex // of the plan's any
 	sets   map[[2]int64]*pickSet
 	size   int // of second and sets
 }
@@ -857,7 +889,44 @@ func (e *lookupEntry) build(p *lookupPlan, from NodeSet, items []Item, ctx *Cont
 		}
 	} else if e.index = newValueIndex(from, items, p.key, ctx); e.index != nil {
 		ctx.ArgStack.memoNodes += e.index.size()
+		for _, q := range p.any {
+			x := newValueIndex(from, items, q.key, ctx)
+			if x == nil {
+				ctx.ArgStack.memoNodes -= e.index.size()
+				e.index = nil
+				return
+			}
+			e.any = append(e.any, x)
+			e.size += x.size()
+			ctx.ArgStack.memoNodes += x.size()
+		}
 	}
+}
+
+// findAny returns the places of the candidates that one of the plan's
+// comparisons joined by "or" selects.
+func (e *lookupEntry) findAny(p *lookupPlan, ctx *Context) (places []int32, ok bool) {
+	for i := -1; i < len(p.any); i++ {
+		q, x := p, e.index
+		if i >= 0 {
+			q, x = p.any[i], e.any[i]
+		}
+		v, err := evalExpr(q.other, ctx)
+		if err != nil {
+			return nil, false
+		}
+		more, ok := x.find(v, q.value)
+		if !ok {
+			return nil, false
+		}
+		if places == nil {
+			places = more
+		} else {
+			places = append(places, more...)
+		}
+	}
+	slices.Sort(places)
+	return slices.Compact(places), true
 }
 
 // lookupAllowed reports whether comparisons in ctx are the index's.
@@ -877,7 +946,18 @@ func lookupStep(n *PathExpr, p *lookupPlan, ctx *Context, one *xmltree.Node, lim
 	s.picked = nil
 	var e *lookupEntry
 	if p.run != nil {
-		part, ok := s.axisRunPart(p.run, ctx, one, lim)
+		r, k, ok := s.axisRunAt(p.run, ctx, one, lim)
+		if !ok {
+			return nil, false, nil
+		}
+		axis := p.run.Steps[0].Axis
+		if r.nested && axis == "preceding" {
+			if !p.exact || len(p.preds) != 1 || len(p.run.Steps) != 1 {
+				return nil, false, nil
+			}
+			return s.lookupNested(p, r, k, one, ctx)
+		}
+		part, ok := r.part(k, axis)
 		if !ok {
 			return nil, false, nil
 		}
@@ -924,6 +1004,33 @@ func lookupStep(n *PathExpr, p *lookupPlan, ctx *Context, one *xmltree.Node, lim
 	return p.pick(e, lo, hi, ctx)
 }
 
+// lookupNested answers preceding::*[@k = $k] from the first k nodes of r,
+// which lie in one another: the ancestors of one do not precede it.
+func (s *ArgStack) lookupNested(p *lookupPlan, r *axisRun, k int, one *xmltree.Node, ctx *Context) (ns NodeSet, done bool, err error) {
+	nodes := r.nodes
+	var buf [16]int
+	above := r.ancestors(k, one, buf[:0])
+	for i, at := range above {
+		above[i] = int(nodes[at].Order()) // (r may serve another path meanwhile)
+	}
+	e := s.lookupOf(p, nil, nodes, nil, ctx.DefaultElemNS)
+	if !e.ready(p, nodes, ctx) {
+		return nil, false, nil
+	}
+	s.counting = nil
+	if ns, done, err = p.pick(e, 0, k, ctx); !done || err != nil {
+		return ns, done, err
+	}
+	s.picked = nil
+	for _, o := range above {
+		at := sort.Search(len(ns), func(i int) bool { return int(ns[i].Order()) >= o })
+		if at < len(ns) && int(ns[at].Order()) == o {
+			ns = append(append(make(NodeSet, 0, len(ns)-1), ns[:at]...), ns[at+1:]...)
+		}
+	}
+	return ns, true, nil
+}
+
 // pick returns the candidates at the places lo to hi that the plan's
 // predicates select.
 func (p *lookupPlan) pick(e *lookupEntry, lo, hi int, ctx *Context) (ns NodeSet, done bool, err error) {
@@ -960,10 +1067,38 @@ func (p *lookupPlan) pick(e *lookupEntry, lo, hi int, ctx *Context) (ns NodeSet,
 			}
 		}
 	} else if e.cols != nil {
-		one := p.firstOnly(decided)
-		ok := scanColumns(p.scan, e.cols, lo, hi, p.revers && one, ctx, func(i int) bool { ns = append(ns, e.from[i]); return !one })
+		if s := ctx.ArgStack; s.counting == p && lo == 0 && hi >= len(e.from) {
+			s.counting = nil
+			var tests [maxScanComps]scanTest
+			none, ok := scanTests(p.scan, e.cols, ctx, &tests)
+			if !ok || none {
+				return nil, ok, nil
+			}
+			if n, ok := tests[0].count(s); ok {
+				return e.from[:n:n], true, nil // (that many: it is only counted)
+			}
+		}
+		first, last := p.firstOnly(decided), p.lastOnly(decided)
+		one := first || last
+		ok := scanColumns(p.scan, e.cols, lo, hi, one && p.revers == first, ctx, func(from, to int) {
+			if ns = e.from[from:to:to]; p.revers {
+				ns = append(NodeSet(nil), ns...) // (it is turned round below)
+			} else {
+				ctx.noteNodeCut(e.from)
+			}
+		}, func(i int) bool { ns = append(ns, e.from[i]); return !one })
 		if !ok {
 			return nil, false, nil
+		}
+	} else if p.any != nil {
+		places, ok := e.findAny(p, ctx)
+		if !ok {
+			return nil, false, nil
+		}
+		for _, i := range places {
+			if int(i) >= lo && int(i) < hi {
+				ns = append(ns, e.index.from[i])
+			}
 		}
 	} else {
 		x := e.index
@@ -1027,13 +1162,22 @@ func (p *lookupPlan) pick(e *lookupEntry, lo, hi int, ctx *Context) (ns NodeSet,
 				return set.ns, true, nil
 			}
 		}
-		places, ok := x.find(v, p.value)
-		if !ok {
-			return nil, false, nil
+		var places []int32
+		shared := false // places is a list kept for the value, only to be read
+		if both {
+			if l, ok := e.listOf(v, p.value, ctx); ok && l != nil {
+				places, shared = l.places, true
+			}
+		}
+		if !shared {
+			var ok bool
+			if places, ok = x.find(v, p.value); !ok {
+				return nil, false, nil
+			}
 		}
 		if both && len(places) > 0 {
 			if other, ok := e.second.find(v2, p.also.value); ok {
-				places, decided = inBoth(places, other), p.decided
+				places, decided = inBoth(places, other, other), p.decided
 			} else {
 				keyed = false
 			}
@@ -1088,8 +1232,23 @@ type valueList struct {
 // a part of a list kept for it: x[@k = $k] before or after each of many nodes
 // takes two searches, however many have the value.
 func (e *lookupEntry) partOf(v Object, value bool, lo, hi int, ctx *Context) (NodeSet, bool) {
+	l, ok := e.listOf(v, value, ctx)
+	if l == nil {
+		return nil, ok
+	}
+	from, _ := slices.BinarySearch(l.places, int32(lo))
+	to := len(l.places)
+	if hi < len(e.index.from) {
+		to, _ = slices.BinarySearch(l.places, int32(hi))
+	}
+	return l.nodes[from:to:to], true
+}
+
+// listOf returns the list kept for the one value v, nil for a value that none
+// has; ok is false when there is no list to be had.
+func (e *lookupEntry) listOf(v Object, value bool, ctx *Context) (_ *valueList, ok bool) {
 	x := e.index
-	v, ok := typedOf(v)
+	v, ok = typedOf(v)
 	if !ok || itemCount(v) != 1 || value && x.multi {
 		return nil, false
 	}
@@ -1122,12 +1281,7 @@ func (e *lookupEntry) partOf(v Object, value bool, lo, hi int, ctx *Context) (No
 		e.size += 2 * len(l.places)
 		s.memoNodes += 2 * len(l.places)
 	}
-	from, _ := slices.BinarySearch(l.places, int32(lo))
-	to := len(l.places)
-	if hi < len(x.from) {
-		to, _ = slices.BinarySearch(l.places, int32(hi))
-	}
-	return l.nodes[from:to:to], true
+	return l, true
 }
 
 // firstOnly reports whether the predicate after the decided ones is [1].
@@ -1141,6 +1295,11 @@ func (p *lookupPlan) firstOnly(decided int) bool {
 	}
 	_, isStr := lit.Val.(string)
 	return !isStr && ToNumber(lit.Val) == 1
+}
+
+// lastOnly reports whether the predicate after the decided ones is [last()].
+func (p *lookupPlan) lastOnly(decided int) bool {
+	return decided > 0 && decided < len(p.preds) && !p.each && isPlainCall(p.preds[decided], "last")
 }
 
 // always evaluates p.unless; ok is false when it raises an error.
@@ -1234,9 +1393,9 @@ func (p *lookupPlan) apply(ns NodeSet, ctx *Context, decided int) (_ NodeSet, er
 		switch {
 		case i < decided:
 		case i == 0:
-			ns, err = applyPredicateEach(ns, pr, ctx)
+			ns, err = applyPredicateEach(ns, pr, ctx, wantedOf(p.preds, i, len(ns), ctx))
 		default:
-			ns, err = applyPredicateOrdered(ns, pr, ctx, p.revers)
+			ns, err = applyPredicateOrdered(ns, pr, ctx, wantedOf(p.preds, i, len(ns), ctx))
 		}
 		if err != nil {
 			return nil, err
@@ -1314,8 +1473,19 @@ func lookupItems(n *FilterExpr, items []Item, ctx *Context) (picked []Item, done
 		}
 	}
 	if e.cols != nil {
-		if !scanColumns(p.scan, e.cols, 0, len(items), false, ctx, func(i int) bool { picked = append(picked, items[i]); return true }) {
+		if !scanColumns(p.scan, e.cols, 0, len(items), false, ctx, func(from, to int) {
+			ctx.noteCut(items)
+			picked = items[from:to:to]
+		}, func(i int) bool { picked = append(picked, items[i]); return true }) {
 			return nil, false, nil
+		}
+	} else if p.any != nil {
+		places, ok := e.findAny(p, ctx)
+		if !ok {
+			return nil, false, nil
+		}
+		for _, i := range places {
+			picked = append(picked, items[i])
 		}
 	} else {
 		v, err := evalExpr(p.other, ctx)
@@ -1334,7 +1504,7 @@ func lookupItems(n *FilterExpr, items []Item, ctx *Context) (picked []Item, done
 		if len(picked) == 0 || i == 0 && p.exact {
 			continue
 		}
-		if picked, err = applyPredicateToItems(picked, pr, ctx); err != nil {
+		if picked, err = applyPredicateToItems(picked, pr, ctx, wantedOf(p.preds, i, len(picked), ctx)); err != nil {
 			return nil, true, err
 		}
 	}
@@ -1374,17 +1544,22 @@ func (s *ArgStack) keepWild(base Item, v Object) {
 // noLookup marks an expression that is none.
 var noLookup = new(lookupPlan)
 
-// inBoth returns the places in both a and b, which are ascending.
-func inBoth(a, b []int32) []int32 {
+// inBoth returns the places in both a and b, which are ascending, in the
+// array of own, which is a or b.
+func inBoth(a, b, own []int32) []int32 {
 	if len(a) > len(b) {
 		a, b = b, a
 	}
-	out := a[:0]
+	out := own[:0]
 	if len(b) > 16*len(a) {
+		// (What was written into b lies before the part still searched.)
 		for _, i := range a {
-			if _, in := slices.BinarySearch(b, i); in {
+			at, in := slices.BinarySearch(b, i)
+			if in {
 				out = append(out, i)
+				at++
 			}
+			b = b[at:]
 		}
 		return out
 	}

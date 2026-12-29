@@ -53,6 +53,12 @@ func TestMergeSetsMatchesMap(t *testing.T) {
 				}
 			}
 		}
+		if l[0].Tree() == rs[0].Tree() {
+			want := append(append(NodeSet(nil), l...), rs...).normalize()
+			if got := uniteSets(l, rs); !sameNodes(got, want) {
+				t.Fatalf("%d, union: %d nodes, want %d", i, len(got), len(want))
+			}
+		}
 		if fmt.Sprintf("%p %p", l, rs) != before {
 			t.Fatal("an operand changed")
 		}
@@ -61,10 +67,13 @@ func TestMergeSetsMatchesMap(t *testing.T) {
 }
 
 func sameNodes(a, b NodeSet) bool {
+	if len(a) != len(b) {
+		return false
+	}
 	for i := range a {
 		if a[i] != b[i] {
 			return false
 		}
 	}
-	return len(a) == len(b)
+	return true
 }

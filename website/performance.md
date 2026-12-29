@@ -2266,8 +2266,24 @@ libxslt's time to where it is now:
   declarations. A running total, `sum($x[position() <= $i])`, a count of
   `preceding::*` and `//a[$n]` in a loop took time that grew with the square of
   the number: 3, 17 and 10 seconds for 16,000 nodes, now 4 to 5 ms each.
+- a sixty-third round took the next forms from the same list. What a loop looks
+  up by order (`$rates[@from le $day][last()]`, `count(//a[@k lt $x])`, `max($i[. le
+  $q])`) is found by halving where the values rise, or are sorted once: 8 ms in
+  place of 3 s and more for 16,000 lookups among 16,000 items. The same holds for comparisons
+  joined by `or`, for `$n | $x` with a long `$n`, for `position() = ($a, $b)`, for a
+  list with a declared type that grows by one item per step, and for the test
+  that no two results have one name. A filter stops at the item that `[1]`, `[n]`
+  or `[last()]` behind it asks for.
+- a sixty-fourth round makes calls in tail position in place: a function or a named
+  template that calls itself as the last thing it does, and `xsl:apply-templates
+  select="following-sibling::*[1]"` as the last instruction of a rule, no longer
+  need a deeper stack with every step. They used to stop at 10,000 levels; now the
+  step budget is the only limit, and such a loop takes 6 % fewer instructions.
+  A schema with deeply nested groups or long chains of extensions compiles in time
+  that grows with its size: 500 nested groups in 0.04 s in place of 6 s, a chain of
+  250 extensions in 1.4 s in place of 37 s.
 
-The sixth to sixty-second rounds were each measured on Linux (a 4-core x86-64
+The sixth to sixty-fourth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

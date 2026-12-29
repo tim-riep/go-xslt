@@ -87,7 +87,7 @@ func TestLookupsMatchWalk(t *testing.T) {
 						disableLazy, disableEqIndex = true, true
 						want := ev(NewArgStack())
 						disableLazy, disableEqIndex = false, false
-						if stops := regexp.MustCompile(`\)?\]\)?\[(1|2|position.*)\](\[@t\])?$|^(exists|not)`); got != want && strings.HasPrefix(want, "err:") && stops.MatchString(src) {
+						if got != want && strings.HasPrefix(want, "err:") && stopsEarly.MatchString(src) {
 							continue // the walk ended before the node with the error
 						}
 						if got != want {
@@ -188,6 +188,9 @@ func TestItemLookupsMatchWalk(t *testing.T) {
 					disableLazy, disableLoopTest, disableEqIndex = true, true, true
 					want := ev(NewArgStack())
 					disableLazy, disableLoopTest, disableEqIndex = false, false, false
+					if strings.HasPrefix(want, "err:") && stopsEarly.MatchString(src) {
+						continue // the search ended before the item with the error, or began at the other end
+					}
 					if got != want {
 						t.Fatalf("%s, evaluation %d: looked up %.300s, walked %.300s", src, i, got, want)
 					}
@@ -200,3 +203,6 @@ func TestItemLookupsMatchWalk(t *testing.T) {
 	}
 	t.Log(compared, "compared")
 }
+
+// stopsEarly matches an expression that need not look at every candidate.
+var stopsEarly = regexp.MustCompile(`\]\)?\[(1|2|last\(\)|position.*)\]|^(exists|not)`)

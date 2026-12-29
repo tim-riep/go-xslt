@@ -886,27 +886,8 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	st.prevTunnel = eng.tunnel
 	eng.tunnel = nil
 	st.entered = true
-	for i, p := range fd.params {
-		var v xpath.Object = ""
-		if i < len(args) {
-			v = args[i]
-		}
-		// Coerce the argument to the parameter's declared @as type under the
-		// function-conversion rules (e.g. xs:anyURI → xs:string, numeric
-		// promotion) — function-1015. A supplied value the conversion
-		// rules cannot reconcile with the declared type is XPTY0004, as for
-		// any function call (XSLT 3.0 §10.3.2 refers to XPath)
-		// (function-1019: 'banana' passed where xs:integer is declared).
-		// The rules are those without XPath 1.0 compatibility mode, also
-		// for a call written where that mode is on (§10.3.2).
-		if p.as != "" {
-			cv, ok := eng.coerceAs(p.as, v, p.el)
-			if !ok {
-				return nil, true, errAt(p.el, "err:XPTY0004: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
-			}
-			v = cv
-		}
-		eng.bindVar(p.name, v)
+	if err := eng.bindArgs(fd, args); err != nil {
+		return nil, true, err
 	}
 	// A stylesheet function call establishes a context with NO context item
 	// (unless a future xsl:context-item/use="required" feature says
@@ -936,7 +917,13 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	// a function call "sets the current group to absent").
 	savedGroupOK := eng.curGroupOK
 	eng.curGroupOK = false
-	result, err := eng.evalFuncBody(fd, r)
+	var result xpath.Object
+	var err error
+	if fd.tail {
+		result, err = eng.evalTailBody(fd, r, st)
+	} else {
+		result, err = eng.evalFuncBody(fd, r)
+	}
 	eng.curGroupOK = savedGroupOK
 	eng.applyStack = savedApply
 	eng.curMode = savedMode
@@ -963,6 +950,33 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 		eng.funcMemo[key] = memoResult{val: result, confident: true, held: held}
 	}
 	return result, true, nil
+}
+
+// bindArgs binds the parameters of fd, converted to their declared types.
+func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
+	for i, p := range fd.params {
+		var v xpath.Object = ""
+		if i < len(args) {
+			v = args[i]
+		}
+		// Coerce the argument to the parameter's declared @as type under the
+		// function-conversion rules (e.g. xs:anyURI → xs:string, numeric
+		// promotion) — function-1015. A supplied value the conversion
+		// rules cannot reconcile with the declared type is XPTY0004, as for
+		// any function call (XSLT 3.0 §10.3.2 refers to XPath)
+		// (function-1019: 'banana' passed where xs:integer is declared).
+		// The rules are those without XPath 1.0 compatibility mode, also
+		// for a call written where that mode is on (§10.3.2).
+		if p.as != "" {
+			cv, ok := eng.coerceAs(p.as, v, p.el)
+			if !ok {
+				return errAt(p.el, "err:XPTY0004: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
+			}
+			v = cv
+		}
+		eng.bindVar(p.name, v)
+	}
+	return nil
 }
 
 // evalFuncBody computes the raw (pre-@as-conversion) value of an xsl:function
@@ -1001,6 +1015,9 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 		switch b := fd.body[0].(type) {
 		case *sequenceInstr:
 			if b.sel != nil { // body (content) form falls through to general handling
+				if b.tail != 0 {
+					return eng.evalTailSequence(b, r)
+				}
 				v, err := eng.eval(b.sel, b.el, r)
 				return v, err
 			}

@@ -424,6 +424,9 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 	return n.recordSecondary(eng, href, content, method, cfg.Encoding, frag)
 }
 
+// rdWrittenKey is where eng.scratch holds the hrefs written to.
+const rdWrittenKey = "result-document hrefs"
+
 // recordSecondary files one finished secondary result under its href, refusing
 // a second result for a URI already written (XTDE1490).
 func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method, encoding string, frag *xmltree.Node) error {
@@ -432,11 +435,18 @@ func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method, e
 	} else if err := xmltree.CheckOutputEncoding(content, encoding); err != nil {
 		return err
 	}
-	for _, sec := range eng.secondary {
-		if sec.Href == href {
-			return errAt(n.el, "err:XTDE1490: two xsl:result-document instructions write to %q", href)
-		}
+	if eng.scratch == nil {
+		eng.scratch = map[string]any{}
 	}
+	written, _ := eng.scratch[rdWrittenKey].(map[string]bool)
+	if written == nil {
+		written = map[string]bool{}
+		eng.scratch[rdWrittenKey] = written
+	}
+	if written[href] {
+		return errAt(n.el, "err:XTDE1490: two xsl:result-document instructions write to %q", href)
+	}
+	written[href] = true
 	eng.secondary = append(eng.secondary, SecondaryDoc{
 		Href:    href,
 		Content: content,

@@ -2305,7 +2305,7 @@ func (eng *engine) coerceAs(as string, v xpath.Object, el *xmltree.Node) (xpath.
 func (eng *engine) coerceSupplied(p, cp *VarDef, v xpath.Object) (xpath.Object, bool) {
 	d := eng.asDeclFor(p.as, p.el)
 	if d != nil {
-		if xpath.LongValue(v) && d.known.Holds(d.st, v) {
+		if xpath.LongValue(v) && d.holds(v, p.el) {
 			return v, true
 		}
 		if d.st.MatchesNoContext(v) {
@@ -2357,7 +2357,7 @@ type asDecl struct {
 // coerceLong is what coerceAs does with d for a long value: a value known to
 // match is not tested again, and one that matched is remembered.
 func (d *asDecl) coerceLong(v xpath.Object, el *xmltree.Node) (xpath.Object, bool) {
-	if d.known.Holds(d.st, v) {
+	if d.holds(v, el) {
 		return v, true
 	}
 	if d.st.MatchesNoContext(v) {
@@ -2369,6 +2369,25 @@ func (d *asDecl) coerceLong(v xpath.Object, el *xmltree.Node) (xpath.Object, boo
 		d.known.Record(v)
 	}
 	return out, ok
+}
+
+// holds reports whether v is known to match, or is a value known to match
+// with something added that matches too.
+func (d *asDecl) holds(v xpath.Object, el *xmltree.Node) bool {
+	if d.known.Holds(d.st, v) {
+		return true
+	}
+	rest := d.known.Added(d.st, v)
+	if rest == nil {
+		return false
+	}
+	if !d.st.MatchesNoContext(rest) {
+		if _, asIs, _ := xpath.CoerceToSeqTypeSame(d.st, rest, d.matchCtx(el)); !asIs {
+			return false
+		}
+	}
+	d.known.Record(v)
+	return true
 }
 
 // matchCtx is asTypeCtx(el), built when first needed.
@@ -4034,6 +4053,11 @@ func (eng *engine) forEachItems(n *forEach, items []xpath.Item, out *xmltree.Nod
 }
 
 func (eng *engine) execApplyTemplates(n *applyTemplates, r rt, out *xmltree.Node) error {
+	if n.tail != 0 {
+		if left, err := eng.applyInTail(n, r); left {
+			return err
+		}
+	}
 	var nodes, buf xpath.NodeSet
 	if k := len(eng.selBufs); k > 0 && len(n.sorts) == 0 {
 		buf, eng.selBufs = eng.selBufs[k-1], eng.selBufs[:k-1]
@@ -4262,7 +4286,12 @@ func (eng *engine) invokeRuleFast(cands []*Template, idx int, node *xmltree.Node
 	if tunnelIn != nil {
 		eng.tunnel = tunnelIn
 	}
-	_, err := eng.runTemplate(tmpl, r, out, nil)
+	var err error
+	if tmpl.tail {
+		_, err = eng.runTailTemplate(tmpl, r, out, nil)
+	} else {
+		_, err = eng.runTemplate(tmpl, r, out, nil)
+	}
 	// Restored without a defer (see execInstr), in the order the three
 	// functions' deferred restorations ran.
 	eng.leaveScopes(callerScopes, own)
@@ -4434,13 +4463,39 @@ func (eng *engine) invokeTemplateBody(tmpl *Template, r rt, out *xmltree.Node, c
 	if tunnelIn != nil {
 		eng.tunnel = tunnelIn
 	}
-	v, err := eng.runTemplate(tmpl, r, out, nil)
+	var v xpath.Object
+	var err error
+	if tmpl.tail {
+		v, err = eng.runTailTemplate(tmpl, r, out, nil)
+	} else {
+		v, err = eng.runTemplate(tmpl, r, out, nil)
+	}
 	// (The body's frame is not recycled here, unlike a call with
 	// parameters: a rule or a parameterless call mostly binds nothing,
 	// and the test alone cost template dispatch 0.3 %.)
 	eng.leaveScopes(callerScopes, own)
 	eng.tunnel = prevTunnel
 	return v, err
+}
+
+// supplyParams evaluates the values callerParams supply for tmpl's non-tunnel
+// parameters into supplied, which has a place for each parameter.
+func (eng *engine) supplyParams(tmpl *Template, callerParams []*VarDef, callerR rt, supplied []suppliedParam) error {
+	for i, p := range tmpl.params {
+		if p.tunnel {
+			continue
+		}
+		cp := findParam(callerParams, p.name)
+		if cp == nil || cp.tunnel {
+			continue
+		}
+		v, err := eng.evalVarDef(cp, callerR)
+		if err != nil {
+			return err
+		}
+		supplied[i] = suppliedParam{v, cp}
+	}
+	return nil
 }
 
 // invokeTemplateSupplied is invokeTemplateBody for a call with parameters.
@@ -4452,19 +4507,8 @@ func (eng *engine) invokeTemplateSupplied(tmpl *Template, r rt, out *xmltree.Nod
 	} else {
 		supplied = make([]suppliedParam, len(tmpl.params))
 	}
-	for i, p := range tmpl.params {
-		if p.tunnel {
-			continue
-		}
-		cp := findParam(callerParams, p.name)
-		if cp == nil || cp.tunnel {
-			continue
-		}
-		v, err := eng.evalVarDef(cp, callerR)
-		if err != nil {
-			return nil, err
-		}
-		supplied[i] = suppliedParam{v, cp}
+	if err := eng.supplyParams(tmpl, callerParams, callerR, supplied); err != nil {
+		return nil, err
 	}
 	// The scope switch of invokeTemplateBody, after the caller's values are
 	// in hand.
@@ -4476,7 +4520,13 @@ func (eng *engine) invokeTemplateSupplied(tmpl *Template, r rt, out *xmltree.Nod
 	if tunnelIn != nil {
 		eng.tunnel = tunnelIn
 	}
-	v, err := eng.runTemplate(tmpl, r, out, supplied)
+	var v xpath.Object
+	var err error
+	if tmpl.tail {
+		v, err = eng.runTailTemplate(tmpl, r, out, supplied)
+	} else {
+		v, err = eng.runTemplate(tmpl, r, out, supplied)
+	}
 	// The body's frame (its parameters and locals) is kept for the next
 	// call when no function item can be holding it, as a function call
 	// keeps its frame (recycleFrame).
@@ -4590,7 +4640,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 	// error (XTTE0505) if the result — after conversion — does not match
 	// (type-0169/0170/…: wrong cardinality or an item of the wrong kind).
 	seq, err := eng.bodyValue(tmpl.body, r)
-	if err != nil {
+	if err != nil || tmpl.tail && eng.pat.tail.again {
 		return nil, err
 	}
 	cv, ok := eng.coerceAs(tmpl.as, seq, tmpl.el)
@@ -4667,6 +4717,9 @@ func (eng *engine) instrValue(in instruction, r rt) (xpath.Object, error) {
 	}
 	switch n := in.(type) {
 	case *sequenceInstr:
+		if n.tail != 0 {
+			return eng.evalTailSequence(n, r)
+		}
 		return eng.eval(n.sel, n.el, r)
 	case *ifInstr:
 		ok, err := eng.evalTest(n.test, n.el, r)
@@ -4701,6 +4754,11 @@ func (eng *engine) instrValue(in instruction, r rt) (xpath.Object, error) {
 				return nil, err
 			}
 			return fragAsSequence(frag), nil
+		}
+		if n.tail != 0 {
+			if left, err := eng.callInTail(n, tmpl, tunnelIn, r); left {
+				return xpath.EmptySequence, err
+			}
 		}
 		return eng.invokeTemplate(tmpl, r, nil, n.params, tunnelIn, r)
 	}
@@ -4780,6 +4838,11 @@ func (eng *engine) execCallTemplate(n *callTemplate, r rt, out *xmltree.Node) er
 	tmpl, tunnelIn, err := eng.callTarget(n, r)
 	if err != nil {
 		return err
+	}
+	if n.tail != 0 && tmpl.as == "" {
+		if left, err := eng.callInTail(n, tmpl, tunnelIn, r); left {
+			return err
+		}
 	}
 	_, err = eng.invokeTemplate(tmpl, r, out, n.params, tunnelIn, r)
 	return err

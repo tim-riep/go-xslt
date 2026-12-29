@@ -306,6 +306,8 @@ type ArgStack struct {
 	// treesReused: see TreesReused.
 	treesReused bool
 	nodeCut     nodeCut       // axisruns.go
+	rising      [2]NodeSet    // sets known to be in document order, the last one first
+	counting    *lookupPlan   // the reader wants to know only how many it picks
 	cut         cutMemo       // runvalues.go
 	holders     [2]holderMemo // pathmemo.go: with children, with element children
 }
@@ -849,6 +851,9 @@ func evalNodeUnionExpr(n *UnionExpr, ctx *Context) (Object, error) {
 	}
 	if u, ok := argStackOf(ctx).joinOrdered(ls, rs); ok {
 		return u, nil
+	}
+	if s := argStackOf(ctx); !disableLazy && s.ascending(ls) && s.ascending(rs) && ls[0].Tree() == rs[0].Tree() {
+		return uniteSets(ls, rs), nil
 	}
 	// One exactly sized allocation (the two chained appends grew the
 	// result twice for "@*|node()", the most evaluated union there is).
@@ -1837,16 +1842,16 @@ func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
 					return nil, err
 				}
 				if v == nil {
-					for _, pred := range n.Preds {
-						if ns, err = applyPredicate(ns, pred, ctx, true); err != nil {
+					for i, pred := range n.Preds {
+						if ns, err = applyPredicateOrdered(ns, pred, ctx, wantedOf(n.Preds, i, len(ns), ctx)); err != nil {
 							return nil, err
 						}
 					}
 					return ns, nil
 				}
 				items := Items(v)
-				for _, pred := range n.Preds {
-					if items, err = applyPredicateToItems(items, pred, ctx); err != nil {
+				for i, pred := range n.Preds {
+					if items, err = applyPredicateToItems(items, pred, ctx, wantedOf(n.Preds, i, len(items), ctx)); err != nil {
 						return nil, err
 					}
 				}
@@ -1870,8 +1875,8 @@ func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
 		if _, isVar := n.Primary.(*VarRef); isVar {
 			ctx.noteNodeCut(ns)
 		}
-		for _, pred := range n.Preds {
-			ns, err = applyPredicate(ns, pred, ctx, true)
+		for i, pred := range n.Preds {
+			ns, err = applyPredicateOrdered(ns, pred, ctx, wantedOf(n.Preds, i, len(ns), ctx))
 			if err != nil {
 				return nil, err
 			}
@@ -1886,8 +1891,8 @@ func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
 			return FromItems(picked), err
 		}
 	}
-	for _, pred := range n.Preds {
-		items, err = applyPredicateToItems(items, pred, ctx)
+	for i, pred := range n.Preds {
+		items, err = applyPredicateToItems(items, pred, ctx, wantedOf(n.Preds, i, len(items), ctx))
 		if err != nil {
 			return nil, err
 		}
@@ -1895,7 +1900,8 @@ func evalFilter(n *FilterExpr, ctx *Context) (Object, error) {
 	return FromItems(items), nil
 }
 
-func applyPredicateToItems(items []Item, pred Expr, ctx *Context) ([]Item, error) {
+// applyPredicateToItems is applyPredicateOrdered for items of any kind.
+func applyPredicateToItems(items []Item, pred Expr, ctx *Context, want int) ([]Item, error) {
 	size := len(items)
 	if _, lit := pred.(*LiteralExpr); !lit && size > 0 {
 		lo, hi, ok, err := selectRange(pred, ctx, size, items[0])
@@ -1912,6 +1918,16 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context) ([]Item, error
 			}
 			return part, nil
 		}
+		if c, isComp := pred.(*CompareExpr); isComp && size >= placesMin && !disableLazy {
+			if p, ok := pagePlaces(c, ctx, size); ok {
+				lo, hi := p.span(want)
+				part := make([]Item, 0, hi-lo)
+				for ; lo < hi; lo++ {
+					part = append(part, items[p.at(lo)-1])
+				}
+				return part, nil
+			}
+		}
 	}
 	// A numeric literal predicate selects one position, as in
 	// applyPredicateOrdered: "($m($k), 0)[1]" picks it without a context
@@ -1923,6 +1939,9 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context) ([]Item, error
 			}
 			return nil, nil
 		}
+	}
+	if want != 0 {
+		return keepWanted(items, pred, ctx, want)
 	}
 	var out []Item
 	pathPred, _ := pred.(*PathExpr)
@@ -3010,9 +3029,9 @@ func finishStep(step *Step, matched NodeSet, preds []Expr, ctx *Context, byValue
 	for i, pred := range preds {
 		var err error
 		if i == 0 && byValue {
-			matched, err = applyPredicateEach(matched, pred, ctx)
+			matched, err = applyPredicateEach(matched, pred, ctx, wantedOf(preds, i, len(matched), ctx))
 		} else {
-			matched, err = applyPredicateOrdered(matched, pred, ctx, reverse)
+			matched, err = applyPredicateOrdered(matched, pred, ctx, wantedOf(preds, i, len(matched), ctx))
 		}
 		if err != nil {
 			return nil, err
@@ -3033,8 +3052,7 @@ func finishStep(step *Step, matched NodeSet, preds []Expr, ctx *Context, byValue
 	return matched, nil
 }
 
-// applyPredicate applies a predicate to a node-set already in document order.
-// It must NOT re-normalize (sort+dedupe) here: its one caller, evalFilter,
+// applyPredicateOrdered applies a predicate to a node set as it is. It must NOT re-normalize (sort+dedupe) here: its one caller, evalFilter,
 // hands it whatever NodeSet-typed value the FilterExpr's primary evaluated
 // to — for a genuine path/union expression that value is already normalized
 // by evalPath/UnionExpr's own construction, but for a general sequence
@@ -3046,17 +3064,13 @@ func finishStep(step *Step, matched NodeSet, preds []Expr, ctx *Context, byValue
 // re-normalize here silently collapsed two equal-identity nodes into one,
 // shifting every later item's position (as-1304: (root(), /, /doc)[3] must
 // still see 3 positions, not 2).
-func applyPredicate(ns NodeSet, pred Expr, ctx *Context, _ bool) (NodeSet, error) {
-	return applyPredicateOrdered(ns, pred, ctx, false)
-}
-
-// applyPredicateOrdered applies a predicate to nodes already in AXIS order:
-// axisNodes returns a reverse axis nearest-first, so the context position is
+//
+// The nodes are in AXIS order: axisNodes returns a reverse axis nearest-first, so the context position is
 // the list index for forward and reverse axes alike (bang-13:
 // preceding-sibling::*[1] is the nearest sibling; flipping the position a
-// second time selected the document-order first one). The reverse flag is
-// kept for callers that pass a document-ordered set.
-func applyPredicateOrdered(ns NodeSet, pred Expr, ctx *Context, _ bool) (NodeSet, error) {
+// second time selected the document-order first one). want says which of the
+// survivors the next predicate looks at (wantedOf): others may be missing.
+func applyPredicateOrdered(ns NodeSet, pred Expr, ctx *Context, want int) (NodeSet, error) {
 	size := len(ns)
 	if _, lit := pred.(*LiteralExpr); !lit && size > 0 {
 		lo, hi, ok, err := selectRange(pred, ctx, size, ns[0])
@@ -3075,6 +3089,16 @@ func applyPredicateOrdered(ns NodeSet, pred Expr, ctx *Context, _ bool) (NodeSet
 			}
 			return part, nil
 		}
+		if c, isComp := pred.(*CompareExpr); isComp && size >= placesMin && !disableLazy {
+			if p, ok := pagePlaces(c, ctx, size); ok {
+				lo, hi := p.span(want)
+				part := make(NodeSet, 0, hi-lo)
+				for ; lo < hi; lo++ {
+					part = append(part, ns[p.at(lo)-1])
+				}
+				return part, nil
+			}
+		}
 	}
 	// A numeric LITERAL predicate ("[1]", "[3]") selects one position and
 	// depends on nothing in the per-item context: pick it directly instead of
@@ -3088,12 +3112,15 @@ func applyPredicateOrdered(ns NodeSet, pred Expr, ctx *Context, _ bool) (NodeSet
 			return nil, nil
 		}
 	}
-	return applyPredicateEach(ns, pred, ctx)
+	return applyPredicateEach(ns, pred, ctx, want)
 }
 
 // applyPredicateEach evaluates pred on every node of ns in turn.
-func applyPredicateEach(ns NodeSet, pred Expr, ctx *Context) (NodeSet, error) {
+func applyPredicateEach(ns NodeSet, pred Expr, ctx *Context, want int) (NodeSet, error) {
 	size := len(ns)
+	if want != 0 {
+		return keepWanted(ns, pred, ctx, want)
+	}
 	var out NodeSet
 	pathPred, _ := pred.(*PathExpr)
 	var test *loopTest
@@ -3277,7 +3304,7 @@ func evalIntersectExcept(n *IntersectExceptExpr, ctx *Context) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	if xmltree.Ascending(ln) && xmltree.Ascending(rn) && !disableLazy {
+	if s := argStackOf(ctx); !disableLazy && s.ascending(ln) && s.ascending(rn) {
 		return mergeSets(ln, rn, n.Op == "intersect"), nil
 	}
 	inR := map[*xmltree.Node]bool{}

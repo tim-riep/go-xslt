@@ -53,6 +53,26 @@ func (m *MatchMemo) Holds(st *SeqType, v Object) bool {
 	return false
 }
 
+// Added returns what v has before or behind the value known to match st; it
+// is nil when v is not that value with something added to it. A list grown by
+// one item per step then has only that item tested.
+func (m *MatchMemo) Added(st *SeqType, v Object) Object {
+	if st.Empty || st.Occur != '*' && st.Occur != '+' {
+		return nil
+	}
+	switch x := v.(type) {
+	case Sequence:
+		if rest := addedTo(m.seq, x); rest != nil {
+			return rest
+		}
+	case NodeSet:
+		if rest := addedTo(m.nodes, x); rest != nil {
+			return rest
+		}
+	}
+	return nil
+}
+
 // Record remembers v, which matched as it is.
 func (m *MatchMemo) Record(v Object) {
 	switch x := v.(type) {
@@ -73,6 +93,20 @@ func (m *MatchMemo) Record(v Object) {
 			m.m = x
 		}
 	}
+}
+
+// addedTo returns what whole has before or behind known, when it is known
+// with something added in place (growBufs); else nil.
+func addedTo[T any, S ~[]T](known, whole S) S {
+	n := len(whole) - len(known)
+	switch {
+	case len(known) == 0 || n <= 0 || disableLazy:
+	case &whole[0] == &known[0]:
+		return whole[len(known):]
+	case &whole[n] == &known[0]:
+		return whole[:n:n]
+	}
+	return nil
 }
 
 // partOf reports whether the array of part lies within whole's.

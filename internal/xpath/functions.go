@@ -534,6 +534,28 @@ func isSetFunc(local string) bool {
 // a NodeSet value — as the implementations do (count counts the items of
 // the set, which it did through a copy of them as a slice; the others take
 // its effective boolean value). Any other value takes the ordinary call.
+// countsBy sets s.counting to the plan of the lookup that e's value is, when
+// that can say how many nodes it finds without finding them.
+func (s *ArgStack) countsBy(e Expr) bool {
+	var p *lookupPlan
+	switch e := e.(type) {
+	case *PathExpr:
+		if e.memo.use.Load()&^memoPrefix != memoLookup {
+			return false
+		}
+		if p = e.memo.look.Load(); p != nil && p.at != len(e.Steps)-1 {
+			return false
+		}
+	case *FilterExpr:
+		p = e.look.Load()
+	}
+	if p == nil || !p.countable() {
+		return false
+	}
+	s.counting = p
+	return true
+}
+
 func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 	var ns NodeSet
 	var v Object
@@ -549,6 +571,7 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 			}
 		}
 	}
+	counting := ctx != nil && ctx.ArgStack != nil && len(ctx.ArgStack.lookups) > 0 && ctx.ArgStack.countsBy(e)
 	// A single predicate-free step is built in the stack's scratch array:
 	// the set is only counted or tested here.
 	if ctx != nil && ctx.ArgStack != nil {
@@ -572,6 +595,9 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 	}
 	if !isPath {
 		v, err = evalExpr(e, ctx)
+	}
+	if counting {
+		ctx.ArgStack.counting = nil
 	}
 	if err != nil {
 		return nil, err

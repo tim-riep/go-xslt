@@ -2342,6 +2342,36 @@ Desktop GUI (**run from `desktop/`**):
   `sum($x[position() <= $i])` is a fold over it, `$n[position() <= $i]/@k` a part of
   what the steps select from all of it. Both rely on a held sequence never being
   written to; `averageOf` is the one division of fn:avg. Tests: cuts_test.go.
+- **Round 63's shortcuts and their contracts** (internal/xpath, `disableLazy`; all
+  under round 24's rules). A `column` (lookupscan.go) whose values rise from
+  candidate to candidate answers `<`, `<=`, `>`, `>=` with a part of the candidates
+  (`scanTest.narrow`), a sorted copy of it only their NUMBER: while
+  `ArgStack.counting` names the plan, the set `pick` returns has the right length
+  and nothing else, so only `fusedSetFunc` may set it, for the last step.
+  `lookupPlan.any` holds the comparisons joined by `or`; every one must be a plain
+  lookup. `wantedOf(preds, i, …)` tells the loop of predicate i which survivor the
+  next one asks for (the k-th, the last): a caller that needs all passes 0, and an
+  error of an item not looked at is not raised (XPath 3.1 §2.3.4). `$x[a][b]` is ONE
+  `FilterExpr` with two predicates. `pagePlaces` works out `position() = $set` and
+  `position() mod $k = $i` from integers only. `uniteSets` and
+  `ArgStack.ascending` need sets in the document order of one tree.
+  `MatchMemo.Added` tests only what a list grown in place got: it compares arrays,
+  so a list handed out must never be written to. Tests: `TestCountsByOrder`,
+  `TestPartsOfASequenceMatchEvaluation`, `TestGrowingTypedLists`.
+- **Round 64's rules** (tail calls; internal/xslt/tailcall.go, internal/xpath/
+  tailcall.go; `disableTailCalls`). `markTailCalls` marks the calls a function or
+  template makes of itself as the last thing it does (through if, choose, `if` and
+  `let`), and an `xsl:apply-templates` of ONE node (`…[1]`) at the end of an untyped
+  rule. A marked call leaves its arguments in `patState.tail` and returns; the loop
+  that entered the body (`evalTailBody`, `runTailTemplate`) starts it anew. It does
+  so only at the instruction depth the compiler counted (`tail`), so an instruction
+  added to `bodyValue` or `markTail` must add exactly one to `eng.depth`; where the
+  answer is no, the call is an ordinary one. Parameters are evaluated BEFORE the old
+  frame is given up, under the `captureGen` rule. Not for memoized functions, context
+  item declarations, merge, streaming, declared modes, or where next-match exists. Every
+  step counts (`enterInstr`), so an endless one ends with the budget. Tests:
+  `TestTailCalls`, which compares both ways. In internal/xsd, `upaSets` keeps
+  nullability and first/last sets per group for one check of a content model.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

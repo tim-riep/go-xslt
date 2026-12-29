@@ -271,6 +271,7 @@ type Template struct {
 	// not repeat the registry lookup; false means "check at the call" (the
 	// ordinary path), also for a template the finishing pass never saw.
 	versionOK bool
+	tail      bool // it calls itself in tail position (markTailCalls)
 }
 
 // finishTemplates fills in each template's read-only alone list (see
@@ -460,6 +461,7 @@ type FuncDef struct {
 	// valued marks a body whose value is computed without a temporary tree
 	// (valueShaped); wantsNodes is xpath.SeqTypeWantsNodes(as).
 	valued, wantsNodes bool
+	tail               bool // it calls itself in tail position (markTailCalls)
 	// unnamed is the key of the unnamed mode of its package, the current mode
 	// of its body (modeKey).
 	unnamed string
@@ -520,6 +522,8 @@ type applyTemplates struct {
 	sorts  []sortKey
 	params []*VarDef
 	el     *xmltree.Node
+	tail   int           // see markTailCalls
+	owner  *xmltree.Node // the xsl:template it is in, with tail
 }
 type forEach struct {
 	sel   *xpath.Parsed
@@ -561,6 +565,7 @@ type callTemplate struct {
 	key    string // the expanded name, see Stylesheet.named
 	params []*VarDef
 	el     *xmltree.Node
+	tail   int // see markTailCalls
 }
 type attrInstr struct {
 	name *avt
@@ -629,6 +634,7 @@ type sequenceInstr struct {
 	sel  *xpath.Parsed
 	body []instruction // when @select is absent (3.0 content form)
 	el   *xmltree.Node
+	tail int // see markTailCalls: 1 more than the instructions it is away
 }
 type analyzeString struct {
 	sel         *xpath.Parsed
@@ -1057,6 +1063,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 		return nil, err
 	}
 	ss.NoNextMatch = !c.nextMatchUsed
+	markTailCalls(ss)
 	return ss, nil
 }
 

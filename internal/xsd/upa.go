@@ -27,11 +27,11 @@ func checkUPA(sch *Schema, root *particle) error {
 		return nil
 	}
 	root, twins := upaUnfold(root)
-	f := &upaFollows{sets: map[*particle][][]*particle{}}
+	f := &upaFollows{upaSets: newUPASets(), sets: map[*particle][][]*particle{}}
 	f.add(root, map[*modelGroup]bool{})
 
 	var first []*particle
-	upaFirst(root, &first, map[*modelGroup]bool{})
+	f.first(root, &first, map[*modelGroup]bool{})
 	c := &upaCheck{sch: sch, twins: twins, names: map[*ElementDecl]map[xname]bool{}, ids: map[xname]int{}, decls: map[*ElementDecl][]int{}}
 	if err := c.noCollision([][]*particle{first}); err != nil {
 		return err
@@ -358,42 +358,71 @@ func wildcardsOverlap(a, b *wildcard) bool {
 	}
 }
 
-func upaNullable(p *particle) bool { return upaNullableSeen(p, map[*modelGroup]bool{}) }
+// upaSets works out the sets of positions the check needs. Whether a group
+// matches nothing at all is found out once per group: asked at every level of
+// groups lying in one another it took time that grew with the cube of the
+// depth.
+type upaSets struct {
+	null map[*modelGroup]bool
+	open map[*modelGroup]bool // the groups being looked at
+	cut  bool                 // one of them was met again: the answer is good for its place only
+}
 
-func upaNullableSeen(p *particle, seen map[*modelGroup]bool) bool {
+func newUPASets() *upaSets {
+	return &upaSets{null: map[*modelGroup]bool{}, open: map[*modelGroup]bool{}}
+}
+
+func upaNullable(p *particle) bool {
+	if g, ok := groupOf(p); !ok || p.min == 0 || len(g.particles) == 0 {
+		return p == nil || p.min == 0 || ok && g.compositor != cChoice
+	}
+	return newUPASets().nullable(p)
+}
+
+func groupOf(p *particle) (*modelGroup, bool) {
+	if p == nil {
+		return nil, false
+	}
+	g, ok := p.term.(*modelGroup)
+	return g, ok
+}
+
+func (u *upaSets) nullable(p *particle) bool {
 	if p == nil || p.min == 0 {
 		return true
 	}
-	switch t := p.term.(type) {
-	case *ElementDecl, *wildcard:
+	t, ok := p.term.(*modelGroup)
+	if !ok {
 		return false
-	case *modelGroup:
-		if seen[t] {
-			return false // a cyclic model group is not finitely nullable; break the recursion
-		}
-		seen[t] = true
-		defer delete(seen, t)
-		switch t.compositor {
-		case cChoice:
-			for _, sub := range t.particles {
-				if upaNullableSeen(sub, seen) {
-					return true
-				}
-			}
-			return false // an empty choice matches nothing, not even ε
-		default: // sequence, all
-			for _, sub := range t.particles {
-				if !upaNullableSeen(sub, seen) {
-					return false
-				}
-			}
-			return true
+	}
+	if known, ok := u.null[t]; ok {
+		return known
+	}
+	if u.open[t] {
+		u.cut = true
+		return false // a cyclic model group is not finitely nullable; break the recursion
+	}
+	u.open[t] = true
+	// A choice is as soon as one branch is (an empty one matches nothing, not
+	// even ε), a sequence or xs:all when every member is.
+	any := t.compositor == cChoice
+	null := !any
+	for _, sub := range t.particles {
+		if u.nullable(sub) == any {
+			null = any
+			break
 		}
 	}
-	return false
+	delete(u.open, t)
+	if !u.cut {
+		u.null[t] = null
+	} else if len(u.open) == 0 {
+		u.cut = false
+	}
+	return null
 }
 
-func upaFirst(p *particle, out *[]*particle, seen map[*modelGroup]bool) {
+func (u *upaSets) first(p *particle, out *[]*particle, seen map[*modelGroup]bool) {
 	if p == nil || p.max == 0 {
 		return // a maxOccurs=0 particle matches nothing (particlesJd005/Jf005)
 	}
@@ -405,23 +434,17 @@ func upaFirst(p *particle, out *[]*particle, seen map[*modelGroup]bool) {
 			return
 		}
 		seen[t] = true
-		defer delete(seen, t)
-		if t.compositor == cSeq {
-			for _, sub := range t.particles {
-				upaFirst(sub, out, seen)
-				if !upaNullable(sub) {
-					break
-				}
-			}
-		} else { // choice, all
-			for _, sub := range t.particles {
-				upaFirst(sub, out, seen)
+		for _, sub := range t.particles {
+			u.first(sub, out, seen)
+			if t.compositor == cSeq && !u.nullable(sub) {
+				break
 			}
 		}
+		delete(seen, t)
 	}
 }
 
-func upaLast(p *particle, out *[]*particle, seen map[*modelGroup]bool) {
+func (u *upaSets) last(p *particle, out *[]*particle, seen map[*modelGroup]bool) {
 	if p == nil || p.max == 0 {
 		return // a maxOccurs=0 particle matches nothing
 	}
@@ -433,19 +456,19 @@ func upaLast(p *particle, out *[]*particle, seen map[*modelGroup]bool) {
 			return
 		}
 		seen[t] = true
-		defer delete(seen, t)
 		if t.compositor == cSeq {
 			for i := len(t.particles) - 1; i >= 0; i-- {
-				upaLast(t.particles[i], out, seen)
-				if !upaNullable(t.particles[i]) {
+				u.last(t.particles[i], out, seen)
+				if !u.nullable(t.particles[i]) {
 					break
 				}
 			}
 		} else {
 			for _, sub := range t.particles {
-				upaLast(sub, out, seen)
+				u.last(sub, out, seen)
 			}
 		}
+		delete(seen, t)
 	}
 }
 
@@ -453,6 +476,7 @@ func upaLast(p *particle, out *[]*particle, seen map[*modelGroup]bool) {
 // made of: the first positions of what may come next, a list that all the
 // positions it follows share.
 type upaFollows struct {
+	*upaSets
 	sets  map[*particle][][]*particle
 	order []*particle // the positions in the order they were met
 }
@@ -480,18 +504,30 @@ func (f *upaFollows) add(p *particle, seen map[*modelGroup]bool) {
 		defer delete(seen, t)
 		switch t.compositor {
 		case cSeq:
-			for i := range t.particles {
-				var lastI []*particle
-				upaLast(t.particles[i], &lastI, map[*modelGroup]bool{})
-				var firstNext []*particle
-				for j := i + 1; j < len(t.particles); j++ {
-					upaFirst(t.particles[j], &firstNext, map[*modelGroup]bool{})
-					if !upaNullable(t.particles[j]) {
-						break
+			// What may follow member i are the first positions of the members
+			// behind it, up to the first that cannot be left out: a part of
+			// one list for the whole sequence.
+			var firsts []*particle
+			at := make([]int, len(t.particles)+1) // where a member's begin
+			for i, sub := range t.particles {
+				at[i] = len(firsts)
+				if i > 0 {
+					f.first(sub, &firsts, map[*modelGroup]bool{})
+				}
+			}
+			n := len(t.particles)
+			at[n] = len(firsts)
+			end := n // the member behind the last that may follow
+			for i := n - 1; i >= 0; i-- {
+				if next := firsts[at[min(i+1, n)]:at[end]]; len(next) > 0 {
+					var lastI []*particle
+					f.last(t.particles[i], &lastI, map[*modelGroup]bool{})
+					for _, l := range lastI {
+						f.follow(l, next)
 					}
 				}
-				for _, l := range lastI {
-					f.follow(l, firstNext)
+				if !f.nullable(t.particles[i]) {
+					end = i + 1
 				}
 			}
 		case cAll:
@@ -504,7 +540,7 @@ func (f *upaFollows) add(p *particle, seen map[*modelGroup]bool) {
 			for _, sub := range t.particles {
 				_, group := sub.term.(*modelGroup)
 				single = single && !group
-				upaFirst(sub, &all, map[*modelGroup]bool{})
+				f.first(sub, &all, map[*modelGroup]bool{})
 			}
 			if single && len(all) > 2 {
 				for _, l := range all {
@@ -514,10 +550,10 @@ func (f *upaFollows) add(p *particle, seen map[*modelGroup]bool) {
 			}
 			for i := range t.particles {
 				var lastI, others []*particle
-				upaLast(t.particles[i], &lastI, map[*modelGroup]bool{})
+				f.last(t.particles[i], &lastI, map[*modelGroup]bool{})
 				for j := range t.particles {
 					if i != j {
-						upaFirst(t.particles[j], &others, map[*modelGroup]bool{})
+						f.first(t.particles[j], &others, map[*modelGroup]bool{})
 					}
 				}
 				for _, l := range lastI {
@@ -538,8 +574,8 @@ func (f *upaFollows) add(p *particle, seen map[*modelGroup]bool) {
 	// (mgZ005: b{2,2} followed by b{1,1} is valid).
 	if p.max == unbounded || (p.max > 1 && p.min != p.max) {
 		var fp, lp []*particle
-		upaFirst(p, &fp, map[*modelGroup]bool{})
-		upaLast(p, &lp, map[*modelGroup]bool{})
+		f.first(p, &fp, map[*modelGroup]bool{})
+		f.last(p, &lp, map[*modelGroup]bool{})
 		for _, l := range lp {
 			f.follow(l, fp)
 		}

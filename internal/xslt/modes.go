@@ -438,6 +438,8 @@ type patState struct {
 	copied copiedNS
 	// order is sortOrder's array.
 	order []int
+	// tail is where a call in tail position leaves its arguments.
+	tail tailState
 }
 
 // patArgs is the run's argument stack for matching patterns: besides the

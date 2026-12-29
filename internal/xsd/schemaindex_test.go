@@ -21,7 +21,7 @@ func scanUPA(sch *Schema, root *particle) error {
 	scanFollow(root, follow, map[*modelGroup]bool{})
 
 	var first []*particle
-	upaFirst(root, &first, map[*modelGroup]bool{})
+	newUPASets().first(root, &first, map[*modelGroup]bool{})
 	names := map[*ElementDecl]map[xname]bool{}
 	if err := scanNoCollision(sch, first, names); err != nil {
 		return err
@@ -99,10 +99,10 @@ func scanFollow(p *particle, follow map[*particle][]*particle, seen map[*modelGr
 		case cSeq:
 			for i := range t.particles {
 				var lastI []*particle
-				upaLast(t.particles[i], &lastI, map[*modelGroup]bool{})
+				newUPASets().last(t.particles[i], &lastI, map[*modelGroup]bool{})
 				var firstNext []*particle
 				for j := i + 1; j < len(t.particles); j++ {
-					upaFirst(t.particles[j], &firstNext, map[*modelGroup]bool{})
+					newUPASets().first(t.particles[j], &firstNext, map[*modelGroup]bool{})
 					if !upaNullable(t.particles[j]) {
 						break
 					}
@@ -115,13 +115,13 @@ func scanFollow(p *particle, follow map[*particle][]*particle, seen map[*modelGr
 			// In an all-group any member may follow any other.
 			for i := range t.particles {
 				var lastI []*particle
-				upaLast(t.particles[i], &lastI, map[*modelGroup]bool{})
+				newUPASets().last(t.particles[i], &lastI, map[*modelGroup]bool{})
 				for j := range t.particles {
 					if i == j {
 						continue
 					}
 					var firstJ []*particle
-					upaFirst(t.particles[j], &firstJ, map[*modelGroup]bool{})
+					newUPASets().first(t.particles[j], &firstJ, map[*modelGroup]bool{})
 					for _, l := range lastI {
 						follow[l] = append(follow[l], firstJ...)
 					}
@@ -141,8 +141,8 @@ func scanFollow(p *particle, follow map[*particle][]*particle, seen map[*modelGr
 	// (mgZ005: b{2,2} followed by b{1,1} is valid).
 	if p.max == unbounded || (p.max > 1 && p.min != p.max) {
 		var fp, lp []*particle
-		upaFirst(p, &fp, map[*modelGroup]bool{})
-		upaLast(p, &lp, map[*modelGroup]bool{})
+		newUPASets().first(p, &fp, map[*modelGroup]bool{})
+		newUPASets().last(p, &lp, map[*modelGroup]bool{})
 		for _, l := range lp {
 			follow[l] = append(follow[l], fp...)
 		}

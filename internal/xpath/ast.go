@@ -30,6 +30,7 @@ type FuncCall struct {
 	// evalFunc need not look for one on every call. Set by newFuncCall; a
 	// FuncCall is only ever built through it.
 	Holes int
+	tail  bool // see MarkTailCalls
 	// sig remembers the catalogued fn: signature of a call written with no
 	// prefix or the fn prefix (fnSig), once looked up; noFnSig when there is
 	// none. The catalogue never changes, so the answer is the same for every

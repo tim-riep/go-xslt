@@ -1274,6 +1274,11 @@ func (p *parser) parseFilter() (Expr, error) {
 			if err != nil {
 				return nil, err
 			}
+			if f, ok := prim.(*FilterExpr); ok {
+				// $x[a][b]: one filter with both, applied one after the other.
+				f.Preds = append(f.Preds, pred)
+				continue
+			}
 			prim = &FilterExpr{Primary: prim, Preds: []Expr{pred}}
 		case tQuestion:
 			p.next()
