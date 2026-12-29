@@ -192,15 +192,13 @@ type Context struct {
 	// illegal under 1.0's, which additionally excludes every C0 control
 	// other than tab/LF/CR).
 	XMLVersion string
-	// XSDVersion is the host's declared XSD datatype version ("1.0" is the
-	// default when empty, else "1.1"). Currently consulted only by the
-	// xs:double/xs:float cast/constructor's "+INF" literal (K2-SeqExprCast-
-	// 231/231a/232/232a, xs-double-004, xs-float-004): XSD 1.0's lexical
-	// grammar for the special values is "INF, -INF and NaN" only, while XSD
-	// 1.1 explicitly widens it to "INF, '+INF', -INF, and NaN" — the shared,
-	// context-free CastTo stays permissive (used by the schema validator,
-	// which enforces its own version-specific facets separately); only
-	// castInContext (the XPath cast-expression path) checks this.
+	// XSDVersion is "1.0" where the host asks for the lexical rules of the
+	// XSD 1.0 datatypes: no "+INF" for xs:double and xs:float
+	// (K2-SeqExprCast-231, xs-double-004, xs-float-004), no year 0000 in
+	// xs:gYear and xs:gYearMonth, the character classes of 1.0 in regular
+	// expressions. Otherwise ("" or "1.1") the datatypes are those of XSD 1.1,
+	// as xs:dateTimeStamp and the year 0000 of xs:date are, and as schemas are
+	// read (F&O 3.1 §1.6 and §18.1.2 leave the version to the implementation).
 	XSDVersion string
 	// DefaultLanguage is the host's declared default language (an
 	// xs:language lexical value, e.g. "fr-CA") for fn:default-language().
@@ -558,7 +556,7 @@ func asPositionalInt(o Object) (int, bool) {
 // A non-integral value or NaN equals no position at all — (1, 2, 3)[1.1] is
 // empty (K-FilterExpr-11/12) — so it maps to -1, which never matches.
 func positionalIndex(f float64) int {
-	if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+	if !(math.Abs(f) <= farPosition) || f != math.Trunc(f) {
 		return -1
 	}
 	return int(f)
@@ -3091,7 +3089,7 @@ func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (Node
 	default:
 		var candidates NodeSet
 		if step.Axis == "namespace" {
-			candidates = namespaceNodes(cn, ctxNSScope(ctx))
+			candidates = namespaceNodes(cn)
 		} else {
 			candidates = axisNodes(step.Axis, cn)
 		}
@@ -3389,15 +3387,15 @@ func evalIntersectExcept(n *IntersectExceptExpr, ctx *Context) (Object, error) {
 	if s := argStackOf(ctx); !disableLazy && s.ascending(ln) && s.ascending(rn) {
 		return mergeSets(ln, rn, n.Op == "intersect"), nil
 	}
-	inR := map[*xmltree.Node]bool{}
+	inR := newNodeSet(len(rn))
 	for _, x := range rn {
-		inR[x] = true
+		inR.add(x)
 	}
 	var out NodeSet
 	for _, x := range ln {
-		if n.Op == "intersect" && inR[x] {
+		if n.Op == "intersect" && inR.has(x) {
 			out = append(out, x)
-		} else if n.Op == "except" && !inR[x] {
+		} else if n.Op == "except" && !inR.has(x) {
 			out = append(out, x)
 		}
 	}
@@ -3525,7 +3523,7 @@ func castInContext(it Item, target AtomType, ctx *Context) (Object, error) {
 			return NewQName(xmltree.Name{Prefix: prefix, Local: local, Space: space}), nil
 		}
 	}
-	if (target == XSdouble || target == XSfloat) && (ctx == nil || ctx.XSDVersion != "1.1") {
+	if (target == XSdouble || target == XSfloat) && ctx != nil && ctx.XSDVersion == "1.0" {
 		if a, ok := it.(*Atomic); ok && !a.IsNumeric() && a.T != XSboolean {
 			if xmltree.TrimSpace(a.Lexical()) == "+INF" {
 				return nil, fmt.Errorf("err:FORG0001: %q is not a valid %s literal under XSD 1.0", "+INF", target)
@@ -3536,10 +3534,10 @@ func castInContext(it Item, target AtomType, ctx *Context) (Object, error) {
 	// XSD 1.0's gYear/gYearMonth lexical grammar note ("'0000' is
 	// prohibited"); XSD 1.1 changed this so '0000' denotes 1 BCE
 	// (cbcl-cast-gYear-002/003, cbcl-cast-gYearMonth-003 want FORG0001 under
-	// the default/1.0 identity; cbcl-cast-gYear-003a's XSD-1.1 sibling
+	// 1.0; cbcl-cast-gYear-003a's XSD-1.1 sibling
 	// accepts the identical "-0000" as equal to gYear('0000'), which the
 	// shared, version-agnostic CastTo below already computes correctly).
-	if (target == XSgYear || target == XSgYearMonth) && (ctx == nil || ctx.XSDVersion != "1.1") {
+	if (target == XSgYear || target == XSgYearMonth) && ctx != nil && ctx.XSDVersion == "1.0" {
 		if a, ok := it.(*Atomic); ok {
 			lex := xmltree.TrimSpace(a.Lexical())
 			var yr string

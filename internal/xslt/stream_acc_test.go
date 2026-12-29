@@ -232,8 +232,8 @@ func TestStreamAccumulatorIsMemoryBounded(t *testing.T) {
 	// carried forward, so nothing but the tree and the value cache could grow.
 	body := `<xsl:iterate select="/data/rec">
       <xsl:param name="n" select="0"/>
-      <xsl:next-iteration><xsl:with-param name="n" select="accumulator-after('total')"/></xsl:next-iteration>
       <xsl:on-completion>total=<xsl:value-of select="$n"/></xsl:on-completion>
+      <xsl:next-iteration><xsl:with-param name="n" select="accumulator-after('total')"/></xsl:next-iteration>
     </xsl:iterate>`
 	measure := func(file string) (string, uint64) {
 		sheet := strings.Replace(strbAccSheet(decls, body, "yes", "total"), `href="d.xml"`, `href="`+file+`"`, 1)

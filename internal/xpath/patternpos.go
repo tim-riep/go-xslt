@@ -430,7 +430,7 @@ func (l nodeLookup) holds(n *xmltree.Node) bool {
 		return xmltree.FindAscending(l.ns, n)
 	}
 	for _, m := range l.ns {
-		if m == n {
+		if sameNode(m, n) {
 			return true
 		}
 	}

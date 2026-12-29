@@ -301,10 +301,9 @@ func (ns NodeSet) normalize() NodeSet {
 	// duplicates num1/num4/num5 (present in both operands) at non-adjacent
 	// positions; comparing only to the previous element let every one of
 	// them through twice.
-	seen := make(map[*xmltree.Node]bool, len(ns))
+	seen := newNodeSet(len(ns))
 	for _, n := range ns {
-		if !seen[n] {
-			seen[n] = true
+		if seen.add(n) {
 			out = append(out, n)
 		}
 	}
@@ -368,11 +367,10 @@ func hasDistinctRoots(ns NodeSet) bool {
 // dedupByIdentity removes repeated node pointers, preserving first-occurrence
 // order.
 func dedupByIdentity(ns NodeSet) NodeSet {
-	seen := make(map[*xmltree.Node]bool, len(ns))
+	seen := newNodeSet(len(ns))
 	out := ns[:0]
 	for _, n := range ns {
-		if !seen[n] {
-			seen[n] = true
+		if seen.add(n) {
 			out = append(out, n)
 		}
 	}
@@ -397,6 +395,9 @@ func docOrderBefore(a, b *xmltree.Node) bool {
 	}
 	if oa, ob := a.Order(), b.Order(); oa != ob {
 		return oa < ob
+	}
+	if a.Kind == xmltree.KindNamespace && b.Kind == xmltree.KindNamespace && a.Parent == b.Parent && a.Parent != nil {
+		return nsBefore(a, b)
 	}
 	pa, pb := ancestorPath(a), ancestorPath(b)
 	for i := 0; i < len(pa) && i < len(pb); i++ {

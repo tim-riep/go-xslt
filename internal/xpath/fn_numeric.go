@@ -1262,7 +1262,7 @@ func fnRoundT(c *Context, a []Object) (Object, error) {
 	p := 0
 	if pa := arg(a, 1); !numIsEmpty(pa) {
 		if pv, pok, _ := numFirstNumeric(c, pa); pok {
-			p = int(pv.Float())
+			p = sqToInt(pv)
 		}
 	}
 	// Clamp absurd precisions (the FOTS suite probes 2^32) so 10^p stays a cheap
@@ -1305,15 +1305,15 @@ func init() {
 	coreFuncs["round-half-to-even"] = numRoundHalfToEven
 	coreFuncs["format-integer"] = numFormatInteger
 
-	mathFuncs["tan"] = math1(math.Tan)
-	mathFuncs["asin"] = math1(math.Asin)
-	mathFuncs["acos"] = math1(math.Acos)
-	mathFuncs["atan"] = math1(math.Atan)
+	mathFuncs["tan"] = math1(tanOf)
+	mathFuncs["asin"] = math1(asinOf)
+	mathFuncs["acos"] = math1(acosOf)
+	mathFuncs["atan"] = math1(atanOf)
 	mathFuncs["atan2"] = func(c *Context, a []Object) (Object, error) {
 		// math:atan2($y as xs:double, $x as xs:double): neither parameter is
 		// optional; the function conversion rules reject an empty argument
 		// (XPTY0004, fn_argcheck.go) before this runs.
-		return NewDouble(math.Atan2(ToNumber(arg(a, 0)), ToNumber(arg(a, 1)))), nil
+		return NewDouble(atan2Of(ToNumber(arg(a, 0)), ToNumber(arg(a, 1)))), nil
 	}
 }
 

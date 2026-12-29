@@ -216,7 +216,13 @@ func hofFunctionLookup(ctx *Context, args []Object) (Object, error) {
 	if len(Items(arg(args, 1))) != 1 {
 		return nil, fmt.Errorf("err:XPTY0004: function-lookup expects exactly one arity")
 	}
-	arity := int(ToNumber(arg(args, 1)))
+	arity := sqToInt(arg(args, 1))
+	if at, ok := itemAt(arg(args, 1), 0).(*Atomic); ok && isIntegerType(at.T) {
+		i, ok := at.intFast()
+		if arity = int(i); !ok || int64(arity) != i {
+			return emptySeq, nil // no function has so many parameters
+		}
+	}
 	ns := q.qnv().Space
 	if ns == "" && q.qnv().Prefix != "" {
 		if n, ok := nsForKnownPrefix(q.qnv().Prefix); ok {

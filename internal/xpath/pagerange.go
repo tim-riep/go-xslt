@@ -16,7 +16,7 @@ type pageOp struct {
 }
 
 // maxPageArith bounds the integers taking part: no operation overflows.
-const maxPageArith = 1 << 31
+const maxPageArith = 1<<31 - 1
 
 // pageRange returns the positions of 1 to n (1-based, lo > hi for none) that
 // comparison c selects, when one side is such an expression of position() and

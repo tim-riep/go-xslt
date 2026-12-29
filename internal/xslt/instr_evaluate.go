@@ -172,7 +172,8 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 		}
 		switch v = xmltree.TrimSpace(v); v {
 		case "yes", "true", "1":
-			ov.noSchema = false
+			// (Without an imported schema there is nothing more to see.)
+			ov.noSchema = schemaForElement(n.el) == nil
 		case "no", "false", "0":
 		default:
 			return nil, errAt(n.el, "err:XTDE0030: %q is not a permitted value of xsl:evaluate/@schema-aware", v)

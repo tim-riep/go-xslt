@@ -164,6 +164,17 @@ func TestCaBackwardsCompatibleArithmetic(t *testing.T) {
 		{expr: "'abc' + 1", want: "NaN"},
 		{expr: "true() + 1", want: "2"},
 		{expr: "'2' * '3'", want: "6"},
+		{expr: "-r/a", want: "-4"},
+		{expr: "-()", want: "NaN"},
+		{expr: "+r/none", want: "NaN"},
+		// Other values stay what they are.
+		{expr: "string(xs:date('2003-12-07') + xs:yearMonthDuration('P1M') * r/a[2])", want: "2004-05-07"},
+		{expr: "string(xs:date('2003-12-07') - xs:date('2003-12-01'))", want: "P6D"},
+		{expr: "xs:date('2003-12-07') + ()", want: "NaN"},
+		{expr: "'abc' * xs:date('2003-12-07')", code: "XPTY0004"},
+		{expr: "xs:date('2003-12-07') + 1", code: "XPTY0004"},
+		{expr: "-xs:date('2003-12-07')", code: "XPTY0004"},
+		{expr: "xs:anyURI('1') + 1", code: "XPTY0004"},
 	})
 }
 

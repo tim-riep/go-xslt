@@ -56,11 +56,10 @@ func ndNodes(o Object) []*xmltree.Node {
 // ndSortDocOrder sorts nodes into document order, removing duplicates by
 // identity.
 func ndSortDocOrder(nodes []*xmltree.Node) []*xmltree.Node {
-	seen := map[*xmltree.Node]bool{}
+	seen := newNodeSet(len(nodes))
 	uniq := make([]*xmltree.Node, 0, len(nodes))
 	for _, n := range nodes {
-		if !seen[n] {
-			seen[n] = true
+		if seen.add(n) {
 			uniq = append(uniq, n)
 		}
 	}

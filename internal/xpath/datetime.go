@@ -168,7 +168,7 @@ func atoiDigits(s string) int {
 		neg = d[0] == '-'
 		d = d[1:]
 	}
-	if len(d) == 0 || len(d) > 18 {
+	if len(d) == 0 || len(d) > 18*strconv.IntSize/64 { // (nine where an int has 32 bits)
 		v, _ := strconv.Atoi(s)
 		return v
 	}
@@ -387,7 +387,7 @@ func parseDurationValue(t AtomType, s string) (Duration, error) {
 	}
 	neg := m[0] != ""
 	// The months component is an integer: a Y/M field that does not fit, or a
-	// total that overflows int64, is an invalid lexical rather than a silent
+	// total that overflows an int, is an invalid lexical rather than a silent
 	// wrap (cbcl-castable-duration-001: P768614336404564651Y).
 	// (The fields: sign, years, months, days, hours, minutes, seconds.)
 	field := func(x string) (int64, bool) {
@@ -399,7 +399,7 @@ func parseDurationValue(t AtomType, s string) (Duration, error) {
 	}
 	years, okY := field(m[1])
 	mons, okM := field(m[2])
-	if !okY || !okM || years > (math.MaxInt64-mons)/12 {
+	if !okY || !okM || mons > math.MaxInt || years > (math.MaxInt-mons)/12 {
 		return Duration{}, fmt.Errorf("err:FODT0002: the months of the duration %q are out of range", s)
 	}
 	months := int(years*12 + mons)

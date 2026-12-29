@@ -11,7 +11,7 @@ import (
 // 200 bits: at most one unit in the last place, and exact where the result is.
 func TestPowOfRoots(t *testing.T) {
 	for _, c := range [][3]float64{{100, 2.5, 100000}, {9, 1.5, 27}, {10000, 0.25, 10}, {1e6, 1.5, 1e9}, {4, -0.5, 0.5},
-		{0, 0.5, 0}, {0, -1.5, math.Inf(1)}, {math.Inf(1), 0.5, math.Inf(1)}, {1, 0.75, 1}, {1.001, 3000, math.Pow(1.001, 3000)}, {1.001, -2500.5, math.Pow(1.001, -2500.5)}, {-1, 2001, -1}, {-2, 3, -8}, {256, 0.0625, math.Sqrt(2)}} {
+		{0, 0.5, 0}, {0, -1.5, math.Inf(1)}, {math.Inf(1), 0.5, math.Inf(1)}, {1, 0.75, 1}, {1.001, 3000, 20.055451243143093}, {1.001, -2500.5, 0.08214653758386004}, {-1, 2001, -1}, {-2, 3, -8}, {256, 0.0625, math.Sqrt(2)}} {
 		if got := pow(c[0], c[1]); got != c[2] {
 			t.Errorf("pow(%v, %v) = %v, want %v", c[0], c[1], got, c[2])
 		}
@@ -38,9 +38,6 @@ func TestPowOfRoots(t *testing.T) {
 			want.Quo(big.NewFloat(1).SetPrec(200), want)
 		}
 		w, _ := want.Float64()
-		if w > 1e270 || w < 1e-270 { // math.Pow's own result
-			continue
-		}
 		if got := pow(x, y); got != w && got != math.Nextafter(w, math.Inf(1)) && got != math.Nextafter(w, 0) {
 			t.Fatalf("pow(%v, %v) = %v, want %v", x, y, got, w)
 		}

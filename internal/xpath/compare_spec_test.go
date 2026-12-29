@@ -250,9 +250,9 @@ func TestCaBackwardsCompatibleComparison(t *testing.T) {
 		{expr: "'x' <= true() and '' < true() and not(r/missing >= true())", want: "true"},
 		{expr: "() = false() and false() >= ()", want: "true"},
 		{expr: "true() = (1, 2)", code: "FORG0006"},
-		{expr: "(true(), false()) = 'true'", code: "XPTY0004"},
+		{expr: "(true(), false()) = 'true'", want: "true"},
 		// Values of other types compare by their type.
-		{expr: "xs:date('2020-01-01Z') = '2020-01-01Z'", code: "XPTY0004"},
+		{expr: "xs:date('2020-01-01Z') = '2020-01-01Z'", want: "true"},
 		{expr: "xs:dateTime('2020-01-01T12:00:00Z') = xs:dateTime('2020-01-01T13:00:00+01:00')", want: "true"},
 		{expr: "xs:date('2020-01-01') != xs:date('2020-01-01')", want: "false"},
 		{expr: "xs:date('2020-01-01') < xs:date('2021-01-01')", want: "false"}, // both NaN

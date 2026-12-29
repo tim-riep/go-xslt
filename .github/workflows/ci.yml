@@ -48,6 +48,9 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      - name: go vet for 32 bits
+        run: GOARCH=386 go vet ./...
+
       - name: go test
         run: go test ./...
 

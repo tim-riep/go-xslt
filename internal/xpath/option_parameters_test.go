@@ -10,6 +10,15 @@ import "testing"
 func TestOptionParameterErrors(t *testing.T) {
 	specCheck(t, false, []specCase{
 		{`json-to-xml('{"a":1}', map{'duplicates':1})`, "!XPTY0004"},
+		{`parse-json('1', map{'duplicates':()})`, "!XPTY0004"},
+		{`map:merge(map{1:2}, map{'duplicates':1})`, "!XPTY0004"},
+		{`map:merge(map{1:2}, map{'duplicates':('use-any','use-last')})`, "!XPTY0004"},
+		{`map:merge((map{1:2}, map{1:3}), map{'duplicates':xs:untypedAtomic('use-last')})?1`, "xs:integer 3|"},
+		{`parse-json('1', map{'fallback':()})`, "!XPTY0004"},
+		{`parse-json('1', map{'fallback':(string#1, string#1)})`, "!XPTY0004"},
+		{`parse-json('"\u0001"', map{'fallback':map{'\u0001':'x'}})`, "xs:string x|"},
+		{`parse-json('"\u0001"', map{'fallback':string#1, 'escape':xs:untypedAtomic('false')})`, `xs:string \u0001|`},
+		{`parse-json('1', map{'fallback':string#1, 'escape':true()})`, "!FOJS0005"},
 		{`parse-json('"\u0001"', map{'fallback':function($s){1}})`, "!XPTY0004"},
 		{`parse-json('"a"', map{'fallback':function($s){1}})`, "xs:string a|"},
 		{`parse-json('{"a":1,"a":2}', map{'duplicates':1})`, "!XPTY0004"},

@@ -119,7 +119,7 @@ func TestXSLTFuncSystemProperty(t *testing.T) {
 		{name: "dynamic evaluation and HOF are supported", want: "yes yes yes",
 			sheet: `<xsl:template match="/"><xsl:value-of select="system-property('xsl:supports-dynamic-evaluation'), system-property('xsl:supports-higher-order-functions'), system-property('xsl:supports-serialization')"/></xsl:template>`},
 		{name: "xsd-version", want: "true",
-			sheet: `<xsl:template match="/"><xsl:value-of select="system-property('xsl:xsd-version') = ('1.0','1.1')"/></xsl:template>`},
+			sheet: `<xsl:template match="/"><xsl:value-of select="system-property('xsl:xsd-version') = '1.1' and '+INF' castable as xs:double and '0000' castable as xs:gYear and type-available('xs:dateTimeStamp')"/></xsl:template>`},
 		{name: "Q{} name form", want: "3.0",
 			sheet: `<xsl:template match="/"><xsl:value-of select="system-property('Q{http://www.w3.org/1999/XSL/Transform}version')"/></xsl:template>`},
 		// An unknown property, or one outside the XSLT namespace, is "".

@@ -34,6 +34,11 @@ func TestNamespaceFixup(t *testing.T) {
 		{`<e><xsl:namespace name="s" select="'urn:s'"/><xsl:namespace name="s" select="'urn:t'"/></e>`, "", "XTDE0430"},
 		{`<e><xsl:namespace name="" select="'urn:s'"/></e>`, "", "XTDE0440"},
 		{`<p:e><xsl:namespace name="" select="'urn:s'"/><f/></p:e>`, "p:e(=urn:s p=urn:p)f(p=urn:p)"},
+		// An excluded namespace is there under the prefix of the name that needs
+		// it, and under no other (§11.1.3).
+		{`<e xmlns:c="urn:c" xmlns:a2="urn:a" xmlns:a="urn:a" a:k="1" xsl:exclude-result-prefixes="a2"/>`, "e(a=urn:a c=urn:c)"},
+		{`<a2:e xmlns:c="urn:c" xmlns:a2="urn:a" xmlns:a="urn:a" xsl:exclude-result-prefixes="a"/>`, "a2:e(a2=urn:a c=urn:c)"},
+		{`<p:e xmlns:p2="urn:p" xsl:exclude-result-prefixes="p"/>`, "p:e(p=urn:p)"},
 		// Copies.
 		{`<xsl:copy-of select="*"/>`, "p:a(p=urn:p z=urn:z)b(p=urn:p z=urn:z)c(=urn:d p=urn:p z=urn:z)"},
 		{`<e><xsl:sequence select="*/b"/></e>`, "e()b(p=urn:p z=urn:z)c(=urn:d p=urn:p z=urn:z)"},

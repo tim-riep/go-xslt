@@ -2322,8 +2322,18 @@ libxslt's time to where it is now:
   anew, by the table of the specification, and compared 100,000 random pairs of
   types with a second validator: three more cases of the W3C suite pass, two of
   39,401 are left.
+- a seventy-first round changed the stylesheets of the W3C suite at random, some
+  18,000 of them, and compared the results with another processor. Every module of
+  a stylesheet is now checked against the whole grammar of the specification, the
+  rules for version 1.0 (arguments, arithmetic, keys, comparisons) follow it to the
+  letter, and errors in the values of an `xsl:key` are no longer passed over.
+- a seventy-second round did the same with the expressions of the QT3 suite, made
+  the math functions correctly rounded and equal on every platform, and lets the
+  library run on 32-bit platforms. Compiling a stylesheet takes less than half the
+  objects (DocBook: 128,000 to under 50,000), although every module is now checked;
+  one with 2,000 templates takes 21 % fewer instructions.
 
-The sixth to seventieth rounds were each measured on Linux (a 4-core x86-64
+The sixth to seventy-second rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

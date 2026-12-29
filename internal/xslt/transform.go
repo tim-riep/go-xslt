@@ -966,7 +966,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	if err := eng.resolveGlobals(e.Params); err != nil {
 		return nil, nil, err
 	}
-	r := rt{node: ctxNode, pos: 1, size: 1}
+	r := rt{node: ctxNode, pos: 1, size: 1, noFocus: ctxNode == nil}
 	resultRoot := &xmltree.Node{Kind: xmltree.KindDocument}
 	// An item-separator in force means sequence normalization must keep the
 	// result's top-level ITEMS discrete (they are joined by the separator at
@@ -2667,12 +2667,17 @@ func (eng *engine) checkoutEvalScratch() *evalScratch {
 	// nests on the one goroutine, so pushes and pops stay LIFO across
 	// scratches, captured ones included, and a scratch dropped because a
 	// function item captured it costs no stack of its own.
+	sc.args = eng.args()
+	sc.setConstants(eng)
+	return sc
+}
+
+// args is the run's argument stack.
+func (eng *engine) args() *xpath.ArgStack {
 	if eng.argStack == nil {
 		eng.argStack = xpath.NewArgStack()
 	}
-	sc.args = eng.argStack
-	sc.setConstants(eng)
-	return sc
+	return eng.argStack
 }
 
 // setConstants stores the fields of the scratch's context that are the same
@@ -3667,10 +3672,21 @@ func hasCarrier(ns xpath.NodeSet) bool {
 // rejectValueOfItems is xsl:value-of's FOTY0013 check over the items of v,
 // arrays flattened into their members first (as joinSeq does).
 func rejectValueOfItems(el *xmltree.Node, v xpath.Object) error {
+	return rejectFunctionItems(el, v, "xsl:value-of")
+}
+
+// rejectFunctionItems reports a map or function item in the value v of which
+// simple content is made: the sequence is atomized (XSLT 3.0 §5.7.2), and
+// atomizing such an item is FOTY0013. Arrays are flattened into their members.
+func rejectFunctionItems(el *xmltree.Node, v xpath.Object, what string) error {
+	switch v.(type) {
+	case string, float64, bool, *xpath.Atomic:
+		return nil
+	}
 	for _, it := range xpath.Flatten(xpath.Items(v)) {
 		switch it.(type) {
 		case *xpath.Map, *xpath.Function:
-			return errAt(el, "err:FOTY0013: xsl:value-of cannot compute the string value of a map or function item")
+			return errAt(el, "err:FOTY0013: %s cannot compute the string value of a map or function item", what)
 		}
 	}
 	return nil
@@ -4942,15 +4958,8 @@ func (eng *engine) execAttribute(n *attrInstr, r rt, out *xmltree.Node) error {
 			// §5.8.2 simple content construction ATOMIZES the sequence, and
 			// atomizing a map or function item is FOTY0013 — not the silent "" the
 			// lenient joinSeq produces. Same check, same reason, as execValueOf.
-			switch v.(type) {
-			case string, float64, bool, *xpath.Atomic:
-			default:
-				for _, it := range xpath.Flatten(xpath.Items(v)) {
-					switch it.(type) {
-					case *xpath.Map, *xpath.Function:
-						return errAt(n.el, "err:FOTY0013: xsl:attribute cannot compute the string value of a map or function item")
-					}
-				}
+			if err := rejectFunctionItems(n.el, v, "xsl:attribute"); err != nil {
+				return err
 			}
 			val = joinSeq(v, sep)
 		}
@@ -6653,6 +6662,7 @@ type keyMemo struct {
 type keyDecl struct {
 	name      string
 	composite bool
+	bc        bool // processed in backwards compatible mode (keyBC)
 	coll      string
 }
 
@@ -6685,16 +6695,42 @@ func rootOfNode(n *xmltree.Node) *xmltree.Node {
 // that stands for an atomic context item (key-073/074/075: "97 to 105" looked
 // up against an xs:integer(.)-typed use) and for most validated nodes (an
 // xs:QName is its expanded name, notation-0305), any number for a list, and
-// none for an element that has no typed value.
-func keyNodeStrings(dst []string, n *xmltree.Node) []string {
+// none for an element that has no typed value. bc is the keyBC of the key.
+func keyNodeStrings(dst []string, n *xmltree.Node, bc bool) []string {
 	if xpath.NodeAtomizesUntyped(n) {
 		return append(dst, n.StringValue())
 	}
 	items, _ := xpath.Atomize(xpath.NodeSet{n})
 	for _, it := range items {
-		dst = append(dst, xpath.KeyString(it))
+		dst = append(dst, keyItemString(it, bc))
 	}
 	return dst
+}
+
+// keyItemString is the index/lookup string of one atomic value: the KeyString,
+// or, for a key processed in backwards compatible mode, the value cast to a
+// string (which is the KeyString of a string or an untyped value).
+func keyItemString(it xpath.Item, bc bool) string {
+	if !bc {
+		return xpath.KeyString(it)
+	}
+	if a, ok := it.(*xpath.Atomic); ok {
+		return a.Lexical()
+	}
+	return xpath.ToString(it)
+}
+
+// keyBC reports whether a key is processed in backwards compatible mode: one of
+// its xsl:key declarations has 1.0 behavior (XSLT 3.0 §20.2.2; the caller has
+// seen that the key is not composite). Its values, and those looked up, are then
+// compared as strings.
+func (eng *engine) keyBC(name string) bool {
+	for _, kd := range eng.sheet.keys {
+		if kd.name == name && eng.bc10At(kd.el) {
+			return true
+		}
+	}
+	return false
 }
 
 // evalKeyUse computes an xsl:key declaration's value for the current node:
@@ -6831,6 +6867,7 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string]
 	ks.building[name] = true
 	defer delete(ks.building, name)
 	idx := map[string][]*xmltree.Node{}
+	bc := eng.keyBC(name)
 	var walkErr error
 	for _, kd := range eng.sheet.keys {
 		if kd.name != name {
@@ -6902,16 +6939,9 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string]
 				val, err = eng.evalKeyUse(kd, rt{node: node, pos: 1, size: 1})
 			}
 			if err != nil {
-				// A circular key definition (XTDE0640) or an attempt to use
-				// xsl:result-document while evaluating the key's value
-				// (XTDE1480, temporary output state — result-document-1141)
-				// must surface; any other dynamic error is swallowed here
-				// (a key index is built eagerly over every matching node, so
-				// an unrelated error on a node the actual key() call never
-				// needed must not fail the whole lookup).
-				if strings.Contains(err.Error(), "XTDE0640") || strings.Contains(err.Error(), "XTDE1480") {
-					walkErr = err
-				}
+				// An error in the key specifier is one of the lookup: a node
+				// without its key value would silently be missing.
+				walkErr = err
 				return
 			}
 			if kd.composite {
@@ -6933,7 +6963,7 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string]
 						idx[k] = eng.keyAppend(idx[k], node, len(idx))
 						continue
 					}
-					for _, k := range keyNodeStrings(buf[:0], u) {
+					for _, k := range keyNodeStrings(buf[:0], u, bc) {
 						k = ks.canon(k, kd.collURI)
 						idx[k] = eng.keyAppend(idx[k], node, len(idx))
 					}
@@ -6949,8 +6979,12 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (map[string]
 				// value space, NaN never matching) correct (key-069/070), and
 				// @collation/@default-collation re-canonicalizes string-family
 				// keys so a case-insensitive lookup finds them (collations-0105).
-				for _, it := range xpath.Items(val) {
-					k := ks.canon(xpath.KeyString(it), kd.collURI)
+				items := xpath.Items(val)
+				if bc {
+					items, _ = xpath.Atomize(val)
+				}
+				for _, it := range items {
+					k := ks.canon(keyItemString(it, bc), kd.collURI)
 					idx[k] = eng.keyAppend(idx[k], node, len(idx))
 				}
 			}
@@ -7047,7 +7081,7 @@ func (eng *engine) walkAllNS(n *xmltree.Node, fn func(*xmltree.Node), withNS boo
 		fn(a)
 	}
 	if withNS && n.Kind == xmltree.KindElement {
-		for _, ns := range xpath.InScopeNamespaceNodes(n) {
+		for _, ns := range xpath.NamespaceNodes(n) {
 			fn(ns)
 		}
 	}
@@ -7093,6 +7127,9 @@ func (eng *engine) evalAVT(a *avt, el *xmltree.Node, r rt) (string, error) {
 			case eng.bc10At(el):
 				s = xpath.ToString(v)
 			default:
+				if err := rejectFunctionItems(el, v, "an attribute value template"); err != nil {
+					return "", err
+				}
 				s = joinSeq(v, " ")
 			}
 		}
@@ -7119,6 +7156,9 @@ func (eng *engine) simpleContentValue(sel *xpath.Parsed, body []instruction, el 
 	if sel != nil {
 		v, err := eng.eval(sel, el, r)
 		if err != nil {
+			return "", err
+		}
+		if err := rejectFunctionItems(el, v, "xsl:"+el.Local()); err != nil {
 			return "", err
 		}
 		return joinSeq(v, " "), nil
@@ -8290,14 +8330,9 @@ func checkBackwardsCompatVersion(el *xmltree.Node) error {
 // exposed here for the handful of instruction-level relaxations (xsl:value-of
 // and an AVT's default, unseparated join; xsl:number/@value — see their own
 // call sites) that apply without going through an XPath evaluation at all.
-// el is a stylesheet element, so the answer is remembered per run (bcScope);
-// bc10AtDynamic is for a node that may belong to a tree still being built.
+// el is a stylesheet element, so the answer is remembered per run (bcScope).
 func (eng *engine) bc10At(el *xmltree.Node) bool {
 	return eng.sheet.hasBackwardsCompat && eng.sheet.feat.BackwardsCompatible && eng.bcScope(el)
-}
-
-func (eng *engine) bc10AtDynamic(el *xmltree.Node) bool {
-	return eng.sheet.hasBackwardsCompat && eng.sheet.feat.BackwardsCompatible && inBackwardsCompatScope(el)
 }
 
 // noteEntryValue records an @as-typed template result as the transformation's

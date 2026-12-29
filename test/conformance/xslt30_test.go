@@ -1932,7 +1932,7 @@ func TestXSLT30(t *testing.T) {
 	defer reportDocuments(t)
 	// Headroom so the engine's depth guards (which error out) fire before a
 	// non-terminating stylesheet overflows the goroutine stack (unrecoverable).
-	debug.SetMaxStack(2 << 30)
+	debug.SetMaxStack(1<<31 - 1)
 	root := filepath.Join(repoRoot(), "test", "conformance", "xslt30-test")
 	catPath := filepath.Join(root, "catalog.xml")
 	data, err := os.ReadFile(catPath)

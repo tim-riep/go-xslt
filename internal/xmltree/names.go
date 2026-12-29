@@ -93,25 +93,49 @@ func IsNCName(s string) bool {
 	if s == "" {
 		return false
 	}
-	for i := 0; i < len(s); {
-		r, n := rune(s[i]), 1
-		if r >= utf8.RuneSelf {
-			r, n = utf8.DecodeRuneInString(s[i:])
-			if r == utf8.RuneError && n == 1 {
-				return false
-			}
+	if b := s[0]; b < utf8.RuneSelf && ncNameASCII[b]&ncNameStart == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if b := s[i]; b >= utf8.RuneSelf {
+			return isNCNameFrom(s, i)
+		} else if ncNameASCII[b]&ncNamePart == 0 {
+			return false
 		}
-		if i == 0 {
-			if !IsNCNameStartChar(r) {
-				return false
-			}
-		} else if !IsNCNameChar(r) {
+	}
+	return true
+}
+
+// isNCNameFrom is IsNCName for what is behind s[:i], which is found correct.
+func isNCNameFrom(s string, i int) bool {
+	for i < len(s) {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && n == 1 || i == 0 && !IsNCNameStartChar(r) || !IsNCNameChar(r) {
 			return false
 		}
 		i += n
 	}
 	return true
 }
+
+const (
+	ncNameStart = 1 << iota
+	ncNamePart
+)
+
+// ncNameASCII holds for an ASCII character whether an NCName may begin with it
+// and whether it may stand behind the first, as the functions above say.
+var ncNameASCII = func() (t [utf8.RuneSelf]uint8) {
+	for r := range t {
+		if IsNCNameStartChar(rune(r)) {
+			t[r] |= ncNameStart
+		}
+		if IsNCNameChar(rune(r)) {
+			t[r] |= ncNamePart
+		}
+	}
+	return t
+}()
 
 // IsName reports whether s is a Name (colons allowed anywhere, as in the XML
 // 1.0 production).

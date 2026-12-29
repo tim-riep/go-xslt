@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
 func init() {
@@ -358,9 +356,6 @@ func dtSecondsFromDuration(c *Context, a []Object) (Object, error) {
 // dateTime(current-date(), current-time()) (fn-for-each-pair-031).
 type nowBox struct {
 	t time.Time
-	// nsScope caches the synthesized in-scope namespace nodes per element for
-	// the duration of one evaluation (see namespaceNodes / ctxNSScope).
-	nsScope map[*xmltree.Node][]*xmltree.Node
 }
 
 func ctxNow(c *Context) time.Time {

@@ -311,12 +311,19 @@ func (m *nameMemo) seesLocal(el *xmltree.Node, uri, local string) *memoVar {
 		}
 		for e := el; e != nil && e != v.decl; e = e.Parent {
 			if e.Parent == v.decl.Parent {
+				if isCatch(e) {
+					break
+				}
 				return v
 			}
 		}
 	}
 	return nil
 }
+
+// isCatch: what an xsl:try declares is not visible in its xsl:catch elements
+// (XSLT 3.0 §8.3, §9.7).
+func isCatch(el *xmltree.Node) bool { return el.Local() == "catch" && el.Space() == NS }
 
 // nsScope returns the innermost element around el, or el, that declares a
 // namespace (or keeps out those of its ancestors): what el.LookupPrefix
@@ -343,6 +350,10 @@ func (c *compiler) checkAs(el *xmltree.Node, as string) error {
 		}
 	}
 	err := checkAs(el, as)
+	if err == nil && strings.Contains(as, "(") && strings.Contains(as, ",") && !inForwardsCompatScope(el) {
+		// The type an element or attribute test names must exist, too.
+		_, err = c.parseXPathFor(el, "() instance of "+as)
+	}
 	if err == nil && plain && schemaForElement(el) == nil {
 		c.memo.types[c.memo.typeAt&3] = memoType{as, nsScope(el)}
 		c.memo.typeAt++
@@ -365,6 +376,9 @@ func declAround(el *xmltree.Node, uri, local string) *xmltree.Node {
 			case "stylesheet", "transform", "package", "override":
 				return nil // e is a declaration of its own
 			}
+		}
+		if isCatch(e) {
+			continue
 		}
 		var last *xmltree.Node
 		for _, s := range e.Parent.Children {

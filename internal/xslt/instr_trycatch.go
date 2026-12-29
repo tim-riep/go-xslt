@@ -232,7 +232,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		bind(0, xpath.NewQName(code))
 	}
 	if cat.uses[1] {
-		bind(1, xpath.NewString(tcErrorDescription(tryErr)))
+		bind(1, tcErrorDescription(tryErr, code))
 	}
 	if cat.uses[2] {
 		bind(2, value)
@@ -273,15 +273,18 @@ func tcErrorParts(err error) (xmltree.Name, xpath.Object) {
 	return xmltree.Name{Space: tcErrNS, Local: code, Prefix: "err"}, xpath.Sequence{}
 }
 
-// tcErrorDescription is $err:description (XSLT 3.0 §8.3): for a structured
-// error raised with a description (fn:error's second argument) it is that
-// description itself, not the flat "err:CODE: description" message.
-func tcErrorDescription(err error) string {
+// tcErrorDescription is $err:description (XSLT 3.0 §8.3): the message of the
+// error without its code, which $err:code has. For an error raised by fn:error
+// it is what the call gave, or the empty sequence.
+func tcErrorDescription(err error, code xmltree.Name) xpath.Object {
 	var xe *xpath.Error
-	if errors.As(err, &xe) && xe.Desc != "" {
-		return xe.Desc
+	if errors.As(err, &xe) {
+		if xe.Desc == "" {
+			return xpath.Sequence{}
+		}
+		return xpath.NewString(xe.Desc)
 	}
-	return err.Error()
+	return xpath.NewString(strings.TrimPrefix(err.Error(), "err:"+code.Local+": "))
 }
 
 // tcErrorLocation reports $err:module / $err:line-number / $err:column-number.

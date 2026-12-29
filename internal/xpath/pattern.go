@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -284,10 +285,12 @@ func parsePatternWithSchema(src string, sn SchemaNameLookup) (*Pattern, error) {
 
 func parsePatternNames(src string, sn SchemaNameLookup, names *NameUses) (*Pattern, error) {
 	// The room for the one alternative most patterns have comes with the pattern.
-	one := &struct {
-		Pattern
-		first [1]*PathExpr
-	}{}
+	var one *onePattern
+	if m := names.memory(); m != nil {
+		one = m.patterns.New()
+	} else {
+		one = new(onePattern)
+	}
 	pat := &one.Pattern
 	pat.src, pat.alts = src, one.first[:0]
 	var buf [4]string
@@ -596,7 +599,9 @@ func patternAlternatives(src string) []string { return appendAlternatives(nil, s
 
 func appendAlternatives(out []string, src string) []string {
 	var buf [4]string
-	for _, alt := range appendTopLevelUnion(buf[:0], src) {
+	alts := appendTopLevelUnion(buf[:0], src)
+	out = slices.Grow(out, len(alts))
+	for _, alt := range alts {
 		if inner, ok := stripOuterParens(alt); ok {
 			out = appendAlternatives(out, inner)
 			continue
@@ -914,14 +919,14 @@ func (ctx *Context) startHolds(ex Expr, v Object, n *xmltree.Node) bool {
 func holdsNode(v Object, n *xmltree.Node) bool {
 	if ns, ok := v.(NodeSet); ok {
 		for _, m := range ns {
-			if m == n {
+			if sameNode(m, n) {
 				return true
 			}
 		}
 		return false
 	}
 	for _, it := range Items(v) {
-		if m, ok := it.(*xmltree.Node); ok && m == n {
+		if m, ok := it.(*xmltree.Node); ok && sameNode(m, n) {
 			return true
 		}
 	}
@@ -1090,7 +1095,11 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	if n.Parent == nil || step.Axis == "self" {
 		cands = []*xmltree.Node{n}
 	} else {
-		for _, s := range axisNodes(step.Axis, n.Parent) {
+		on := axisNodes(step.Axis, n.Parent)
+		if step.Axis == "namespace" {
+			on = namespaceNodes(n.Parent) // n is among them
+		}
+		for _, s := range on {
 			ok, err := matchTest(&step.Test, step.Axis, s, ctx)
 			if err != nil {
 				return false, err
@@ -1102,7 +1111,7 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	}
 	pos := 1
 	for i, s := range cands {
-		if s == n {
+		if sameNode(s, n) {
 			pos = i + 1
 			break
 		}
@@ -1163,7 +1172,7 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 		*memo = keptMemo{used: memo.used, step: step, parent: n.Parent, last: ch[len(ch)-1], nch: len(ch), kept: newNodeLookup(cands)}
 	}
 	for _, s := range cands {
-		if s == n {
+		if sameNode(s, n) {
 			return true, nil
 		}
 	}

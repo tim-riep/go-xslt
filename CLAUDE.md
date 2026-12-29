@@ -656,8 +656,8 @@ Desktop GUI (**run from `desktop/`**):
   `desktop/frontend/package-lock.json`) plus the hand-kept
   `desktop/licenses/extra.json` for what no manifest knows (the project, the Go
   standard library, embedded data such as the Unicode UCD behind
-  `regex_blocks_ucd.go`, copied code such as the Sun notice on `exp.go`'s
-  `math.Exp`, the Inter font). `go run ./scripts/licenses` regenerates
+  `regex_blocks_ucd.go`, the Sun notice on functions of Go's `math`
+  package, the Inter font). `go run ./scripts/licenses` regenerates
   `desktop/licenses/{go,npm,project}`, `licenses_gen.go` (the Licenses view's
   list), `NOTICE`, `THIRD-PARTY-LICENSES.md` (a release attachment),
   `desktop/LICENSE` and the license beside the font; never edit those by hand.
@@ -832,8 +832,12 @@ Desktop GUI (**run from `desktop/`**):
   difference have bitten: converting a NaN/huge float64 to int is
   implementation-defined (0 on arm64, MinInt64 on amd64 — `fnSubstring`
   clamps as float first), and `math.Exp` is assembly on amd64 whose result
-  depends on CPU FMA support (`exactExp` in `internal/xpath/exp.go`, a copy of
-  Go's portable code with products wrapped in `float64()` against fusing).
+  depends on CPU FMA support, while arm64 fuses `a*b+c` (so the functions of
+  math: are our own, `internal/xpath/mathfn.go`, with products wrapped in
+  `float64()` against fusing: never call math.Sin, math.Log, math.Pow … for a
+  result). An int has 32 bits on some platforms: CI builds for 386
+  (`GOARCH=386 go vet ./...`), and the tests run there too, so a number that may
+  be large is an int64 until it is known to fit (`farPosition`, `maxPageArith`).
   Check a numeric change with a `GOARCH=amd64` build too (runs under
   Rosetta, which lacks FMA — the worst case).
 - `cmd/go-xslt` is the CLI (`transform|validate|xpath|version`) in the
@@ -1862,7 +1866,7 @@ Desktop GUI (**run from `desktop/`**):
   function CALLED from the merge-action (`funcDepth`, counted from the
   xsl:merge). `quotient.go` gives `NewDecimal`'s digits for a quotient without an
   end from 64-bit arithmetic, or declines (`TestQuotient…`). `pow` and `log10`
-  (exp.go) are used for math:pow, math:exp10 and math:log10: never math.Pow
+  (mathfn.go) are used for math:pow, math:exp10 and math:log10: never math.Pow
   there. Atomizing a function or map is FOTY0013. Tests: typed_items_test.go
   (internal/xslt), corrections_test.go (internal/xpath).
 - **Round 39's rules** (constructed content, garbage in grouping and merging).
@@ -2484,6 +2488,55 @@ Desktop GUI (**run from `desktop/`**):
   Deliberately more lenient than the letter: particlesZ001 (an element for a choice
   that repeats without bound). Compared with a second validator on 100,000 random
   pairs; `TestParticleRestriction10`, `TestParticleRestrictionIsSound`.
+- **Round 71's rules** (what a stylesheet may contain; the W3C suite's stylesheets
+  changed at random and compared with another processor). *Every module* is checked:
+  `compiler.moduleRoots`, not only one without an xsl:include. *Content* of the XSLT
+  elements is `contentSummaries` (internal/xslt/contentgrammar.go), written as the
+  syntax boxes of the specification write it, checked in order by
+  `checkContentOrder`, a later version included (§3.10 excuses unknown attributes,
+  declarations and instructions only); fixed attribute values are `vTokenAttrs`: a new
+  element or attribute goes into both. *Absent focus*: an initial template without a
+  source has `noFocus` (XPDY0002). A map or function has no string value anywhere
+  (`rejectFunctionItems`). What an xsl:try declares is not seen by its xsl:catch
+  (`isCatch`); `$err:description` is the message WITHOUT the code. An error in a key's
+  `use` is one of the lookup; in its `match` it is none. The type named in an `@as`
+  test must exist (`checkAs`). *1.0 behavior*: an argument is converted only where it is
+  not of the expected type, so `()` stays empty for an optional one; arithmetic
+  converts only what `bc10Converted` lists (dates and durations stay), and an empty
+  operand gives NaN (`noOperand`); a string is compared with anything as a string; keys
+  one of whose declarations has it compare strings (`keyBC`, `keyStringsBC`, §20.2.2);
+  a number that is none is "NaN" in its place of the format. *Namespaces*: those of
+  extension elements are excluded from the result (`extensionURIsAt`); a prefix out of
+  scope is undeclared under XML 1.1 (`undeclareOutOfScope`); an element without a prefix
+  keeps none. A Content-Type meta that the serializer replaces is dropped
+  (`isReplacedMeta`). `resolve-uri` with a base that is none is FORG0002 (one argument,
+  no static base: FONS0005), a collation named "" is FOCH0002. Differences to the
+  other processor that the text settles: `match="()"` is no pattern, a variable nobody
+  reads may be an error, assertions are enabled. Tests: content_rules_test.go,
+  serialize_names_test.go.
+- **Round 72's rules** (expressions of the QT3 suite changed at random and compared
+  with another processor; compile time; 32-bit platforms). *Validation of modules*
+  (internal/xslt/validate.go) reads sets, not lists: an XSLT element has an `id`,
+  `elemSet` is a set of them, an attribute a `bit` in the masks of its `vSpec`; the
+  spec of an element is looked up once per name (`specCache`). The flags
+  `shadowSeen`, `ambientSeen` and `exclSeen`, set in the static pass, say whether any
+  module has a shadow attribute, one of the "ambient" ones or excluded prefixes: a new
+  way of reading a module must set them (loader.go does for embedded ones).
+  *Slabs* (internal/slab): instructions and expressions of a stylesheet live as long as
+  it does, so the compiler takes them from `compileMemory` and gives the parser an
+  `ExprMemory` through `NameUses.Memory`; no other caller of the parser may, since a
+  block lives as long as one of its elements. *Namespace nodes* an element inherits are
+  made anew whenever the axis asks (nsnodes.go), so there may be several `*Node` for
+  one node: identity is `sameNode` and the set of nodes is `nodeSet`, never `==` or a
+  `map[*xmltree.Node]` where a namespace node can come. *Math* (mathfn.go): the
+  functions are rounded correctly from twice the precision and give the same on every
+  platform; never the functions of package math, whose results differ. *XSD version*:
+  1.1 unless the host says 1.0 (`Context.XSDVersion`; `xsl:xsd-version`). *Options* of
+  the JSON functions, map:merge and fn:serialize are converted by the function
+  conversion rules (F&O 3.1 §1.5): `stringOption`, `jsBoolOption`, `optionAtom`. *32
+  bits*: `int` may have 32 bits, so a position is taken with `sqToInt`, `farPosition` or
+  `positionalIndex`, which clamp, and dates and durations count in int64; CI vets for
+  GOARCH=386. Tests: mathfn_test.go, hugenumbers_test.go, nsnodes_test.go, slab_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

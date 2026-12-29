@@ -17,3 +17,19 @@ func TestContentTypeInXMLHead(t *testing.T) {
 		}
 	}
 }
+
+// The element belongs to the namespace of the head, so it needs its prefix where
+// prefixes are kept.
+func TestContentTypeUnderPrefix(t *testing.T) {
+	const at = ` http-equiv="Content-Type" content="text/html; charset=UTF-8"`
+	const src = "<h:html xmlns:h='" + xhtmlNS + "'><h:head><h:meta http-equiv='content-type' content='x'/><h:title/></h:head></h:html>"
+	for _, c := range []struct{ method, version, want string }{
+		{"xhtml", "4.01", `<h:html xmlns:h="` + xhtmlNS + `"><h:head><h:meta` + at + ` /><h:title></h:title></h:head></h:html>`},
+		{"html", "4.01", `<h:html xmlns:h="` + xhtmlNS + `"><h:head><h:meta` + at + `/><h:title/></h:head></h:html>`},
+		{"xhtml", "5", `<!DOCTYPE html><html xmlns="` + xhtmlNS + `"><head><meta` + at + ` /><title></title></head></html>`},
+	} {
+		if got := ser(t, src, SerializeOptions{Method: c.method, HTMLVersion: c.version, IncludeContentType: true}); got != c.want {
+			t.Errorf("%s %s: %s, want %s", c.method, c.version, got, c.want)
+		}
+	}
+}

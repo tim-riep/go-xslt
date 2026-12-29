@@ -124,6 +124,7 @@ func rdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 		for _, tok := range xmltree.Fields(v) {
 			n.useCMaps = append(n.useCMaps, clarkName(resolveQName(el, tok)))
 		}
+		c.charMapUsers = append(c.charMapUsers, n)
 	}
 	for _, name := range rdExtraAttrNames {
 		if v, ok := el.AttrLocal(name); ok {

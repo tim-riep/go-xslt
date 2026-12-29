@@ -69,7 +69,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 		if child.Space() == NS && (child.Local() == "import" || child.Local() == "include") {
 			// The include/import element is consumed here, so validate it now
 			// (empty content, no stray attributes — XTSE0260/XTSE0090).
-			if err := validateXSLTElement(child); err != nil {
+			if err := validateAlone(child); err != nil {
 				return nil, err
 			}
 			href, _ := child.AttrLocal("href")
@@ -178,6 +178,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 	// This module sits above everything gathered so far, all of which it
 	// imported (directly, or indirectly through an xsl:include).
 	mods = append(mods, modChildren{children: own, baseDir: baseDir, importLo: 0})
+	c.moduleRoots = append(c.moduleRoots, root)
 	return mods, nil
 }
 
@@ -189,7 +190,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 //
 // What a name means across the boundary is settled in link.go.
 func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool) ([]modChildren, []*xmltree.Node, error) {
-	if err := validateXSLTElement(el); err != nil {
+	if err := validateAlone(el); err != nil {
 		return nil, nil, err
 	}
 	name, _ := el.AttrLocal("name")
@@ -244,7 +245,7 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool) ([]
 			// xsl:accept only adjusts the visibility a component is accepted
 			// with; since every component of a used package is already
 			// visible here, there is nothing to do beyond validating it.
-			if err := validateXSLTElement(ch); err != nil {
+			if err := validateAlone(ch); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -441,6 +442,7 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 		if err := c.applyStatic(el, false); err != nil {
 			return nil, "", "", err
 		}
+		c.exclSeen = true // the module's root lies deeper than elsewhere
 		// An embedded module may carry xml:base (include-0103), which governs
 		// how ITS own xsl:include/import hrefs resolve.
 		return el, embeddedBaseDir(el, filepath.Dir(abs)), abs, nil

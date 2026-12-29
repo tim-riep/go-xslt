@@ -1,6 +1,7 @@
 package xsd
 
 import (
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -257,7 +258,7 @@ func occursValue(s string) (int, bool) {
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
-		return 1 << 60, true
+		return math.MaxInt >> 3, true
 	}
 	return n, true
 }
@@ -277,7 +278,7 @@ func checkOccurs(el *xmltree.Node) error {
 	if v, ok := el.AttrLocal("maxOccurs"); ok {
 		switch cv := applyWhiteSpace("collapse", v); cv {
 		case "unbounded":
-			maxV = 1 << 62
+			maxV = math.MaxInt
 		default:
 			n, valid := occursValue(cv)
 			if !valid {

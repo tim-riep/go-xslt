@@ -295,7 +295,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 			// The module list compile validates is reached through a
 			// module's children, of which there are none now: check the
 			// element itself here.
-			return validateTree(root, false)
+			return validateTree(root)
 		}
 	}
 	// In the principal module every other top-level element's use-when (and
@@ -539,6 +539,7 @@ func (c *compiler) expandShadowAttrs(el *xmltree.Node) error {
 	if !has {
 		return nil
 	}
+	c.shadowSeen = true
 	for _, a := range append([]*xmltree.Node(nil), el.Attrs...) {
 		if !strings.HasPrefix(a.Local(), "_") || len(a.Local()) < 2 {
 			continue
@@ -664,7 +665,8 @@ func (c *compiler) pruneChild(ch *xmltree.Node) (bool, error) {
 		// both whether there is a shadow attribute and the use-when; with
 		// a shadow attribute present the use-when is read again after the
 		// expansion, which may have produced it.
-		hasShadow, uw, ok := pruneAttrs(ch)
+		hasShadow, ambient, excl, uw, ok := pruneAttrs(ch)
+		c.ambientSeen, c.exclSeen = c.ambientSeen || ambient, c.exclSeen || excl || hasShadow
 		if hasShadow {
 			if err := c.expandShadowAttrs(ch); err != nil {
 				return false, err
@@ -800,6 +802,9 @@ func resolveShadowAttrs(node *xmltree.Node, staticParams map[string]xpath.Object
 		}
 	}
 	for _, ch := range node.Children {
+		if ch.Kind != xmltree.KindElement {
+			continue
+		}
 		if err := resolveShadowAttrs(ch, staticParams); err != nil {
 			return err
 		}
@@ -810,24 +815,40 @@ func resolveShadowAttrs(node *xmltree.Node, staticParams map[string]xpath.Object
 // useWhenAttr returns the use-when expression of an element: the no-namespace
 // "use-when" on XSLT elements, or "xsl:use-when" on literal result elements.
 // pruneAttrs reports, in one pass over el's attributes, whether one is a
-// shadow attribute (expandShadowAttrs' test) and the use-when attribute
-// (useWhenAttr's: the first of its name).
-func pruneAttrs(el *xmltree.Node) (hasShadow bool, useWhen string, ok bool) {
+// shadow attribute (expandShadowAttrs' test), whether one may be of those that
+// scanStaticAttrs looks for, or names prefixes (excl), and the use-when attribute (useWhenAttr's: the
+// first of its name).
+func pruneAttrs(el *xmltree.Node) (hasShadow, ambient, excl bool, useWhen string, ok bool) {
 	xsltElem := el.Space() == NS
 	for _, a := range el.Attrs {
 		nm := a.NameRef
 		if nm == nil || len(nm.Local) < 2 {
 			continue
 		}
-		if b := nm.Local[0]; b == '_' {
+		switch nm.Local[0] {
+		case '_':
 			hasShadow = true
-		} else if b == 'u' && !ok && nm.Local == "use-when" {
-			if xsltElem && nm.Space == "" || !xsltElem && nm.Space == NS {
+		case 'u':
+			if !ok && nm.Local == "use-when" && (xsltElem && nm.Space == "" || !xsltElem && nm.Space == NS) {
 				useWhen, ok = a.Value, true
 			}
+		case 'e':
+			excl = excl || nm.Local == "exclude-result-prefixes" || nm.Local == "extension-element-prefixes"
+		case 'x', 'd', 'v', 'b':
+			ambient = ambient || isAmbientName(nm.Local)
 		}
 	}
 	return
+}
+
+// isAmbientName reports whether local is the name of an attribute that
+// scanStaticAttrs looks for.
+func isAmbientName(local string) bool {
+	switch local {
+	case "xpath-default-namespace", "base", "default-collation", "version":
+		return true
+	}
+	return false
 }
 
 func useWhenAttr(el *xmltree.Node) (string, bool) {

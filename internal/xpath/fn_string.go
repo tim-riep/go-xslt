@@ -48,7 +48,7 @@ func fnContainsToken(c *Context, a []Object) (Object, error) {
 		return 1
 	}
 	if len(a) > 2 {
-		coll, err := collationArg(arg(a, 2))
+		coll, err := collationArg(c, arg(a, 2))
 		if err != nil {
 			return nil, err
 		}
@@ -114,7 +114,7 @@ func fnCodepointsToString(c *Context, a []Object) (Object, error) {
 		if at, ok := it.(*Atomic); ok && !at.IsNumeric() && at.T != XSuntypedAtomic {
 			return nil, fmt.Errorf("err:XPTY0004: codepoints-to-string expects xs:integer*, got %s", at.T)
 		}
-		cp := int64(itemNumber(it))
+		cp := sqToInt(it)
 		// FOCH0001: each code point must be a legal XML character per the
 		// Char production of the host's declared XML version
 		// (K-CodepointToStringFunc-8/8a/11/11b/12/12b, cbcl-codepoints-to-
@@ -149,8 +149,11 @@ func fnCodepointsToString(c *Context, a []Object) (Object, error) {
 func fnCompare(c *Context, a []Object) (Object, error) {
 	var cmpFn func(a, b string) int
 	if len(a) >= 3 {
-		var err error
-		if cmpFn, err = resolveCollator(ToString(arg(a, 2))); err != nil {
+		uri, err := collationURI(c, arg(a, 2))
+		if err == nil {
+			cmpFn, err = resolveCollator(uri)
+		}
+		if err != nil {
 			return nil, err
 		}
 	} else if coll := ctxCollation(c); coll != nil {
@@ -236,7 +239,10 @@ func fnNormalizeUnicode(c *Context, a []Object) (Object, error) {
 func fnCollationKey(c *Context, a []Object) (Object, error) {
 	coll := ""
 	if len(a) >= 2 {
-		coll = ToString(arg(a, 1))
+		var err error
+		if coll, err = collationURI(c, arg(a, 1)); err != nil {
+			return nil, err
+		}
 	}
 	keyer, err := resolveCollationKeyer(coll)
 	if err != nil {

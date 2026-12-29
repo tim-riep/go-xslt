@@ -720,11 +720,9 @@ func jsReadOptions(o Object) (jsOptions, error) {
 	if !ok {
 		return opts, nil
 	}
-	if dv := m.Get(NewString("duplicates")); !jsIsEmpty(dv) {
-		if a, ok := firstItem(dv).(*Atomic); ok && !isStringType(a.T) && a.T != XSuntypedAtomic && a.T != XSanyURI {
-			return opts, fmt.Errorf("err:XPTY0004: the option 'duplicates' is a string, not %s", a.T)
-		}
-		d := itemString(firstItem(dv))
+	if d, present, err := stringOption(m, "duplicates"); err != nil {
+		return opts, err
+	} else if present {
 		switch d {
 		case "reject", "use-first", "use-last", "use-any":
 			opts.duplicates = d
@@ -748,22 +746,86 @@ func jsReadOptions(o Object) (jsOptions, error) {
 			opts.escape = b
 		}
 	}
-	if fv := m.Get(NewString("fallback")); !jsIsEmpty(fv) {
-		fn, isFn := firstItem(fv).(*Function)
-		if !isFn {
-			return opts, fmt.Errorf("err:XPTY0004: option \"fallback\" must be a function")
-		}
-		if fn.Arity != 1 {
-			return opts, fmt.Errorf("err:XPTY0004: the fallback function must have arity 1")
-		}
-		// fallback is only meaningful with escape=false; combining it with
-		// escape=true is an error (json-doc-027).
-		if ev := m.Get(NewString("escape")); !jsIsEmpty(ev) && ToBool(ev) {
-			return opts, fmt.Errorf("err:FOJS0005: options \"escape\" and \"fallback\" cannot be combined")
-		}
-		opts.fallback = fn
+	fn, err := jsFallbackOption(m)
+	if err != nil {
+		return opts, err
 	}
+	opts.fallback = fn
 	return opts, nil
+}
+
+// stringOption reads the option key of an options map whose type is xs:string
+// (F&O 3.1 §1.5: converted by the function conversion rules). It reports whether
+// the option was given at all.
+func stringOption(m *Map, key string) (val string, present bool, err error) {
+	k := NewString(key)
+	if !m.Contains(k) {
+		return "", false, nil
+	}
+	atom, n, err := optionAtom(m.Get(k))
+	if err != nil {
+		return "", true, err
+	}
+	if n != 1 {
+		return "", true, fmt.Errorf("err:XPTY0004: option %q must be a single xs:string", key)
+	}
+	switch a := atom.(type) {
+	case string:
+		return a, true, nil
+	case *Atomic:
+		if isStringType(a.T) || a.T == XSuntypedAtomic || a.T == XSanyURI {
+			return a.Lexical(), true, nil
+		}
+		return "", true, fmt.Errorf("err:XPTY0004: option %q must be an xs:string, not %s", key, a.T)
+	}
+	return "", true, fmt.Errorf("err:XPTY0004: option %q must be an xs:string", key)
+}
+
+// optionAtom atomizes the value of an option and returns the first item and the
+// number of items.
+func optionAtom(v Object) (Item, int, error) {
+	switch v := v.(type) {
+	case *Atomic:
+		return v, 1, nil
+	case Sequence:
+		if len(v) == 1 {
+			if a, ok := v[0].(*Atomic); ok {
+				return a, 1, nil
+			}
+		}
+	}
+	atoms, err := Atomize(v)
+	if err != nil || len(atoms) == 0 {
+		return nil, 0, err
+	}
+	return atoms[0], len(atoms), nil
+}
+
+// jsFallbackOption reads the option "fallback" of the JSON functions, one function
+// of one argument (json-to-xml-error-041; a map is such a function), which makes
+// sense only without escape=true (json-doc-027, json-to-xml-027).
+func jsFallbackOption(m *Map) (*Function, error) {
+	k := NewString("fallback")
+	if !m.Contains(k) {
+		return nil, nil
+	}
+	items := Items(m.Get(k))
+	if len(items) != 1 {
+		return nil, fmt.Errorf("err:XPTY0004: option \"fallback\" must be a single function")
+	}
+	fn, ok := asFunc(items[0])
+	if !ok {
+		return nil, fmt.Errorf("err:XPTY0004: option \"fallback\" must be a function")
+	}
+	if fn.Arity != 1 {
+		return nil, fmt.Errorf("err:XPTY0004: the fallback function must have arity 1")
+	}
+	if esc, _, err := jsBoolOption(m, "escape"); err != nil {
+		return nil, err
+	} else if esc {
+		return nil, fmt.Errorf("err:FOJS0005: options \"escape\" and \"fallback\" cannot be combined")
+	}
+	return fn, nil
 }
 
 // jsBoolOption reads one xs:boolean-valued entry from a JSON function's option
@@ -775,11 +837,14 @@ func jsBoolOption(m *Map, key string) (val, present bool, err error) {
 	if !m.Contains(k) {
 		return false, false, nil
 	}
-	items := Items(m.Get(k))
-	if len(items) != 1 {
+	item, n, err := optionAtom(m.Get(k))
+	if err != nil {
+		return false, true, err
+	}
+	if n != 1 {
 		return false, true, fmt.Errorf("err:XPTY0004: option %q must be a single xs:boolean", key)
 	}
-	switch b := items[0].(type) {
+	switch b := item.(type) {
 	case bool:
 		return b, true, nil
 	case *Atomic:
@@ -1423,7 +1488,13 @@ func serSetMapValue(p *serParams, name string, v Object) error {
 	if len(items) > 1 {
 		return fmt.Errorf("err:XPTY0004: serialize: %s must be a single item, got %d", name, len(items))
 	}
-	it := items[0]
+	it, n, err := optionAtom(v)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("err:XPTY0004: serialize: %s must be a single item, got %d", name, n)
+	}
 	boolLex := func(b bool) string {
 		if b {
 			return "yes"
@@ -1448,18 +1519,38 @@ func serSetMapValue(p *serParams, name string, v Object) error {
 		}
 		return fmt.Errorf("err:XPTY0004: serialize: %s must be an xs:boolean", name)
 	}
-	if name == "html-version" {
-		if a, ok := it.(*Atomic); !ok || !a.IsNumeric() {
-			return fmt.Errorf("err:XPTY0004: serialize: html-version must be numeric")
+	a, isAtom := it.(*Atomic)
+	if name == "html-version" { // xs:decimal?, no promotion from a double or a string
+		if isAtom && a.T == XSuntypedAtomic {
+			d, err := CastTo(a, XSdecimal)
+			if err != nil {
+				return err
+			}
+			return serApply(p, name, itemString(d))
+		}
+		if !isAtom || a.T != XSdecimal && !isIntegerType(a.T) {
+			return fmt.Errorf("err:XPTY0004: serialize: html-version must be an xs:decimal")
+		}
+		return serApply(p, name, itemString(it))
+	}
+	isMethod := name == "method" || name == "json-node-output-method"
+	if serStdParams[name] && !(isMethod && isAtom && a.T == XSqname) {
+		// The other ones are strings; a method may be a QName as well (F&O 3.1
+		// §14.1.3; the values are converted by the option parameter conventions,
+		// §1.5, that is by the function conversion rules).
+		if isAtom && !isStringType(a.T) && a.T != XSuntypedAtomic && a.T != XSanyURI {
+			return fmt.Errorf("err:XPTY0004: serialize: %s must be an xs:string", name)
+		}
+		if _, ok := it.(string); !ok && !isAtom {
+			return fmt.Errorf("err:XPTY0004: serialize: %s must be an xs:string", name)
 		}
 	}
-	if name == "method" || name == "json-node-output-method" {
+	if isMethod {
 		// The methods without a namespace are those of the specification (F&O
 		// 3.1 §14.1.3, note 2; Serialization 3.1 §3); json and adaptive write no node.
-		a, _ := it.(*Atomic)
 		switch m := itemString(it); {
-		case a != nil && a.T == XSqname && a.qnv().Space != "":
-		case a != nil && a.T == XSqname,
+		case isAtom && a.T == XSqname && a.qnv().Space != "":
+		case isAtom && a.T == XSqname,
 			!slices.Contains([]string{"xml", "xhtml", "html", "text", "json", "adaptive"}, m),
 			name != "method" && (m == "json" || m == "adaptive"):
 			return fmt.Errorf("err:SEPM0016: serialize: invalid %s %q", name, m)
@@ -1486,6 +1577,9 @@ func serReadParams(o Object) (serParams, error) {
 				continue
 			}
 			if name == "use-character-maps" {
+				if len(Items(m.Get(k))) == 0 {
+					continue
+				}
 				cm, ok := firstItem(m.Get(k)).(*Map)
 				if !ok {
 					return p, fmt.Errorf("err:XPTY0004: use-character-maps must be a map")
@@ -2341,23 +2435,12 @@ func fnJSXMLToJSON(ctx *Context, args []Object) (Object, error) {
 	// xs:boolean.
 	indent := false
 	if len(args) > 1 {
-		if m, ok := arg(args, 1).(*Map); ok && m.Contains(NewString("indent")) {
-			iv := m.Get(NewString("indent"))
-			items := Items(iv)
-			if len(items) != 1 {
-				return nil, fmt.Errorf("err:XPTY0004: xml-to-json 'indent' option must be a single xs:boolean")
+		if m, ok := firstItem(arg(args, 1)).(*Map); ok {
+			b, _, err := jsBoolOption(m, "indent")
+			if err != nil {
+				return nil, err
 			}
-			switch it := items[0].(type) {
-			case bool:
-				indent = it
-			case *Atomic:
-				if it.T != XSboolean {
-					return nil, fmt.Errorf("err:XPTY0004: xml-to-json 'indent' option must be an xs:boolean")
-				}
-				indent = it.Bool()
-			default:
-				return nil, fmt.Errorf("err:XPTY0004: xml-to-json 'indent' option must be an xs:boolean")
-			}
+			indent = b
 		}
 	}
 	root := ns[0]
@@ -2602,17 +2685,11 @@ func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 			}
 			// json-to-xml accepts only reject|use-first|retain for duplicates
 			// (use-last/use-any are parse-json-only → FOJS0005, json-to-xml-error-040).
-			if dv := m.Get(NewString("duplicates")); !jsIsEmpty(dv) {
+			if d, present, err := stringOption(m, "duplicates"); err != nil {
+				return nil, err
+			} else if present {
 				dupGiven = true
-				switch it := firstItem(dv).(type) {
-				case *Atomic:
-					if !isStringType(it.T) && it.T != XSuntypedAtomic && it.T != XSanyURI {
-						return nil, fmt.Errorf("err:XPTY0004: the option 'duplicates' is a string, not %s", it.T)
-					}
-				case bool, float64:
-					return nil, fmt.Errorf("err:XPTY0004: the option 'duplicates' is a string")
-				}
-				switch itemString(firstItem(dv)) {
+				switch d {
 				case "reject":
 					reject = true
 				case "use-first":
@@ -2625,22 +2702,11 @@ func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 					return nil, fmt.Errorf("err:FOJS0005: invalid 'duplicates' value for json-to-xml")
 				}
 			}
-			// A fallback must be a single-argument function (json-to-xml-error-041).
-			if fv := m.Get(NewString("fallback")); !jsIsEmpty(fv) {
-				fn, ok := firstItem(fv).(*Function)
-				if !ok {
-					return nil, fmt.Errorf("err:XPTY0004: 'fallback' must be a function")
-				}
-				if fn.Arity != 1 {
-					return nil, fmt.Errorf("err:XPTY0004: 'fallback' function must have arity 1")
-				}
-				// fallback is only meaningful with escape=false; combining the
-				// two is an error (json-to-xml-027).
-				if ev := m.Get(NewString("escape")); !jsIsEmpty(ev) && ToBool(ev) {
-					return nil, fmt.Errorf("err:FOJS0005: options \"escape\" and \"fallback\" cannot be combined")
-				}
-				opts.fallback = fn
+			fn, err := jsFallbackOption(m)
+			if err != nil {
+				return nil, err
 			}
+			opts.fallback = fn
 		}
 	}
 	// A leading byte order mark is ignored (F&O 3.1 §17.5.4).

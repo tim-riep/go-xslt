@@ -106,7 +106,7 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 	}
 	var coll func(x, y string) int
 	if len(a) >= 2 && !numIsEmpty(arg(a, 1)) {
-		if coll, err = collationArg(a[1]); err != nil {
+		if coll, err = collationArg(c, a[1]); err != nil {
 			return nil, err
 		}
 	} else {
@@ -372,7 +372,7 @@ func fnIndexOf(c *Context, a []Object) (Object, error) {
 	}
 	var coll func(a, b string) int
 	if len(a) >= 3 {
-		if coll, err = collationArg(a[2]); err != nil {
+		if coll, err = collationArg(c, a[2]); err != nil {
 			return nil, err
 		}
 	} else {
@@ -639,8 +639,8 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 				for _, a := range atoms {
 					// Guard the month accumulator against int overflow — a huge
 					// yearMonthDuration total is FODT0002 (cbcl-avg-003).
-					if (a.durv().Months > 0 && tot.Months > math.MaxInt64-a.durv().Months) ||
-						(a.durv().Months < 0 && tot.Months < math.MinInt64-a.durv().Months) {
+					if (a.durv().Months > 0 && tot.Months > math.MaxInt-a.durv().Months) ||
+						(a.durv().Months < 0 && tot.Months < math.MinInt-a.durv().Months) {
 						return nil, fmt.Errorf("err:FODT0002: duration overflow in %s", op)
 					}
 					tot.Months += a.durv().Months
@@ -777,7 +777,7 @@ func fnMinMax(c *Context, op string, a []Object) (Object, error) {
 	var coll func(a, b string) int
 	if len(a) >= 2 {
 		var err error
-		if coll, err = collationArg(a[1]); err != nil {
+		if coll, err = collationArg(c, a[1]); err != nil {
 			return nil, err
 		}
 	} else {
@@ -945,7 +945,7 @@ func fnSort(c *Context, a []Object) (Object, error) {
 	items := Items(arg(a, 0))
 	var coll func(x, y string) int
 	if len(a) >= 2 && !numIsEmpty(arg(a, 1)) {
-		cf, err := collationArg(arg(a, 1))
+		cf, err := collationArg(c, arg(a, 1))
 		if err != nil {
 			return nil, err
 		}
@@ -1018,10 +1018,10 @@ func math1(f func(float64) float64) coreFunc {
 var mathFuncs = map[string]coreFunc{
 	"pi":    func(c *Context, a []Object) (Object, error) { return NewDouble(math.Pi), nil },
 	"sqrt":  math1(math.Sqrt),
-	"sin":   math1(math.Sin),
-	"cos":   math1(math.Cos),
-	"exp":   math1(exactExp),
-	"log":   math1(math.Log),
+	"sin":   math1(sinOf),
+	"cos":   math1(cosOf),
+	"exp":   math1(expOf),
+	"log":   math1(logOf),
 	"log10": math1(log10),
 	"pow": func(c *Context, a []Object) (Object, error) {
 		if numIsEmpty(arg(a, 0)) {
@@ -1149,9 +1149,12 @@ var mapFuncs = map[string]coreFunc{
 		if len(a) >= 2 {
 			// $options as map(*) — when supplied it must be exactly one map
 			// (map-merge-026: an empty second argument is XPTY0004).
-			opt := mapParam(a, 1)
-			if dv := opt.Get(NewString("duplicates")); len(Items(dv)) > 0 {
-				dup = itemString(firstItem(dv))
+			d, present, err := stringOption(mapParam(a, 1), "duplicates")
+			if err != nil {
+				return nil, err
+			}
+			if present {
+				dup = d
 				switch dup {
 				case "use-first", "use-last", "use-any", "reject", "combine":
 				default:

@@ -3,6 +3,7 @@ package xpath
 import (
 	"math"
 	"slices"
+	"strconv"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -694,6 +695,10 @@ func isPlainCall(e Expr, name string) bool {
 // allPositions is predRange's upper bound for "no upper bound".
 const allPositions = math.MaxInt
 
+// farPosition is beyond every position there can be, and an int on every
+// platform: 1<<52, or 1<<30 where an int has 32 bits.
+const farPosition = 1 << (30 + 22*(strconv.IntSize/64))
+
 // predRange evaluates pred, whose shape is not predOther, once — in sub, a
 // context whose Size is the number of items when the shape reads it — and
 // returns the positions it selects, lo to hi: what evaluating it on every
@@ -751,7 +756,7 @@ func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, e
 			if !compact {
 				return 0, 0, false, nil
 			}
-			ends[i] = int(min(max(at, 0), 1<<52))
+			ends[i] = int(min(max(at, 0), farPosition))
 		}
 		return max(ends[0], 1), ends[1], true, nil
 	}
@@ -768,7 +773,7 @@ func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, e
 		f = a
 	case *Atomic:
 		if i, isInt := a.intFast(); isInt && a.T != XSdecimal && a.IsNumeric() {
-			if i > 1<<52 || i < -(1<<52) {
+			if i > farPosition || i < -farPosition {
 				return 0, 0, false, nil
 			}
 			f = float64(i)
@@ -797,7 +802,7 @@ func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, e
 	}
 	// A bound outside the positions there can be is as good as one at their
 	// end, and converts to an int without overflow.
-	f = min(max(f, -1), 1<<52)
+	f = min(max(f, -1), farPosition)
 	switch op {
 	case "=", "eq":
 		if f != math.Trunc(f) {

@@ -136,8 +136,8 @@ func TestStreamMatchesFullMaterialization(t *testing.T) {
 			name: "iterate-running-total",
 			body: `<xsl:iterate select="/data/rec">
         <xsl:param name="n" select="0"/>
-        <xsl:next-iteration><xsl:with-param name="n" select="$n + number(v)"/></xsl:next-iteration>
         <xsl:on-completion>total=<xsl:value-of select="$n"/></xsl:on-completion>
+        <xsl:next-iteration><xsl:with-param name="n" select="$n + number(v)"/></xsl:next-iteration>
       </xsl:iterate>`,
 			wantStream: true,
 		},
@@ -325,8 +325,8 @@ func TestStreamMatchesFullMaterialization(t *testing.T) {
         <xsl:sequence><xsl:for-each select="/data/rec"><xsl:value-of select="@id"/>,</xsl:for-each></xsl:sequence>
         <xsl:sequence><xsl:iterate select="/data/rec">
           <xsl:param name="n" select="0"/>
-          <xsl:next-iteration><xsl:with-param name="n" select="$n + number(v)"/></xsl:next-iteration>
           <xsl:on-completion>|total=<xsl:value-of select="$n"/></xsl:on-completion>
+          <xsl:next-iteration><xsl:with-param name="n" select="$n + number(v)"/></xsl:next-iteration>
         </xsl:iterate></xsl:sequence>
       </xsl:fork>`,
 			wantStream: true,
@@ -402,8 +402,8 @@ func TestStreamMatchesFullMaterialization(t *testing.T) {
 			name: "iterate-param-reading-context-falls-back",
 			body: `<xsl:iterate select="/data/rec">
         <xsl:param name="n" select="count(*)"/>
-        <xsl:next-iteration><xsl:with-param name="n" select="$n + number(v)"/></xsl:next-iteration>
         <xsl:on-completion>total=<xsl:value-of select="$n"/></xsl:on-completion>
+        <xsl:next-iteration><xsl:with-param name="n" select="$n + number(v)"/></xsl:next-iteration>
       </xsl:iterate>`,
 			wantStream: false,
 		},
@@ -592,8 +592,8 @@ func TestStreamIsMemoryBounded(t *testing.T) {
 		return strbSheetHdr + `<xsl:source-document href="` + file + `" streamable="` + streamable + `">
       <xsl:iterate select="/data/rec">
         <xsl:param name="n" select="0"/>
-        <xsl:next-iteration><xsl:with-param name="n" select="$n + number(v)"/></xsl:next-iteration>
         <xsl:on-completion>total=<xsl:value-of select="$n"/></xsl:on-completion>
+        <xsl:next-iteration><xsl:with-param name="n" select="$n + number(v)"/></xsl:next-iteration>
       </xsl:iterate>
     </xsl:source-document>` + "\n" + strbSheetFtr
 	}

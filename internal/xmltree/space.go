@@ -1,7 +1,5 @@
 package xmltree
 
-import "strings"
-
 // White space, for every specification the engine implements, is XML's
 // production S: space, tab, CR and LF and nothing else (XML 1.0 and 1.1 §2.3;
 // XSLT 3.0's whitespace text nodes, fn:normalize-space, the whiteSpace facet,
@@ -29,5 +27,24 @@ func TrimSpace(s string) string {
 
 // Fields splits s at runs of XML white space, like strings.Fields.
 func Fields(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool { return r < 0x80 && IsSpace(byte(r)) })
+	n, in := 0, false
+	for i := 0; i < len(s); i++ {
+		if IsSpace(s[i]) {
+			in = false
+		} else if !in {
+			n, in = n+1, true
+		}
+	}
+	out := make([]string, 0, n) // (as strings.Fields, never nil)
+	for i := 0; i < len(s) && len(out) < n; {
+		for IsSpace(s[i]) {
+			i++
+		}
+		from := i
+		for i < len(s) && !IsSpace(s[i]) {
+			i++
+		}
+		out = append(out, s[from:i])
+	}
+	return out
 }

@@ -40,17 +40,17 @@
       "license": "BSD-3-Clause",
       "kind": "go",
       "source": "https://go.dev/LICENSE",
-      "why": "Linked into every binary (library CLI and desktop app); internal/xpath/exp.go is also a copy of its math.Exp.",
+      "why": "Linked into every binary (library CLI and desktop app).",
       "text": "data/go-stdlib/LICENSE",
       "notice": true
     },
     {
-      "name": "FreeBSD msun e_exp.c (via Go math.Exp)",
+      "name": "FreeBSD msun (via Go math)",
       "version": "",
       "license": "SunPro",
       "kind": "go",
       "source": "https://cgit.freebsd.org/src/tree/lib/msun/src/e_exp.c",
-      "why": "internal/xpath/exp.go copies Go's portable math.Exp, whose algorithm and constants carry this notice.",
+      "why": "Go's math package, linked into every binary, has functions whose algorithms and constants carry this notice.",
       "text": "data/sun-fdlibm/LICENSE",
       "notice": true
     },

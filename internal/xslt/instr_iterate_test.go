@@ -21,10 +21,10 @@ func TestIterate(t *testing.T) {
 			body: `<xsl:template match="/list">
     <xsl:iterate select="n">
       <xsl:param name="sum" select="0"/>
+      <xsl:on-completion>total=<xsl:value-of select="$sum"/></xsl:on-completion>
       <xsl:next-iteration>
         <xsl:with-param name="sum" select="$sum + ."/>
       </xsl:next-iteration>
-      <xsl:on-completion>total=<xsl:value-of select="$sum"/></xsl:on-completion>
     </xsl:iterate>
   </xsl:template>`,
 			src:  `<list><n>1</n><n>2</n><n>3</n><n>4</n></list>`,
@@ -78,10 +78,10 @@ func TestIterate(t *testing.T) {
 			body: `<xsl:template match="/list">
     <xsl:iterate select="n">
       <xsl:param name="count" select="0"/>
+      <xsl:on-completion>done:<xsl:value-of select="$count"/></xsl:on-completion>
       <xsl:next-iteration>
         <xsl:with-param name="count" select="$count + 1"/>
       </xsl:next-iteration>
-      <xsl:on-completion>done:<xsl:value-of select="$count"/></xsl:on-completion>
     </xsl:iterate>
   </xsl:template>`,
 			src:  `<list><n>a</n><n>b</n></list>`,

@@ -866,6 +866,9 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		}
 		xmltree.FinishContent(el)
 		return nil
+	case xmltree.KindNamespace:
+		// A copy of the node, as xsl:copy makes one.
+		return eng.emitNode(node, out, false, false)
 	case xmltree.KindDocument:
 		if out.KeepDocItems() {
 			// Same distinction xsl:copy draws for a document node: in a

@@ -54,7 +54,11 @@ type FuncCall struct {
 // newFuncCall builds a function call node over its arguments, counting the
 // placeholders among them (Holes).
 func newFuncCall(prefix, local string, args []Expr) *FuncCall {
-	n := &FuncCall{Prefix: prefix, Local: local, Args: args}
+	return initFuncCall(new(FuncCall), prefix, local, args)
+}
+
+func initFuncCall(n *FuncCall, prefix, local string, args []Expr) *FuncCall {
+	n.Prefix, n.Local, n.Args = prefix, local, args
 	for _, a := range args {
 		if _, ok := a.(*Placeholder); ok {
 			n.Holes++

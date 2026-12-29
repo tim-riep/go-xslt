@@ -384,14 +384,12 @@ func strMatcherArg(c *Context, a []Object, i int) (*strMatcher, error) {
 		}
 		return nil, nil
 	}
-	uri := xmltree.TrimSpace(stringParam(a, i))
-	if c != nil && uri != "" && c.StaticBase() != "" {
-		if u, err := url.Parse(uri); err == nil && !u.IsAbs() {
-			uri = resolveAgainstBase(c.BaseURI, uri)
-		}
+	uri, err := collationURI(c, arg(a, i))
+	if err != nil {
+		return nil, err
 	}
 	switch uri {
-	case "", collCodepoint:
+	case collCodepoint:
 		return nil, nil
 	case collHTMLCase, collFOTSCaseBlind:
 		return &strMatcher{fold: true}, nil
@@ -625,12 +623,30 @@ func ResolveCollatorKeys(uri string) (compare func(a, b string) int, keys Collat
 	}, nil
 }
 
-func collationArg(o Object) (func(a, b string) int, error) {
-	uri := xmltree.TrimSpace(ToString(o))
-	if uri == "" || uri == collCodepoint {
-		return nil, nil
+func collationArg(c *Context, o Object) (func(a, b string) int, error) {
+	uri, err := collationURI(c, o)
+	if err != nil || uri == collCodepoint {
+		return nil, err
 	}
 	return resolveCollator(uri)
+}
+
+// collationURI reads an explicit $collation argument. A relative reference is
+// resolved against the static base URI (F&O 3.1 §5.3.5; fn-substring-before-23:
+// "collation/codepoint" under http://www.w3.org/2005/xpath-functions/). The
+// zero-length string is one, too, and names no collation; within this package it
+// stands for the default.
+func collationURI(c *Context, o Object) (string, error) {
+	uri := xmltree.TrimSpace(ToString(o))
+	if uri == "" {
+		return "", fmt.Errorf("err:FOCH0002: unsupported collation %q", uri)
+	}
+	if uri != collCodepoint && c != nil && c.StaticBase() != "" {
+		if u, err := url.Parse(uri); err == nil && !u.IsAbs() {
+			uri = resolveAgainstBase(c.BaseURI, uri)
+		}
+	}
+	return uri, nil
 }
 
 // resolveCollationKeyer returns a sort-key function for a collation URI: two

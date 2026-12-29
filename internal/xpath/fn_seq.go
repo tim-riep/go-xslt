@@ -17,13 +17,15 @@ func init() {
 	coreFuncs["deep-equal"] = sqDeepEqual
 }
 
-// sqToInt converts an Object to an int (truncating toward zero).
+// sqToInt converts an Object to an int (truncating toward zero). A number that
+// is no int, or no place in anything, becomes one farther than every place: the
+// conversion of a float64 out of range is a different one on every platform.
 func sqToInt(o Object) int {
 	f := ToNumber(o)
 	if math.IsNaN(f) {
 		return 0
 	}
-	return int(f)
+	return int(min(max(f, -farPosition), farPosition))
 }
 
 // sqIntegerArg reads a $position as xs:integer argument under the function
@@ -185,7 +187,7 @@ func (d deepEq) strEq(a, b string) bool {
 func sqDeepEqual(ctx *Context, args []Object) (Object, error) {
 	var d deepEq
 	if len(args) >= 3 {
-		coll, err := collationArg(args[2])
+		coll, err := collationArg(ctx, args[2])
 		if err != nil {
 			return nil, err
 		}

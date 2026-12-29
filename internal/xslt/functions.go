@@ -155,14 +155,14 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		// — every xsl:key declaration sharing a name must agree, so finding
 		// composite="yes" on any one of them is enough.
 		known := false
-		composite := false
+		composite, bc := false, false
 		collURI := ""
 		ks := eng.keyState()
-		if d := &ks.decl[0]; keyName == d.name {
+		if d := &ks.decl[0]; keyName == d.name && keyName != "" {
 			// A name of the last two calls: what the walk below gathered.
-			known, composite, collURI = true, d.composite, d.coll
-		} else if d := &ks.decl[1]; keyName == d.name {
-			known, composite, collURI = true, d.composite, d.coll
+			known, composite, bc, collURI = true, d.composite, d.bc, d.coll
+		} else if d := &ks.decl[1]; keyName == d.name && keyName != "" {
+			known, composite, bc, collURI = true, d.composite, d.bc, d.coll
 		} else {
 			for _, kd := range eng.sheet.keys {
 				if kd.name == keyName {
@@ -177,7 +177,8 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			}
 			if known {
 				ks.decl[1] = ks.decl[0]
-				ks.decl[0] = keyDecl{keyName, composite, collURI}
+				bc = !composite && eng.keyBC(keyName)
+				ks.decl[0] = keyDecl{keyName, composite, bc, collURI}
 			}
 		}
 		if !known {
@@ -225,7 +226,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			if n.Untyped() {
 				values = append(values, ks.canon(n.StringValue(), collURI))
 			} else {
-				values = keyNodeStrings(values, n)
+				values = keyNodeStrings(values, n, bc)
 				for i, v := range values {
 					values[i] = ks.canon(v, collURI)
 				}
@@ -235,7 +236,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 				if n.Untyped() {
 					values = append(values, n.StringValue())
 				} else {
-					values = keyNodeStrings(values, n)
+					values = keyNodeStrings(values, n, bc)
 				}
 			}
 			for i, v := range values {
@@ -249,7 +250,6 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			// timezone offsets, or NaN, would (mis)match by accident of spelling
 			// (key-069/070); collURI additionally re-canonicalizes string-family
 			// keys per the key's @collation/@default-collation (collations-0105).
-			bc := eng.bc10AtDynamic(env.el)
 			var oneItem [1]xpath.Item
 			var items []xpath.Item
 			switch v := argN(args, 1).(type) {
@@ -259,20 +259,12 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 				oneItem[0] = v
 				items = oneItem[:]
 			default:
-				items = xpath.Items(v)
+				if items = xpath.Items(v); bc {
+					items, _ = xpath.Atomize(v)
+				}
 			}
 			for _, it := range items {
-				if at, ok := it.(*xpath.Atomic); ok && bc && at.IsNumeric() {
-					// XSLT 1.0 key(): the search value is converted with
-					// string() — a number is XPath 1.0's "1", not the decimal's
-					// "1.0" — and compared as text (backwards-038).
-					s := xpath.ToString(xpath.ToNumber(at))
-					// Both spellings: an index entry built from a NUMBER (use="1")
-					// carries the numeric key, one built from text the string key
-					// (backwards-043 vs 038).
-					values = append(values, ks.canon(xpath.KeyString(xpath.NewUntyped(s)), collURI))
-				}
-				values = append(values, ks.canon(xpath.KeyString(it), collURI))
+				values = append(values, ks.canon(keyItemString(it, bc), collURI))
 			}
 		}
 		if len(values) == 1 && scope == nil {
@@ -1601,7 +1593,6 @@ func elementWithID(n *xmltree.Node, id string) *xmltree.Node {
 // xs:dateTimeStamp is XSD 1.1-only and this processor reports XSD 1.1
 // (type-available-0151a).
 func typeAvailable(el *xmltree.Node, uri, local string) bool {
-	f := featuresAt(el)
 	if uri != "http://www.w3.org/2001/XMLSchema" {
 		if is := schemaForElement(el); is != nil {
 			_, ok := is.sch.TypeByName(uri, local)
@@ -1621,21 +1612,11 @@ func typeAvailable(el *xmltree.Node, uri, local string) bool {
 	if _, ok := xpath.AtomTypeByName(local); ok {
 		return true
 	}
-	// The built-in LIST types are types too, and this processor implements
-	// them (xpath's xsListItemType, xsd's builtinList) — but AtomTypeByName
-	// knows only atomic types.
-	//
-	// Gated on the schema-awareness claim because the suite pins both answers:
-	// type-available-0147 (XSLT20+, feature schema_aware) wants true, while
-	// type-available-0148 — spec="XSLT20" exactly, with schema_aware
-	// explicitly NOT satisfied, one of the 31 canary cases — wants false,
-	// XSLT 2.0 §3.13 giving a basic processor only a short list of types
-	// where §3.15 gives a schema-aware one all of XSD Part 2.
-	if f.SchemaAware {
-		switch local {
-		case "NMTOKENS", "IDREFS", "ENTITIES":
-			return true
-		}
+	// The built-in list types are types, too (XSLT 3.0 §3.14), of which
+	// AtomTypeByName knows the atomic ones only.
+	switch local {
+	case "NMTOKENS", "IDREFS", "ENTITIES":
+		return true
 	}
 	return false
 }
@@ -1687,7 +1668,9 @@ func xsltSystemProperty(local string, f Features) string {
 	case "xpath-version":
 		return "3.1"
 	case "xsd-version":
-		return "1.0"
+		// The built-in datatypes (xs:dateTimeStamp among them) and the
+		// schemas of xsl:import-schema are those of XSD 1.1.
+		return "1.1"
 	}
 	return ""
 }

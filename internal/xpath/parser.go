@@ -113,7 +113,14 @@ func parseWithNames(src string, sn SchemaNameLookup, names *NameUses) (*Parsed, 
 	if p.cur().kind != tEOF {
 		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected %s behind the expression", src, p.found())
 	}
-	return &Parsed{root: e, text: src}, nil
+	var out *Parsed
+	if m := names.memory(); m != nil {
+		out = m.parsed.New()
+	} else {
+		out = new(Parsed)
+	}
+	out.root, out.text = e, src
+	return out, nil
 }
 
 type parser struct {
@@ -389,7 +396,7 @@ func (p *parser) parseOr() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		left = &BinaryExpr{Op: "or", L: left, R: right}
+		left = p.newBinary("or", left, right)
 	}
 	return left, nil
 }
@@ -405,7 +412,7 @@ func (p *parser) parseAnd() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		left = &BinaryExpr{Op: "and", L: left, R: right}
+		left = p.newBinary("and", left, right)
 	}
 	return left, nil
 }
@@ -452,7 +459,10 @@ func (p *parser) parseComparison() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &CompareExpr{Kind: kind, Op: op, L: left, R: right, genID: isGenerateIDCall(left) && isGenerateIDCall(right) && (op == "=" || op == "!=" || op == "eq" || op == "ne")}, nil
+	c := p.newCompare()
+	c.Kind, c.Op, c.L, c.R = kind, op, left, right
+	c.genID = isGenerateIDCall(left) && isGenerateIDCall(right) && (op == "=" || op == "!=" || op == "eq" || op == "ne")
+	return c, nil
 }
 
 // isGenerateIDCall reports whether e is an unprefixed fn:generate-id call
@@ -517,7 +527,7 @@ func (p *parser) parseAdditive() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		left = &BinaryExpr{Op: op, L: left, R: right}
+		left = p.newBinary(op, left, right)
 	}
 	return left, nil
 }
@@ -549,7 +559,7 @@ func (p *parser) parseMultiplicative() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		left = &BinaryExpr{Op: op, L: left, R: right}
+		left = p.newBinary(op, left, right)
 	}
 	return left, nil
 }
@@ -565,7 +575,7 @@ func (p *parser) parseUnion() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		left = &UnionExpr{L: left, R: right}
+		left = p.newUnion(left, right)
 	}
 	return left, nil
 }
@@ -777,10 +787,12 @@ func (p *parser) parsePath() (Expr, error) {
 
 func (p *parser) parseLocationPath() (Expr, error) {
 	// Most paths have one step: the room for it comes with the path.
-	one := &struct {
-		PathExpr
-		first [1]*Step
-	}{}
+	var one *onePath
+	if m := p.names.memory(); m != nil {
+		one = m.paths.New()
+	} else {
+		one = new(onePath)
+	}
 	path := &one.PathExpr
 	path.Steps = one.first[:0]
 	switch p.cur().kind {
@@ -814,6 +826,8 @@ func (p *parser) parseLocationPath() (Expr, error) {
 
 // parseRelativeInto consumes '/'/'//' separators and following steps into path.
 func (p *parser) parseRelativeInto(path *PathExpr) error {
+	var few [6]*Step
+	steps := few[:0]
 	for {
 		switch p.cur().kind {
 		case tSlash:
@@ -822,18 +836,31 @@ func (p *parser) parseRelativeInto(path *PathExpr) error {
 			if err != nil {
 				return err
 			}
-			path.Steps = append(path.Steps, step)
+			steps = append(steps, step)
 		case tSlashSlash:
 			p.next()
 			dos := descendantOrSelfStep()
-			path.Steps = append(path.Steps, dos)
+			steps = append(steps, dos)
 			step, err := p.parseStep()
 			if err != nil {
 				return err
 			}
 			fuseSlashSlash(dos, step)
-			path.Steps = append(path.Steps, step)
+			steps = append(steps, step)
 		default:
+			if len(steps) == 0 {
+				return nil
+			}
+			n := len(path.Steps)
+			var all []*Step
+			if m := p.names.memory(); m != nil {
+				all = m.lists.List(n + len(steps))
+			} else {
+				all = make([]*Step, n+len(steps))
+			}
+			copy(all, path.Steps)
+			copy(all[n:], steps)
+			path.Steps = all
 			return nil
 		}
 	}
@@ -953,7 +980,7 @@ func (p *parser) parseStep() (*Step, error) {
 		return &Step{Postfix: e}, nil
 	}
 
-	step := &Step{Axis: "child"}
+	step := p.newStep("child")
 	explicitAxis := true
 	if p.cur().kind == tAt {
 		p.next()
@@ -1388,7 +1415,8 @@ func (p *parser) parseArgList() ([]Expr, error) {
 	if _, err := p.expect(tLParen); err != nil {
 		return nil, err
 	}
-	var args []Expr
+	var few [4]Expr
+	args := few[:0]
 	if p.cur().kind != tRParen {
 		for {
 			// ArgumentPlaceholder "?" (partial application)
@@ -1411,7 +1439,7 @@ func (p *parser) parseArgList() ([]Expr, error) {
 	if _, err := p.expect(tRParen); err != nil {
 		return nil, err
 	}
-	return args, nil
+	return p.exprList(args), nil
 }
 
 // parseMapConstructor parses: map { key : value (, ...)? }
@@ -1613,9 +1641,9 @@ func (p *parser) parsePrimary() (Expr, error) {
 		}
 		return e, nil
 	case tLiteral:
-		return &LiteralExpr{Val: p.next().text}, nil
+		return p.newLiteral(p.next().text), nil
 	case tNumber:
-		return &LiteralExpr{Val: numericLiteral(p.next().text)}, nil
+		return p.newLiteral(numericLiteral(p.next().text)), nil
 	case tDollar:
 		p.next()
 		name, err := p.expect(tName)
@@ -1659,14 +1687,14 @@ func (p *parser) parsePrimary() (Expr, error) {
 		}
 		if uri, local, ok := parseBracedName(name); ok {
 			p.useFunc(bracedName(name), local, len(args))
-			return newFuncCall(bracedPrefixForURI(uri), local, args), nil
+			return p.newCall(bracedPrefixForURI(uri), local, args), nil
 		}
 		prefix, local := splitQName(name)
 		if prefix == "" && reservedFunctionNames[local] {
 			return nil, fmt.Errorf("err:XPST0003: %q is a reserved function name", local)
 		}
 		p.useFunc(prefix, local, len(args))
-		return newFuncCall(prefix, local, args), nil
+		return p.newCall(prefix, local, args), nil
 	}
 	return nil, fmt.Errorf("expected an expression, got %s", p.found())
 }

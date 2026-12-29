@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -882,6 +883,30 @@ func (s *serializer) declare(pfx, uri string, saves *[]nsSave) string {
 	return ` xmlns:` + pfx + `="` + escapeAttr(uri) + `"`
 }
 
+// undeclareOutOfScope undeclares the prefixes that are bound where n begins but
+// not in scope for it (undeclare-prefixes, Serialization 3.1 §5.1.8).
+func (s *serializer) undeclareOutOfScope(n *Node, saves *[]nsSave, decls *strings.Builder) {
+	var gone []string
+	for pfx, uri := range s.prefixes {
+		if pfx == "" || pfx == "xml" || uri == "" {
+			continue
+		}
+		if _, ok := n.LookupPrefix(pfx); !ok {
+			gone = append(gone, pfx)
+		}
+	}
+	sort.Strings(gone)
+	for _, pfx := range gone {
+		decls.WriteString(s.declare(pfx, "", saves))
+	}
+}
+
+// xhtmlNamed reports whether n is in a namespace whose elements the xhtml method
+// recognizes as HTML elements.
+func (s *serializer) xhtmlNamed(n *Node) bool {
+	return n.Space() == "http://www.w3.org/1999/xhtml" || s.html5 && n.Space() == ""
+}
+
 // resolvePrefix picks the serialization prefix for a name in a namespace,
 // declaring the binding if needed: the name's own one, though it may be bound to
 // something else further out. Only where the same start tag needs it for another
@@ -909,6 +934,11 @@ func (s *serializer) resolvePrefix(el *Node, name Name, attr bool, saves *[]nsSa
 		if cur, ok := s.prefixes[name.Prefix]; ok && cur == uri {
 			return name.Prefix
 		}
+	}
+	if name.Prefix == "" && !attr && s.defOK && s.defURI == uri {
+		// A name without a prefix keeps it so, though another prefix may be
+		// bound to its namespace (for an attribute, namespace-3309).
+		return ""
 	}
 	if pfx, ok := s.declared[uri]; ok && !(attr && pfx == "") && s.prefixes[pfx] == uri && name.Prefix == "" {
 		return pfx
@@ -1019,40 +1049,16 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		suppressed = true
 	}
 	// include-content-type: an HTML/XHTML head gets the Content-Type meta
-	// first. For the xhtml method this only applies to a genuinely
-	// XHTML-namespaced head (output-0214/0215: an "alien" namespace root gets
-	// no meta, matching the DOCTYPE rule above).
-	meta := ""
-	isHeadNS := html || n.Space() == "http://www.w3.org/1999/xhtml"
+	// first. For the xhtml method that is a head recognized as an HTML element
+	// (§6): in the XHTML namespace, or in none under HTML 5 (output-0214/0215:
+	// one of another namespace gets no meta, matching the DOCTYPE rule above).
+	isHeadNS := html || s.xhtmlNamed(n)
 	headWantsContentType := htmlish && s.opts.IncludeContentType && strings.EqualFold(n.Local(), "head") && isHeadNS
-	if headWantsContentType {
-		hasExisting := false
-		for _, c := range n.Children {
-			if c.Kind == KindElement && isContentTypeMeta(c) {
-				hasExisting = true
-				break
-			}
-		}
-		if !hasExisting {
-			meta = s.contentTypeMeta()
-			if island {
-				meta = strings.TrimSuffix(meta, ">") + "/>"
-			}
-		}
-	}
-	// A pre-existing <meta http-equiv="Content-Type"> child of such a head
-	// (output-0143/0144/0157/0158) isn't duplicated above; instead its own
-	// "content" attribute is (re)written with the correct value below.
-	fixContentTypeAttr := false
 	// The URI-valued attributes of this HTML element, looked up once per
 	// element (not per attribute); zero for the xml method, which tests
 	// nothing else of it, and for an element with none.
 	var uriAttrs uint32
 	if htmlish {
-		fixContentTypeAttr = s.opts.IncludeContentType && n.Parent != nil &&
-			strings.EqualFold(n.Parent.Local(), "head") &&
-			(html || n.Parent.Space() == "http://www.w3.org/1999/xhtml") &&
-			isContentTypeMeta(n)
 		if !s.opts.NoEscapeURIAttributes && len(n.Attrs) > 0 && (html && !island || !html && !s.alien(n)) {
 			uriAttrs = htmlURIAttrsOf(lowerName(n.Local()))
 		}
@@ -1147,9 +1153,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// undeclares the default" rule below would otherwise catch it) puts the
 	// xmlns="" in the wrong place and, worse, leaves the default prefix in
 	// scope on this element — visible to in-scope-prefixes() when the result
-	// is read back (namespace-0913/0914). Only the default namespace is
-	// handled: undeclaring a PREFIXED namespace needs XML 1.1 syntax, which
-	// the serializer emits only under undeclare-prefixes.
+	// is read back (namespace-0913/0914).
 	//
 	// It is skipped whenever the element's own NAME will settle the default
 	// prefix anyway: a no-namespace name undeclares it just below, and a name
@@ -1160,6 +1164,12 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		if def, _ := n.LookupPrefix(""); s.defOK && s.defURI != def {
 			decls.WriteString(s.declare("", def, &saves))
 		}
+	}
+
+	if n.NSBarrier() && s.opts.UndeclarePrefixes && s.xmlVersion11() && !htmlish {
+		// The same for the prefixes, which XML 1.1 can undeclare
+		// (namespace-2603).
+		s.undeclareOutOfScope(n, &saves, &decls)
 	}
 
 	// Element name.
@@ -1236,11 +1246,6 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 			s.noteAttrsC0(n.Attrs)
 		}
 		for _, a := range n.Attrs {
-			if fixContentTypeAttr && a.Space() == "" && strings.EqualFold(a.Local(), "content") {
-				// Dropped so the correct value can be appended once below, instead
-				// of keeping whatever (possibly stale/bogus) value was there.
-				continue
-			}
 			aq := a.Local()
 			if a.Space() != "" {
 				pfx := s.resolvePrefix(n, a.QName(), true, &saves, &decls)
@@ -1306,11 +1311,6 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 			attrs = append(attrs, '"')
 		}
 	}
-	if fixContentTypeAttr {
-		attrs = append(attrs, ` content="`...)
-		attrs = append(attrs, s.mapChars(s.contentTypeValue(), escapeAttr)...)
-		attrs = append(attrs, '"')
-	}
 	if d := decls.Len(); d > 0 {
 		attrs = append(attrs, decls.String()...)
 		copy(attrs[declsAt+d:], attrs[declsAt:len(attrs)-d])
@@ -1322,8 +1322,8 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 	// only what is set is stored (each pointer store goes through the write
 	// barrier; meta, saves and suppress are rare).
 	o.qname, o.indent = qname, indent
-	if meta != "" {
-		o.meta = meta
+	if headWantsContentType {
+		o.meta = s.contentTypeMeta(strings.TrimSuffix(qname, n.Local())+"meta", island)
 	}
 	if saves != nil {
 		o.saves = saves
@@ -1530,6 +1530,9 @@ func (s *serializer) element(n *Node, depth int) {
 			return
 		}
 	}
+	if (s.html || s.xhtml) && s.isReplacedMeta(n) {
+		return
+	}
 	var o elemOpen
 	s.startTag(n, depth, &o)
 
@@ -1691,6 +1694,15 @@ func isContentTypeMeta(n *Node) bool {
 	return false
 }
 
+// isReplacedMeta reports whether n is a Content-Type meta element of a head that
+// gets one from the serializer: it is discarded (Serialization 3.1 §6.1.14,
+// §7.4.13).
+func (s *serializer) isReplacedMeta(n *Node) bool {
+	p := n.Parent
+	return s.opts.IncludeContentType && p != nil && p.Kind == KindElement && len(p.Local()) == len("head") &&
+		strings.EqualFold(p.Local(), "head") && (s.html || s.xhtmlNamed(p)) && isContentTypeMeta(n)
+}
+
 // contentTypeValue is the include-content-type meta's content value:
 // "<media-type>; charset=<encoding>", defaulting to "text/html; charset=UTF-8".
 func (s *serializer) contentTypeValue() string {
@@ -1706,12 +1718,16 @@ func (s *serializer) contentTypeValue() string {
 }
 
 // contentTypeMeta builds the auto-generated Content-Type <meta> for the
-// html/xhtml methods' include-content-type serialization parameter,
-// self-closed for xhtml (XML syntax) and left as a bare start tag for html.
-func (s *serializer) contentTypeMeta() string {
-	tag := `<meta http-equiv="Content-Type" content="` + s.mapChars(s.contentTypeValue(), escapeAttr) + `"`
-	if s.opts.Method == "xhtml" {
+// html/xhtml methods' include-content-type serialization parameter, under the
+// prefix of its head: self-closed for xhtml and for an html head that is
+// written as XML, a bare start tag for html.
+func (s *serializer) contentTypeMeta(name string, island bool) string {
+	tag := "<" + name + ` http-equiv="Content-Type" content="` + s.mapChars(s.contentTypeValue(), escapeAttr) + `"`
+	switch {
+	case s.opts.Method == "xhtml":
 		return tag + " />"
+	case island:
+		return tag + "/>"
 	}
 	return tag + ">"
 }

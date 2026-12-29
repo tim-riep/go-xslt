@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"fmt"
+	"github.com/tim-riep/go-xslt/internal/slab"
 	"strconv"
 	"strings"
 )
@@ -41,6 +42,113 @@ const (
 type NameUses struct {
 	List  []NameUse
 	bound []varName // the variables bound around the expression being parsed
+
+	// Memory, where there is one, holds what the expressions parsed with it
+	// consist of. It is for a host that keeps all of them or none.
+	Memory *ExprMemory
+}
+
+// ExprMemory makes the most frequent parts of expressions in blocks.
+type ExprMemory struct {
+	parsed   slab.Of[Parsed]
+	paths    slab.Of[onePath]
+	steps    slab.Of[Step]
+	lists    slab.Of[*Step]
+	exprs    slab.Of[Expr]
+	literals slab.Of[LiteralExpr]
+	vars     slab.Of[VarRef]
+	calls    slab.Of[FuncCall]
+	compares slab.Of[CompareExpr]
+	binaries slab.Of[BinaryExpr]
+	unions   slab.Of[UnionExpr]
+	patterns slab.Of[onePattern]
+}
+
+// onePath is a path with the room for one step, which is all most have.
+type onePath struct {
+	PathExpr
+	first [1]*Step
+}
+
+// onePattern is a pattern with the room for its one alternative.
+type onePattern struct {
+	Pattern
+	first [1]*PathExpr
+}
+
+// memory is the ExprMemory to use, nil without one.
+func (u *NameUses) memory() *ExprMemory {
+	if u == nil {
+		return nil
+	}
+	return u.Memory
+}
+
+func (p *parser) newStep(axis string) *Step {
+	var st *Step
+	if m := p.names.memory(); m != nil {
+		st = m.steps.New()
+	} else {
+		st = new(Step)
+	}
+	st.Axis = axis
+	return st
+}
+
+func (p *parser) newLiteral(v Object) *LiteralExpr {
+	if m := p.names.memory(); m != nil {
+		l := m.literals.New()
+		l.Val = v
+		return l
+	}
+	return &LiteralExpr{Val: v}
+}
+
+func (p *parser) newBinary(op string, l, r Expr) *BinaryExpr {
+	if m := p.names.memory(); m != nil {
+		b := m.binaries.New()
+		b.Op, b.L, b.R = op, l, r
+		return b
+	}
+	return &BinaryExpr{Op: op, L: l, R: r}
+}
+
+func (p *parser) newUnion(l, r Expr) *UnionExpr {
+	if m := p.names.memory(); m != nil {
+		u := m.unions.New()
+		u.L, u.R = l, r
+		return u
+	}
+	return &UnionExpr{L: l, R: r}
+}
+
+func (p *parser) newCompare() *CompareExpr {
+	if m := p.names.memory(); m != nil {
+		return m.compares.New()
+	}
+	return new(CompareExpr)
+}
+
+func (p *parser) newCall(prefix, local string, args []Expr) *FuncCall {
+	if m := p.names.memory(); m != nil {
+		return initFuncCall(m.calls.New(), prefix, local, args)
+	}
+	return newFuncCall(prefix, local, args)
+}
+
+// exprList is a list of its own with the content of l.
+func (p *parser) exprList(l []Expr) []Expr {
+	if len(l) == 0 {
+		return nil
+	}
+	var out []Expr
+	if m := p.names.memory(); m != nil {
+		out = m.exprs.List(len(l))
+	} else {
+		out = make([]Expr, len(l))
+	}
+	copy(out, l)
+	return out
 }
 
 // Reset empties u for the next expression.
@@ -50,10 +158,16 @@ func (u *NameUses) Reset() { u.List, u.bound = u.List[:0], u.bound[:0] }
 // and any prefix counts as this one: whether the prefixes name one namespace is
 // not known here.
 func (p *parser) useVar(prefix, local string) *VarRef {
-	v := &VarRef{Prefix: prefix, Local: local}
 	if p.names == nil {
-		return v
+		return &VarRef{Prefix: prefix, Local: local}
 	}
+	var v *VarRef
+	if m := p.names.Memory; m != nil {
+		v = m.vars.New()
+	} else {
+		v = new(VarRef)
+	}
+	v.Prefix, v.Local = prefix, local
 	for _, b := range p.names.bound {
 		if b.local == local && (b.prefix == prefix || b.prefix != "" && prefix != "") {
 			return v

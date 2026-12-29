@@ -78,10 +78,10 @@ func maMapFind(c *Context, a []Object) (Object, error) {
 func maArraySubarray(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
 	m := ar.Members()
-	start := int(maRound(ToNumber(arg(a, 1))))
+	start := sqToInt(arg(a, 1))
 	length := len(m) - start + 1
 	if arg(a, 2) != nil {
-		length = int(maRound(ToNumber(arg(a, 2))))
+		length = sqToInt(arg(a, 2))
 	}
 	if start < 1 || start > len(m)+1 {
 		return nil, fmt.Errorf("err:FOAY0001: subarray start %d out of bounds", start)
@@ -107,7 +107,7 @@ func maArrayRemove(c *Context, a []Object) (Object, error) {
 	m := ar.Members()
 	drop := map[int]bool{}
 	for _, it := range Items(arg(a, 1)) {
-		p := int(maRound(itemNumber(it)))
+		p := sqToInt(it)
 		if p < 1 || p > len(m) {
 			return nil, fmt.Errorf("err:FOAY0001: remove position %d out of bounds", p)
 		}
@@ -128,7 +128,7 @@ func maArrayRemove(c *Context, a []Object) (Object, error) {
 func maArrayPut(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
 	m := ar.Members()
-	p := int(maRound(itemNumber(firstItem(arg(a, 1)))))
+	p := sqToInt(firstItem(arg(a, 1)))
 	if p < 1 || p > len(m) {
 		return nil, fmt.Errorf("err:FOAY0001: put position %d out of bounds (1..%d)", p, len(m))
 	}
@@ -143,7 +143,7 @@ func maArrayPut(c *Context, a []Object) (Object, error) {
 func maArrayInsertBefore(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
 	m := ar.Members()
-	pos := int(maRound(ToNumber(arg(a, 1))))
+	pos := sqToInt(arg(a, 1))
 	if pos < 1 || pos > len(m)+1 {
 		return nil, fmt.Errorf("err:FOAY0001: insert position %d out of bounds", pos)
 	}
@@ -290,7 +290,7 @@ func maArraySort(c *Context, a []Object) (Object, error) {
 	// codepoint comparison (fn-function-lookup-800: array:sort#2 caseblind).
 	var coll func(x, y string) int
 	if len(a) > 1 && !numIsEmpty(arg(a, 1)) {
-		c, err := collationArg(arg(a, 1))
+		c, err := collationArg(c, arg(a, 1))
 		if err != nil {
 			return nil, err
 		}
@@ -403,12 +403,4 @@ func maKeyCompare(x, y Item) (int, error) {
 		return 0, fmt.Errorf("err:XPTY0004: incomparable sort keys")
 	}
 	return cmp, nil
-}
-
-// maRound rounds half away from zero, matching xs:integer coercion of a number.
-func maRound(f float64) float64 {
-	if f < 0 {
-		return math.Ceil(f - 0.5)
-	}
-	return math.Floor(f + 0.5)
 }

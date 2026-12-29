@@ -182,16 +182,6 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return err
 	}
-	if nan {
-		// XSLT 1.0 backwards-compatible processing renders an @value that
-		// cannot be converted to a non-negative integer as the literal
-		// string "NaN" instead of raising XTDE0980 (see compute) — bypass
-		// formatting entirely, matching the "backwards" test-set's own
-		// -015/-016.
-		out.Append(xmltree.NewText("NaN"))
-		return nil
-	}
-
 	if len(nums) > 0 && !n.startDefault {
 		starts := n.startStatic
 		if starts == nil {
@@ -227,6 +217,12 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		pf := num2parseFormat(formatStr)
 		f = &pf
+	}
+	if nan {
+		// With 1.0 behavior a @value that is no number is the string "NaN" in
+		// its place within the format (XSLT 3.0 §12.2).
+		out.Append(xmltree.NewText(f.prefix + "NaN" + f.suffix))
+		return nil
 	}
 	sep := ""
 	if n.groupSep != nil {

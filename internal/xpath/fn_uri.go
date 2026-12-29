@@ -132,7 +132,10 @@ func fnURIResolveURI(c *Context, args []Object) (Object, error) {
 		if r := splitURIRef(relStr); r.hasScheme && uriRefValid(r) {
 			return NewAnyURI(relStr), nil
 		}
-		return emptySeq, nil
+		if len(args) >= 2 && !uriIsEmpty(arg(args, 1)) {
+			return nil, fmt.Errorf("err:FORG0002: invalid base URI %q", baseStr)
+		}
+		return nil, fmt.Errorf("err:FONS0005: there is no static base URI to resolve %q against", relStr)
 	}
 	resolved, err := ResolveURIRef(relStr, baseStr)
 	if err != nil {

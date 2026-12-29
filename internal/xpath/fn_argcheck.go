@@ -84,9 +84,8 @@ type argSpec struct {
 	okMap, okArray, okFunc bool
 	// XPath 1.0 compatibility mode (compat10): free10 says it changes no
 	// argument of this parameter and refuses none (any number of atomic
-	// values), conv10 that it puts a value in the place of the empty sequence
-	// (xs:string? takes "", xs:double? NaN).
-	free10, conv10 bool
+	// values).
+	free10 bool
 }
 
 // sigForm is the signature of one arity of a built-in function.
@@ -372,7 +371,6 @@ func parseArgSpec(txt string) (argSpec, error) {
 		}
 		p.okStr, p.okDbl, p.okBool = p.ok[XSstring], p.ok[XSdouble], p.ok[XSboolean]
 		p.free10 = p.occ == '*' || p.occ == '+'
-		p.conv10 = p.occ == '?' && (p.atom == XSstring || p.atom == XSdouble)
 		p.stringy = p.atom == XSstring || p.atom == XSanyAtomicType || p.atom == XSuntypedAtomic
 	case st.Item.Kind == itNode && st.Item.Node != nil && st.Item.Node.Kind == testNode:
 		p.kind = akNode
@@ -517,27 +515,14 @@ func (f *sigForm) compat10(fname string, args []Object, ctx *Context) ([]Object,
 }
 
 // pass10 is fast for 1.0 compatibility mode: it reports whether compat10 has
-// nothing to do for a. Where a string or a double is expected the empty
-// sequence is replaced as well ("effectively replaced by fn:string(V)", also
-// for xs:string?).
+// nothing to do for a. The conversions are for an argument that is not of the
+// type expected (XPath 3.1 §3.1.5.2), so the empty sequence stays what it is
+// where the type is xs:string? or xs:double?.
 func (p *argSpec) pass10(a Object) bool {
 	if p.free10 {
 		return true
 	}
-	if !p.fast(a) {
-		return false
-	}
-	if p.conv10 {
-		switch v := a.(type) {
-		case nil:
-			return false
-		case NodeSet:
-			return len(v) != 0
-		case Sequence:
-			return len(v) != 0
-		}
-	}
-	return true
+	return p.fast(a)
 }
 
 // argsPass10 is argsPass for 1.0 compatibility mode.

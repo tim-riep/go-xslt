@@ -96,6 +96,11 @@ func init() {
 				return errAt(el, "err:XTSE3087: inconsistent xsl:global-context-item declarations in the modules of one package")
 			}
 		}
+		if as != "" {
+			if err := c.checkAs(el, as); err != nil {
+				return err
+			}
+		}
 		c.globalCtxDecls = append(c.globalCtxDecls, globalCtxDecl{top: top, use: use, as: as})
 		ss.globalCtxUse = use
 		ss.globalCtxAs = as
@@ -295,8 +300,8 @@ func checkOneCallTemplate(ss *Stylesheet, el *xmltree.Node, name string) error {
 			return errAt(el, "err:XTSE0690: xsl:call-template supplies no parameter %q, which template %q requires", p.name.Local, name)
 		}
 	}
-	for _, ch := range elementChildren(el) {
-		if ch.Space() != NS || ch.Local() != "with-param" {
+	for _, ch := range el.Children {
+		if ch.Kind != xmltree.KindElement || ch.Space() != NS || ch.Local() != "with-param" {
 			continue
 		}
 		pname, ok := ch.AttrLocal("name")

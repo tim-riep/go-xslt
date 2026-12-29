@@ -621,7 +621,7 @@ func nodeComparison(op string, l, r Object) (Object, error) {
 	}
 	switch op {
 	case "is":
-		return a == b, nil
+		return sameNode(a, b), nil
 	case "<<":
 		return before(a, b), nil
 	case ">>":
@@ -1079,7 +1079,8 @@ var _ = xmltree.KindElement
 // rules of XPath 3.1 §3.7.2 in their order: a single xs:boolean makes the other
 // operand its effective boolean value; then both are atomized; <, <=, > and >=
 // compare every item as an xs:double (fn:number); and so do = and != where one
-// item of a pair is numeric. Any other pair is compared as without the mode.
+// item of a pair is numeric. A string is compared with anything else as a
+// string, any other pair as without the mode.
 //
 // This is not quite XPath 1.0, and is not meant to be: true() > number('0.5')
 // is false (H.3.1).
@@ -1130,6 +1131,13 @@ func generalComparisonBC10Op(op string, l, r *operand, ctx *Context) (Object, er
 			if !equality || a[0].(*Atomic).IsNumeric() || b[0].(*Atomic).IsNumeric() {
 				hit = bc10NumCompare(op, bc10Number(a[0]), bc10Number(b[0]))
 			} else {
+				// A string against anything else is a comparison of strings.
+				x, y := a[0].(*Atomic), b[0].(*Atomic)
+				if isStringType(x.T) && !isStringType(y.T) && y.T != XSuntypedAtomic {
+					b = Sequence{NewString(y.Lexical())}
+				} else if isStringType(y.T) && !isStringType(x.T) && x.T != XSuntypedAtomic {
+					a = Sequence{NewString(x.Lexical())}
+				}
 				var v Object
 				if v, err = generalComparisonItems(op, a, b, ctx); err == nil {
 					hit = v.(bool)
