@@ -268,6 +268,7 @@ type Security struct {
 	AllowAllFiles bool     // lift the file restriction (trusted input only)
 	AllowNetwork  bool     // allow http and https
 	AllowedHosts  []string // limit network access; ".example.com" admits subdomains
+	Catalogs      []string // XML catalogs: local files for URIs, schemas and DTDs
 }
 ```
 

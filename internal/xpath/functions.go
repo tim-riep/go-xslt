@@ -377,6 +377,7 @@ var argStackSafe = map[string]bool{
 	"hours-from-time": true, "minutes-from-time": true, "seconds-from-time": true,
 	"local-name": true, "name": true, "namespace-uri": true, "generate-id": true,
 	"position": true, "last": true,
+	"root": true, "base-uri": true, "document-uri": true, "path": true, "node-name": true, "has-children": true,
 }
 
 // The bits of FuncCall.plan.

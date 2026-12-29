@@ -202,7 +202,7 @@ func (p *parser) parseExpr() (Expr, error) {
 		}
 		items = append(items, e)
 	}
-	return &SequenceExpr{Items: items}, nil
+	return &SequenceExpr{Items: items, literals: allLiterals(items)}, nil
 }
 
 // maxParseDepth bounds how deeply expressions may nest. The parser and the

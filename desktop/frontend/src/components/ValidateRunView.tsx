@@ -5,6 +5,7 @@ import { RUN_SHORTCUT } from "../lib/platform";
 import { useT } from "../i18n";
 import { runsMessages } from "../i18n/messages/runs";
 import { buffers, useBuffer } from "../state/buffers";
+import { dirname } from "../state/paths";
 import { useLanguage } from "../state/prefs";
 import { useProjectActions } from "../state/projectActions";
 import { useRunner } from "../state/runner";
@@ -67,8 +68,12 @@ export function ValidateRunView({ tab, run }: { tab: RunTab; run: SavedRun }) {
         )
       : [schemaInline];
     const instanceText = instanceFileMode ? instanceBuf.text : instanceInline;
-    return runValidate({ schemas: schemaTexts, instance: instanceText, version, baseDir: tab.projectId, language, maxErrors: 0, security: { allowNetwork: false } });
-  }, [schemaFileMode, schemas, schemaInline, instanceFileMode, instanceBuf.text, instanceInline, version, tab.projectId, language]);
+    // A relative schemaLocation starts at the file it is written in; any file of the
+    // project may be read.
+    const first = schemaFileMode ? schemas[0] : instanceFileMode ? instancePath : "";
+    const baseDir = first.includes("/") ? `${tab.projectId}/${dirname(first)}` : tab.projectId;
+    return runValidate({ schemas: schemaTexts, instance: instanceText, version, baseDir, language, maxErrors: 0, security: { allowNetwork: false, allowedDirs: [tab.projectId] } });
+  }, [schemaFileMode, schemas, schemaInline, instanceFileMode, instancePath, instanceBuf.text, instanceInline, version, tab.projectId, language]);
 
   const { run: doRun, status, result } = useRunner<ValidateResult>(tab.id, tab.projectId, execute);
   const running = status === "running";

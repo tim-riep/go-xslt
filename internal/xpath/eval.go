@@ -247,6 +247,8 @@ type ArgStack struct {
 	// predicate or postfix step evaluated meanwhile takes others, so a set
 	// being read is never written over.
 	nodeBufs []NodeSet
+	// items is a free array for the items a predicate keeps (applyPredicateToItems).
+	items []Item
 	// captures counts the captures (Context.capture) of every context
 	// sharing this stack: a loop that lends one local binding to every
 	// item (evalFor) keeps the binding only while the count stands still.
@@ -376,6 +378,34 @@ func scratchCtx(ctx *Context) *Context {
 // maxNodeBuf is the largest array nodeBufs keeps: a step over more nodes
 // has its set allocated, as before, and leaves nothing behind.
 const maxNodeBuf = 4096
+
+// takeItems lends the free item array, nil if there is none.
+func (s *ArgStack) takeItems() []Item {
+	if s == nil {
+		return nil
+	}
+	b := s.items
+	s.items = nil
+	return b
+}
+
+// keepItems returns what was gathered in b, an array takeItems lent or one grown from
+// it, in a list of its size, and takes the array back. A long one is the list itself.
+func (s *ArgStack) keepItems(b []Item) []Item {
+	switch {
+	case s == nil || cap(b) == 0 || len(b) > maxNodeBuf:
+		return b
+	case len(b) == 0:
+		s.items = b
+		return nil
+	}
+	out := append(make([]Item, 0, len(b)), b...)
+	clear(b)
+	if cap(b) <= maxNodeBuf {
+		s.items = b[:0]
+	}
+	return out
+}
 
 // takeNodes lends a free node array (nil when none is free: append then
 // allocates one, which giveNodes keeps for the next evaluation).
@@ -844,6 +874,9 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 	case *Placeholder:
 		return nil, fmt.Errorf("err:XPST0003: argument placeholder '?' outside a function call")
 	case *SequenceExpr:
+		if n.literals {
+			return n.literalList(), nil
+		}
 		return evalSequence(n, ctx)
 	case *RangeExpr:
 		return evalRange(n, ctx)
@@ -870,8 +903,10 @@ func evalExprNode(e Expr, ctx *Context) (Object, error) {
 }
 
 func evalNodeVarRef(n *VarRef, ctx *Context) (Object, error) {
-	if v, ok := ctx.locals.lookup(varKey(ctx, n.Prefix, n.Local)); ok {
-		return v, nil
+	if ctx.locals != nil {
+		if v, ok := ctx.locals.lookup(varKey(ctx, n.Prefix, n.Local)); ok {
+			return v, nil
+		}
 	}
 	if ctx.Vars != nil {
 		if v, ok := ctx.Vars.ResolveVar(n.Prefix, n.Local); ok {
@@ -2201,7 +2236,7 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context, want int) ([]I
 	if want != 0 {
 		return keepWanted(items, pred, ctx, want)
 	}
-	var out []Item
+	out := ctx.ArgStack.takeItems()
 	pathPred, _ := pred.(*PathExpr)
 	var test *loopTest
 	if size >= loopTestMin && pathPred == nil {
@@ -2293,7 +2328,7 @@ func applyPredicateToItems(items []Item, pred Expr, ctx *Context, want int) ([]I
 	}
 	ctx.ArgStack.giveLoop(test)
 	ctx.ArgStack.giveCtx(sub)
-	return out, nil
+	return ctx.ArgStack.keepItems(out), nil
 }
 
 // evalNodes evaluates e to its node set without boxing it into an Object

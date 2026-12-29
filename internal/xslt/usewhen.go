@@ -492,18 +492,19 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 }
 
 // hostStaticSelect returns the host-supplied XPath expression for the static
-// parameter declared by el (whose expanded name is key), if any. The host's
-// key is matched both as the expanded name (resolved against el's in-scope
-// namespaces, so an unprefixed host name reaches an unprefixed declaration)
-// and verbatim, which covers a Q{uri}local spelling.
+// parameter declared by el (whose expanded name is key), if any: by the names
+// hostParam knows, or by a QName with a prefix that is in scope for el.
 func (c *compiler) hostStaticSelect(el *xmltree.Node, key string) (string, bool) {
 	if len(c.hostStatic) == 0 || el.Local() != "param" {
 		return "", false
 	}
+	name, _ := el.AttrLocal("name")
+	if expr, ok := hostParam(c.hostStatic, resolveQName(el, name)); ok {
+		return expr, true
+	}
 	for hostName, expr := range c.hostStatic {
-		qn := resolveQName(el, hostName)
-		if clark(qn.Space, qn.Local) == key || hostName == key {
-			return expr, true
+		if qn := resolveQName(el, hostName); clark(qn.Space, qn.Local) == key {
+			return expr, true // written with a prefix
 		}
 	}
 	return "", false

@@ -40,6 +40,36 @@ res := engine.Transform(engine.Request{
 
 A host name with a leading dot also admits all its subdomains.
 
+## Catalogs
+
+Many stylesheets, schemas and documents name others by an `http` URI although a
+copy is on the disk. An [XML catalog](https://www.oasis-open.org/standard/xmlcatalogs/)
+says where:
+
+```xml
+<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">
+  <rewriteURI uriStartString="http://docbook.sourceforge.net/release/xsl/current/"
+              rewritePrefix="docbook-xsl/"/>
+  <uri name="http://www.w3.org/TR/xmldsig-core/xmldsig-core-schema.xsd"
+       uri="schemas/xmldsig-core-schema.xsd"/>
+  <public publicId="-//OASIS//DTD DocBook XML V4.5//EN" uri="docbook45/docbookx.dtd"/>
+</catalog>
+```
+
+```go
+Security: engine.Security{Catalogs: []string{"/srv/shared/catalog.xml"}},
+```
+
+A catalog is asked for `xsl:import`, `xsl:include`, `xsl:import-schema`, the
+`schemaLocation` of schemas and instances, `document()`, `fn:doc`,
+`fn:unparsed-text`, `xsl:source-document`, and for DTDs and external entities (by
+their public identifier, too). It needs no network access. The files its entries
+name may be read, and everything in the directories of its rewrite entries;
+relative references in such a file mean files beside it. Entries that lead to the
+network are left out. Only your program names catalogs: a processing instruction in a
+document that does is not looked at. A schema that a compiled `Schema` or `Stylesheet`
+needs is found with the catalogs it was compiled with.
+
 ## Local files
 
 The rule covers every read:

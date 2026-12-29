@@ -123,13 +123,19 @@ func (r *fileResolver) path(uri string) string {
 	if i := strings.IndexByte(u, '#'); i >= 0 {
 		u = u[:i]
 	}
-	return fileuri.Join(r.baseDir, u)
+	return fileuri.Join(r.baseDir, r.files.Locate(u))
+}
+
+// network reports whether uri is to be retrieved from the network: no catalog has a
+// file for it.
+func (r *fileResolver) network(uri string) bool {
+	return netfetch.IsNetworkURI(uri) && r.files.Locate(uri) == uri
 }
 
 // missing reports whether there is no local file at uri, as opposed to one
 // that may not or cannot be read.
 func (r *fileResolver) missing(uri string) bool {
-	if netfetch.IsNetworkURI(uri) {
+	if r.network(uri) {
 		return false
 	}
 	_, err := r.files.ReadFile(r.path(uri))
@@ -137,7 +143,7 @@ func (r *fileResolver) missing(uri string) bool {
 }
 
 func (r *fileResolver) ResolveText(uri string) (string, bool) {
-	if netfetch.IsNetworkURI(uri) {
+	if r.network(uri) {
 		resp, err := r.net.Fetch(uri)
 		if err != nil {
 			r.why = err
@@ -178,7 +184,7 @@ func (r *fileResolver) WasRead(uri string) bool {
 // docKey is the document-identity key of uri: the filesystem path for a local
 // resource, the URI without its fragment for a network one.
 func (r *fileResolver) docKey(uri string) string {
-	if netfetch.IsNetworkURI(uri) {
+	if r.network(uri) {
 		u := xmltree.TrimSpace(uri)
 		if i := strings.IndexByte(u, '#'); i >= 0 {
 			u = u[:i]
@@ -236,7 +242,7 @@ func hasDocumentElement(doc *xmltree.Node) bool {
 }
 
 func (r *fileResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
-	if netfetch.IsNetworkURI(uri) {
+	if r.network(uri) {
 		key := r.docKey(uri)
 		if d, ok := r.docs[key]; ok {
 			return d, true
@@ -324,7 +330,7 @@ type streamResolver interface {
 // a hollow tree with the identity of a real one. A stylesheet that wants both
 // must read the document twice, which is exactly what it is asking for.
 func (r *fileResolver) ResolveStream(uri string) (io.ReadCloser, bool) {
-	if netfetch.IsNetworkURI(uri) {
+	if r.network(uri) {
 		resp, err := r.net.Fetch(uri)
 		if err != nil {
 			return nil, false
@@ -344,7 +350,7 @@ func dirCollection(files *fsaccess.Guard, path func(string) string, uri string) 
 	if uri == "" {
 		return nil, errors.New("there is no default collection")
 	}
-	if netfetch.IsNetworkURI(uri) {
+	if netfetch.IsNetworkURI(files.Locate(uri)) {
 		return nil, errors.New("only a directory can be read as a collection")
 	}
 	dir, query, _ := strings.Cut(uri, "?")
@@ -449,7 +455,7 @@ func (r *fileResolver) CollectionURIs(uri string) ([]string, error) {
 	}
 	out := make([]string, len(hrefs))
 	for i, href := range hrefs {
-		if out[i] = r.docKey(href); !netfetch.IsNetworkURI(href) {
+		if out[i] = r.docKey(href); !r.network(href) {
 			out[i] = fileURI(out[i])
 		}
 	}

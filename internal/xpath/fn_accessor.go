@@ -148,15 +148,10 @@ func fnDocumentURI(c *Context, a []Object) (Object, error) {
 			return nil, err
 		}
 	} else {
-		items := Items(arg(a, 0))
-		if len(items) == 0 {
+		var ok bool
+		if n, ok = firstItem(arg(a, 0)).(*xmltree.Node); !ok {
 			return emptySeq, nil
 		}
-		nd, ok := items[0].(*xmltree.Node)
-		if !ok {
-			return emptySeq, nil
-		}
-		n = nd
 	}
 	// document-uri returns () for anything that is not a DOCUMENT node
 	// (fn-document-uri-13/14: an element or attribute yields ()).

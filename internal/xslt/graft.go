@@ -70,6 +70,9 @@ func markNewNodes(ss *Stylesheet, seqs []*sequenceInstr) {
 // has: with from only those whose parent it is, the collector they were made in.
 func (eng *engine) emitNew(v xpath.Object, out *xmltree.Node, keepRaw bool, from *xmltree.Node) error {
 	ns, ok := v.(xpath.NodeSet)
+	if ok && from != nil && !disableGraft && !eng.sheet.usesDOE && out.Kind == xmltree.KindDocument && out.NoAtomicMerge() && out.KeepDocItems() {
+		return eng.emitOn(ns, out, keepRaw, from)
+	}
 	if !ok || disableGraft || eng.sheet.usesDOE || out.NoAtomicMerge() || out.KeepDocItems() || hasCarrier(ns) {
 		return eng.emitSequenceValueOpts(v, out, keepRaw, true)
 	}
@@ -78,6 +81,33 @@ func (eng *engine) emitNew(v xpath.Object, out *xmltree.Node, keepRaw bool, from
 			(from == nil || from == nd.Parent) && !nd.NSBarrier() && !nd.NSAbove() && !nd.NoAtomicMerge() {
 			eng.graft(nd, out)
 			continue
+		}
+		if err := eng.emitNode(nd, out, keepRaw, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// emitOn puts the nodes of a value made in the collector from into the collector of a
+// sequence: those nobody else has are its own from now on, as if they had been made there,
+// the others go in by reference.
+func (eng *engine) emitOn(ns xpath.NodeSet, out *xmltree.Node, keepRaw bool, from *xmltree.Node) error {
+	for _, nd := range ns {
+		if nd.Parent == from && nd.RealItem() == nil {
+			switch {
+			case nd.Kind == xmltree.KindElement && !nd.NSBarrier() && !nd.NSAbove() && !nd.NoAtomicMerge():
+				if noteGraft != nil {
+					noteGraft()
+				}
+				out.Append(nd)
+				continue
+			case nd.Kind == xmltree.KindAttribute:
+				nd.Parent = out
+				nd.SetSeqIndex(len(out.Children))
+				out.Attrs = append(out.Attrs, nd)
+				continue
+			}
 		}
 		if err := eng.emitNode(nd, out, keepRaw, true); err != nil {
 			return err

@@ -172,6 +172,15 @@ export interface Request {
     "encodeOutput"?: boolean;
 
     /**
+     * StylesheetURI is the URI (or file path) Stylesheet was read from. It becomes
+     * the static base URI of its expressions (fn:static-base-uri) and the base of
+     * the relative references they resolve, as doc('x.xml'); BaseDir, which should
+     * be its directory, stays the base of xsl:import, xsl:include and of result
+     * documents, and what Security allows. Empty: BaseDir is the static base URI.
+     */
+    "stylesheetURI"?: string;
+
+    /**
      * SourceURI is the URI (or file path) the Source document was read from.
      * It becomes the document URI and the base URI of the source document
      * (fn:document-uri, fn:base-uri, and relative references resolved from
@@ -290,6 +299,16 @@ export interface Security {
      * Redirects are checked against the same list.
      */
     "allowedHosts"?: string[] | null;
+
+    /**
+     * Catalogs are the paths of XML catalogs (OASIS XML Catalogs 1.1), which say
+     * what local file stands for a URI: the module an xsl:import names, a schema
+     * document, a DTD (by its public identifier, too), the argument of fn:doc or
+     * fn:unparsed-text. They are asked first, in the given order, and need no
+     * network access. What their entries lead to may be read: the files they
+     * name, and everything in the directories of their rewrite entries.
+     */
+    "catalogs"?: string[] | null;
 }
 
 /**

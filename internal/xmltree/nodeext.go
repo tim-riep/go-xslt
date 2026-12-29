@@ -417,7 +417,11 @@ func (n *Node) SeqIndex() int {
 	}
 	return n.extPtr.SeqIndex
 }
-func (n *Node) SetSeqIndex(v int) { n.ext().SeqIndex = v }
+func (n *Node) SetSeqIndex(v int) {
+	if v != 0 || n.extPtr != nil {
+		n.ext().SeqIndex = v
+	}
+}
 
 func (n *Node) Unparsed() map[string]UnparsedEntity {
 	if n.extPtr == nil || n.extPtr.rare == nil {

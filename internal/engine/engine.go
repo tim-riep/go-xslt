@@ -10,8 +10,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
+	"github.com/tim-riep/go-xslt/internal/catalog"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/netfetch"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -45,6 +47,13 @@ type Security struct {
 	// names; a leading "." also admits every subdomain (".example.com").
 	// Redirects are checked against the same list.
 	AllowedHosts []string `json:"allowedHosts,omitempty"`
+	// Catalogs are the paths of XML catalogs (OASIS XML Catalogs 1.1), which say
+	// what local file stands for a URI: the module an xsl:import names, a schema
+	// document, a DTD (by its public identifier, too), the argument of fn:doc or
+	// fn:unparsed-text. They are asked first, in the given order, and need no
+	// network access. What their entries lead to may be read: the files they
+	// name, and everything in the directories of their rewrite entries.
+	Catalogs []string `json:"catalogs,omitempty"`
 }
 
 // FileGuard is the file guard for a run of s rooted at baseDir: reads are
@@ -53,10 +62,14 @@ type Security struct {
 // It is a function rather than a method so it does not show up on the public
 // engine.Security / xsd.Security alias.
 func FileGuard(s Security, baseDir string) *fsaccess.Guard {
-	if s.AllowAllFiles {
-		return nil
+	var g *fsaccess.Guard
+	if !s.AllowAllFiles {
+		g = fsaccess.New(append([]string{baseDir}, s.AllowedDirs...)...)
 	}
-	return fsaccess.New(append([]string{baseDir}, s.AllowedDirs...)...)
+	if len(s.Catalogs) > 0 {
+		g = g.WithCatalog(catalog.Load(s.Catalogs))
+	}
+	return g
 }
 
 // fetcher is the per-run retriever for s, nil when s allows no network access.
@@ -74,7 +87,10 @@ type Request struct {
 	Stylesheet string `json:"stylesheet"`
 	// Source is the XML input document. May be empty when InitialTemplate is set.
 	Source string `json:"source"`
-	// Params are top-level stylesheet parameters (string-typed for now).
+	// Params are values for the stylesheet's global parameters, as untyped text,
+	// by name: "local" for a parameter of that name in any namespace, or
+	// "{uri}local" (also "Q{uri}local") for exactly one. A parameter declared
+	// static="yes" takes its value here too, when the stylesheet is compiled.
 	Params map[string]string `json:"params"`
 	// ParamExprs sets global parameters to the value of an XPath expression,
 	// so they can be typed: "5", "xs:date('2026-01-31')", "map{'a': 1}",
@@ -260,6 +276,8 @@ func compileOptions(req Request) xslt.CompileOptions {
 		Packages:  pkgs,
 		AllErrors: true,
 		URI:       sourceURIOf(req.StylesheetURI),
+
+		StaticParams: staticParams(req),
 		Features: &xslt.Features{
 			SchemaAware:         feat.SchemaAware,
 			BackwardsCompatible: feat.BackwardsCompatible,
@@ -267,6 +285,23 @@ func compileOptions(req Request) xslt.CompileOptions {
 			StreamingClaim:      true,
 		},
 	}
+}
+
+// staticParams are the values of the request's parameters as XPath expressions,
+// for those of them the stylesheet declares static="yes": what is static is
+// settled when it is compiled (XSLT 3.0 §9.5).
+func staticParams(req Request) map[string]string {
+	if len(req.Params)+len(req.ParamExprs) == 0 {
+		return nil
+	}
+	exprs := make(map[string]string, len(req.Params)+len(req.ParamExprs))
+	for name, value := range req.Params {
+		exprs[name] = "Q{http://www.w3.org/2001/XMLSchema}untypedAtomic('" + strings.ReplaceAll(value, "'", "''") + "')"
+	}
+	for name, expr := range req.ParamExprs {
+		exprs[name] = expr
+	}
+	return exprs
 }
 
 // SecondaryOutput is a result produced by xsl:result-document.

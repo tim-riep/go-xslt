@@ -362,6 +362,7 @@ func (s *Schema) hintDocs(root *xmltree.Node) []sourceDoc {
 	}
 	var out []sourceDoc
 	for _, loc := range locs {
+		loc = s.files.Locate(loc)
 		if fileuri.IsRemote(loc) {
 			continue
 		}

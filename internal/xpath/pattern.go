@@ -716,6 +716,11 @@ func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
 	// not match the outer <a> — it only does if the collector root, where
 	// child::a selects nothing, is allowed to be the anchor).
 	top := effectiveRoot(n)
+	if f, ok := ex.(*FuncCall); ok && len(f.Args) == 0 && f.Prefix == "" && f.Local == "root" && !disableLazy {
+		// The pattern root() is every node that has no parent, and no item that is
+		// no node.
+		return n == top && !n.SynthCtx() && n.RealItem() == nil, nil
+	}
 	memo := !disableLazy && ctx.ArgStack != nil && !top.Streamed() && focusOnly(ex)
 	first := n
 	switch anchorsOf(ex) {

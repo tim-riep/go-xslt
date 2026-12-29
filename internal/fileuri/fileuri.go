@@ -56,17 +56,23 @@ func Join(dir, ref string) string {
 	if filepath.IsAbs(p) {
 		return p
 	}
-	if strings.IndexByte(p, '%') >= 0 {
-		if d, err := url.PathUnescape(p); err == nil {
-			p = d
+	return filepath.Join(dir, Unescape(p))
+}
+
+// Unescape decodes the escapes of a part of a URI, or returns it as it is where they
+// are none.
+func Unescape(s string) string {
+	if strings.IndexByte(s, '%') >= 0 {
+		if d, err := url.PathUnescape(s); err == nil {
+			return d
 		}
 	}
-	return filepath.Join(dir, p)
+	return s
 }
 
 // ErrRemote is the error of a reference to something on the network where only files
 // are read: the modules of a stylesheet, the documents of a schema.
-var ErrRemote = errors.New("only files are read here, not http or https URIs; use a local copy")
+var ErrRemote = errors.New("only files are read here, not http or https URIs; use a local copy or an XML catalog")
 
 // IsRemote reports whether ref is an http or https URI.
 func IsRemote(ref string) bool {

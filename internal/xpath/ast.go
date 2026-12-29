@@ -217,7 +217,43 @@ type Step struct {
 }
 
 // SequenceExpr is a comma-separated sequence constructor: (a, b, c).
-type SequenceExpr struct{ Items []Expr }
+type SequenceExpr struct {
+	Items []Expr
+	// literals says that it is a list of string and number literals, ('a', 'b', 'c'),
+	// whose value is made once (literalList).
+	literals bool
+	fixed    atomic.Pointer[Object]
+}
+
+func allLiterals(items []Expr) bool {
+	for _, e := range items {
+		l, ok := e.(*LiteralExpr)
+		if !ok {
+			return false
+		}
+		switch l.Val.(type) {
+		case string, *Atomic:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// literalList is the value of a list of literals, made when it is first asked for:
+// shared by all runs and, like every sequence, never written to. Its strings are atoms.
+func (n *SequenceExpr) literalList() Object {
+	if v := n.fixed.Load(); v != nil {
+		return *v
+	}
+	seq := make(Sequence, len(n.Items))
+	for i, e := range n.Items {
+		seq[i] = e.(*LiteralExpr).stringAtom()
+	}
+	var v Object = seq
+	n.fixed.Store(&v)
+	return v
+}
 
 // RangeExpr is the integer range operator: from to to.
 type RangeExpr struct{ From, To Expr }

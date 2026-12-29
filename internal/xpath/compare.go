@@ -189,7 +189,7 @@ compare:
 		if l.isNodes {
 			la, err = atomizeNodes(l.nodes)
 		} else {
-			la, err = Atomize(l.v)
+			la, err = atomsOf(l.v)
 		}
 		if err != nil {
 			return nil, err
@@ -197,7 +197,7 @@ compare:
 		if r.isNodes {
 			ra, err = atomizeNodes(r.nodes)
 		} else {
-			ra, err = Atomize(r.v)
+			ra, err = atomsOf(r.v)
 		}
 		if err != nil {
 			return nil, err
@@ -258,7 +258,7 @@ func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
 		}
 		b, ok := plainStringItem(r.v)
 		if !ok {
-			return nil, false
+			return plainStringList(op, nil, a, r.v, ctx)
 		}
 		same := a == b
 		if coll := ctxCollation(ctx); coll != nil {
@@ -267,6 +267,9 @@ func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
 		return same == (op == "="), true
 	}
 	if !ok {
+		if lNodes && !rNodes && len(nodes) > 0 {
+			return plainStringList(op, nodes, "", r.v, ctx)
+		}
 		return nil, false
 	}
 	for _, nd := range nodes {
@@ -284,6 +287,41 @@ func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
 		}
 		if same == eq {
 			return true, true
+		}
+	}
+	return false, true
+}
+
+// plainStringList is plainStringGeneral for the nodes, or without any the string s,
+// and a list of strings: @code = ('a', 'b', 'c'). The pairs are taken in the order
+// of generalComparisonItems, up to the first that answers.
+func plainStringList(op string, nodes NodeSet, s string, list Object, ctx *Context) (Object, bool) {
+	seq, ok := list.(Sequence)
+	if !ok || len(seq) < 2 {
+		return nil, false
+	}
+	coll := ctxCollation(ctx)
+	eq := op == "="
+	for i := 0; i == 0 || i < len(nodes); i++ {
+		if len(nodes) > 0 {
+			nd := nodes[i]
+			if nd == nil || !nd.Untyped() {
+				return nil, false
+			}
+			s = nd.StringValue()
+		}
+		for _, it := range seq {
+			v, ok := plainStringItem(it)
+			if !ok {
+				return nil, false
+			}
+			same := v == s
+			if coll != nil {
+				same = coll(s, v) == 0
+			}
+			if same == eq {
+				return true, true
+			}
 		}
 	}
 	return false, true
@@ -422,6 +460,20 @@ func (l *LiteralExpr) stringAtom() Object {
 		l.atom.Store(a)
 	}
 	return a
+}
+
+// atomsOf is Atomize for one who only reads the atoms: those of a sequence of atoms
+// are the sequence itself.
+func atomsOf(v Object) ([]Item, error) {
+	if seq, ok := v.(Sequence); ok {
+		for _, it := range seq {
+			if _, ok := it.(*Atomic); !ok {
+				return Atomize(v)
+			}
+		}
+		return seq, nil
+	}
+	return Atomize(v)
 }
 
 // atom is atomizeOperand of an operand.

@@ -827,6 +827,11 @@ func (n *FuncCall) evalIndexOf(sig *builtinSig, seq Object, m *callMemo, again b
 			}
 		}
 	}
+	if ctxCollation(ctx) == nil {
+		if v, ok := indexOfString(seq, search); ok {
+			return v, nil
+		}
+	}
 	args, err := checkSig(sig, nsFn, n.Local, []Object{seq, search}, ctx)
 	if err != nil {
 		return nil, err

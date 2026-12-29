@@ -234,11 +234,14 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 		r.files = FileGuard(req.Security, req.BaseDir)
 		ctx.Resolver = r
 		ctx.BaseURI = baseDirURI(req.BaseDir)
-	} else if f := req.Security.fetcher(); f != nil {
-		// No directory, but the network is allowed: absolute http(s) URIs
-		// still resolve, and nothing is ever read from disk.
+	} else if f := req.Security.fetcher(); f != nil || len(req.Security.Catalogs) > 0 {
+		// No directory, but the network is allowed, or there is a catalog: absolute
+		// URIs still resolve, and nothing else is ever read from disk.
 		r := newStandaloneResolver("")
 		r.net, r.noDisk = f, true
+		if len(req.Security.Catalogs) > 0 {
+			r.files = FileGuard(req.Security, "")
+		}
 		ctx.Resolver = r
 	}
 	vars := varBindings{ns: ns, vals: map[string]xpath.Object{}}

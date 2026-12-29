@@ -2396,8 +2396,15 @@ libxslt's time to where it is now:
   result instead of being copied once for every level above, and arrows,
   replacements of a fixed text and arithmetic within arithmetic make half the
   objects or less.
+- an eighty-second round ran the rules of the EU for procurement notices (eForms), which
+  SchXslt turns into a stylesheet of 11 MB. One notice takes 40 % less time and a quarter
+  of the objects: lists of texts such as `('a', 'b', 'c')` are one value for all runs,
+  the content of an `xsl:map-entry` needs no tree, and copies of elements from the same
+  place in a stylesheet share their namespaces. Making the stylesheet itself takes a third
+  less time and 45 % less memory: what one template with a declared type hands to the
+  next is no longer copied each time.
 
-The sixth to eighty-first rounds were each measured on Linux (a 4-core x86-64
+The sixth to eighty-second rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

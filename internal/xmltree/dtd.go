@@ -132,7 +132,7 @@ func doctypeAt(src string) int {
 }
 
 // readDTD reads the document type declaration at offset at of src. Nothing
-// outside src is read if baseDir is empty.
+// outside src is read if baseDir is empty, except what a catalog names.
 func readDTD(src string, at int, baseDir string, files *fsaccess.Guard, repair *strings.Replacer) (*dtd, error) {
 	r := &dtdReader{
 		dtd: &dtd{
@@ -307,7 +307,7 @@ func (r *dtdReader) param(name string) (*entity, error) {
 
 // loadFile reads the file of an external entity, if it may and can be read.
 func (d *dtd) loadFile(path string, files *fsaccess.Guard) (string, bool, error) {
-	if d.baseDir == "" {
+	if path == "" {
 		return "", false, nil
 	}
 	data, err := files.ReadText(path)
@@ -404,7 +404,7 @@ func (r *dtdReader) externalSubset(sys string) error {
 	if sys == "" {
 		return nil
 	}
-	path := entityPath(r.baseDir, sys)
+	path := r.path(r.baseDir, r.public, sys)
 	text, ok, err := r.loadFile(path, r.files)
 	if err != nil || !ok {
 		r.unread, r.xhtml = sys, r.xhtml || xhtmlPublic(r.public)
@@ -412,6 +412,16 @@ func (r *dtdReader) externalSubset(sys string) error {
 	}
 	r.in = append(r.in, dtdInput{text: text, dir: filepath.Dir(path), file: true, between: true, what: "in the external subset " + sys})
 	return r.subset()
+}
+
+// path is the file an external identifier written in dir means, or "" if there is no
+// directory: then only what a catalog knows is read.
+func (r *dtdReader) path(dir, public, sys string) string {
+	loc := r.files.LocateExternal(public, sys)
+	if dir == "" && loc == sys {
+		return ""
+	}
+	return entityPath(dir, loc)
 }
 
 // entityPath is the file a system identifier written in dir means. It becomes
@@ -735,7 +745,7 @@ func (r *dtdReader) entityDecl() error {
 		if err != nil {
 			return err
 		}
-		e.external, e.path, e.public = true, entityPath(dir, sys), public
+		e.external, e.path, e.public = true, r.path(dir, public, sys), public
 		got, err := r.space()
 		if err != nil {
 			return err

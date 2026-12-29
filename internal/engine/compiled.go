@@ -32,7 +32,8 @@ type TransformRequest struct {
 	// Request.SourceURI. Empty: the source is parsed against the Stylesheet's
 	// BaseDir.
 	SourceURI string `json:"sourceURI,omitempty"`
-	// Params are top-level stylesheet parameters (string-typed).
+	// Params are values for global parameters, see Request.Params. Those of
+	// static ones belong into the Request given to Compile.
 	Params map[string]string `json:"params"`
 	// ParamExprs sets parameters to the value of an XPath expression; see
 	// Request.ParamExprs.
@@ -77,8 +78,9 @@ type TransformRequest struct {
 }
 
 // Compile compiles req.Stylesheet (resolving xsl:import/xsl:include against
-// req.BaseDir) without running it. Source, Params and InitialTemplate of req
-// are ignored — they belong to each Transform call. On failure the returned
+// req.BaseDir) without running it. Source and InitialTemplate of req are
+// ignored — they belong to each Transform call —, and of Params and ParamExprs all
+// but the values for static parameters. On failure the returned
 // Stylesheet is nil and the diagnostics carry the error with its line and
 // column in the stylesheet. It never panics.
 func Compile(req Request) (sheet *Stylesheet, diags []Diagnostic) {

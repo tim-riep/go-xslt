@@ -600,7 +600,7 @@ func copyTypeInfoExt(dst, src *Node) {
 	// dst's ext (the exact per-copy allocation this Node layout exists to
 	// avoid) — per field, not by clearing dst.extPtr wholesale, which keeps
 	// this function's effect scoped to its own fields, exactly as before.
-	if src.extPtr == nil || src.extPtr.shared { // (an NSList's has no type)
+	if !src.extPtr.typed() { // (an NSList's has no type)
 		if dst.extPtr != nil && !dst.extPtr.shared {
 			dst.extPtr.TypeAnno = 0
 			dst.extPtr.IDKind = 0
@@ -612,13 +612,21 @@ func copyTypeInfoExt(dst, src *Node) {
 		}
 		return
 	}
-	dst.ext().TypeAnno = src.extPtr.TypeAnno
-	dst.ext().IDKind = src.extPtr.IDKind
-	dst.ext().SchemaType = src.extPtr.SchemaType
-	dst.ext().Nilled = src.extPtr.Nilled
-	dst.ext().ListTyped = src.extPtr.ListTyped
-	dst.ext().ListItemType = src.extPtr.ListItemType
-	dst.ext().ValueType = src.extPtr.ValueType
+	to, from := dst.ext(), src.extPtr
+	to.TypeAnno = from.TypeAnno
+	to.IDKind = from.IDKind
+	to.SchemaType = from.SchemaType
+	to.Nilled = from.Nilled
+	to.ListTyped = from.ListTyped
+	to.ListItemType = from.ListItemType
+	to.ValueType = from.ValueType
+}
+
+// typed reports whether e holds anything copyTypeInfoExt copies: an item of a
+// sequence being made has an extension for its place alone (SeqIndex).
+func (e *nodeExt) typed() bool {
+	return e != nil && !e.shared && (e.TypeAnno != 0 || e.IDKind != 0 || e.SchemaType != nil || e.Nilled ||
+		e.ListTyped || e.ListItemType != nil || e.ValueType != nil)
 }
 
 // Attr returns the value of the attribute with the given namespace+local, and

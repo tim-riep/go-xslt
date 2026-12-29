@@ -840,18 +840,21 @@ type CompileOptions struct {
 	// URI is where the stylesheet was read from, its static base URI; empty:
 	// the directory baseDir.
 	URI string
+	// StaticParams are the values the host gives for static parameters, as XPath
+	// expressions, by the names hostParam knows.
+	StaticParams map[string]string
 
 	found *foundErrors // the second compile for AllErrors
 }
 
 // CompileWith is CompileFrom with per-compile options.
 func CompileWith(src, baseDir string, o CompileOptions) (*Stylesheet, error) {
-	ss, err := compileModule(src, baseDir, o.URI, nil, o.Packages, nil, o)
+	ss, err := compileModule(src, baseDir, o.URI, o.StaticParams, o.Packages, nil, o)
 	if err != nil && o.AllErrors {
 		err = withMore(err, func(f *foundErrors) error {
 			again := o
 			again.found = f
-			_, err := compileModule(src, baseDir, o.URI, nil, o.Packages, nil, again)
+			_, err := compileModule(src, baseDir, o.URI, o.StaticParams, o.Packages, nil, again)
 			return err
 		})
 	}

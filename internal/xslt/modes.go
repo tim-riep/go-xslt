@@ -449,6 +449,9 @@ type patState struct {
 	nameText []byte // madeName's array
 	// tail is where a call in tail position leaves its arguments.
 	tail tailState
+	// varKeys are the keys of variables in a namespace (varKey), by a hash of the name;
+	// nil until there is one.
+	varKeys *[varKeySlots]varKeyOf
 }
 
 // patArgs is the run's argument stack for matching patterns: besides the

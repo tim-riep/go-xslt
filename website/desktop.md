@@ -76,6 +76,11 @@ layout** restores the default.
 
 Each run may read the files of its own project folder. Network access is off.
 
+A relative reference (`xsl:import`, `doc()`, `schemaLocation`) starts at the file it
+is written in, as everywhere else: the stylesheet, the first schema file of the run.
+Projects written for earlier versions, where every reference started at the project
+folder, go on working.
+
 ## Settings
 
 The settings button at the right end of the toolbar opens three settings:

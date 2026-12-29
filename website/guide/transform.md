@@ -19,7 +19,7 @@ res := engine.Transform(engine.Request{
 |---|---|
 | `Stylesheet` | The XSLT source text. A top-level `xsl:package` is accepted as well as `xsl:stylesheet`. |
 | `Source` | The source document as text. It may be empty when `InitialTemplate` is set. |
-| `Params` | Values for global `xsl:param`s, by name. Values are strings; one that cannot be converted to the declared type of its parameter is the error XTTE0590. |
+| `Params` | Values for global `xsl:param`s, by name: `"local"` for a parameter of that name in any namespace, `"{uri}local"` for exactly one. Values for `static="yes"` parameters count when the stylesheet is compiled. Values are strings; one that cannot be converted to the declared type of its parameter is the error XTTE0590. |
 | `ParamExprs` | Values for global `xsl:param`s as XPath expressions, so they can be typed: `"5"`, `"xs:date('2026-01-31')"`, `"map{'a': 1}"`, `"parse-xml('<x/>')"`. Evaluated without a context item; an expression that does not evaluate, or whose value does not match the declared type, is reported as an error. A name here wins over `Params`. |
 | `InitialTemplate` | The name of a template to start with, instead of applying templates to the source document. |
 | `BaseDir` | The directory against which relative URIs are resolved: `xsl:import`, `xsl:include`, `document()`, `fn:doc`, `fn:unparsed-text`, collections and `xsl:result-document`. Empty means no file is read. |

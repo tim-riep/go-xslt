@@ -64,10 +64,11 @@ func TestBodyValueMatchesTree(t *testing.T) {
 	}
 	types := []string{"item()*", "xs:string", "xs:string?", "node()*", "element()*", "xs:string*", "xs:integer*", "xs:anyAtomicType*", "element()?", ""}
 	holders := map[string]string{
-		"variable": `<xsl:variable name="r"%s>BODY</xsl:variable>`,
-		"function": `<xsl:variable name="r" select="f:f(., $n, $many)"/>`,
-		"template": `<xsl:variable name="r" as="item()*"><xsl:call-template name="t"><xsl:with-param name="n" select="$n"/><xsl:with-param name="many" select="$many"/></xsl:call-template></xsl:variable>`,
-		"iterate":  `<xsl:variable name="r" as="item()*"><xsl:variable name="c" select="."/><xsl:iterate select="1 to 2"><xsl:param name="p"%s select="()"/><xsl:on-completion select="$p"/><xsl:next-iteration><xsl:with-param name="p"%[1]s><xsl:for-each select="$c">BODY</xsl:for-each></xsl:with-param></xsl:next-iteration></xsl:iterate></xsl:variable>`,
+		"map entry": `<xsl:variable name="m" as="map(*)"><xsl:map><xsl:map-entry key="1">BODY</xsl:map-entry></xsl:map></xsl:variable><xsl:variable name="r" select="$m(1)"/>`,
+		"variable":  `<xsl:variable name="r"%s>BODY</xsl:variable>`,
+		"function":  `<xsl:variable name="r" select="f:f(., $n, $many)"/>`,
+		"template":  `<xsl:variable name="r" as="item()*"><xsl:call-template name="t"><xsl:with-param name="n" select="$n"/><xsl:with-param name="many" select="$many"/></xsl:call-template></xsl:variable>`,
+		"iterate":   `<xsl:variable name="r" as="item()*"><xsl:variable name="c" select="."/><xsl:iterate select="1 to 2"><xsl:param name="p"%s select="()"/><xsl:on-completion select="$p"/><xsl:next-iteration><xsl:with-param name="p"%[1]s><xsl:for-each select="$c">BODY</xsl:for-each></xsl:with-param></xsl:next-iteration></xsl:iterate></xsl:variable>`,
 	}
 	var src strings.Builder
 	src.WriteString("<r>")

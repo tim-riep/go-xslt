@@ -91,11 +91,19 @@ func (r *standaloneResolver) path(uri string) string {
 	if i := strings.IndexByte(u, '#'); i >= 0 {
 		u = u[:i]
 	}
-	return fileuri.Join(r.baseDir, u)
+	return fileuri.Join(r.baseDir, r.files.Locate(u))
+}
+
+// located returns the file URI a catalog has for uri, and whether it is to be
+// retrieved from the network.
+func (r *standaloneResolver) located(uri string) (loc string, net, known bool) {
+	loc = r.files.Locate(uri)
+	return loc, netfetch.IsNetworkURI(loc), loc != uri
 }
 
 func (r *standaloneResolver) ResolveText(uri string) (string, bool) {
-	if netfetch.IsNetworkURI(uri) {
+	uri, net, known := r.located(uri)
+	if net {
 		resp, err := r.net.Fetch(uri)
 		if err != nil {
 			r.why = err
@@ -103,7 +111,7 @@ func (r *standaloneResolver) ResolveText(uri string) (string, bool) {
 		}
 		return xmltree.DecodeRetrievedTextAs(resp.Body, resp.Charset), true
 	}
-	if r.noDisk {
+	if r.noDisk && !known {
 		r.why = errNoBaseDir
 		return "", false
 	}
@@ -116,7 +124,8 @@ func (r *standaloneResolver) ResolveText(uri string) (string, bool) {
 }
 
 func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
-	if netfetch.IsNetworkURI(uri) {
+	uri, net, known := r.located(uri)
+	if net {
 		key, _, _ := strings.Cut(strings.TrimSpace(uri), "#")
 		if d := r.docs[key]; d != nil {
 			return d, true
@@ -136,7 +145,7 @@ func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 		r.docs[key] = doc
 		return doc, true
 	}
-	if r.noDisk {
+	if r.noDisk && !known {
 		r.why = errNoBaseDir
 		return nil, false
 	}

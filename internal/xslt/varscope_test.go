@@ -176,3 +176,21 @@ func TestLocalVariableScopes(t *testing.T) {
 		}
 	}
 }
+
+// TestVarKeys: a name in a namespace has the key clark gives it, also where the memo
+// held another name in its place.
+func TestVarKeys(t *testing.T) {
+	eng := &engine{}
+	names := []string{"a", "ab", "ba", "aa", "bb", "abc", "acb", "x-1", "x-2", "é", ""}
+	for range 2 {
+		for _, uri := range []string{"", "u", "v", "http://example.com/ns"} {
+			for _, a := range names {
+				for _, b := range names {
+					if got, want := eng.varKey(uri, a+b), clark(uri, a+b); got != want && a+b != "" {
+						t.Errorf("varKey(%q, %q) = %q, want %q", uri, a+b, got, want)
+					}
+				}
+			}
+		}
+	}
+}

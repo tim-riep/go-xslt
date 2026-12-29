@@ -26,6 +26,9 @@ func TestFirstOfSequence(t *testing.T) {
 					if err != nil {
 						return "error " + err.Error()
 					}
+					if s, ok := v.(string); ok {
+						v = NewString(s) // the same value
+					}
 					return singleShow(v)
 				}
 				short, long := "("+a+", "+b+c+")[1]", "for $s in [("+a+", "+b+c+")] return $s?1[position() = 1]"

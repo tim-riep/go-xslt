@@ -1429,7 +1429,7 @@ type engine struct {
 	keys           *keyState             // the key indexes built so far and key()'s memos (keyIndexOn)
 	globalDefs     map[string]*VarDef    // global declarations for on-demand evaluation
 	globalErrs     map[string]error      // globals that failed, errBusy while one is evaluated (circularity -> XTDE0640)
-	paramOverrides map[string]string     // externally-supplied top-level param values, keyed by local name
+	paramOverrides map[string]string     // externally-supplied top-level param values, by the names hostParam knows
 	// errSite: where the error currently propagating arose (see execInstr).
 	errSite errSite
 	// streamedVarsNoFocus: the initial mode is streamable, so global VARIABLES
@@ -1834,8 +1834,8 @@ func (eng *engine) paramGiven(vd *VarDef) bool {
 	if _, ok, _ := eng.suppliedValue(vd); ok {
 		return true
 	}
-	_, sel := eng.paramSelect(vd.name.Local)
-	_, val := eng.paramOverrides[vd.name.Local]
+	_, sel := eng.paramSelect(vd.name)
+	_, val := hostParam(eng.paramOverrides, vd.name)
 	return sel || val
 }
 
@@ -1864,7 +1864,7 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 		if v, ok, err := eng.suppliedValue(vd); ok {
 			return v, err
 		}
-		if sel, ok := eng.paramSelect(vd.name.Local); ok {
+		if sel, ok := eng.paramSelect(vd.name); ok {
 			p, err := xpath.Parse(sel)
 			var v xpath.Object
 			if err == nil {
@@ -1875,7 +1875,7 @@ func (eng *engine) evalGlobal(key string, vd *VarDef) (xpath.Object, error) {
 			}
 			return eng.givenParam(vd, v)
 		}
-		if pv, ok := eng.paramOverrides[vd.name.Local]; ok {
+		if pv, ok := hostParam(eng.paramOverrides, vd.name); ok {
 			// A supplied param arrives as xs:untypedAtomic — exactly like any
 			// other externally-sourced text (an attribute, a command-line
 			// value) — not the concrete xs:string a bare Go string is
@@ -2082,7 +2082,7 @@ func (f *scopeFrame) lookup(key string) (xpath.Object, bool) {
 }
 
 func (eng *engine) bindVar(name xmltree.Name, v xpath.Object) {
-	eng.topFrame().bind(clark(name.Space, name.Local), v)
+	eng.topFrame().bind(eng.varKey(name.Space, name.Local), v)
 }
 
 // bindLocal binds what the xsl:variable of a sequence constructor declares. Where
@@ -2227,6 +2227,28 @@ func clark(uri, local string) string {
 	}
 	return "{" + uri + "}" + local
 }
+
+// varKey is clark for the name of a variable, which a run asks for again and again:
+// what was put together last for a name in a namespace is taken again.
+func (eng *engine) varKey(uri, local string) string {
+	if uri == "" || local == "" {
+		return local
+	}
+	st := eng.patState()
+	if st.varKeys == nil {
+		st.varKeys = new([varKeySlots]varKeyOf)
+	}
+	k := &st.varKeys[(uint(local[0])+uint(local[len(local)-1])<<2+uint(len(local))<<4)%varKeySlots]
+	if k.local != local || k.uri != uri {
+		k.uri, k.local, k.key = uri, local, clark(uri, local)
+	}
+	return k.key
+}
+
+const varKeySlots = 64
+
+// varKeyOf is one name of varKey.
+type varKeyOf struct{ uri, local, key string }
 
 // --- expression evaluation env ---------------------------------------------
 
@@ -2549,9 +2571,9 @@ func (e *evalEnv) ResolveVar(prefix, local string) (xpath.Object, bool) {
 		return e.packageVar(uri, local)
 	}
 	if e.scopes != nil {
-		return e.eng.lookupVarIn(e.scopes, clark(uri, local))
+		return e.eng.lookupVarIn(e.scopes, e.eng.varKey(uri, local))
 	}
-	return e.eng.lookupVar(clark(uri, local))
+	return e.eng.lookupVar(e.eng.varKey(uri, local))
 }
 
 // packageVar is ResolveVar where several packages take part: which declaration
@@ -2567,7 +2589,7 @@ func (e *evalEnv) packageVar(uri, local string) (xpath.Object, bool) {
 	if scopes == nil {
 		scopes = e.eng.scopes
 	}
-	if v, ok := lookupLocal(scopes, clark(uri, local)); ok {
+	if v, ok := lookupLocal(scopes, e.eng.varKey(uri, local)); ok {
 		return e.eng.localValue(v) // a local variable hides any global one
 	}
 	if key, ok := ss.pkgAt(e.el).vars[xmltree.Name{Space: uri, Local: local}]; ok {
@@ -2850,7 +2872,10 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 // the next evaluation builds the part again; xsl:evaluate may pass a node of
 // a tree still being built.
 func (eng *engine) setStaticContext(sc *evalScratch, el *xmltree.Node, ov evalOverride) {
-	root := rootOfNode(el)
+	root := sc.root
+	if prev := sc.el; prev == nil || el == nil || el.Parent == nil || el.Parent != prev.Parent && el.Parent != prev {
+		root = rootOfNode(el)
+	}
 	ctx := &sc.ctx
 	var scope *staticScope
 	if sc.scoped {
@@ -3290,6 +3315,8 @@ func (eng *engine) evalVarDef(vd *VarDef, r rt) (xpath.Object, error) {
 func fragAsSequence(frag *xmltree.Node) xpath.Object {
 	if n := len(frag.Children); n > 0 && len(frag.Attrs) == 0 && len(frag.NSDecls()) == 0 && !hasCarrier(frag.Children) {
 		return xpath.NodeSet(frag.Children[:n:n]) // (nothing is put into frag any more)
+	} else if at := len(frag.Attrs); n == 0 && at > 0 && len(frag.NSDecls()) == 0 {
+		return xpath.NodeSet(frag.Attrs[:at:at])
 	}
 	ns := make(xpath.NodeSet, 0, len(frag.Attrs)+len(frag.NSDecls())+len(frag.Children))
 	// A standalone attribute or namespace node (an xsl:attribute/xsl:namespace
@@ -3332,6 +3359,9 @@ func fragAsSequence(frag *xmltree.Node) xpath.Object {
 	// When every child is an ordinary real node (no carriers at all — the
 	// overwhelmingly common case) FromItems reconstructs an equivalent
 	// NodeSet, so this is a no-op renormalization there.
+	if !hasCarrier(ns) {
+		return ns
+	}
 	return xpath.FromItems(xpath.Items(ns))
 }
 
@@ -4766,7 +4796,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 		var val xpath.Object
 		var err error
 		if p.tunnel {
-			if tv, ok := eng.tunnel[clark(p.name.Space, p.name.Local)]; ok {
+			if tv, ok := eng.tunnel[eng.varKey(p.name.Space, p.name.Local)]; ok {
 				if p.as != "" {
 					// The function-conversion rules apply to a tunnel value
 					// flowing in from the ambient set exactly as they do to a
@@ -4848,6 +4878,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 			}
 			eng.noteEntryValue(cv)
 			if out == nil {
+				eng.patState().made = nil // that of something called
 				return cv, nil
 			}
 			return nil, eng.emitSequenceValueRef(cv, out)
@@ -4870,6 +4901,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 	}
 	eng.noteEntryValue(cv)
 	if out == nil {
+		eng.pat.made = from // for the caller, who hands the value on as its own
 		return cv, nil
 	}
 	// The template's result sequence is the NODES it returned, by reference
@@ -4877,7 +4909,7 @@ func (eng *engine) runTemplate(tmpl *Template, r rt, out *xmltree.Node, supplied
 	// f:graft-to-parent hands back a child of a copied document node through
 	// a template declared as="node()", and root() of the node the caller
 	// receives must still be that document.
-	if from != nil && !eng.captureEntryValue {
+	if from != nil && !(eng.captureEntryValue && eng.depth == 1) { // (not noteEntryValue's)
 		return nil, eng.emitNew(cv, out, true, from)
 	}
 	return nil, eng.emitSequenceValueOpts(cv, out, true, true)
@@ -4937,7 +4969,7 @@ func (eng *engine) bodyValue(body []instruction, r rt, str bool, shape listShape
 	v, err := eng.instrValue(in, r, str)
 	if p := eng.pat; p != nil && p.made != nil {
 		switch in.(type) {
-		case *ifInstr, *chooseInstr: // (their body's)
+		case *ifInstr, *chooseInstr, *callTemplate: // (their body's, or that of the template)
 		default:
 			p.made = nil // that of something called
 		}
@@ -5017,6 +5049,7 @@ func (eng *engine) instrValue(in instruction, r rt, str bool) (xpath.Object, err
 			if _, err := eng.invokeTemplate(tmpl, r, frag, w, tunnelIn); err != nil {
 				return nil, err
 			}
+			eng.patState().made = frag
 			return fragAsSequence(frag), nil
 		}
 		if n.tail != 0 {
@@ -5024,6 +5057,7 @@ func (eng *engine) instrValue(in instruction, r rt, str bool) (xpath.Object, err
 				return xpath.EmptySequence, err
 			}
 		}
+		eng.patState().made = nil
 		return eng.invokeTemplate(tmpl, r, nil, w, tunnelIn)
 	}
 	return nil, fmt.Errorf("unknown instruction %T", in)
@@ -5094,7 +5128,7 @@ func (eng *engine) tunnelFrom(w *withParams) (map[string]xpath.Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		out[clark(p.name.Space, p.name.Local)] = v
+		out[eng.varKey(p.name.Space, p.name.Local)] = v
 	}
 	w.tunnel = out
 	return out, nil
@@ -5530,11 +5564,22 @@ func (eng *engine) copiedScope(node, from *xmltree.Node) *scopeNS {
 	// bindings: they are gathered once for all of them.
 	c := &eng.patState().copied
 	if c.from != from || c.top.Parent != nil {
+		// The results of one literal element share their list of declarations
+		// (xmltree.NSList): where nothing above declares any, the list says it all.
+		var list *xmltree.Node
+		if from.SharesNS() {
+			list = from.NSDecls()[0]
+		}
 		c.top = from
 		for c.top.Parent != nil {
-			c.top = c.top.Parent
+			if c.top = c.top.Parent; len(c.top.NSDecls()) > 0 {
+				list = nil
+			}
 		}
-		c.from, c.all, c.prefixed = from, newScopeNS(from), nil
+		c.from = from
+		if list == nil || list != c.list {
+			c.list, c.all, c.prefixed = list, newScopeNS(from), nil
+		}
 	}
 	if b := c.all.binds; len(b) > 0 && b[0].pfx == "" {
 		// An element with an unprefixed name has the default namespace that
@@ -5561,6 +5606,8 @@ type copiedNS struct {
 	// top is where the scope ends: a root (a new element may be put into
 	// another tree later, which ends the memo) or an inheritance barrier.
 	top *xmltree.Node
+	// list is the first declaration of the NSList that is the whole scope of from.
+	list *xmltree.Node
 	// prefixed is all without the default namespace, once asked for.
 	all, prefixed *scopeNS
 }

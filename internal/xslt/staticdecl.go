@@ -342,6 +342,7 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 	if hrefBase == "" {
 		return nil, "", "", false
 	}
+	path = c.files.Locate(path)
 	if fileuri.IsRemote(path) {
 		return nil, "", "", false // loadFile reports it
 	}

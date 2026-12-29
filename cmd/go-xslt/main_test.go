@@ -188,6 +188,30 @@ func TestCLIPackage(t *testing.T) {
 	}
 }
 
+// --catalog says where the file for a URI is.
+func TestCLICatalog(t *testing.T) {
+	dir, lib := t.TempDir(), t.TempDir()
+	write := func(d, name, text string) string {
+		p := filepath.Join(d, name)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cat := write(lib, "catalog.xml", `<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><rewriteURI uriStartString="http://e.org/" rewritePrefix="./"/></catalog>`)
+	write(lib, "a.xsl", `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/">found</xsl:template></xsl:stylesheet>`)
+	style := write(dir, "s.xsl", `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:import href="http://e.org/a.xsl"/></xsl:stylesheet>`)
+	src := write(dir, "a.xml", "<a/>")
+	var so, se bytes.Buffer
+	if code := run([]string{"transform", "-s", style, "--catalog", cat, src}, strings.NewReader(""), &so, &se); code != 0 || so.String() != "found" {
+		t.Errorf("exit %d, %q, %s", code, so.String(), se.String())
+	}
+	se.Reset()
+	if code := run([]string{"transform", "-s", style, src}, strings.NewReader(""), &so, &se); code != 1 || !strings.Contains(se.String(), "XML catalog") {
+		t.Errorf("without the catalog: exit %d, %s", code, se.String())
+	}
+}
+
 // A source document that is not well-formed is named with the place in it, not the
 // stylesheet; one that doc() reads, in the message.
 func TestCLISourceErrors(t *testing.T) {

@@ -37,6 +37,14 @@ func TestGraftedElementsAreLikeCopies(t *testing.T) {
 		`<xsl:call-template name="t"><xsl:with-param name="i" select="$i"/></xsl:call-template>`,
 		`<xsl:call-template name="t2"><xsl:with-param name="i" select="$i"/></xsl:call-template>`,
 		`<xsl:apply-templates select="$doc/*/*"><xsl:with-param name="i" select="$i"/></xsl:apply-templates>`,
+		`<xsl:call-template name="t3"><xsl:with-param name="i" select="$i"/></xsl:call-template>`,
+		`<xsl:call-template name="t4"><xsl:with-param name="i" select="$i"/></xsl:call-template>`,
+		`<xsl:call-template name="t5"><xsl:with-param name="i" select="$i"/></xsl:call-template>`,
+		`<xsl:call-template name="t6"><xsl:with-param name="i" select="$i"/></xsl:call-template>`,
+		`<xsl:call-template name="t7"><xsl:with-param name="i" select="$i"/></xsl:call-template>`,
+		`<xsl:call-template name="t8"><xsl:with-param name="i" select="$i"/></xsl:call-template>`,
+		`<xsl:call-template name="t10"/>`,
+		`<xsl:call-template name="t9"><xsl:with-param name="i" select="$i"/></xsl:call-template>`,
 	}
 	places := []string{
 		`<o xmlns:o1="u:1">USE</o>`,
@@ -58,6 +66,20 @@ func TestGraftedElementsAreLikeCopies(t *testing.T) {
 <xsl:function name="f:make" as="node()*"><xsl:param name="i"/>MAKER</xsl:function>
 <xsl:template name="t" as="node()*"><xsl:param name="i"/>MAKER</xsl:template>
 <xsl:template name="t2" as="node()*"><xsl:param name="i"/><xsl:call-template name="t"><xsl:with-param name="i" select="$i"/></xsl:call-template></xsl:template>
+<xsl:template name="t3" as="node()*"><xsl:param name="i"/><xsl:call-template name="t"><xsl:with-param name="i" select="$i"/></xsl:call-template><y/><xsl:apply-templates select="$doc/*/*[1]"><xsl:with-param name="i" select="$i"/></xsl:apply-templates><xsl:call-template name="t"><xsl:with-param name="i" select="$i"/></xsl:call-template></xsl:template>
+<xsl:template name="t4" as="element()*"><xsl:param name="i"/><xsl:apply-templates select="$doc/*/*" mode="m"><xsl:with-param name="i" select="$i"/></xsl:apply-templates></xsl:template>
+<xsl:template match="*" mode="m"><xsl:param name="i"/><xsl:variable name="v" as="node()*"><xsl:call-template name="t"><xsl:with-param name="i" select="$i"/></xsl:call-template></xsl:variable><xsl:sequence select="$v[. instance of element()], $v[. instance of element()][1]"/></xsl:template>
+<xsl:template name="t5" as="node()*"><xsl:param name="i"/><xsl:variable name="v" as="node()*"><xsl:call-template name="t"><xsl:with-param name="i" select="$i"/></xsl:call-template></xsl:variable><xsl:if test="$i"><xsl:sequence select="$v, f:two()"/></xsl:if></xsl:template>
+<xsl:template name="t6" as="node()*"><xsl:param name="i"/><xsl:sequence select="f:two(), $twice"/></xsl:template>
+<xsl:template name="t7" as="node()*"><xsl:param name="i"/><xsl:try><xsl:call-template name="t"><xsl:with-param name="i" select="$i"/></xsl:call-template><xsl:catch/></xsl:try><xsl:where-populated><xsl:call-template name="t"><xsl:with-param name="i" select="$i"/></xsl:call-template></xsl:where-populated></xsl:template>
+<xsl:template name="t8" as="node()*"><xsl:param name="i"/><xsl:choose><xsl:when test="empty((f:two(), 1))"/><xsl:otherwise><xsl:call-template name="t2"><xsl:with-param name="i" select="$i"/></xsl:call-template></xsl:otherwise></xsl:choose></xsl:template>
+<xsl:template name="t9" as="node()*"><xsl:param name="i"/><xsl:for-each select="1 to 2"><xsl:sort select="-."/><xsl:call-template name="t8"><xsl:with-param name="i" select="$i"/></xsl:call-template></xsl:for-each></xsl:template>
+<xsl:template name="t10" as="node()*"><xsl:call-template name="t11"/><xsl:call-template name="t11"/></xsl:template>
+<xsl:template name="t11" as="node()*"><xsl:call-template name="t12"/></xsl:template>
+<xsl:template name="t12" as="node()*"><xsl:sequence select="f:cached(2)"/></xsl:template>
+<xsl:function name="f:cached" as="node()*" cache="yes" new-each-time="no"><xsl:param name="i"/><xsl:call-template name="t"><xsl:with-param name="i" select="$i"/></xsl:call-template></xsl:function>
+<xsl:variable name="twice" as="node()*"><xsl:call-template name="t"><xsl:with-param name="i" select="2"/></xsl:call-template></xsl:variable>
+<xsl:function name="f:two" as="node()*"><xsl:call-template name="t"><xsl:with-param name="i" select="2"/></xsl:call-template></xsl:function>
 <xsl:template match="*" as="node()*"><xsl:param name="i"/>MAKER</xsl:template>
 <xsl:template match="/"><xsl:variable name="i" select="2"/><xsl:variable name="r">` + place + `</xsl:variable>
 <r><xsl:copy-of select="$r"/><xsl:copy-of select="$kept"/><xsl:for-each select="$r//node(), $kept/descendant-or-self::*"><n in="{sort(in-scope-prefixes(.) ! (. || '=' || namespace-uri-for-prefix(., current()))) ! string()}" base="{base-uri(.)}" up="{count(ancestor::node())}" at="{count(preceding::node())}" same="{count(. | $r//node())}" kids="{*/name()}" id="{count(id('i2', .))}"/></xsl:for-each></r></xsl:template>

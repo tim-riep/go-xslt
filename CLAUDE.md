@@ -641,6 +641,13 @@ Desktop GUI (**run from `desktop/`**):
   host-supplied paths (`PackageSource`, `SchemaSource`, `Entry.SourceSchemas`)
   are trusted configuration and stay unguarded. Tests:
   `engine/filesecurity_test.go`, each with an allowed control.
+- **XML catalogs** (`internal/catalog`, `Security.Catalogs`, `--catalog`): the Guard carries
+  the catalogs (`WithCatalog`), so a place that turns a reference into a file or a network
+  request asks `files.Locate(ref)` first (`LocateExternal` for a DTD or entity), before
+  `IsRemote`/`IsNetworkURI` and `fileuri.Join`; it gives a file URI, or `ref` as it was. What the
+  entries lead to joins the roots of the Guard; everything else is refused as before. Without
+  a BaseDir only what a catalog names is read (`dtdReader.path`). `Load` keeps a set while its
+  files are unchanged. Tests: internal/catalog, `TestCatalogs` (engine): every way in.
 - **Network access is opt-in, per request** (`internal/netfetch`,
   `engine.Security{AllowNetwork, AllowedHosts}` on `Request`/
   `TransformRequest`/`XPathRequest`). Off, an http(s) URI is an unavailable
@@ -2838,6 +2845,28 @@ Desktop GUI (**run from `desktop/`**):
   the declaration does not catch it (`patState.trys`, `ofOuter`). Whoever reads a scope frame
   directly takes the value through `localValue`. Of a variable nothing refers to, only a type
   error is raised (`TestFailingLocalVariables`).
+- **Round 82's rules** (Schematron of the EU's procurement notices through SchXslt, parameters
+  of the host). *Names of parameters*: `hostParam` (document.go) is THE lookup of what the
+  host gave: `{uri}local`/`Q{uri}local`, else the local name alone, for a parameter in any
+  namespace (before, a namespaced name was ignored without a word). A static parameter takes
+  the host's value when the stylesheet is compiled (`CompileOptions.StaticParams`, from
+  `Params` and `ParamExprs` of the Request): use-when, shadow attributes and the run see the
+  same. fn:transform gives exact names (`{}local`). `TestParameterNames`. *Lists of
+  literals* (`SequenceExpr.literals`): `('a', 'b')` is ONE sequence of atoms for all runs,
+  read only like every sequence; `atomsOf` hands out such a sequence as its atoms, so only for
+  one who reads them. `plainStringList` (`@code = ('a', 'b')`) and `indexOfString` must answer
+  as the general way (`TestPlainStringGeneralMatchesGeneral`, `TestLiteralLists`). The pattern
+  `root()` is decided without a call. An xsl:map-entry's content is a value like a function's
+  body (`mpEntry.valued`/`shape`). `copiedNS.list`: elements that share an `NSList` with no
+  declaration above them have one scope, worked out once. `ArgStack.takeItems`/`keepItems` lend
+  the array a predicate gathers items in: a copy of the final size leaves it, never the array.
+  *Graft*: a typed template's result that goes into the collector of another one becomes that
+  one's own (`emitOn`), so it can still be moved further up; `patState.made` therefore also
+  stands for the value of an xsl:call-template (`runTemplate` with `out` nil sets it), and
+  whatever returns such a value from anything else sets it to nil. `varKey` remembers `clark` of
+  the variables of a run. *Desktop*: `internal/runs` runs what a tab describes; references start at the file they are
+  written in, and at the project directory only if something is missing there (projects written
+  before). Tests: runs_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

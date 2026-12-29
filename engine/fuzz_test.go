@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,6 +57,24 @@ func FuzzXPath(f *testing.F) {
 		defer cancel()
 		res := EvalXPathContext(ctx, XPathRequest{Expression: expr, Source: fuzzSource, Namespaces: map[string]string{"p": "urn:p"}})
 		noInternal(t, expr, res.Diagnostics)
+	})
+}
+
+func FuzzPattern(f *testing.F) {
+	for _, s := range []string{
+		`i[@k = 2]/@*|é`, `/r//i[last()] union p:ü`, `(a|b)/c except d`, `key('k', 'x')/i[1]`, `id('x')//ä`, `$v/i[. instance of element(ñ)]`,
+		`.[. > 3]`, `text()[contains(., 'é')]`, `attribute(*, xs:string)`, `document-node(element(r))/r/child::i[position() < 3]`, `Q{urn:p}é[ö or ß]`,
+	} {
+		f.Add(s)
+	}
+	addSeeds(f, ".pat")
+	esc := strings.NewReplacer("&", "&amp;", "<", "&lt;", `"`, "&quot;", "\n", "&#10;", "\t", "&#9;", "\r", "&#13;")
+	f.Fuzz(func(t *testing.T, pattern string) {
+		if len(pattern) > 500 {
+			return
+		}
+		sheet := `<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="urn:p"><xsl:variable name="v" select="/r"/><xsl:key name="k" match="i" use="@k"/><xsl:mode on-no-match="shallow-copy"/><xsl:template match="` + esc.Replace(pattern) + `">x</xsl:template></xsl:stylesheet>`
+		noInternal(t, pattern, Transform(Request{Stylesheet: sheet, Source: fuzzSource, Limits: fuzzLimits}).Diagnostics)
 	})
 }
 

@@ -94,6 +94,7 @@ type accessFlags struct {
 	allFiles bool
 	network  bool
 	hosts    listFlag
+	catalogs listFlag
 }
 
 func (a *accessFlags) register(fs *flag.FlagSet) {
@@ -101,6 +102,7 @@ func (a *accessFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&a.allFiles, "allow-all-files", false, "allow reading any file the process can read")
 	fs.BoolVar(&a.network, "allow-network", false, "allow retrieving http and https URIs")
 	fs.Var(&a.hosts, "allow-host", "limit network access to this `host` (repeatable; .example.com admits subdomains)")
+	fs.Var(&a.catalogs, "catalog", "find local copies of URIs, schemas and DTDs with this XML catalog `file` (repeatable)")
 }
 
 // security allows the given directories (the ones of the files named on the
@@ -112,7 +114,7 @@ func (a *accessFlags) security(dirs ...string) engine.Security {
 			allowed = append(allowed, d)
 		}
 	}
-	return engine.Security{AllowedDirs: allowed, AllowAllFiles: a.allFiles, AllowNetwork: a.network, AllowedHosts: a.hosts}
+	return engine.Security{AllowedDirs: allowed, AllowAllFiles: a.allFiles, AllowNetwork: a.network, AllowedHosts: a.hosts, Catalogs: a.catalogs}
 }
 
 // stringFlag defines a string flag under a short and a long name.
@@ -187,7 +189,7 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Params:          map[string]string{},
 	}
 	for _, p := range params {
-		name, value, ok := strings.Cut(p, "=")
+		name, value, ok := cutParam(p)
 		if !ok || name == "" {
 			fmt.Fprintf(stderr, "go-xslt: -p %q: want name=value\n", p)
 			return 2
@@ -197,7 +199,7 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(paramExprs) > 0 {
 		req.ParamExprs = map[string]string{}
 		for _, p := range paramExprs {
-			name, expr, ok := strings.Cut(p, "=")
+			name, expr, ok := cutParam(p)
 			if !ok || name == "" {
 				fmt.Fprintf(stderr, "go-xslt: --param-expr %q: want name=expr\n", p)
 				return 2
@@ -513,4 +515,15 @@ func report(w io.Writer, file string, diags []engine.Diagnostic) {
 		}
 		fmt.Fprintf(w, "%s%s: %s%s\n", loc, d.Severity, code, d.Message)
 	}
+}
+
+// cutParam divides name=value; the name may be {uri}local or Q{uri}local, with a "="
+// in its URI.
+func cutParam(p string) (name, value string, ok bool) {
+	uri := 0
+	if strings.HasPrefix(p, "{") || strings.HasPrefix(p, "Q{") {
+		uri = strings.IndexByte(p, '}') + 1
+	}
+	name, value, ok = strings.Cut(p[uri:], "=")
+	return p[:uri] + name, value, ok
 }

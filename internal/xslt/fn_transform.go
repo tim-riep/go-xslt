@@ -240,7 +240,11 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			statics[xfQNameKey(k)] = lit
+			name := xfQNameKey(k)
+			if !strings.HasPrefix(name, "{") {
+				name = "{}" + name // exactly that parameter (hostParam)
+			}
+			statics[name] = lit
 		}
 	}
 	ss, err := host.compile(src, selfPath, statics, !xfHas(opts, "cache") || xpath.ToBool(opts.Get(xpath.NewString("cache"))))

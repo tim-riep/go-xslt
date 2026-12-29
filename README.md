@@ -177,7 +177,7 @@ widen that, never the input.
 | | Default | Setting |
 |---|---|---|
 | Local files | only under `BaseDir`; none without it | `Security.AllowedDirs`, `AllowAllFiles` |
-| Network | off | `Security.AllowNetwork`, `AllowedHosts` |
+| Network | off | `Security.AllowNetwork`, `AllowedHosts`; local copies through `Catalogs` |
 | Writing files | never: `xsl:result-document` output is returned in `Result.SecondaryOutputs` | — |
 | `xsl:evaluate`, `fn:transform` | same rules and budget as the calling stylesheet | — |
 | Endless loops and recursion | stopped after 20 M instructions / 10,000 levels | `Limits.MaxSteps`, `MaxDepth` |

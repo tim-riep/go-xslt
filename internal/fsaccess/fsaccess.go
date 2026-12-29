@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"unsafe"
+
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 )
 
 // ErrOutsideRoots reports a read the guard refuses.
@@ -34,6 +36,64 @@ type Guard struct {
 	roots []string // absolute, cleaned, symlinks resolved
 	all   bool     // every file: what a nil Guard says
 	log   *Log     // told of every read, when set
+	cat   Catalog  // says which file stands for a URI, when set
+}
+
+// Catalog is a set of XML catalogs (internal/catalog).
+type Catalog interface {
+	URI(uri string) (path string, ok bool)
+	External(public, system string) (path string, ok bool)
+	Files() []string // what the entries lead to: it may be read
+	Err() error      // what is wrong with the catalogs
+}
+
+// WithCatalog returns a Guard that allows what g does and the files c leads to.
+func (g *Guard) WithCatalog(c Catalog) *Guard {
+	if g == nil {
+		return &Guard{all: true, cat: c}
+	}
+	roots := append(slices.Clip(g.roots), New(c.Files()...).roots...)
+	return &Guard{roots: roots, all: g.all, log: g.log, cat: c}
+}
+
+// Locate returns the file URI of the file that a catalog has for the URI reference
+// ref, and every other reference as it is. A fragment stays.
+func (g *Guard) Locate(ref string) string {
+	if g == nil || g.cat == nil {
+		return ref
+	}
+	uri, frag, has := strings.Cut(strings.Trim(ref, " \t\r\n"), "#")
+	p, ok := g.cat.URI(uri)
+	if !ok {
+		return ref
+	}
+	p = fileuri.EscapedFromPath(p)
+	if has {
+		p += "#" + frag
+	}
+	return p
+}
+
+// LocateExternal is Locate for the external identifier of a DTD or an entity.
+func (g *Guard) LocateExternal(public, system string) string {
+	if g == nil || g.cat == nil {
+		return system
+	}
+	if p, ok := g.cat.External(public, system); ok {
+		return fileuri.EscapedFromPath(p)
+	}
+	return system
+}
+
+// Remote is the error of a reference to the network where only files are read.
+func (g *Guard) Remote() error {
+	switch {
+	case g == nil || g.cat == nil:
+		return fileuri.ErrRemote
+	case g.cat.Err() != nil:
+		return fmt.Errorf("%w (%w)", fileuri.ErrRemote, g.cat.Err())
+	}
+	return fmt.Errorf("%w (no catalog has an entry for it)", fileuri.ErrRemote)
 }
 
 // Log is what was read through a Guard made by Logged.
@@ -52,7 +112,7 @@ func (g *Guard) Logged(l *Log) *Guard {
 	if g == nil {
 		return &Guard{all: true, log: l}
 	}
-	return &Guard{roots: g.roots, all: g.all, log: l}
+	return &Guard{roots: g.roots, all: g.all, log: l, cat: g.cat}
 }
 
 // Close ends the notes: what is read later is not in them.
@@ -83,9 +143,9 @@ func (l *Log) other() {
 // Same reports whether g and h allow the same files.
 func (g *Guard) Same(h *Guard) bool {
 	if g == nil || h == nil {
-		return (g == nil || g.all) && (h == nil || h.all)
+		return (g == nil || g.all && g.cat == nil) && (h == nil || h.all && h.cat == nil)
 	}
-	return g.all == h.all && slices.Equal(g.roots, h.roots)
+	return g.all == h.all && g.cat == h.cat && slices.Equal(g.roots, h.roots)
 }
 
 // New returns a Guard that allows reads under the given directories (and

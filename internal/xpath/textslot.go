@@ -105,17 +105,24 @@ func evalNodeArg(a *PathExpr, ctx *Context) (Object, error) {
 }
 
 // evalHostCall is evalFunc for a call of a stylesheet function (hostArgsOnStack):
-// the arguments live on the stack, and a path's one plain node is handed over as
-// it is.
+// the arguments live on the stack, and a plain node that a path or "." gives is
+// handed over as it is.
 func (n *FuncCall) evalHostCall(ctx *Context) (Object, error) {
 	s := ctx.ArgStack
 	args := s.push(len(n.Args))
 	for i, a := range n.Args {
 		var v Object
 		var err error
-		if path, ok := a.(*PathExpr); ok {
-			v, err = evalNodeArg(path, ctx)
-		} else {
+		switch a := a.(type) {
+		case *PathExpr:
+			v, err = evalNodeArg(a, ctx)
+		case *ContextItemExpr:
+			if nd := ctx.Node; ctx.CtxItem == nil && plainNode(nd) && !nd.SynthCtx() && nd.RealItem() == nil {
+				v = nd
+				break
+			}
+			v, err = evalExpr(a, ctx)
+		default:
 			v, err = evalExpr(a, ctx)
 		}
 		if err != nil {

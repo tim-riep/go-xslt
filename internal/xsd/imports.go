@@ -227,7 +227,7 @@ func vcTypeAvailable(name xname, ver Version) bool {
 // read included: the documents of the compiled set are not read again.
 func (c *compiler) readSchema(loc, path string) (string, error) {
 	if fileuri.IsRemote(loc) {
-		return "", fileuri.ErrRemote
+		return "", c.sch.files.Remote()
 	}
 	if d, ok := c.sch.loaded[path]; ok {
 		return d.text, d.err
@@ -276,6 +276,9 @@ func (d unreadDoc) why() string {
 	switch {
 	case errors.Is(d.err, fileuri.ErrRemote):
 		why = "it is not a local file"
+		if s := strings.TrimPrefix(d.err.Error(), fileuri.ErrRemote.Error()); s != "" {
+			why += s
+		}
 	case errors.Is(d.err, fsaccess.ErrOutsideRoots):
 		why = "it is outside of the allowed directories"
 	case errors.Is(d.err, fs.ErrNotExist):
@@ -359,7 +362,8 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 				// schemaLocation is optional only on xs:import (schB3).
 				return invalidAt(ch, attMustAppear, "xs:%s requires a schemaLocation", ch.Local())
 			}
-			if !ok || baseDir == "" {
+			loc = c.sch.files.Locate(loc)
+			if !ok || baseDir == "" && fileuri.Local(loc) == loc {
 				continue // import with no location: components simply unavailable
 			}
 			path := filepath.Clean(fileuri.Join(baseDir, xmltree.TrimSpace(loc)))

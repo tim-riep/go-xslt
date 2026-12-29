@@ -460,11 +460,16 @@ func itemRange(c *Context, src Object, lo, hi int) Object {
 // operand) is simply unequal rather than an error, and string comparison
 // honours the optional collation (K-SeqIndexOfFunc-3/4/7..11).
 func fnIndexOf(c *Context, a []Object) (Object, error) {
-	seq, err := Atomize(arg(a, 0))
+	if len(a) == 2 && ctxCollation(c) == nil {
+		if v, ok := indexOfString(a[0], a[1]); ok {
+			return v, nil
+		}
+	}
+	seq, err := atomsOf(arg(a, 0))
 	if err != nil {
 		return nil, err
 	}
-	search, err := Atomize(arg(a, 1))
+	search, err := atomsOf(arg(a, 1))
 	if err != nil {
 		return nil, err
 	}
@@ -500,6 +505,43 @@ func fnIndexOf(c *Context, a []Object) (Object, error) {
 		}
 	}
 	return FromItems(out), nil
+}
+
+// indexOfString is fnIndexOf for one string in a list of strings under the codepoint
+// collation; ok is false for anything else.
+func indexOfString(list, search Object) (Object, bool) {
+	s, ok := plainStringItem(search)
+	seq, isSeq := list.(Sequence)
+	if !ok || !isSeq {
+		return nil, false
+	}
+	var first *Atomic
+	var out Sequence // where there are several
+	for i, it := range seq {
+		v, ok := plainStringItem(it)
+		if !ok {
+			return nil, false
+		}
+		if v != s {
+			continue
+		}
+		at := newIntFast(int64(i + 1))
+		switch {
+		case first == nil:
+			first = at
+		case out == nil:
+			out = append(out, first, at)
+		default:
+			out = append(out, at)
+		}
+	}
+	switch {
+	case first == nil:
+		return emptySeq, true
+	case out == nil:
+		return first, true
+	}
+	return out, true
 }
 
 // numRank orders numeric types for promotion: integer < decimal < float < double.
