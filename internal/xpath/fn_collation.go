@@ -37,23 +37,32 @@ var collValues = map[string]map[string]bool{
 	"numeric":       {"yes": true, "no": true},
 }
 
-// resolveCollator returns a string comparison function for a collation URI. An
-// unsupported collation (or, under fallback=no, an unrecognized keyword/value)
-// raises err:FOCH0002.
+// resolveCollator returns a string comparison function for a collation URI, as
+// resolveCollation does.
 func resolveCollator(uri string) (func(a, b string) int, error) {
+	cmp, _, err := resolveCollation(uri)
+	return cmp, err
+}
+
+// resolveCollation returns a string comparison function for a collation URI. An
+// unsupported collation (or, under fallback=no, an unrecognized keyword/value)
+// raises err:FOCH0002. The collator is the one the function compares with, nil where
+// that is more than a collator says, or more than its keys do (a strength above the
+// tertiary one).
+func resolveCollation(uri string) (func(a, b string) int, *collate.Collator, error) {
 	uri = xmltree.TrimSpace(uri)
 	switch uri {
 	case "", collCodepoint:
-		return strings.Compare, nil
+		return strings.Compare, nil, nil
 	case collHTMLCase:
 		// Only the ASCII letters fold: "Á" and "á" stay distinct (compare-016).
-		return func(a, b string) int { return strings.Compare(asciiFold(a), asciiFold(b)) }, nil
+		return func(a, b string) int { return strings.Compare(asciiFold(a), asciiFold(b)) }, nil, nil
 	case collFOTSCaseBlind:
-		return func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) }, nil
+		return func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) }, nil, nil
 	}
 	base, query, _ := strings.Cut(uri, "?")
 	if base != collUCA {
-		return nil, fmt.Errorf("err:FOCH0002: unsupported collation %q", uri)
+		return nil, nil, fmt.Errorf("err:FOCH0002: unsupported collation %q", uri)
 	}
 
 	params := map[string]string{}
@@ -67,7 +76,7 @@ func resolveCollator(uri string) (func(a, b string) int, error) {
 	fallback := true
 	if v, ok := params["fallback"]; ok {
 		if v != "yes" && v != "no" {
-			return nil, fmt.Errorf("err:FOCH0002: invalid fallback %q", v)
+			return nil, nil, fmt.Errorf("err:FOCH0002: invalid fallback %q", v)
 		}
 		fallback = v != "no"
 	}
@@ -88,7 +97,7 @@ func resolveCollator(uri string) (func(a, b string) int, error) {
 			if t, err := language.Parse(v); err == nil {
 				tag = t
 			} else if !fallback {
-				return nil, fmt.Errorf("err:FOCH0002: invalid lang %q", v)
+				return nil, nil, fmt.Errorf("err:FOCH0002: invalid lang %q", v)
 			}
 			continue
 		}
@@ -98,7 +107,7 @@ func resolveCollator(uri string) (func(a, b string) int, error) {
 			// with fallback the unknown/odd versions are tolerated
 			// (UCA-collation-022a/023).
 			if !fallback && !collVersionPlausible(v) {
-				return nil, fmt.Errorf("err:FOCH0002: unsupported UCA version %q", v)
+				return nil, nil, fmt.Errorf("err:FOCH0002: unsupported UCA version %q", v)
 			}
 			continue
 		}
@@ -107,14 +116,14 @@ func resolveCollator(uri string) (func(a, b string) int, error) {
 			// a parameter the implementation lacks; fallback=no must not
 			// (F&O 3.1 §5.3.4): that is FOCH0002.
 			if !fallback {
-				return nil, fmt.Errorf("err:FOCH0002: unsupported collation keyword reorder=%s", v)
+				return nil, nil, fmt.Errorf("err:FOCH0002: unsupported collation keyword reorder=%s", v)
 			}
 			continue
 		}
 		allowed, known := collValues[k]
 		if !known || !allowed[v] {
 			if !fallback {
-				return nil, fmt.Errorf("err:FOCH0002: unsupported collation keyword %s=%s", k, v)
+				return nil, nil, fmt.Errorf("err:FOCH0002: unsupported collation keyword %s=%s", k, v)
 			}
 			continue
 		}
@@ -171,11 +180,16 @@ func resolveCollator(uri string) (func(a, b string) int, error) {
 	}
 	col := collate.New(tag, opts...)
 	cmp1 := func(a, b string) int { return col.CompareString(a, b) }
+	plain := !level4
 	if caseUpper || caseLevel || backwards {
+		plain = false
 		cmp1 = collLayered(tag, numericOpts(params["numeric"]), col, level, caseUpper, caseLevel, backwards)
 	}
 	if alternate == "" {
-		return cmp1, nil
+		if !plain {
+			return cmp1, nil, nil
+		}
+		return cmp1, col, nil
 	}
 	// alternate=blanked|shifted|shift-trimmed: the "variable" characters —
 	// the maxVariable group and every group before it — are ignorable below
@@ -207,7 +221,7 @@ func resolveCollator(uri string) (func(a, b string) int, error) {
 			return strings.Compare(a, b)
 		}
 		return 0
-	}, nil
+	}, nil, nil
 }
 
 // collVariableGroup classifies a rune into the UCA reordering groups that the
@@ -544,10 +558,17 @@ func ResolveCollationKeyer(uri string) (func(string) []byte, error) {
 // A language that is not known is looked for without its last subtags; failing
 // that the answer is nil, as if there were no @lang (§13.1.3).
 func CollatorForLang(lang, caseOrder string) func(a, b string) int {
+	compare, _ := CollatorKeysForLang(lang, caseOrder)
+	return compare
+}
+
+// CollatorKeysForLang is CollatorForLang with the keys of the collation, nil where
+// there are none.
+func CollatorKeysForLang(lang, caseOrder string) (compare func(a, b string) int, keys CollationKeys) {
 	lang = xmltree.TrimSpace(lang)
 	for {
 		if lang == "" {
-			return nil
+			return nil, nil
 		}
 		if _, err := language.Parse(lang); err == nil {
 			break
@@ -563,11 +584,45 @@ func CollatorForLang(lang, caseOrder string) func(a, b string) int {
 	case "lower-first":
 		uri += ";caseFirst=lower"
 	}
-	coll, err := resolveCollator(uri)
+	compare, keys, err := ResolveCollatorKeys(uri)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return coll
+	return compare, keys
+}
+
+// CollationKeys puts keys in the place of strings: the keys compare by their
+// octets as the strings do by the collation.
+type CollationKeys func(strs []string)
+
+// ResolveCollatorKeys is ResolveCollator with the keys of the collation, nil where
+// there are none.
+func ResolveCollatorKeys(uri string) (compare func(a, b string) int, keys CollationKeys, err error) {
+	compare, col, err := resolveCollation(uri)
+	if err != nil {
+		return nil, nil, err
+	}
+	if col == nil {
+		if u := xmltree.TrimSpace(uri); u == "" || u == collCodepoint {
+			return compare, func([]string) {}, nil // each string is its own key
+		}
+		return compare, nil, nil
+	}
+	return compare, func(strs []string) {
+		var buf collate.Buffer
+		var out strings.Builder
+		for i, s := range strs {
+			key := col.KeyFromString(&buf, s)
+			if out.Cap()-out.Len() < len(key) {
+				out = strings.Builder{} // the keys made so far keep the old one
+				out.Grow(max(4096, len(key)))
+			}
+			at := out.Len()
+			out.Write(key)
+			strs[i] = out.String()[at:]
+			buf.Reset()
+		}
+	}, nil
 }
 
 func collationArg(o Object) (func(a, b string) int, error) {

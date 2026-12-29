@@ -114,6 +114,8 @@ type builtinSig struct {
 	// every init() has filled coreFuncs/mathFuncs/mapFuncs/arrayFuncs, so a
 	// call finds the implementation and its signature with one lookup.
 	fn coreFunc
+	// str: one of strFuncs (textslot.go).
+	str bool
 }
 
 // form returns the signature of arity n, or nil when the function has none.
@@ -157,6 +159,7 @@ func ensureCatalog() {
 		}{{sigFn, coreFuncs}, {sigMath, mathFuncs}, {sigMap, mapFuncs}, {sigArray, arrayFuncs}} {
 			for name, sig := range b.set {
 				sig.fn = b.funcs[name]
+				sig.str = sig.ns == nsFn && strFuncs[name]
 			}
 		}
 	})

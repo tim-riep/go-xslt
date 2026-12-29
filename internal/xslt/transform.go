@@ -90,9 +90,14 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 	// they take the (raw) result sequence and render maps, arrays, atomic
 	// values and nodes by their own rules — see serializeRawResult.
 	if method == "json" || method == "adaptive" {
-		out, err := ss.serializeRawResult(cfg, method, root)
-		if err != nil {
-			return nil, err
+		out := ""
+		if len(root.Children) > 0 || len(root.Attrs) > 0 || len(eng.secondary) == 0 {
+			// (A stylesheet that writes result documents only has no
+			// principal result, not a null.)
+			var err error
+			if out, err = ss.serializeRawResult(cfg, method, root); err != nil {
+				return nil, err
+			}
 		}
 		if method == "adaptive" {
 			out = xmltree.ReplaceUnencodable(out, cfg.Encoding)
@@ -121,7 +126,9 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 	// failure whose bytes are the caller's to discard, as TransformTo says).
 	// The sink checks node by node as before (ChunkWriter.Validate), and the
 	// xhtml method keeps its order of checks (XTSE0020 follows SERE0006).
-	foldC0 := method == "xml" && eng.outSink == nil
+	// A ">" in a processing instruction, which the html method cannot write
+	// (SERE0015), is reported the same way.
+	foldC0 := (method == "xml" || method == "html") && eng.outSink == nil
 	if err := checkSerializationErrors(cfg, method, root, !foldC0); err != nil {
 		return nil, err
 	}
@@ -153,9 +160,9 @@ func (ss *Stylesheet) finishRun(eng *engine, root *xmltree.Node) (*RunResult, er
 			return nil, err
 		}
 	}
-	if c0 && foldC0 && xmltree.TrimSpace(cfg.Version) != "1.1" {
-		if c, bad := firstIllegalXML10Char(root); bad {
-			return nil, fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
+	if c0 && foldC0 {
+		if err := checkSerializationErrors(cfg, method, root, true); err != nil {
+			return nil, err
 		}
 	}
 	if eng.outWriter != nil {
@@ -216,6 +223,7 @@ func (ss *Stylesheet) outputValueParams(cfg Output) xpath.OutputParams {
 		Encoding:            cfg.Encoding,
 		CharacterMap:        ss.outputCharMapStrings(cfg),
 		HTMLVersion:         cfg.HTMLVersion,
+		Indent:              cfg.Indent,
 		ItemSeparator:       cfg.ItemSeparator,
 		HasItemSeparator:    cfg.HasItemSeparator,
 		OmitXMLDeclaration:  cfg.OmitXMLDeclaration,
@@ -384,8 +392,8 @@ func checkSerializationErrors(cfg Output, method string, root *xmltree.Node, sca
 		if !htmlVersionAtLeast5(cfg) && hasForbiddenHTMLChar(root) {
 			return fmt.Errorf("err:SERE0014: the html output method cannot represent a #x7F-#x9F character")
 		}
-		if piContainsGT(root) {
-			return fmt.Errorf(`err:SERE0015: the html output method cannot represent ">" inside a processing instruction`)
+		if scanC0 && piContainsGT(root) {
+			return errPIContainsGT()
 		}
 	}
 	return nil
@@ -448,6 +456,10 @@ func hasForbiddenHTMLChar(n *xmltree.Node) bool {
 		}
 	}
 	return false
+}
+
+func errPIContainsGT() error {
+	return fmt.Errorf(`err:SERE0015: the html output method cannot represent ">" inside a processing instruction`)
 }
 
 // piContainsGT reports whether any processing instruction in the tree has a
@@ -1508,7 +1520,7 @@ type engine struct {
 	// xsl:merge-source each item came from, for current-merge-group($source)
 	// (merge-047). Set together with curMergeGroup and cleared with it.
 	curMergeGroupBySource map[string]xpath.NodeSet
-	accCache              map[string]any // accumulator state (owned by instr_accumulator.go)
+	accs                  *accState      // accumulator state (accvalues.go)
 	scratch               map[string]any // generic per-run scratch for instruction state
 	// mode / template-rule chaining / tunnel params:
 	curMode    string
@@ -2719,9 +2731,16 @@ func (eng *engine) evalNodesScratch(p *xpath.Parsed, el *xmltree.Node, r rt) (ns
 	return eng.evalWithNodes(p, el, r, evalOverride{}, true, true)
 }
 
+// evalTextScratch is evalNodesScratch for a caller that also reads v before the
+// next evaluation, takes its string and never keeps it (xpath.Parsed.EvalNodesInto).
+func (eng *engine) evalTextScratch(p *xpath.Parsed, el *xmltree.Node, r rt) (ns xpath.NodeSet, v xpath.Object, isNodes bool, err error) {
+	return eng.evalWithNodes(p, el, r, evalOverride{}, false, true)
+}
+
 // evalWithNodes evaluates p in the static and dynamic context of el and r;
 // with nodes set, through EvalNodes (isNodes then says which result holds
-// the value), otherwise through Eval into v.
+// the value), otherwise through Eval into v; scratch says that the caller keeps
+// nothing (evalNodesScratch, without nodes evalTextScratch).
 func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov evalOverride, nodes, scratch bool) (ns xpath.NodeSet, v xpath.Object, isNodes bool, err error) {
 	// The depth and the scratch are restored on every return, not through a
 	// deferred function: a panic ends the run at the facades' recover and
@@ -2760,7 +2779,7 @@ func (eng *engine) evalWithNodes(p *xpath.Parsed, el *xmltree.Node, r rt, ov eva
 	ctx.ClearEvaluationState()
 	if scratch {
 		var inBuf bool
-		ns, v, isNodes, inBuf, err = p.EvalNodesInto(ctx, eng.pathBuf)
+		ns, v, isNodes, inBuf, err = p.EvalNodesInto(ctx, eng.pathBuf, !nodes)
 		if inBuf && cap(ns) > cap(eng.pathBuf) {
 			eng.pathBuf = ns[:0]
 		}
@@ -3485,7 +3504,7 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 			out.Append(textNode(s, n.doe))
 			return nil
 		}
-		ns, v, isNodes, err := eng.evalNodesScratch(n.sel, n.el, r)
+		ns, v, isNodes, err := eng.evalTextScratch(n.sel, n.el, r)
 		if err != nil {
 			return err
 		}
@@ -6906,7 +6925,7 @@ func (eng *engine) evalAVT(a *avt, el *xmltree.Node, r rt) (string, error) {
 			// XSLT 1.0 backwards-compatible processing reverts this to the
 			// FIRST item's string value only (backwards-010's own point:
 			// "effect of BC on AVTs").
-			ns, v, isNodes, err := eng.evalNodesScratch(part.expr, elOrDoc(el, eng.doc), r)
+			ns, v, isNodes, err := eng.evalTextScratch(part.expr, elOrDoc(el, eng.doc), r)
 			if err != nil {
 				return "", err
 			}
@@ -7115,14 +7134,14 @@ func sortAttrValue(el *xmltree.Node, name, v string) (string, error) {
 // variable) once — per XSLT convention these are not expected to vary across
 // the items of a single sort, so evaluating them once against ctx (the
 // context of the containing instruction) rather than per item is sufficient.
-func (eng *engine) resolveSortAttrs(sk sortKey, el *xmltree.Node, ctx rt) (dataType, order, caseOrder string, coll func(a, b string) int, err error) {
+func (eng *engine) resolveSortAttrs(sk sortKey, el *xmltree.Node, ctx rt) (dataType, order, caseOrder string, coll func(a, b string) int, keys xpath.CollationKeys, err error) {
 	dataType, order = "text", "ascending"
 	if sk.dataType != nil {
 		if dataType, err = eng.evalAVT(sk.dataType, el, ctx); err == nil {
 			dataType, err = sortAttrValue(sk.el, "data-type", dataType)
 		}
 		if err != nil {
-			return "", "", "", nil, err
+			return "", "", "", nil, nil, err
 		}
 	}
 	if sk.order != nil {
@@ -7130,18 +7149,18 @@ func (eng *engine) resolveSortAttrs(sk sortKey, el *xmltree.Node, ctx rt) (dataT
 			order, err = sortAttrValue(sk.el, "order", order)
 		}
 		if err != nil {
-			return "", "", "", nil, err
+			return "", "", "", nil, nil, err
 		}
 	}
 	if sk.collation != nil {
 		uri, cerr := eng.evalAVT(sk.collation, el, ctx)
 		if cerr != nil {
-			return "", "", "", nil, cerr
+			return "", "", "", nil, nil, cerr
 		}
 		// A collation URI the engine cannot resolve is a dynamic error
 		// (sort-027), not a silent fallback to the default collation.
-		if coll, cerr = xpath.ResolveCollator(uri); cerr != nil {
-			return "", "", "", nil, errAt(sk.el, "err:XTDE1035: unsupported collation %q", uri)
+		if coll, keys, cerr = xpath.ResolveCollatorKeys(uri); cerr != nil {
+			return "", "", "", nil, nil, errAt(sk.el, "err:XTDE1035: unsupported collation %q", uri)
 		}
 	} else {
 		// No explicit @collation: fall back to the in-scope default collation
@@ -7153,7 +7172,7 @@ func (eng *engine) resolveSortAttrs(sk sortKey, el *xmltree.Node, ctx rt) (dataT
 			caseOrder, err = sortAttrValue(sk.el, "case-order", caseOrder)
 		}
 		if err != nil {
-			return "", "", "", nil, err
+			return "", "", "", nil, nil, err
 		}
 		// case-order has an effect only under the default, codepoint
 		// collation (collations-0201): an explicit OR ambient default
@@ -7166,48 +7185,49 @@ func (eng *engine) resolveSortAttrs(sk sortKey, el *xmltree.Node, ctx rt) (dataT
 	if sk.lang != nil {
 		lang, lerr := eng.evalAVT(sk.lang, el, ctx)
 		if lerr != nil {
-			return "", "", "", nil, lerr
+			return "", "", "", nil, nil, lerr
 		}
 		// A literal (non-AVT) value was already checked at compile time
 		// (XTSE0020); a computed AVT value (sort-029) is checked here,
 		// dynamically, the first time it's actually evaluated (XTDE0030).
 		if lang != "" && !isValidLangLiteral(lang) {
-			return "", "", "", nil, errAt(sk.el, "err:XTDE0030: invalid value %q for xsl:sort/@lang", lang)
+			return "", "", "", nil, nil, errAt(sk.el, "err:XTDE0030: invalid value %q for xsl:sort/@lang", lang)
 		}
 		if sk.collation == nil {
-			if lc := eng.langCollator(lang, caseOrder); lc != nil {
-				coll, caseOrder = lc, ""
+			if lc, lk := eng.langCollator(lang, caseOrder); lc != nil {
+				coll, keys, caseOrder = lc, lk, ""
 			}
 		}
 	}
-	return dataType, order, caseOrder, coll, nil
+	return dataType, order, caseOrder, coll, keys, nil
 }
 
-// langCollator is xpath.CollatorForLang, whose collators are kept for the run:
+// langCollator is xpath.CollatorKeysForLang, whose collators are kept for the run:
 // a sort in a template is made for many short lists.
-func (eng *engine) langCollator(lang, caseOrder string) func(a, b string) int {
+func (eng *engine) langCollator(lang, caseOrder string) (func(a, b string) int, xpath.CollationKeys) {
 	type langColl struct {
 		lang, caseOrder string
 		coll            func(a, b string) int
+		keys            xpath.CollationKeys
 	}
 	if lang == "" {
-		return nil
+		return nil, nil
 	}
 	const key = "langCollator"
 	known, _ := eng.scratch[key].([]langColl)
 	for _, k := range known {
 		if k.lang == lang && k.caseOrder == caseOrder {
-			return k.coll
+			return k.coll, k.keys
 		}
 	}
-	coll := xpath.CollatorForLang(lang, caseOrder)
+	coll, keys := xpath.CollatorKeysForLang(lang, caseOrder)
 	if len(known) < 16 {
 		if eng.scratch == nil {
 			eng.scratch = map[string]any{}
 		}
-		eng.scratch[key] = append(known, langColl{lang, caseOrder, coll})
+		eng.scratch[key] = append(known, langColl{lang, caseOrder, coll, keys})
 	}
-	return coll
+	return coll, keys
 }
 
 // sortKeyValue evaluates one xsl:sort key for one item, returning both the
@@ -7499,12 +7519,13 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 	orders := make([]string, len(sorts))
 	caseOrders := make([]string, len(sorts))
 	colls := make([]func(a, b string) int, len(sorts))
+	collKeys := make([]xpath.CollationKeys, len(sorts))
 	for si, sk := range sorts {
-		dt, ord, co, coll, err := eng.resolveSortAttrs(sk, el, ctx)
+		dt, ord, co, coll, ck, err := eng.resolveSortAttrs(sk, el, ctx)
 		if err != nil {
 			return nil, err
 		}
-		dataTypes[si], orders[si], caseOrders[si], colls[si] = dt, ord, co, coll
+		dataTypes[si], orders[si], caseOrders[si], colls[si], collKeys[si] = dt, ord, co, coll, ck
 	}
 	// XSLT 2.0+ §14.3: when @data-type is omitted, a sort key whose value is
 	// always numeric (across every item) defaults to data-type="number"
@@ -7752,6 +7773,18 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 	cols := make([]sortColumn, nk)
 	for ki := range sorts {
 		cols[ki] = newSortColumn(dataTypes[ki], orders[ki], caseOrders[ki], colls[ki])
+		if cols[ki].kind == sortColColl && collKeys[ki] != nil && n >= sortKeysMin {
+			// Comparing by a collation is long: once per item is enough.
+			strs := make([]string, n)
+			for i := range items {
+				strs[i] = items[i].keys[ki]
+			}
+			collKeys[ki](strs)
+			for i := range items {
+				items[i].keys[ki] = strs[i]
+			}
+			cols[ki].kind, colls[ki] = sortColText, nil
+		}
 	}
 	if none.at != nil {
 		cols = none.columns(cols, items)
@@ -7776,6 +7809,10 @@ func (eng *engine) sortOrder(nodes []*xmltree.Node, groups []*fegGroup, sorts []
 	}
 	return order, nil
 }
+
+// sortKeysMin is the number of items from which on the keys of a collation are
+// made for sorting, one per item, rather than comparing the strings.
+const sortKeysMin = 6
 
 // sortKeysTotal reports whether sortNodes compares every key column by a
 // total preorder it can vouch for (see the comment at its use).

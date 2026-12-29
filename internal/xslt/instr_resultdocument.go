@@ -410,12 +410,12 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 	}
 	includeContentType := !cfg.NoContentType && (method == "xhtml" || method == "html")
 	so := eng.sheet.serializeOptions(cfg, method, includeContentType)
-	foldC0 := method == "xml"
+	foldC0 := method == "xml" || method == "html"
 	if err := checkSerializationErrors(cfg, method, frag, !foldC0); err != nil {
 		return err
 	}
 	content, c0 := xmltree.SerializeChecking(frag, so)
-	if c0 && foldC0 && xmltree.TrimSpace(cfg.Version) != "1.1" {
+	if c0 && foldC0 {
 		if err := checkSerializationErrors(cfg, method, frag, true); err != nil {
 			return err
 		}

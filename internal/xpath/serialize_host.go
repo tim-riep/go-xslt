@@ -36,6 +36,8 @@ type OutputParams struct {
 	// HTMLVersion is html-version, consulted only when NodeMethod is html or
 	// xhtml.
 	HTMLVersion string
+	// Indent asks the json method for a layout that is easier to read.
+	Indent bool
 	// OmitXMLDeclaration suppresses the XML declaration the ADAPTIVE method
 	// writes in front of a node item (it serializes a node exactly as the xml
 	// method does, declaration included — output-0721 relies on the
@@ -74,17 +76,14 @@ func (p OutputParams) toSerParams(method string) serParams {
 // string value as a JSON string, and a node the string produced by serializing
 // it with json-node-output-method.
 //
-// The method serializes a VALUE, not a sequence: exactly one item (or none).
+// The method serializes a VALUE, not a sequence: exactly one item, or none, which is null.
 // Anything longer is SERE0023 — a host that wants several items joined wants
 // the adaptive method instead.
 func SerializeJSON(items []Item, p OutputParams) (string, error) {
 	sp := p.toSerParams("json")
 	switch len(items) {
 	case 0:
-		// An empty raw result has no JSON value to write. The spec leaves a
-		// zero-length result string; "null" would assert a JSON null nobody
-		// produced.
-		return "", nil
+		return "null", nil // Serialization 3.1 §9
 	case 1:
 	default:
 		return "", fmt.Errorf("err:SERE0023: the json output method cannot serialize a sequence of %d items", len(items))
@@ -93,7 +92,7 @@ func SerializeJSON(items []Item, p OutputParams) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return jsMarshalOpts(v, jsEmitOpts{maxRune: serMaxRune(p.Encoding), charMap: p.CharacterMap})
+	return jsMarshalOpts(v, jsEmitOpts{maxRune: serMaxRune(p.Encoding), charMap: p.CharacterMap, indent: p.Indent})
 }
 
 // SerializeAdaptive renders a raw result sequence under the adaptive output

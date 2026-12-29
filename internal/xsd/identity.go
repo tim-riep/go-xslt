@@ -341,7 +341,7 @@ func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltre
 			sc.field = make(xpath.NodeSet, 0, 4)
 		}
 		var inBuf bool
-		if ns, obj, isNodes, inBuf, err = p.EvalNodesInto(ctx, sc.field[:0]); inBuf {
+		if ns, obj, isNodes, inBuf, err = p.EvalNodesInto(ctx, sc.field[:0], false); inBuf {
 			sc.field = ns
 		}
 	} else {

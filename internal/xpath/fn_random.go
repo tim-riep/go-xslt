@@ -49,6 +49,9 @@ func unitFloat(v uint64) float64 {
 	return float64(v>>11) / float64(uint64(1)<<53)
 }
 
+// rngType is the type of a generator: map(xs:string, item()).
+var rngType, _ = sigParseSeqType("map(xs:string, item())")
+
 func makeRNG(seed uint64) *Map {
 	r := splitmix64(seed)
 	m := NewMap()
@@ -56,10 +59,10 @@ func makeRNG(seed uint64) *Map {
 	next := seed + 0x9e3779b97f4a7c15
 	// next and permute are anonymous functions: "name: absent" (F&O 3.1
 	// §4.9.1), so fn:function-name returns () for them.
-	m.Put(NewString("next"), &Function{Arity: 0, Call: func(_ []Object) (Object, error) {
+	m.Put(NewString("next"), &Function{Arity: 0, Typed: true, Ret: rngType, Call: func(_ []Object) (Object, error) {
 		return makeRNG(next), nil
 	}})
-	m.Put(NewString("permute"), &Function{Arity: 1, Call: func(a []Object) (Object, error) {
+	m.Put(NewString("permute"), &Function{Arity: 1, Typed: true, Params: []*SeqType{nil}, Call: func(a []Object) (Object, error) {
 		items := append([]Item(nil), Items(arg(a, 0))...)
 		// Fisher–Yates using a PRNG stream seeded from this generator.
 		state := seed

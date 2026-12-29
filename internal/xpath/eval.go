@@ -228,6 +228,10 @@ type Context struct {
 // called with one; any other call allocates its slice as before.
 type ArgStack struct {
 	buf []Object
+	// out is the slot the string function being called may leave its result
+	// in, texts are the slots (textslot.go).
+	out   *Atomic
+	texts []*Atomic
 	// nodes is the array a single predicate-free child or attribute step is
 	// evaluated into when its node set is read on the spot and then dropped
 	// (evalStepScratch): an argument converted to its declared atomic type,
@@ -596,7 +600,10 @@ func (p *Parsed) EvalNodes(ctx *Context) (ns NodeSet, v Object, isNodes bool, er
 // use expression): inBuf reports that, and ns aliases buf or, when it
 // outgrew buf, is the array the host keeps as its buf (ns[:0]). Anything
 // else is evaluated as EvalNodes does, with inBuf false.
-func (p *Parsed) EvalNodesInto(ctx *Context, buf NodeSet) (ns NodeSet, v Object, isNodes, inBuf bool, err error) {
+//
+// With text the host does the same with v: it takes the string value before its
+// next evaluation and never keeps v, which may be a text slot (textslot.go).
+func (p *Parsed) EvalNodesInto(ctx *Context, buf NodeSet, text bool) (ns NodeSet, v Object, isNodes, inBuf bool, err error) {
 	if st := unionStep(p.root); st != nil {
 		if err := p.checkPrefixedVarRefs(ctx); err != nil {
 			return nil, nil, false, false, err
@@ -626,6 +633,12 @@ func (p *Parsed) EvalNodesInto(ctx *Context, buf NodeSet) (ns NodeSet, v Object,
 		return nil, v, false, false, nil
 	} else if _, self := p.root.(*ContextItemExpr); self && ctx != nil && ctx.CtxItem == nil && ctx.Node != nil && !ctx.Node.SynthCtx() {
 		return append(buf, ctx.Node), nil, true, true, nil // "." as evalNodeContextItemExpr gives it
+	} else if f := textCall(p.root); f != nil && text && ctx != nil && ctx.ArgStack != nil {
+		if err := p.checkPrefixedVarRefs(ctx); err != nil {
+			return nil, nil, false, false, err
+		}
+		v, err = f.evalToSlot(ctx, ctx.ArgStack.textSlot(len(ctx.ArgStack.buf)))
+		return nil, v, false, false, err
 	}
 	ns, v, isNodes, err = p.EvalNodes(ctx)
 	return ns, v, isNodes, false, err
@@ -719,6 +732,8 @@ func checkStaticVarRefPrefixes(root Expr, ctx *Context) error {
 // open-coded: the runtime then registers and runs it through the defer chain
 // on every single call, which was a measurable share of every evaluation.
 // Here it is open-coded and runs on the same paths (a panic included).
+func errNesting() error { return fmt.Errorf("err:XPDY0001: expression nesting too deep") }
+
 func evalExpr(e Expr, ctx *Context) (Object, error) {
 	if ctx == nil {
 		return evalExprNode(e, ctx)
@@ -726,7 +741,7 @@ func evalExpr(e Expr, ctx *Context) (Object, error) {
 	ctx.evalDepth++
 	if ctx.evalDepth > maxEvalDepth {
 		ctx.evalDepth--
-		return nil, fmt.Errorf("err:XPDY0001: expression nesting too deep")
+		return nil, errNesting()
 	}
 	// No defer: a panic ends the run (the facades recover at the top and
 	// drop the context's engine; nothing inside resumes one), so the depth
@@ -740,7 +755,7 @@ func evalExpr(e Expr, ctx *Context) (Object, error) {
 func evalExprNode(e Expr, ctx *Context) (Object, error) {
 	// The three kinds met most, before the search over all of them.
 	if n, ok := e.(*FuncCall); ok {
-		return evalFunc(n, ctx)
+		return evalFunc(n, ctx, nil)
 	}
 	if n, ok := e.(*VarRef); ok {
 		return evalNodeVarRef(n, ctx)
@@ -1170,21 +1185,16 @@ func evalNodeDynCall(n *DynCall, ctx *Context) (Object, error) {
 	if fn, ok := base.(*Function); ok && fn.Arity != len(n.Args) {
 		return nil, fmt.Errorf("err:XPTY0004: function of arity %d called with %d arguments", fn.Arity, len(n.Args))
 	}
-	return &Function{Arity: holes, Call: func(supplied []Object) (Object, error) {
-		filled := make([]Object, len(args))
-		si := 0
-		for i := range args {
-			if isHole[i] {
-				if si < len(supplied) {
-					filled[i] = supplied[si]
-					si++
-				}
-			} else {
-				filled[i] = args[i]
-			}
+	fn, ok := base.(*Function)
+	if !ok && len(args) == 1 {
+		switch base.(type) {
+		case *Map, *Array:
+			fn = itemAsFunction(base)
 		}
+	}
+	return partialFunc(fn, args, isHole, holes, ctx, func(filled []Object) (Object, error) {
 		return callItemAsFunction(base, filled)
-	}}, nil
+	})
 }
 
 // callItemAsFunction invokes an item used in function-call position: a function
@@ -3573,11 +3583,13 @@ func evalArrow(n *ArrowExpr, ctx *Context) (Object, error) {
 			isHole = append(isHole, false)
 		}
 		var call func(filled []Object) (Object, error)
+		var fn *Function // (for its signature)
 		if step.Name != "" {
 			pre, name := step.Pre, step.Name
 			cc := ctx
 			if holes > 0 { // a partial application (kept: ctx.capture below)
 				cc = ctx.forItem()
+				fn = calledFunc(pre, name, len(args), ctx)
 			}
 			call = func(filled []Object) (Object, error) { return dispatchFunc(pre, name, filled, cc) }
 		} else {
@@ -3586,6 +3598,7 @@ func evalArrow(n *ArrowExpr, ctx *Context) (Object, error) {
 				return nil, err
 			}
 			fi := firstItem(spec)
+			fn, _ = fi.(*Function)
 			call = func(filled []Object) (Object, error) { return callItemAsFunction(fi, filled) }
 		}
 		if holes == 0 {
@@ -3597,23 +3610,10 @@ func evalArrow(n *ArrowExpr, ctx *Context) (Object, error) {
 		// An arrow step with '?' arguments is a partial application whose
 		// first bound argument is the arrow operand: "$" => concat(?) is
 		// concat("$", ?) (ArrowPostfix-108).
-		template, holeAt := args, isHole
 		ctx.capture() // call may keep ctx (its focus)
-		cur = &Function{Arity: holes, Call: func(supplied []Object) (Object, error) {
-			filled := make([]Object, len(template))
-			si := 0
-			for i := range template {
-				if holeAt[i] {
-					if si < len(supplied) {
-						filled[i] = supplied[si]
-						si++
-					}
-				} else {
-					filled[i] = template[i]
-				}
-			}
-			return call(filled)
-		}}
+		if cur, err = partialFunc(fn, args, isHole, holes, ctx, call); err != nil {
+			return nil, err
+		}
 	}
 	return cur, nil
 }

@@ -16,11 +16,11 @@ func init() {
 	coreFuncs["format-dateTime"] = fnFormatDateTime
 }
 
-func fnFormatDate(c *Context, a []Object) (Object, error)     { return formatDTArgs(a) }
-func fnFormatTime(c *Context, a []Object) (Object, error)     { return formatDTArgs(a) }
-func fnFormatDateTime(c *Context, a []Object) (Object, error) { return formatDTArgs(a) }
+func fnFormatDate(c *Context, a []Object) (Object, error)     { return formatDTArgs(c, a) }
+func fnFormatTime(c *Context, a []Object) (Object, error)     { return formatDTArgs(c, a) }
+func fnFormatDateTime(c *Context, a []Object) (Object, error) { return formatDTArgs(c, a) }
 
-func formatDTArgs(a []Object) (Object, error) {
+func formatDTArgs(c *Context, a []Object) (Object, error) {
 	v := arg(a, 0)
 	if numIsEmpty(v) {
 		return emptySeq, nil
@@ -77,7 +77,11 @@ func formatDTArgs(a []Object) (Object, error) {
 			}
 		}
 	}
-	return formatDateTimePicture(at, ToString(arg(a, 1)), &opts)
+	s, err := formatDateTimePicture(at, ToString(arg(a, 1)), &opts)
+	if err != nil {
+		return nil, err
+	}
+	return strResult(c, s), nil
 }
 
 // dtOptions carries the $language/$calendar decisions across a picture.
@@ -160,7 +164,7 @@ func monthWeekdayNames(opts *dtOptions) ([]string, []string) {
 }
 
 // formatDateTimePicture renders a date/time per the XPath [component] picture.
-func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (Object, error) {
+func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (string, error) {
 	tm := at.tmv()
 	var b strings.Builder
 	b.WriteString(opts.calPrefix)
@@ -180,14 +184,14 @@ func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (Object,
 				j++
 			}
 			if j >= len(picture) {
-				return nil, fmt.Errorf("err:FOFD1340: unclosed '[' in date/time picture %q", picture)
+				return "", fmt.Errorf("err:FOFD1340: unclosed '[' in date/time picture %q", picture)
 			}
 			// Whitespace inside a variable marker is ignored (§9.8.4.1:
 			// "[ f 0 0 0 ]", format-date-038's newline-split pattern).
 			marker := stripMarkerSpace(picture[i+1 : j])
 			out, err := formatComponent(at, tm, marker, opts)
 			if err != nil {
-				return nil, err
+				return "", err
 			}
 			b.WriteString(out)
 			i = j
@@ -198,7 +202,7 @@ func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (Object,
 				continue
 			}
 			// §9.8.4.1: a bracket in a literal substring must be doubled.
-			return nil, fmt.Errorf("err:FOFD1340: unmatched ']' in date/time picture %q", picture)
+			return "", fmt.Errorf("err:FOFD1340: unmatched ']' in date/time picture %q", picture)
 		default:
 			b.WriteByte(picture[i])
 		}

@@ -122,6 +122,9 @@ func (p *parser) parseSingleType() (*SeqType, error) {
 	}
 	atom, bare, ok := atomTypeForEQName(name.text)
 	list := false
+	if ok && !bare && (atom == XSnotation || atom == XSanyAtomicType) {
+		return nil, fmt.Errorf("err:XPST0080: %s is not a valid cast target", atom)
+	}
 	if !ok {
 		// SingleType admits any simple type in scope, which for a
 		// schema-unaware processor includes the three built-in LIST types
@@ -140,6 +143,8 @@ func (p *parser) parseSingleType() (*SeqType, error) {
 			return st, nil
 		} else if p.schemaWithheld {
 			return nil, fmt.Errorf("err:XTDE3160: %s names no type available to this expression", name.text)
+		} else if l := localOfEQName(name.text); l == "anySimpleType" && l != name.text {
+			return nil, fmt.Errorf("err:XPST0080: xs:%s is not a valid cast target", l)
 		} else {
 			return nil, fmt.Errorf("err:XPST0051: unknown atomic type %q", name.text)
 		}
@@ -1599,7 +1604,11 @@ func parseSeqTypeStringWithSchema(s string, sn SchemaNameLookup) (*SeqType, erro
 
 // itemAsFunction is the function a map or an array is when it is called.
 func itemAsFunction(it Item) *Function {
-	return &Function{Arity: 1, Call: func(args []Object) (Object, error) {
+	key := &SeqType{Item: ItemType{Kind: itAtomic, Atom: XSinteger}}
+	if _, ok := it.(*Map); ok {
+		key.Item.Atom = XSanyAtomicType
+	}
+	return &Function{Arity: 1, Typed: true, Params: []*SeqType{key}, Call: func(args []Object) (Object, error) {
 		if m, ok := it.(*Map); ok {
 			return mapCallGet(m, args[0])
 		}

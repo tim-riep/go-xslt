@@ -2290,8 +2290,17 @@ libxslt's time to where it is now:
   `(a | b)/c`, `/(a)[1]`, `$v/(a)`, `self::node()` and patterns with `except` now
   match exactly the nodes they should. Syntax errors in expressions say what was
   found and what was expected.
+- a sixty-sixth round takes the garbage out of nested string functions
+  (`concat(upper-case(substring($s, 1, 1)), …)`) and of calls of `key()`: half the
+  objects and up to 7 % fewer instructions for stylesheets that work with strings,
+  keys and groups. Accumulators are evaluated about five times as fast and keep
+  their values in a list in place of a table of names; the values of one tree no
+  longer replace those of another one with the same number of nodes. A sort by a
+  language or collation compares one key per item: 20,000 items in half the time.
+  JSON output, `xml-to-json` and the signatures of constructor functions and
+  partial applications follow the specification more closely.
 
-The sixth to sixty-fifth rounds were each measured on Linux (a 4-core x86-64
+The sixth to sixty-sixth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

@@ -1,7 +1,6 @@
 package xslt
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 
@@ -44,9 +43,9 @@ type strbAccSet struct {
 	defs []*acc2Def
 	cur  []xpath.Object
 	eng  *engine
-	// keys records, per live node, the cache entries written for it, so
-	// dropping the node drops its values too.
-	keys map[*xmltree.Node][]string
+	// trees holds the values, by the live nodes: dropping a node drops its
+	// values too.
+	trees []*accTree
 }
 
 // strbAccStart evaluates every accumulator's initial value and marks each one
@@ -56,13 +55,12 @@ func strbAccStart(eng *engine, defs []*acc2Def, root *xmltree.Node) (*strbAccSet
 	if len(defs) == 0 {
 		return nil, nil
 	}
-	if eng.accCache == nil {
-		eng.accCache = map[string]any{}
-	}
-	s := &strbAccSet{defs: defs, cur: make([]xpath.Object, len(defs)), eng: eng, keys: map[*xmltree.Node][]string{}}
+	s := &strbAccSet{defs: defs, cur: make([]xpath.Object, len(defs)), eng: eng}
 	for i, def := range defs {
+		t := eng.accTreeOf(accKey{def, root})
+		*t = accTree{byNode: map[*xmltree.Node]accPair{}, done: true}
+		s.trees = append(s.trees, t)
 		s.cur[i] = eng.acc2initial(def, root)
-		eng.accCache[fmt.Sprintf("acc2-done|%s|%p", def.clarkN, root)] = true
 	}
 	// The document node itself is entered before any token is read, so its
 	// before-value is the initial value unless a rule matches the document node
@@ -76,12 +74,12 @@ func strbAccStart(eng *engine, defs []*acc2Def, root *xmltree.Node) (*strbAccSet
 // enter applies the start-phase rules for a node and records its before-value.
 func (s *strbAccSet) enter(n *xmltree.Node) error {
 	for i, def := range s.defs {
-		v, err := s.eng.acc2step(def, n, s.cur[i], false)
+		v, _, err := s.eng.acc2step(def, n, s.cur[i], false)
 		if err != nil {
 			return err
 		}
 		s.cur[i] = v
-		s.put(def, n, false, v)
+		s.put(i, n, false, v)
 	}
 	return nil
 }
@@ -89,20 +87,24 @@ func (s *strbAccSet) enter(n *xmltree.Node) error {
 // exit applies the end-phase rules for a node and records its after-value.
 func (s *strbAccSet) exit(n *xmltree.Node) error {
 	for i, def := range s.defs {
-		v, err := s.eng.acc2step(def, n, s.cur[i], true)
+		v, _, err := s.eng.acc2step(def, n, s.cur[i], true)
 		if err != nil {
 			return err
 		}
 		s.cur[i] = v
-		s.put(def, n, true, v)
+		s.put(i, n, true, v)
 	}
 	return nil
 }
 
-func (s *strbAccSet) put(def *acc2Def, n *xmltree.Node, after bool, v xpath.Object) {
-	k := acc2cacheKey(def.clarkN, n, after)
-	s.eng.accCache[k] = v
-	s.keys[n] = append(s.keys[n], k)
+func (s *strbAccSet) put(i int, n *xmltree.Node, after bool, v xpath.Object) {
+	p := s.trees[i].byNode[n]
+	if after {
+		p.after, p.left = v, true
+	} else {
+		p.before = v
+	}
+	s.trees[i].byNode[n] = p
 }
 
 // forget releases the cached values of a node and its whole subtree. It is
@@ -112,11 +114,8 @@ func (s *strbAccSet) forget(n *xmltree.Node) {
 	if s == nil || n == nil {
 		return
 	}
-	if ks, ok := s.keys[n]; ok {
-		for _, k := range ks {
-			delete(s.eng.accCache, k)
-		}
-		delete(s.keys, n)
+	for _, t := range s.trees {
+		delete(t.byNode, n)
 	}
 	for _, c := range n.Children {
 		s.forget(c)

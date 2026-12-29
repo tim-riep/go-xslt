@@ -2392,6 +2392,33 @@ Desktop GUI (**run from `desktop/`**):
   comparison rules are `generalComparisonBC10Op` (XPath 3.1 §3.7.2). In syntax errors
   a token is named by `p.found()`. Both XML readers make no text node of an empty
   CDATA section and one space of a CR LF in an attribute value.
+- **Round 66's rules** (strings without garbage, accumulators, collation keys, JSON).
+  *Text slots* (internal/xpath/textslot.go): the result of a function of `strFuncs`
+  that is written as the string argument of another one, or as the whole select of an
+  xsl:value-of or an AVT, is put into an atom of the `ArgStack` that the next one uses
+  again. Only a reader that has done with the string before the next evaluation may ask
+  for it (`evalToSlot`, `Parsed.EvalNodesInto` with `text`); a function goes into
+  `strFuncs` only if it returns one string through `strResult`. `evalKeyCall` puts the
+  two arguments of `key()` on the stack: the host reads them during the call only.
+  `TestTextSlotsMatchPlain`.
+  *Accumulators* (internal/xslt/accvalues.go): the values belong to an accumulator and a
+  TREE (`accKey`), never to an order alone; `accTree` lists them once and a node says by
+  its order which it has, `byNode` serves streamed and unnumbered trees. The rules of a
+  phase are tried last one first; `mayMatch` rules out by kind and name. What a rule
+  binds lives in a frame used again under the `captureGen` rule.
+  `TestAccumulatorsMatchTheirDefinition`.
+  *Collations*: `ResolveCollatorKeys` gives keys only where one x/text collator decides
+  and its keys tell all of it (not above the tertiary strength, not for `collLayered`);
+  `sortOrder` then compares octets from `sortKeysMin` items on.
+  `TestCollationKeysCompareLikeStrings`.
+  *JSON*: an empty result is `null` (Serialization 3.1 §9), character maps apply to
+  the strings of nodes too, `indent` is honored; `xml-to-json` refuses `key` and
+  `escaped-key` on a member of an array (FOJS0006); `json-to-xml` makes no empty text
+  nodes. A function item made of a constructor function, a partial application, a map or
+  an array has its real signature (`fn_signatures_test.go`), and a cast to
+  xs:anyAtomicType, xs:NOTATION or xs:anySimpleType is XPST0080.
+  *A processing instruction with ">"* under the html method is found by the serializer
+  (`c0`), and only then does `piContainsGT` look for its place.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

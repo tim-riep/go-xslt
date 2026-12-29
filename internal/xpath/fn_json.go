@@ -79,12 +79,6 @@ func (o *jsObj) putRaw(k string, v any) {
 // escaped="true"); it is emitted inside quotes verbatim.
 type jsPreEscaped string
 
-// jsNodeText is the result of serializing a NODE under json-node-output-method.
-// It is emitted as an ordinary JSON string except that the use-character-maps
-// mapping is not applied to it again — that nested serialization already
-// applied it (serNodeString), and mapping twice would corrupt the text.
-type jsNodeText string
-
 // jsEmitOpts carries the per-serialization knobs the JSON writer honours: the
 // largest code point the output encoding can carry directly (0 = unrestricted)
 // and the use-character-maps mapping, which replaces individual characters
@@ -186,11 +180,6 @@ func jsEmit(b *strings.Builder, v any, o jsEmitOpts) error {
 		b.WriteByte('"')
 		b.WriteString(string(t))
 		b.WriteByte('"')
-	case jsNodeText:
-		// A node already serialized by json-node-output-method: escaped like
-		// any other JSON string, but NOT character-mapped a second time (the
-		// nested serialization applied the character map itself).
-		jsEmitStringOpts(b, string(t), jsEmitOpts{maxRune: o.maxRune})
 	case string:
 		jsEmitStringOpts(b, t, o)
 	case bool:
@@ -1754,7 +1743,7 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err := jsMarshalOpts(v, jsEmitOpts{maxRune: serMaxRune(p.encoding), charMap: p.charMaps})
+		b, err := jsMarshalOpts(v, jsEmitOpts{maxRune: serMaxRune(p.encoding), charMap: p.charMaps, indent: p.indent})
 		if err != nil {
 			return nil, err
 		}
@@ -1870,8 +1859,10 @@ func serMaxRune(encoding string) rune {
 // serNodeString renders a node for the JSON output method: nodes become the
 // string of their serialization under json-node-output-method (default xml,
 // serialize-json-008b/009b/127); attribute and namespace nodes have no such
-// form (SENR0001).
-func serNodeString(n *xmltree.Node, p *serParams) (jsNodeText, error) {
+// form (SENR0001). No other parameter applies to the node (Serialization 3.1
+// §9.1): the character map and the encoding are applied to the string, as to any
+// other one.
+func serNodeString(n *xmltree.Node, p *serParams) (string, error) {
 	switch n.Kind {
 	case xmltree.KindAttribute, xmltree.KindNamespace:
 		return "", fmt.Errorf("err:SENR0001: cannot serialize an attribute or namespace node as JSON")
@@ -1881,7 +1872,7 @@ func serNodeString(n *xmltree.Node, p *serParams) (jsNodeText, error) {
 		method = p.nodeMethod
 	}
 	if method == "text" {
-		return jsNodeText(n.StringValue()), nil
+		return n.StringValue(), nil
 	}
 	// An html/xhtml json-node-output-method writes the content-type <meta>
 	// the same way the standalone html serializer does (output-0702,
@@ -1889,14 +1880,10 @@ func serNodeString(n *xmltree.Node, p *serParams) (jsNodeText, error) {
 	// http-equiv="Content-Type"); include-content-type defaults to yes and
 	// there is no way to spell it separately for the nested serialization.
 	opts := xmltree.SerializeOptions{Method: method, OmitXMLDeclaration: true}
-	if p != nil {
-		opts.CharacterMap = serCharMap(p.charMaps)
-	}
 	if method == "html" || method == "xhtml" {
 		opts.IncludeContentType = true
-		opts.HTMLVersion = p.htmlVersion
 	}
-	return jsNodeText(xmltree.Serialize(n, opts)), nil
+	return xmltree.Serialize(n, opts), nil
 }
 
 // jsXMLValue converts an XDM Object decoded representation into the Go value
@@ -2007,7 +1994,7 @@ func jsToJSONValue(o Object, p *serParams) (any, error) {
 // graph for re-serialization as JSON. Element local names are: map, array,
 // string, number, boolean, null. The "key" attribute names map entries.
 func jsXMLNodeToValue(n *xmltree.Node) (any, error) {
-	return jsXMLNodeToValueIn(n, false)
+	return jsXMLNodeToValueIn(n, true)
 }
 
 // jsUnescape validates and decodes a JSON-escaped string (content of an
@@ -2144,13 +2131,14 @@ func jsBoolAttrOf(n *xmltree.Node, name string) (val, present bool, err error) {
 // jsCheckAttrs enforces the xml-to-json attribute rules: no-namespace
 // attributes must be in the allowed set for the element, and attributes in the
 // xpath-functions namespace are forbidden (other namespaces are ignored).
-func jsCheckAttrs(n *xmltree.Node, inMap bool) error {
+func jsCheckAttrs(n *xmltree.Node, keyed bool) error {
 	for _, a := range n.Attrs {
 		switch a.Space() {
 		case "":
-			// key/escaped-key are allowed anywhere (only significant inside a
-			// map); escaped only on string elements.
-			ok := a.Local() == "key" || a.Local() == "escaped-key" ||
+			// key and escaped-key are for the members of a map and for the
+			// element the function is called with, where they say nothing
+			// (F&O 3.1 §17.5.4); escaped only for a string.
+			ok := keyed && (a.Local() == "key" || a.Local() == "escaped-key") ||
 				(n.Local() == "string" && a.Local() == "escaped")
 			if !ok {
 				return fmt.Errorf("err:FOJS0006: unexpected attribute %q on <%s>", a.Local(), n.Local())
@@ -2183,12 +2171,12 @@ func jsElementsOnly(n *xmltree.Node) error {
 	return nil
 }
 
-func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
+func jsXMLNodeToValueIn(n *xmltree.Node, keyed bool) (any, error) {
 	// Every element in the input must be in the xpath-functions namespace.
 	if n.Space() != jsXFNS {
 		return nil, fmt.Errorf("err:FOJS0006: element <%s> is not in the xpath-functions namespace", n.Local())
 	}
-	if err := jsCheckAttrs(n, inMap); err != nil {
+	if err := jsCheckAttrs(n, keyed); err != nil {
 		return nil, err
 	}
 	switch n.Local() {
@@ -2423,7 +2411,9 @@ func jsNodeCount(v any, key *string, escape bool) int {
 	switch t := v.(type) {
 	case nil:
 	case string:
-		n++
+		if t != "" {
+			n++
+		}
 		if escape && strings.Contains(t, `\`) {
 			n++
 		}
@@ -2505,6 +2495,9 @@ func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
 		return el
 	}
 	text := func(el *xmltree.Node, value string) {
+		if value == "" {
+			return // no text node has no characters (XDM 3.1 §6.7.1)
+		}
 		tn := b.a.New()
 		tn.Kind, tn.Value, tn.Parent = xmltree.KindText, value, el
 		el.Children = append(b.list(1), tn)

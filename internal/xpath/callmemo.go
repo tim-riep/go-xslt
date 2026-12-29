@@ -207,7 +207,7 @@ func (n *FuncCall) memoCall(ctx *Context) bool {
 // evalMemoCall is evalFunc for a memoCall: the first argument is evaluated as
 // evalFusedArg does, and where it is a long value the result is looked up
 // (unconverted) before the function is called. ok is false when nothing was evaluated.
-func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, err error) {
+func (n *FuncCall) evalMemoCall(ctx *Context, onStack, nested bool, slot *Atomic) (v Object, ok bool, err error) {
 	if !remembers(ctx) {
 		return nil, false, nil
 	}
@@ -254,6 +254,10 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 			all = appendItems(all, arg)
 		}
 		arg = all
+	} else if inner, isCall := n.Args[0].(*FuncCall); isCall && nested {
+		if arg, err = inner.evalToSlot(ctx, s.textSlot(len(s.buf))); err != nil {
+			return nil, true, err
+		}
 	} else if arg, err = evalExpr(n.Args[0], ctx); err != nil {
 		return nil, true, err
 	}
@@ -308,7 +312,11 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 		args, err = checkSig(sig, nsFn, n.Local, args, ctx)
 	}
 	if err == nil {
-		v, err = sig.fn(ctx, args)
+		if slot == nil || !sig.str || m != nil {
+			v, err = sig.fn(ctx, args)
+		} else {
+			v, err = sig.callToSlot(ctx, args, slot)
+		}
 	}
 	if onStack {
 		s.pop(len(n.Args))

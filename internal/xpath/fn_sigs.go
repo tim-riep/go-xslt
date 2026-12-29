@@ -1,6 +1,8 @@
 package xpath
 
 import (
+	"fmt"
+
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
@@ -33,6 +35,61 @@ func sigParseSeqType(s string) (*SeqType, bool) {
 	return st, true
 }
 
+// optionalAtomicType is xs:anyAtomicType?.
+var optionalAtomicType = &SeqType{Item: ItemType{Kind: itAtomic, Atom: XSanyAtomicType}, Occur: '?'}
+
+// partialFunc is a partial function application (XPath 3.1 §3.1.5.1): the
+// arguments at the fixed positions are converted to the types of their
+// parameters now, and the new function has the signature of f without those
+// positions. call takes the complete arguments; f, nil where nothing is known of
+// the function, gives the signature only.
+func partialFunc(f *Function, template []Object, isHole []bool, holes int, ctx *Context, call func([]Object) (Object, error)) (*Function, error) {
+	out := &Function{Arity: holes}
+	if f != nil && f.Typed && f.Arity == len(template) {
+		out.Typed, out.Ret = true, f.Ret
+		out.Params = make([]*SeqType, 0, holes)
+		for i, p := range f.Params {
+			if isHole[i] {
+				out.Params = append(out.Params, p)
+				continue
+			}
+			if p == nil {
+				continue
+			}
+			v, ok := convertForParamCtx(p, template[i], ctx)
+			if !ok {
+				return nil, conversionError(p, template[i], ctx, fmt.Sprintf("argument %d does not match the required parameter type", i+1))
+			}
+			template[i] = v
+		}
+	}
+	out.Call = func(supplied []Object) (Object, error) {
+		filled := make([]Object, len(template))
+		si := 0
+		for i := range template {
+			if !isHole[i] {
+				filled[i] = template[i]
+			} else if si < len(supplied) {
+				filled[i] = supplied[si]
+				si++
+			}
+		}
+		return call(filled)
+	}
+	return out, nil
+}
+
+// calledFunc is the function a static call names, for its signature; nil where
+// there is none to be had.
+func calledFunc(prefix, local string, arity int, ctx *Context) *Function {
+	o, err := evalNodeNamedFuncRef(&NamedFuncRef{Prefix: prefix, Local: local, Arity: arity}, ctx)
+	if err != nil {
+		return nil
+	}
+	f, _ := o.(*Function)
+	return f
+}
+
 // maxTypedArity is the largest arity of a function item (fn:concat has them all)
 // that carries the types of its parameters: the arity is written by whoever
 // writes the expression, and a list of that length must not use up the memory.
@@ -43,6 +100,21 @@ const maxTypedArity = 1 << 12
 // return type is not a SequenceType, fn:error's "none") stays untyped.
 func sigApply(f *Function) *Function {
 	if f == nil {
+		return f
+	}
+	if f.NS == nsXS {
+		// A constructor function (F&O 3.1 §18.1): xs:T($arg as
+		// xs:anyAtomicType?) as xs:T?.
+		if t, ok := constructorType(f.Name); ok && f.Arity == 1 {
+			f.Typed, f.Params = true, []*SeqType{optionalAtomicType}
+			f.Ret = &SeqType{Item: ItemType{Kind: itAtomic, Atom: t}, Occur: '?'}
+			if t == XSerror {
+				f.Ret = &SeqType{Empty: true}
+			}
+		} else if t, ok := xsListItemType(f.Name); ok && f.Arity == 1 {
+			f.Typed, f.Params = true, []*SeqType{optionalAtomicType}
+			f.Ret = &SeqType{Item: ItemType{Kind: itAtomic, Atom: t}, Occur: '*'}
+		}
 		return f
 	}
 	sig := builtinSigOf(f.NS, f.Name)

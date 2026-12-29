@@ -91,7 +91,7 @@ func numFormatNumber(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pic.format(fmtNumInput(arg(a, 0))), nil
+	return strResult(c, pic.format(fmtNumInput(arg(a, 0)))), nil
 }
 
 // numPicture is a valid picture of fn:format-number, taken apart.
@@ -1586,11 +1586,11 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 	switch primary {
 	case "I", "i":
 		if fits && n64 > 0 && n64 < 5000 {
-			return sign + romanNumeral(n64, primary == "I"), nil
+			return strResult(c, sign+romanNumeral(n64, primary == "I")), nil
 		}
 	case "A", "a":
 		if fits && n64 > 0 {
-			return sign + alphaSequence(n64, primary == "A"), nil
+			return strResult(c, sign+alphaSequence(n64, primary == "A")), nil
 		}
 	case "w", "W", "Ww":
 		if fits {
@@ -1603,15 +1603,15 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 			} else if c != nil {
 				lang = c.DefaultLanguage
 			}
-			return sign + numberWordsLang(n64, primary, ordinal, lang, variant), nil
+			return strResult(c, sign+numberWordsLang(n64, primary, ordinal, lang, variant)), nil
 		}
 	case "Α", "α": // Greek Α/α alphabetic sequence (format-integer-049/050)
 		if fits && n64 > 0 {
-			return sign + alphabetSequence(n64, greekAlphabet(primary == "Α")), nil
+			return strResult(c, sign+alphabetSequence(n64, greekAlphabet(primary == "Α"))), nil
 		}
 	case "一": // Kanji 一 numerals (format-integer-052)
 		if fits && n64 > 0 && n64 < 10000 {
-			return sign + kanjiNumeral(n64), nil
+			return strResult(c, sign+kanjiNumeral(n64)), nil
 		}
 	}
 
@@ -1622,7 +1622,7 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 	// ①-⑳, parenthesized ⑴-⒇, digit-period ⒈-⒛) produces the n-th member
 	// (format-integer-046/047/048).
 	if start, seqLen, ok := unicodeNumberSeq(primary); ok && fits && n64 >= 1 && n64 <= int64(seqLen) {
-		return sign + string(rune(start)+rune(n64-1)), nil
+		return strResult(c, sign+string(rune(start)+rune(n64-1))), nil
 	}
 	if dp, ok := parseDigitPattern(primary); ok {
 		digits := abs.String()
@@ -1633,7 +1633,7 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 		if ordinal && fits {
 			out += ordinalSuffix(n64)
 		}
-		return sign + out, nil
+		return strResult(c, sign+out), nil
 	}
 	if isDigitPatternPicture(primary) {
 		// It contains a digit, so it IS a decimal-digit-pattern — a malformed
@@ -1646,7 +1646,7 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 	if ordinal && fits {
 		out += ordinalSuffix(n64)
 	}
-	return sign + out, nil
+	return strResult(c, sign+out), nil
 }
 
 // parseIntegerModifier validates a format-integer modifier against

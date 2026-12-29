@@ -439,8 +439,9 @@ func Serialize(n *Node, opts SerializeOptions) string {
 // their escaper's, and everything else the walk writes or skips — raw text,
 // CDATA, comments, PIs, a carried item's value, the general paths' values —
 // is scanned where it is written (noteC0). Nothing in the output depends
-// on it. The text, html and xhtml methods never scan (false): only the xml
-// method's result is the question (the xhtml method keeps its walk).
+// on it. The text and xhtml methods never scan (false; the xhtml method keeps
+// its walk), and the html method reports a processing instruction with a ">"
+// instead, which it cannot write (SERE0015).
 func SerializeChecking(n *Node, opts SerializeOptions) (out string, c0 bool) {
 	t := textOuts.Get().(*textOut)
 	c0 = writeDoc(t, n, opts)
@@ -835,6 +836,9 @@ func (s *serializer) node(n *Node, depth int) {
 		end := "?>"
 		if s.html {
 			end = ">" // §7.3
+			if strings.Contains(n.Value, end) {
+				s.c0 = true // SERE0015 (SerializeChecking)
+			}
 		}
 		s.writeString("<?" + n.Local() + " " + n.Value + end)
 	case KindDocument:
