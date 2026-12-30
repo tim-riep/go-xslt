@@ -810,12 +810,14 @@ func (n *Node) Root() *Node {
 }
 
 // LookupPrefix returns the namespace URI in scope for prefix at this node,
-// walking up the ancestor chain. The "xml" prefix is always bound.
+// walking up the ancestor chain. The "xml" prefix is always bound. The walks end
+// at a document node: it declares nothing, and the namespace nodes a collector
+// (NewItemCollector) holds are items beside its children, not in scope for them.
 func (n *Node) LookupPrefix(prefix string) (string, bool) {
 	if prefix == "xml" {
 		return "http://www.w3.org/XML/1998/namespace", true
 	}
-	for cur := n; cur != nil; cur = cur.Parent {
+	for cur := n; cur != nil && cur.Kind != KindDocument; cur = cur.Parent {
 		for _, ns := range cur.NSDecls() {
 			if ns.Local() == prefix {
 				return ns.Value, true
@@ -835,7 +837,7 @@ func (n *Node) LookupPrefix(prefix string) (string, bool) {
 // the parent declares is not in scope.
 func (n *Node) lookupPastBarrier(prefix string) (string, bool) {
 	p := n.Parent
-	if p == nil {
+	if p == nil || p.Kind == KindDocument {
 		return "", false
 	}
 	for _, ns := range p.ScopeDecls() {
@@ -879,7 +881,7 @@ func (n *Node) undoesDefault() bool {
 func (n *Node) InScopeNamespaces() map[string]string {
 	out := map[string]string{}
 	noDefault := false
-	for cur, hidden := n, false; cur != nil; cur, hidden = cur.Parent, cur.NSBarrier() {
+	for cur, hidden := n, false; cur != nil && cur.Kind != KindDocument; cur, hidden = cur.Parent, cur.NSBarrier() {
 		for _, ns := range cur.declsFor(hidden) {
 			if _, seen := out[ns.Local()]; !seen && !(noDefault && ns.Local() == "") {
 				if hidden {

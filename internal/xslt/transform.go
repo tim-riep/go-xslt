@@ -249,10 +249,15 @@ func (ss *Stylesheet) outputValueParams(cfg Output) xpath.OutputParams {
 func (ss *Stylesheet) serializeRawResult(cfg Output, method string, root *xmltree.Node) (string, error) {
 	items := xpath.RawResultItems(xpath.Items(fragAsSequence(root)))
 	p := ss.outputValueParams(cfg)
+	write := xpath.SerializeAdaptive
 	if method == "json" {
-		return xpath.SerializeJSON(items, p)
+		write = xpath.SerializeJSON
 	}
-	return xpath.SerializeAdaptive(items, p)
+	out, err := write(items, p)
+	if err == nil && cfg.ByteOrderMark && !xmltree.OutputEncodingLimited(cfg.Encoding) {
+		out = "\ufeff" + out // (Serialization 3.1 §9.1.12, §10.1.12)
+	}
+	return out, err
 }
 
 // prepareRawRoot marks a result-collector root as holding a RAW result
@@ -5585,7 +5590,7 @@ func bindName(el *xmltree.Node, name *xmltree.Name) {
 		return
 	}
 scopes:
-	for cur := el; cur != nil; cur = cur.Parent {
+	for cur := el; cur != nil && cur.Kind == xmltree.KindElement; cur = cur.Parent {
 		if name.Prefix == "" && cur.Space() == "" {
 			break // no default namespace from above it
 		}
@@ -5718,7 +5723,7 @@ func (eng *engine) copyScope(el, node, out *xmltree.Node, share bool) {
 	// The usual element, in a document with no namespace declaration on it
 	// or an ancestor within its inheritance (InScopeNamespaces' own walk and
 	// stop), is found out by a walk that reads nothing else.
-	for from := node; from != nil; from = from.Parent {
+	for from := node; from != nil && from.Kind != xmltree.KindDocument; from = from.Parent {
 		if len(from.NSDecls()) > 0 {
 			if ns := eng.copiedScope(node, from); len(ns.binds) > 0 {
 				shareScope(el, out, ns, share)
@@ -5806,7 +5811,7 @@ func (eng *engine) copiedScope(node, from *xmltree.Node) *scopeNS {
 			if top.Parent == nil {
 				break
 			}
-			if top = top.Parent; len(top.NSDecls()) > 0 {
+			if top = top.Parent; top.Kind != xmltree.KindDocument && len(top.NSDecls()) > 0 {
 				list = nil
 				if up == nil {
 					up, plain = top, plain && !top.NSBarrier()

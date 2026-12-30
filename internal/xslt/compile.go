@@ -4023,7 +4023,11 @@ func (c *compiler) literalNamespaces(el *xmltree.Node, name xmltree.Name, nsNode
 	}
 	binds := c.lreScratch[:0]
 	for _, ns := range nsNodes {
-		binds = append(binds, nsBinding{ns.Local(), ns.Value})
+		// (An undeclaration is no namespace node: the element inherits what
+		// its parent has, spec bug 5857, namespace-2616.)
+		if ns.Value != "" {
+			binds = append(binds, nsBinding{ns.Local(), ns.Value})
+		}
 	}
 	binds = c.ambientResultNamespaces(binds, el, nsNodes, nsAlias, usedURIs, neededPrefix, excl)
 	c.lreScratch = binds

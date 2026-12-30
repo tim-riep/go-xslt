@@ -3909,6 +3909,16 @@ func applyPredicateEach(ns NodeSet, pred Expr, ctx *Context, want int) (NodeSet,
 			if keep {
 				out = append(out, node)
 			}
+			if i == 0 && test.nodes[0].one {
+				rest, ok, err := test.theOne(ns[1:], ctx)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					out = append(out, rest...)
+					break
+				}
+			}
 			continue
 		}
 		// A path predicate ([@b], [item]) is an existence test: its node

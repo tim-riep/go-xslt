@@ -1015,7 +1015,7 @@ func validateXSLTElement(el *xmltree.Node, spec, parent *vSpec, specs *specCache
 	}
 
 	// Attributes: no-namespace attributes must be declared for the element or
-	// standard; XSLT-namespace attributes are never allowed on XSLT elements.
+	// standard; XSLT-namespace attributes are not allowed on XSLT elements.
 	if other >= 0 {
 		// Forwards-compatible processing (XSLT §3.4): an attribute a known
 		// element doesn't otherwise allow is not a static error when the
@@ -1024,7 +1024,7 @@ func validateXSLTElement(el *xmltree.Node, spec, parent *vSpec, specs *specCache
 		forwards := inForwardsCompatScope(el)
 		for _, a := range el.Attrs[other:] {
 			switch {
-			case a.Space() == NS:
+			case a.Space() == NS && !forwards:
 				return errAt(el, "err:XTSE0090: XSLT-namespace attribute %q is not allowed on xsl:%s", a.Local(), local)
 			case a.Space() == "" && !forwards && spec.bit(a.Local()) == 0 && !vStdAttrs[a.Local()] && !strings.HasPrefix(a.Local(), "_"):
 				return errAt(el, "err:XTSE0090: attribute %q is not allowed on xsl:%s%s", a.Local(), local, xpath.DidYouMean(a.Local(), slices.Values(spec.attrList)))

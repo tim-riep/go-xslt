@@ -3051,6 +3051,21 @@ Desktop GUI (**run from `desktop/`**):
   is asked for, only among the children of ONE parent (`rangeOf`). *The nodes beside a group of siblings* are those beside its
   last or first one (`rememberedPath`; `TestAxisRunsOfSeveralNodes`). In XSD 1.1 a "}" that ends no
   quantifier is no regular expression (Datatypes 1.1 §G.3); 1.0 lists it as a normal character.
+- **Round 88's rules** (stylesheets of the suite changed at random, compared with another
+  processor). *A document node declares no namespace*: what a collector holds beside its
+  children are items (a typed variable with an xsl:namespace), so every walk up for the scope
+  of an element (`InScopeNamespaces`, `LookupPrefix`, `bindName`, `copyScope`) ends there; a
+  new one does too (`TestNamespaceNodeBesideElements`). *A memoized function* (`cache="yes"`,
+  `new-each-time="no"`) is looked up by its arguments AFTER their conversion to the types of
+  the parameters (`convertArg`), which `bindArgs` then leaves alone. *xmlns=""* of a source
+  element with a prefix is written (Serialization 3.1 §5; a QName in its content depends on
+  it): `TestDefaultNamespaceUndeclared`, which also says where a copy inherits instead.
+  A literal result element gets no undeclaration (`literalNamespaces`; spec bug 5857); the
+  xhtml method undeclares prefixes under version 1.1 like the xml method.
+  An attribute in the XSLT namespace is ignored under forwards compatible behavior like any
+  other unknown one (§3.10); byte-order-mark applies to json and adaptive too.
+  A whole predicate `. is $x` over a long list compares addresses after its first item
+  (`loopTest.theOne`), never for a namespace node or past the carrier of a value.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

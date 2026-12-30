@@ -1136,6 +1136,13 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 			// express one, and only when undeclare-prefixes is on; at 1.0 it
 			// is silently dropped, which is what the serialization spec
 			// prescribes (xml-version-027/028 vs 026/035).
+			// The default namespace can be undeclared in both (xmlns=""), and is
+			// where the name has a prefix (below for one without a
+			// namespace): a QName in the content without a prefix means no
+			// namespace there (Serialization 3.1 §5, namespace-3001).
+			if ns.Local() == "" && n.Prefix() != "" && !bare && s.defOK && s.defURI != "" {
+				s.declare("", "", &saves)
+			}
 			if ns.Local() != "" && s.opts.UndeclarePrefixes && s.xmlVersion11() {
 				if cur, ok := s.prefixes[ns.Local()]; ok && cur != "" {
 					s.declare(ns.Local(), "", &saves)
@@ -1204,7 +1211,7 @@ func (s *serializer) startTag(n *Node, depth int, o *elemOpen) {
 		}
 	}
 
-	if n.NSBarrier() && s.opts.UndeclarePrefixes && s.xmlVersion11() && !htmlish {
+	if n.NSBarrier() && s.opts.UndeclarePrefixes && s.xmlVersion11() && !html {
 		// The same for the prefixes, which XML 1.1 can undeclare
 		// (namespace-2603).
 		s.undeclareOutOfScope(n, &saves)

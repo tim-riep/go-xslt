@@ -24,6 +24,9 @@ func TestOutputSpecMoreParameters(t *testing.T) {
 		{name: "parameter document character map of two characters", code: "SEPM0017", sheet: outSheet(`parameter-document="badcm.xml"`, `x`)},
 		// The byte order mark is serialized first.
 		{name: "byte-order-mark", want: "\ufeffx", sheet: outSheet(`method="text" byte-order-mark="yes"`, `x`)},
+		{name: "byte-order-mark, json", want: "\ufeff[1]", sheet: outSheet(`method="json" byte-order-mark="yes"`, `<xsl:sequence select="[1]"/>`)},
+		{name: "byte-order-mark, adaptive", want: "\ufeff[1]", sheet: outSheet(`method="adaptive" byte-order-mark="yes"`, `<xsl:sequence select="[1]"/>`)},
+		{name: "byte-order-mark, an encoding without one", want: "[1]", sheet: outSheet(`method="json" byte-order-mark="yes" encoding="iso-8859-1"`, `<xsl:sequence select="[1]"/>`)},
 		// suppress-indentation keeps the content of the named element on one line.
 		{name: "suppress-indentation", want: "~<p><b>x</b></p>", sheet: outSheet(`method="xml" omit-xml-declaration="yes" indent="yes" suppress-indentation="p"`, `<r><p><b>x</b></p></r>`)},
 		// The html method %-escapes non-ASCII characters in URI attributes

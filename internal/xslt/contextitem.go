@@ -73,16 +73,6 @@ func splitContextItem(el *xmltree.Node) (*contextItemDecl, []*xmltree.Node, erro
 // compileContextItemDecl validates one xsl:context-item element.
 func compileContextItemDecl(el *xmltree.Node) (*contextItemDecl, error) {
 	d := &contextItemDecl{use: "optional", el: el}
-	for _, at := range el.Attrs {
-		if at.Space() != "" {
-			continue // a foreign-namespaced attribute is always allowed
-		}
-		switch at.Local() {
-		case "use", "as":
-		default:
-			return nil, errAt(el, "err:XTSE0090: attribute %s is not allowed on xsl:context-item", at.Local())
-		}
-	}
 	if v, ok := el.AttrLocal("use"); ok {
 		switch u := xmltree.TrimSpace(v); u {
 		case "required", "optional", "absent":

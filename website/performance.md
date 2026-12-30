@@ -2437,9 +2437,13 @@ libxslt's time to where it is now:
   `item[position() < $n and @k = $x]` (16,000 of them in 0.04 seconds instead of more than 14),
   conditions joined by `or` whose parts are themselves
   joined by `and`. A schema with an enumeration of 16,000 values compiles in 0.3 seconds
-  instead of 15, and compiling any schema can be cancelled.
+  instead of 15, and compiling any schema can be cancelled;
+- the eighty-eighth round was about results, not speed, but for one thing: a function with
+  `cache="yes"` now remembers the value its parameter declares and not the node it was
+  called with, so 2,000 calls with 20 different texts do the work 20 times. Looking for one
+  node in a long list (functx's `distinct-nodes`) takes a third of the time.
 
-The sixth to eighty-seventh rounds were each measured on Linux (a 4-core x86-64
+The sixth to eighty-eighth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

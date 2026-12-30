@@ -839,10 +839,14 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	key, memoOK := "", false
 	var held []*xmltree.Node
 	if fd.memoize {
-		for i, a := range args {
-			if nd, bare := a.(*xmltree.Node); bare {
-				args[i] = xpath.NodeSet{nd}
+		// The function gets the arguments as its parameters declare them: two
+		// nodes with one text are the same xs:string.
+		for i := range min(len(args), len(fd.params)) {
+			v, err := eng.convertArg(fd, i, args[i])
+			if err != nil {
+				return nil, true, err
 			}
+			args[i] = v
 		}
 		if key, held, memoOK = funcMemoKey(fd, args); memoOK {
 			if hit, ok := eng.funcMemo[key]; ok {
@@ -942,23 +946,11 @@ func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
 		if i < len(args) {
 			v = args[i]
 		}
-		// Coerce the argument to the parameter's declared @as type under the
-		// function-conversion rules (e.g. xs:anyURI → xs:string, numeric
-		// promotion) — function-1015. A supplied value the conversion
-		// rules cannot reconcile with the declared type is an error as in
-		// any function call (XSLT 3.0 §10.3.2 refers to XPath): XPTY0004
-		// (function-1019: 'banana' passed where xs:integer is declared), or
-		// that of the atomization or cast that failed.
-		// The rules are those without XPath 1.0 compatibility mode, also
-		// for a call written where that mode is on (§10.3.2).
-		if p.as != "" {
-			cv, ok := eng.coerceAs(p.as, v, p.el)
-			if !ok {
-				err := xpath.DeclaredTypeError(p.as, v, asTypeCtx(p.el),
-					fmt.Sprintf("%s(): argument %d ($%s) does not match its declared type %q: it is %s", funcLabel(fd), i+1, p.name.Local, p.as, xpath.DescribeValue(v)))
-				return err // (its place is that of the call, where the argument comes from)
+		if p.as != "" && !fd.memoize { // (else callUserFuncBody has converted it)
+			var err error
+			if v, err = eng.convertArg(fd, i, v); err != nil {
+				return err
 			}
-			v = cv
 		}
 		if nd, bare := v.(*xmltree.Node); bare {
 			v = xpath.NodeSet{nd} // (xpath's evalNodeArg)
@@ -966,6 +958,31 @@ func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
 		eng.bindVar(p.name, v)
 	}
 	return nil
+}
+
+// convertArg converts v, argument i of fd, to the parameter's declared @as type
+// under the function-conversion rules (e.g. xs:anyURI → xs:string, numeric
+// promotion) — function-1015. A supplied value the conversion rules cannot
+// reconcile with the declared type is an error as in any function call (XSLT 3.0 §10.3.2 refers to XPath): XPTY0004
+// (function-1019: 'banana' passed where xs:integer is declared), or
+// that of the atomization or cast that failed.
+// The rules are those without XPath 1.0 compatibility mode, also
+// for a call written where that mode is on (§10.3.2).
+func (eng *engine) convertArg(fd *FuncDef, i int, v xpath.Object) (xpath.Object, error) {
+	p := fd.params[i]
+	if p.as != "" {
+		cv, ok := eng.coerceAs(p.as, v, p.el)
+		if !ok {
+			err := xpath.DeclaredTypeError(p.as, v, asTypeCtx(p.el),
+				fmt.Sprintf("%s(): argument %d ($%s) does not match its declared type %q: it is %s", funcLabel(fd), i+1, p.name.Local, p.as, xpath.DescribeValue(v)))
+			return nil, err // (its place is that of the call, where the argument comes from)
+		}
+		v = cv
+	}
+	if nd, bare := v.(*xmltree.Node); bare {
+		v = xpath.NodeSet{nd} // (xpath's evalNodeArg)
+	}
+	return v, nil
 }
 
 // evalFuncBody computes the raw (pre-@as-conversion) value of an xsl:function

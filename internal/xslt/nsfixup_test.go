@@ -57,6 +57,26 @@ func TestNamespaceFixup(t *testing.T) {
 	insEnv{}.check(t, cases)
 }
 
+// A namespace node in the sequence of a typed variable, parameter or function is
+// an item beside the elements there: it is not in scope for them.
+func TestNamespaceNodeBesideElements(t *testing.T) {
+	const items = `<e/><xsl:namespace name="p" select="'urn:p'"/><xsl:element name="p:f" namespace="urn:p"><g p:k="1"/></xsl:element><xsl:copy-of select="*/h"/>`
+	const want = "e()p:f(p=urn:p)g(p=urn:p)h(z=urn:z)p:f(p=urn:p)g(p=urn:p)h(z=urn:z)|p=urn:p"
+	const show = `<xsl:call-template name="show"><xsl:with-param name="v" select="$v[self::*]"/></xsl:call-template>` +
+		`<xsl:variable name="c"><xsl:copy-of select="$v[position() > 2]"/></xsl:variable><xsl:call-template name="show"><xsl:with-param name="v" select="$c/*"/></xsl:call-template>` +
+		`|<xsl:value-of select="$v[2]/name(), $v[2]" separator="="/>`
+	sheet := func(decls, body string) string {
+		return `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:u="urn:u" xmlns:p="urn:p" exclude-result-prefixes="#all">` +
+			`<xsl:output method="text"/>` + nsShow + decls + `<xsl:template match="/">` + body + `</xsl:template></xsl:stylesheet>`
+	}
+	const src = `<a xmlns:z="urn:z"><h/></a>`
+	insEnv{}.check(t, []insCase{
+		{"variable", sheet("", `<xsl:variable name="v" as="node()*">`+items+`</xsl:variable>`+show), src, want, ""},
+		{"template", sheet(`<xsl:template name="t" as="node()*">`+items+`</xsl:template>`, `<xsl:variable name="v" as="node()*"><xsl:call-template name="t"/></xsl:variable>`+show), src, want, ""},
+		{"function", sheet(`<xsl:function name="u:f" as="node()*"><xsl:param name="a"/><xsl:for-each select="$a">`+items+`</xsl:for-each></xsl:function>`, `<xsl:variable name="v" select="u:f(/)"/>`+show), src, want, ""},
+	})
+}
+
 // What the serializer makes of them: a prefix is kept where it can be, and no
 // prefix is declared twice on one element.
 func TestNamespaceFixupSerialized(t *testing.T) {
@@ -71,8 +91,49 @@ func TestNamespaceFixupSerialized(t *testing.T) {
 		{`<p:e><xsl:attribute name="p:k" namespace="urn:n" select="1"/></p:e>`, `<p:e xmlns:p="urn:p" xmlns:p_1="urn:n" p_1:k="1"/>`},
 		{`<xsl:element name="e" namespace="urn:n"><xsl:element name="f"/></xsl:element>`, `<e xmlns="urn:n"><f xmlns=""/></e>`},
 		{`<q:e xsl:inherit-namespaces="no"><xsl:namespace name="" select="'urn:s'"/><q:f/></q:e>`, `<q:e xmlns:q="urn:q" xmlns="urn:s"><q:f xmlns=""/></q:e>`},
+		// A literal result element gets no undeclaration: it inherits.
+		{`<p:e xmlns="urn:d"><p:f k="q" xmlns=""><p:g/><h/></p:f></p:e>`, `<p:e xmlns="urn:d" xmlns:p="urn:p"><p:f k="q"><p:g/><h xmlns=""/></p:f></p:e>`},
 	} {
 		cases = append(cases, insCase{c[0], head + c[0] + tail, src, c[1], ""})
+	}
+	insEnv{}.check(t, cases)
+}
+
+// Prefixes that are not in scope are undeclared under XML 1.1, by the xhtml
+// method as by the xml method (Serialization 3.1 §5.1.8).
+func TestPrefixesUndeclared(t *testing.T) {
+	const body = `<p:e xmlns:p="urn:p" xsl:inherit-namespaces="no"><xsl:element name="f"/></p:e>`
+	var cases []insCase
+	for _, c := range [][2]string{
+		{`method="xml" version="1.1" undeclare-prefixes="yes"`, `<p:e xmlns:p="urn:p"><f xmlns:p=""/></p:e>`},
+		{`method="xhtml" version="1.1" undeclare-prefixes="yes"`, `<p:e xmlns:p="urn:p"><f xmlns:p=""></f></p:e>`},
+		{`method="xml" version="1.1" undeclare-prefixes="no"`, `<p:e xmlns:p="urn:p"><f/></p:e>`},
+		{`method="xml"`, `<p:e xmlns:p="urn:p"><f/></p:e>`},
+	} {
+		cases = append(cases, insCase{c[0], `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes" ` + c[0] + `/>` +
+			`<xsl:template match="/">` + body + `</xsl:template></xsl:stylesheet>`, "<a/>", c[1], ""})
+	}
+	insEnv{}.check(t, cases)
+}
+
+// A source element with a prefix that undeclares the default namespace, for the
+// QNames in its content: a copy of the whole says so, its own copy put
+// elsewhere inherits what is there (XSLT 3.0 §5.7.3, Serialization 3.1 §5).
+func TestDefaultNamespaceUndeclared(t *testing.T) {
+	const src = `<p:a xmlns:p="urn:p" xmlns="urn:d"><p:b ref="k" xmlns=""><p:c/><c/></p:b><d/></p:a>`
+	const same = `<p:a xmlns:p="urn:p" xmlns="urn:d"><p:b xmlns="" ref="k"><p:c/><c/></p:b><d/></p:a>`
+	const inherits = `<p:a xmlns="urn:d" xmlns:p="urn:p"><p:b ref="k"><p:c/><c xmlns=""/></p:b><d/></p:a>`
+	var cases []insCase
+	for _, c := range [][2]string{
+		{`<xsl:copy-of select="."/>`, same},
+		{`<xsl:sequence select="."/>`, same},
+		{`<xsl:value-of disable-output-escaping="yes" select="serialize(.)"/>`, same},
+		{`<xsl:apply-templates select="." mode="i"/>`, inherits},
+		{`<xsl:copy-of select="*/*[1]"/>`, `<p:b xmlns:p="urn:p" ref="k"><p:c/><c/></p:b>`},
+		{`<e xmlns="urn:e"><xsl:copy-of select="*/*[1]"/></e>`, `<e xmlns="urn:e"><p:b xmlns:p="urn:p" ref="k"><p:c/><c xmlns=""/></p:b></e>`},
+	} {
+		cases = append(cases, insCase{c[0], `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/>` +
+			`<xsl:mode name="i" on-no-match="shallow-copy"/><xsl:template match="/">` + c[0] + `</xsl:template></xsl:stylesheet>`, src, c[1], ""})
 	}
 	insEnv{}.check(t, cases)
 }

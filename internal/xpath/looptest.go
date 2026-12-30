@@ -500,6 +500,29 @@ func (t *loopTest) eval(at int8, sub *Context) (bool, error) {
 	return evalBool(n.e, sub)
 }
 
+// theOne gives the nodes of ns that are X, for a whole predicate ". is X" that one item has
+// been asked: the comparison is one of addresses. ok is false where it might not be.
+func (t *loopTest) theOne(ns NodeSet, ctx *Context) (found NodeSet, ok bool, err error) {
+	n := &t.nodes[0]
+	if n.kind != loopIn || n.setCount != 1 || n.members.ns[0].Kind == xmltree.KindNamespace {
+		return nil, false, nil // (a namespace node may be there twice, sameNode)
+	}
+	x := n.members.ns[0]
+	for i, nd := range ns {
+		if i&1023 == 0 {
+			if err := ctx.poll(); err != nil {
+				return nil, false, err
+			}
+		}
+		if nd == x {
+			found = append(found, nd)
+		} else if nd.Kind == xmltree.KindText && isCarrier(nd) {
+			return nil, false, nil // (no node)
+		}
+	}
+	return found, true, nil
+}
+
 // members evaluates the set of n; ok is false when it is not one of nodes.
 func (t *loopTest) members(n *loopNode, sub *Context) (ok bool, err error) {
 	if !n.setDone {

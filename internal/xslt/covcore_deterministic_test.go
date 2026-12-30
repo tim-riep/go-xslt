@@ -1,6 +1,9 @@
 package xslt
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A function declared new-each-time="no" is deterministic (XSLT 3.0 §10.3.7):
 // two calls whose arguments are identical (F&O 3.1 §1.7.4) return the same
@@ -45,5 +48,20 @@ func TestCoreDeterministicFunction(t *testing.T) {
 	cases = append(cases, coreCase{name: "a map and an array with functions", src: src, body: `<xsl:function name="f:x" new-each-time="no"><xsl:param name="a"/><xsl:sequence select="$a?1(2)"/></xsl:function><xsl:template match="/"><xsl:value-of select="f:x([function($n) { $n + 1 }]), f:x([function($n) { $n + 2 }]), f:x(map{1: function($n) { $n + 3 }})"/></xsl:template>`, want: "3 4 5"})
 	// The items of a loop are values, not nodes.
 	cases = append(cases, coreCase{name: "items of a loop", src: src, body: `<xsl:function name="f:x" new-each-time="no"><xsl:param name="a"/><xsl:sequence select="$a + 1"/></xsl:function><xsl:template match="/"><xsl:for-each select="1, 2, 1"><xsl:value-of select="f:x(.)"/></xsl:for-each></xsl:template>`, want: "232"})
+	// The arguments are those the function gets: converted to the types of its
+	// parameters.
+	for _, c := range []struct{ as, x, y, want string }{
+		{"xs:string", "/r/b[1]", "/r/b[2]", "true"},
+		{"xs:string", "/r/b[1]", "/r/@a", "false"},
+		{"xs:untypedAtomic+", "/r/b", "/r/b", "true"},
+		{"xs:double", "1", "1.0", "true"},
+		{"xs:double", "1", "/r/@a", "true"},
+		{"xs:double?", "()", "1", "false"},
+		{"node()", "/r/b[1]", "/r/b[2]", "false"},
+	} {
+		for _, attr := range []string{`new-each-time="no"`, `cache="yes"`} {
+			cases = append(cases, coreCase{name: attr + " " + c.as + ": " + c.x + " and " + c.y, src: src, body: strings.Replace(same(attr, c.x, c.y), `<xsl:param name="a"/>`, `<xsl:param name="a" as="`+c.as+`"/>`, 1), want: c.want})
+		}
+	}
 	coreRun(t, cases)
 }
