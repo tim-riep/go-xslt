@@ -24,7 +24,11 @@ func TestLoopJoinMatchesLoop(t *testing.T) {
 	bodies := []string{`<xsl:value-of select="@v, ."/>`, `<xsl:value-of select="position(), last()"/>`, `<xsl:for-each select="u"><xsl:value-of select="position()"/></xsl:for-each>`,
 		`<xsl:call-template name="p"/>`, `<a b="{@k}"/>`, `<xsl:copy-of select="."/>`, `<xsl:if test="@v = 1"><b/></xsl:if>`, `<xsl:sequence select="."/>`, ``, `<xsl:variable name="k" select="@v"/><c><xsl:value-of select="$k, current()"/></c>`, `<xsl:number value="position()"/>`}
 	forms := []string{`<xsl:if test="%s">%s</xsl:if>`, `<xsl:choose><xsl:when test="%s">%s</xsl:when></xsl:choose>`, `<xsl:sort select="@v"/><xsl:if test="%s">%s</xsl:if>`,
-		`<xsl:if test="%s" xpath-default-namespace="n">%s</xsl:if>`, `<xsl:if test="%s">%s</xsl:if>x`, `<xsl:sort select="position()" order="descending" data-type="number"/><xsl:if test="%s">%s</xsl:if>`}
+		`<xsl:if test="%s" xpath-default-namespace="n">%s</xsl:if>`, `<xsl:if test="%s">%s</xsl:if>x`,
+		`<xsl:choose><xsl:when test="@k = $k and u = 2">1</xsl:when><xsl:when test="%s">%s</xsl:when></xsl:choose>`, `<xsl:if test="%s">%s</xsl:if><xsl:if test="@v = $k">2</xsl:if>`,
+		`<xsl:choose><xsl:when test="%s">%s</xsl:when><xsl:when test="@v = $k and error()">3</xsl:when><xsl:otherwise/></xsl:choose>`,
+		`<xsl:if test="@v = 1 and @k != 2">4</xsl:if><xsl:choose><xsl:when test="%s">%s</xsl:when><xsl:when test="u = 1">3</xsl:when></xsl:choose>`,
+		`<xsl:sort select="position()" order="descending" data-type="number"/><xsl:if test="%s">%s</xsl:if>`}
 	joined := 0
 	n := 0
 	for _, version := range []string{"3.0", "1.0"} {

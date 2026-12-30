@@ -526,6 +526,7 @@ func (c *compiler) checkReadded(ct *ComplexType) error {
 // removed.
 func (c *compiler) checkAttrDerivation() error {
 	for _, ct := range c.allCTs {
+		c.sch.poll()
 		if ct.derivation == "extension" {
 			if err := c.checkReadded(ct); err != nil && !c.goOn(err) {
 				return err
@@ -533,6 +534,7 @@ func (c *compiler) checkAttrDerivation() error {
 		}
 	}
 	for _, ct := range c.allCTs { // named AND anonymous complex types
+		c.sch.poll()
 		at := c.madeBy[ct]
 		base, ok := ct.baseType.(*ComplexType)
 		if !ok || len(ct.attrUses) == 0 {
@@ -580,6 +582,7 @@ func (c *compiler) checkAttrDerivation() error {
 // (cos-ct-derived-ok / the @final and finalDefault control).
 func (c *compiler) checkFinalDerivation() error {
 	for _, ct := range c.allCTs { // named AND anonymous complex types
+		c.sch.poll()
 		if ct.derivation == "" {
 			continue
 		}
@@ -1450,6 +1453,7 @@ func isAllParticle(p *particle) bool {
 
 func (c *compiler) checkAllRestrictions() error {
 	for _, ct := range c.allCTs { // named AND anonymous complex types
+		c.sch.poll()
 		if err := c.checkDerivedContent(ct); err != nil {
 			if err = locateSchemaError(err, c.madeBy[ct]); !c.goOn(err) {
 				return err
@@ -2273,6 +2277,7 @@ func (c *compiler) fillAllWildcardSiblings() {
 		return
 	}
 	for _, ct := range c.allCTs {
+		c.sch.poll()
 		c.fillWildcardSiblings(ct.particle, ct.openContent)
 	}
 }

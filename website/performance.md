@@ -2429,9 +2429,17 @@ libxslt's time to where it is now:
   find their partners by an index, and `array:put` in a loop no longer copies the array: at
   16,000 items several seconds to more than a minute became 20 to 170 milliseconds. The
   same goes for `fn:filter` and for schemas with long chains of extensions or many wildcards.
-  The workloads did not change by more than half a percent.
+  The workloads did not change by more than half a percent;
+- an eighty-seventh round went on with that, now with the functions that are copied from
+  stylesheet to stylesheet: the place of a node in a list (`index-of-node`; 8,000 calls for
+  8,000 nodes in 0.07 seconds instead of 16), "is this node in that list", loops with
+  several `xsl:if` or `xsl:when`, running totals over `../item[position() <= $n]` and
+  `item[position() < $n and @k = $x]` (16,000 of them in 0.04 seconds instead of more than 14),
+  conditions joined by `or` whose parts are themselves
+  joined by `and`. A schema with an enumeration of 16,000 values compiles in 0.3 seconds
+  instead of 15, and compiling any schema can be cancelled.
 
-The sixth to eighty-sixth rounds were each measured on Linux (a 4-core x86-64
+The sixth to eighty-seventh rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

@@ -998,7 +998,7 @@ func compileModule(src, baseDir, selfPath string, hostStatic map[string]string, 
 	}
 
 	registerFeatures(doc, feat)
-	c := &compiler{baseDir: baseDir, hostStatic: hostStatic, packages: pkgs, hostSchemas: hostSchemas, files: files, feat: feat, found: o.found}
+	c := &compiler{baseDir: baseDir, hostStatic: hostStatic, packages: pkgs, hostSchemas: hostSchemas, files: files, feat: feat, found: o.found, ctx: o.Context}
 	if b := newBudget(Limits{}, o.Context); b.interrupt != nil {
 		// A function item in a static variable outlives the compile, and its context.
 		finished := false
@@ -1750,7 +1750,8 @@ type compiler struct {
 	found     *foundErrors // the errors of a second compile that goes on after one; else nil
 	localVars int          // how many variables and parameters were compiled
 	mem       compileMemory
-	interrupt func() error // ends static expressions of a cancelled compile; may be nil
+	ctx       context.Context // that of the compile, for imported schemas; may be nil
+	interrupt func() error    // ends static expressions of a cancelled compile; may be nil
 
 	// names collects the names of the expression parsed last, openNames those
 	// that no declaration around their expression settles (staticnames.go).

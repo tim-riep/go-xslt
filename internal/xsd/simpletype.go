@@ -90,7 +90,7 @@ func (m *SimpleType) accepts(v string, at *xmltree.Node) bool {
 	if m.cacheOK && m.variety == vAtomic && m.wsKind == wsCollapse && lexicallyOut(m.primCache, collapseWhiteSpace(v)) {
 		return false
 	}
-	if m.cacheOK && m.variety == vAtomic && m.facets.hasEnum && m.enumerationOut(v) {
+	if m.variety == vAtomic && m.facets.hasEnum && m.enumerationOut(v) {
 		return false
 	}
 	return m.validateIn(v, at) == nil
@@ -99,15 +99,16 @@ func (m *SimpleType) accepts(v string, at *xmltree.Node) bool {
 // enumerationOut reports whether the enumeration of m, a type of strings, refuses v:
 // what checkPatternEnumIn would find out, without an error for it.
 func (m *SimpleType) enumerationOut(v string) bool {
-	switch m.primCache {
+	prim := m.resolvePrim()
+	switch prim {
 	case xpath.XSstring, xpath.XSnormalizedString, xpath.XStoken:
 	default:
 		return false
 	}
-	v = applyWhiteSpace(m.wsCache, v)
+	v = applyWhiteSpace(m.effectiveWhiteSpace(), v)
 	if x := m.facets.enum; x != nil {
 		_, in := x.set[v]
-		return x.prim == m.primCache && !in
+		return x.prim == prim && !in
 	}
 	return !slices.Contains(m.facets.enumeration, v)
 }

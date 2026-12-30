@@ -3035,6 +3035,22 @@ Desktop GUI (**run from `desktop/`**):
   what was added to an element takes `childMark(out).since(out)`, never the length alone: an
   attribute removes the zero-length text nodes before it (`TestCopyAfterZeroLengthText`; a run
   crashed on it).
+- **Round 87's rules.** *Compiling a schema ends with its context* (`CompileContext`; `Schema.interrupt`
+  during a compile, cleared at its end): `c.sch.poll()` stands at the start of every component and of
+  every loop over all types, `pollSome` where one large component takes long; a new check of all types or
+  of a content model asks too (`TestCompileStops`, whose context counts the questions). Enumerations are
+  indexed before the literals of a restriction are checked against them (`indexEnums`). *Loops with
+  several tests* (`joinedEither`, loopjoin.go): a body of several xsl:if, or an xsl:choose without
+  xsl:otherwise, runs as it is, over the items for which one of the tests can hold
+  (`xpath.WithEither`: the first comparison of each). In a predicate, a branch of `or` that is a
+  conjunction gives its first comparison to the plan, which is then not `exact` (`eitherOf`). `placesOf`
+  is functx's index-of-node, `. is $x` in a loop is a `loopIn` with `one`. `../i[position() <= $p]/@v`
+  (`memoCut`, `cutPathOf`) is a part of what the steps select from all children: `childAt` hands out a cut
+  of its list for a single predicate, read only. `lookupPlan.pos` (`rangeFirst`) is the range of
+  `[position() < $n and @k = $x]`, in either order or as two predicates: it narrows the places the index
+  is asked for, only among the children of ONE parent (`rangeOf`). *The nodes beside a group of siblings* are those beside its
+  last or first one (`rememberedPath`; `TestAxisRunsOfSeveralNodes`). In XSD 1.1 a "}" that ends no
+  quantifier is no regular expression (Datatypes 1.1 §G.3); 1.0 lists it as a normal character.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

@@ -1,7 +1,9 @@
 package xsd
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"maps"
@@ -23,7 +25,7 @@ import (
 // a schema of the built-in components only: an instance validated against it
 // is assessed by its own xsi:schemaLocation hints and xsi:type.
 func Compile(docs []string, baseDir string, v Version) (*Schema, error) {
-	return compile(suppliedDocs(docs), baseDir, v, false, nil, nil)
+	return compile(context.Background(), suppliedDocs(docs), baseDir, v, false, nil, nil)
 }
 
 // emptySchemaDoc is the schema document an empty schema set compiles from.
@@ -33,7 +35,13 @@ const emptySchemaDoc = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
 // xs:import, xs:redefine, xs:override, and later the instance's
 // xsi:schemaLocation hints) checked by files; nil checks nothing.
 func CompileFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) (*Schema, error) {
-	return compile(suppliedDocs(docs), baseDir, v, false, files, nil)
+	return CompileContext(context.Background(), docs, baseDir, v, files)
+}
+
+// CompileContext is CompileFS that stops when ctx is done, with an error that wraps
+// ctx.Err().
+func CompileContext(ctx context.Context, docs []string, baseDir string, v Version, files *fsaccess.Guard) (*Schema, error) {
+	return compile(ctx, suppliedDocs(docs), baseDir, v, false, files, nil)
 }
 
 // CompileWithDocs is Compile that also keeps what a tool reading the component
@@ -41,12 +49,12 @@ func CompileFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) 
 // and types (see Documentation), and the source text of pattern facets. It
 // compiles the same components, so the verdicts are identical.
 func CompileWithDocs(docs []string, baseDir string, v Version) (*Schema, error) {
-	return compile(suppliedDocs(docs), baseDir, v, true, nil, nil)
+	return compile(context.Background(), suppliedDocs(docs), baseDir, v, true, nil, nil)
 }
 
 // CompileWithDocsFS is CompileWithDocs with CompileFS's file check.
 func CompileWithDocsFS(docs []string, baseDir string, v Version, files *fsaccess.Guard) (*Schema, error) {
-	return compile(suppliedDocs(docs), baseDir, v, true, files, nil)
+	return compile(context.Background(), suppliedDocs(docs), baseDir, v, true, files, nil)
 }
 
 // sourceDoc is a schema document handed to compile: its text and, for one an
@@ -95,17 +103,17 @@ func (c *compiler) textID(text string) string {
 
 // compile is every Compile. prior holds schema documents read before, by path,
 // which are taken instead of the files (nil: none; it is not written to).
-func compile(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc) (*Schema, error) {
-	return compileWith(docs, baseDir, v, keepDocs, files, prior, nil)
+func compile(ctx context.Context, docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc) (*Schema, error) {
+	return compileWith(ctx, docs, baseDir, v, keepDocs, files, prior, nil)
 }
 
 // compileWith is compile, or with found the second one of MoreErrors.
-func compileWith(docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc, found *schemaErrors) (_ *Schema, err error) {
+func compileWith(ctx context.Context, docs []sourceDoc, baseDir string, v Version, keepDocs bool, files *fsaccess.Guard, prior map[string]loadedDoc, found *schemaErrors) (_ *Schema, err error) {
 	if len(docs) == 0 {
 		// No schema documents: only the built-in components, and whatever the
 		// instance's xsi:schemaLocation hints or xsi:type name (the msMeta
 		// tests that have no schema test at all, attMd001: xsi:Type).
-		sch, err := compile([]sourceDoc{{text: emptySchemaDoc}}, baseDir, v, keepDocs, files, prior)
+		sch, err := compile(ctx, []sourceDoc{{text: emptySchemaDoc}}, baseDir, v, keepDocs, files, prior)
 		if sch != nil {
 			sch.sourceDocs = nil
 		}
@@ -159,6 +167,19 @@ func compileWith(docs []sourceDoc, baseDir string, v Version, keepDocs bool, fil
 	}
 	seedXSIAttributes(sch)
 	defer func() { c.explainUnread(err); c.placeError(err) }()
+	if ctx.Done() != nil {
+		sch.interrupt = func() error { return ctx.Err() }
+		defer func() {
+			sch.interrupt = nil // it belongs to the call
+			if r := recover(); r != nil {
+				stop, ok := r.(canceled)
+				if !ok {
+					panic(r)
+				}
+				err = fmt.Errorf("compiling the schema stopped: %w", stop.err)
+			}
+		}()
+	}
 
 	// Resolve the include/import graph into a flat list of documents. Seed the
 	// visited set with the primary's content so a cyclic import that resolves
@@ -1200,6 +1221,7 @@ func (c *compiler) checkTypeCycles() error {
 	done := make(map[*ComplexType]bool, len(c.allCTs))
 	onPath := map[*ComplexType]bool{}
 	for _, ct := range c.allCTs {
+		c.sch.poll()
 		clear(onPath)
 		for cur := ct; cur != nil && !done[cur]; {
 			if onPath[cur] {
@@ -1222,6 +1244,7 @@ func (c *compiler) checkIDAttributeUses() error {
 		return nil
 	}
 	for _, ct := range c.allCTs {
+		c.sch.poll()
 		uses, _ := c.sch.effectiveAttrs(ct)
 		n := 0
 		for _, u := range uses {
@@ -2254,6 +2277,7 @@ func checkLengthFacets(st *SimpleType) error {
 // (Datatypes §4.3.5.2, §4.3.7.2), so it has to be one of its literals.
 func (c *compiler) checkFacetLiterals(st *SimpleType, r *xmltree.Node) error {
 	scoped := st.facets.hasEnum && st.base != nil && st.base.variety != vAtomic && holdsQName(st.base)
+	literals := 0
 	for _, f := range r.Children {
 		if f.Kind != xmltree.KindElement || f.Space() != xsNS {
 			continue
@@ -2272,6 +2296,10 @@ func (c *compiler) checkFacetLiterals(st *SimpleType, r *xmltree.Node) error {
 		val, _ := f.AttrLocal("value")
 		var err error
 		if st.base != nil {
+			if literals++; literals == enumIndexMin {
+				st.base.indexEnums()
+			}
+			c.sch.poll()
 			err = st.base.validateIn(val, f)
 			switch errCode(err) {
 			case "cvc-minInclusive-valid", "cvc-maxInclusive-valid", "cvc-minExclusive-valid", "cvc-maxExclusive-valid":

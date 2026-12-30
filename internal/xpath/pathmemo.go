@@ -66,6 +66,8 @@ const (
 
 	memoRunValues = 11 // preceding-sibling::x/number(@n): the values of a part of an axisRun
 
+	memoCut = 12 // ../x[position() <= $n]/@k: a part of what all x have (belowCut)
+
 	// memoPrefix is added when a step's name test is written with a prefix
 	// or a namespace, whose checks evalPathInto makes on every evaluation.
 	memoPrefix = 16
@@ -298,8 +300,28 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 	} else if sp := n.splitPathOf(ctx); sp != nil && u != memoAlways {
 		n.memo.split.Store(sp)
 		u = memoSplit
+	} else if sp := n.cutPathOf(ctx); sp != nil && u != memoAlways {
+		n.memo.split.Store(sp)
+		u = memoCut
 	}
 	return u
+}
+
+// cutPathOf divides n behind a child step whose one predicate selects a range of positions.
+func (n *PathExpr) cutPathOf(ctx *Context) *splitPath {
+	for i, s := range n.Steps[:max(len(n.Steps)-1, 0)] {
+		if s.Postfix != nil {
+			return nil
+		}
+		if len(s.Preds) == 0 {
+			continue
+		}
+		if len(s.Preds) > 1 || s.Axis != "child" || !lazyStep(s, ctx) || predShapeOf(s.Preds[0], ctx) != predPos || !stepsOnly(n.Steps[i+1:], ctx) {
+			return nil
+		}
+		return &splitPath{head: &PathExpr{Steps: n.Steps[: i+1 : i+1]}, tail: &PathExpr{Steps: n.Steps[i+1:]}}
+	}
+	return nil
 }
 
 // focusPath reports whether n selects what it does from the focus node
@@ -320,6 +342,13 @@ func rememberedPath(n *PathExpr, use uint32, ctx *Context, one *xmltree.Node, cu
 	}
 	switch use &^ memoPrefix {
 	case memoRuns:
+		if one == nil && len(current) > 1 && !disableLazy {
+			// The nodes beside a group of siblings are those beside its last (or first) one.
+			// (The predicates of a run are of the node alone.)
+			if ess := essentialContexts(n.Steps[0].Axis, current); len(ess) == 1 {
+				one = ess[0]
+			}
+		}
 		if one != nil {
 			ns, done = ctx.ArgStack.axisRunSet(n, ctx, one, lim)
 		}

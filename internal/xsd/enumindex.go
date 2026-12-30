@@ -49,6 +49,30 @@ func (f *facetSet) indexEnum(prim xpath.AtomType) {
 	f.enum = x
 }
 
+// indexEnums prepares the enumerations a value of st is compared with, before
+// cacheSimpleTypes does: a restriction has many literals to be checked. st is complete.
+func (st *SimpleType) indexEnums() {
+	seen := map[*SimpleType]bool{}
+	var walk func(t *SimpleType)
+	walk = func(t *SimpleType) {
+		for ; t != nil && !seen[t]; t = t.base {
+			seen[t] = true
+			if t.facets.enum == nil {
+				if t.variety == vAtomic {
+					t.facets.indexEnum(t.resolvePrim())
+				} else {
+					t.facets.indexEnum(xpath.XSstring)
+				}
+			}
+			walk(t.item)
+			for _, m := range t.members {
+				walk(m)
+			}
+		}
+	}
+	walk(st)
+}
+
 // key is a's, written lex. A date or time with a timezone never equals one
 // without (zoneDiffers).
 func (x *enumIndex) key(a *xpath.Atomic, lex string) (string, bool) {

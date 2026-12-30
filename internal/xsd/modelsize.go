@@ -31,6 +31,7 @@ func (c *compiler) checkModelSizes() error {
 		return n
 	}
 	for _, ct := range c.allCTs {
+		c.sch.poll()
 		if of(ct.particle) > maxModelSize {
 			return fmt.Errorf("%w: the content model of a complex type (%s) has more than %d particles", ErrUnsupported, ct.name, maxModelSize)
 		}

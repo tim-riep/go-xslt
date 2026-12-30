@@ -183,8 +183,11 @@ func axisRange(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *pref
 	switch step.Axis {
 	case "child":
 		list = cn.Children
-		if lo >= tableMin && ctx != nil {
+		if (lo >= tableMin || hi-lo >= tableMin) && ctx != nil {
 			if part, ok := ctx.ArgStack.childAt(step, cn, ctx, &m, lo, hi); ok {
+				if dst == nil && len(step.Preds) == 1 && len(part) >= tableMin {
+					return part, nil // (read only, like every set handed out)
+				}
 				return append(dst, part...), nil
 			}
 		}

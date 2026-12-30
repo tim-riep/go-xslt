@@ -1,6 +1,7 @@
 package xsd
 
 import (
+	"context"
 	"errors"
 	"iter"
 	"maps"
@@ -136,7 +137,7 @@ func (s *Schema) unusedHints(root *xmltree.Node) string {
 		if err != nil {
 			return not + fsaccess.Reason(err).Error() + ")"
 		}
-		if _, err := compile([]sourceDoc{{text, path}}, s.baseDir, s.version, false, files, nil); err != nil {
+		if _, err := compile(context.Background(), []sourceDoc{{text, path}}, s.baseDir, s.version, false, files, nil); err != nil {
 			at := ""
 			var e *Error
 			if errors.As(err, &e) && e.Line > 0 {

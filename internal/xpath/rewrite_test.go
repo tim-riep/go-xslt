@@ -23,6 +23,12 @@ func TestAlternativeFormsMatchEvaluation(t *testing.T) {
 		"string(/)", "string-length(string(/*))", "sum(/*/*[1])", "max($x/..)", "distinct-values($x/..) instance of xs:untypedAtomic", "index-of(/*, string(/*))", "sort(/*) instance of xs:string", "compare(/*, $s)", "string-join(/*, $s)", "contains(/*, concat($s, $n))", "substring(string($x/..), $n, 3)", "substring-before(/, $s)", "string($x)", "concat(string(..), string($x), string(..), string(/))", "tokenize(string(/), $s)[$n]", "xs:string($x/..)",
 		"count($json?*?k)", "$json?*?k[$n]", "max($json?*?v)", "$json?*?none", "$list?k", "for $i in 1 to 4 return count(a)", "for $i in 1 to 4 return (a[$i], a/text())", "for $i in 1 to 4 return string-join(../*/@id)", "for $i in 1 to 3, $j in 1 to 3 return (../*[@id = $j]/@t, ../a[$i])",
 		"some $i in 1 to 4 satisfies count(../a[@id = $i]) = 2", "every $i in 1 to 4 satisfies exists(../*/@id[. = $i])", "$x/root()//a[@id = $n]/@t", "$x/root()/*/*/@id", "$x/a/root()/*/a[$n]", "root($x)//a[@t = $s]/@id", "(a | *)/root()//a/@id"}
+	for _, list := range []string{"$all", "$x", "$nums", "$mixed", "$none"} {
+		for _, node := range []string{"$x", "$all[$n]", "$x/@id", "$x/a", ".", "$n", "$x/text()", "$all[@id = $i]", "$x/namespace::xml", "()"} {
+			loop := "let $none := (), $twice := ($all, $x, $all[3]) return for $i in 1 to count(" + list + ") return "
+			other = append(other, loop+"$i["+list+"[$i] is "+node+"]", loop+"if ("+node+" is "+list+"[$i]) then $i else ()", strings.ReplaceAll(loop+"$i["+list+"[$i] is "+node+"]", list, "$twice"), loop+"$i[$all[$i] is "+node+"]")
+		}
+	}
 	var srcs []string
 	for _, sq := range seqs {
 		for _, test := range tests {

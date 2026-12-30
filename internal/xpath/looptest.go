@@ -71,6 +71,7 @@ type loopNode struct {
 	num   bool // the key's fn:number
 	right bool // the operand that does not read the focus is the right one
 	value bool // a value comparison
+	one   bool // of loopIn: ". is X", for which X is one node at most
 	done  bool // val and what is made of it are there
 	bool1 bool // val is one xs:boolean under 1.0 behavior: evaluated as written
 	class byte // of val: 's' strings, 'n' numbers, 0 anything else
@@ -115,7 +116,7 @@ func newLoopTest(pred Expr, ctx *Context) *loopTest {
 	}
 	switch v := pred.(type) {
 	case *CompareExpr:
-		if v.Kind == compNode || v.genID || v.form.Load() == loopNone {
+		if v.Kind == compNode && v.Op != "is" || v.genID || v.form.Load() == loopNone {
 			return nil
 		}
 	case *BinaryExpr:
@@ -195,6 +196,23 @@ func (t *loopTest) prepare(e Expr) (at int8, worth, ok bool) {
 	case *CompareExpr:
 		if v.Kind != compNode && !v.genID {
 			return at, t.compare(n, v), true
+		}
+		if v.Kind == compNode && v.Op == "is" {
+			form := v.form.Load()
+			if form == 0 {
+				if form = loopNone; isSelf(v.L) || isSelf(v.R) {
+					form = t.formOf(v.L, v.R)
+				}
+				v.form.Store(form)
+			}
+			if form == loopNone {
+				return at, false, true
+			}
+			n.kind, n.set, n.one = loopIn, v.R, true
+			if form == loopLeft {
+				n.set = v.L
+			}
+			return at, true, true
 		}
 	case *IntersectExceptExpr:
 		if v.Op == "intersect" && isSelf(v.L) && focusFree(v.R, t.ctx) {
@@ -455,7 +473,7 @@ func (t *loopTest) eval(at int8, sub *Context) (bool, error) {
 			if err != nil {
 				return false, err
 			}
-			if ok {
+			if ok && !(n.one && n.setCount > 1) {
 				return n.members.holds(sub.Node), nil
 			}
 		}

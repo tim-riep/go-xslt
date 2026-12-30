@@ -103,7 +103,7 @@ func (g *exprGen) set(d int) string {
 		return g.pick("subsequence", "remove") + "(" + g.set(d-1) + ", 2)"
 	case 6, 7: // parts of one set, one after the other
 		n := "count($" + g.vars[g.r.Intn(len(g.vars))] + g.pick("/preceding-sibling::i)", "/preceding::*)", "/ancestor::*)", "/@k)")
-		return g.pick("$all[position() <= "+n+"]", "$all[position() > "+n+"]", "subsequence($all, 1, "+n+")", "//i["+n+"]", "//u["+n+"]") + g.pick("", "/@k", "/u", "/@n", "/..")
+		return g.pick("$all[position() <= "+n+"]", "$all[position() > "+n+"]", "subsequence($all, 1, "+n+")", "//i["+n+"]", "//u["+n+"]", "$c/../i[position() <= "+n+"]", "/r/i[position() > "+n+"]", "/r/*[position() = 2 to "+n+"]") + g.pick("", "/@k", "/u", "/@n", "/..")
 	}
 	return g.path(d)
 }
@@ -310,7 +310,9 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 	}
 	oldMin, oldStr := callMemoMin, callMemoMinStr
 	callMemoMin, callMemoMinStr = 2, 2
-	defer func() { callMemoMin, callMemoMinStr = oldMin, oldStr }()
+	oldTable := tableMin
+	tableMin = 4
+	defer func() { callMemoMin, callMemoMinStr, tableMin = oldMin, oldStr, oldTable }()
 	r := rand.New(rand.NewSource(seed))
 	text := func() string {
 		var b strings.Builder

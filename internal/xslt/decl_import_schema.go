@@ -1,6 +1,7 @@
 package xslt
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
@@ -179,7 +180,11 @@ func (c *compiler) compileImportedSchemas(ss *Stylesheet, mods []modChildren) er
 	// XSD 1.1 is the version this engine presents everywhere else (see the
 	// conformance harness's own XSD_1.1 claim), so schema components imported
 	// into a stylesheet are read under the same rules.
-	sch, err := xsd.CompileFS(docs, baseFor, xsd.Version11, c.files)
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sch, err := xsd.CompileContext(ctx, docs, baseFor, xsd.Version11, c.files)
 	if err != nil {
 		if errors.Is(err, xsd.ErrUnsupported) {
 			// Not an XTSE0220: the schema is not being called invalid, this

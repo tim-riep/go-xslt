@@ -460,6 +460,7 @@ type Schema struct {
 	// interrupt, set for one ValidateOptsCtx call, is polled for every
 	// element validated; a non-nil error cancels the validation.
 	interrupt func() error
+	polls     uint // see pollSome
 	// xpathInterrupt is interrupt for the XPath expressions of the schema: it
 	// leaves by a panic(canceled), for an error of a test is an answer there.
 	xpathInterrupt func() error

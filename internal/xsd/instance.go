@@ -42,6 +42,24 @@ func (s *Schema) ValidateOpts(instance, lang string, maxErrors int) (res *Result
 // that it ends the call instead of being collected as one more error.
 type canceled struct{ err error }
 
+// poll ends a compile whose context is done (see compileWith).
+func (s *Schema) poll() {
+	if s.interrupt != nil {
+		if err := s.interrupt(); err != nil {
+			panic(canceled{err})
+		}
+	}
+}
+
+// pollSome is poll for what is called very often.
+func (s *Schema) pollSome() {
+	if s.interrupt != nil {
+		if s.polls++; s.polls&255 == 0 {
+			s.poll()
+		}
+	}
+}
+
 // ValidateOptsCtx is ValidateOpts that stops when ctx is done, returning an
 // error that wraps ctx.Err().
 func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, maxErrors int) (res *Result, rerr error) {
@@ -322,7 +340,7 @@ func (s *Schema) withHints(ctx context.Context, root *xmltree.Node) *Schema {
 		}
 	}
 	merged := slices.Concat(s.sourceDocs, hinted)
-	ms, err := compile(merged, s.baseDir, s.version, false, files, s.loaded)
+	ms, err := compile(ctx, merged, s.baseDir, s.version, false, files, s.loaded)
 	if err != nil {
 		return s
 	}

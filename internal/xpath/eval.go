@@ -2793,6 +2793,24 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 					one, current, firstStep = nil, ns, len(sp.head.Steps)
 				}
 			}
+		} else if plain == memoCut {
+			cn := one
+			if cn == nil && len(current) == 1 {
+				cn = current[0]
+			}
+			if s := ctx.ArgStack; cn != nil && s != nil && lim == 0 && !disableLazy {
+				sp := n.memo.split.Load()
+				ns, _, err := evalFrom(sp.head, cn, ctx)
+				if err != nil {
+					return nil, nil, false, err
+				}
+				if s.nodeCut.n >= cutMin && len(ns) > 1 && within(s.nodeCut.set, ns) {
+					if part, ok := s.belowCut(sp.tail, ctx, ns); ok {
+						return part, nil, false, nil
+					}
+				}
+				one, current, firstStep = nil, ns, len(sp.head.Steps)
+			}
 		} else if plain == memoPicked {
 			// What the filter gave may be a kept set.
 			if s := ctx.ArgStack; s != nil && lim == 0 && s.picked != nil && len(current) > 0 && len(s.picked.ns) == len(current) && &s.picked.ns[0] == &current[0] {
@@ -2930,7 +2948,7 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 						bufs.giveNodes(cur, nxt)
 						return nil, nil, false, err
 					}
-					current = matched.normalize()
+					current = bufs.normalized(matched)
 					inScratch = false
 					continue
 				}
@@ -3053,7 +3071,7 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 				bufs.giveNodes(cur, nxt)
 				return nil, nil, false, err
 			}
-			current = matched.normalize()
+			current = bufs.normalized(matched)
 			inScratch = false
 			continue
 		}

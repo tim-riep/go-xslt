@@ -24,6 +24,11 @@ func TestRxValidateRegexGrammar(t *testing.T) {
 		{`(a`, n, n, n},
 		{`a)`, n, n, n},
 		{`a]`, n, n, n},
+		// "}" is a NormalChar of 1.0 only. (F&O: checkRegexBraces refuses it before.)
+		{`a}`, y, n, y},
+		{`a{2}}`, y, n, y},
+		{`}*`, y, n, y},
+		{`a\}[}]`, y, y, y},
 		// Quantifiers: a quantifier needs an atom and a piece has at most one.
 		{`a*`, y, y, y},
 		{`a{2}`, y, y, y},

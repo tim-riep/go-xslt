@@ -93,6 +93,9 @@ func flattenSeq(p *particle) *particle {
 // false rejection (a 1..1 group ref wrapping one element restricting that
 // element) but can never newly reject a mapping the raw pass accepted.
 func (rc *restrictionChecker) particleRestrictsOK(r, b *particle) bool {
+	if rc.sch != nil {
+		rc.sch.pollSome()
+	}
 	if rc.particleRestrictsOKRaw(r, b) {
 		return true
 	}

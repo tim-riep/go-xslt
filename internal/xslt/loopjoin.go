@@ -33,8 +33,11 @@ func asksPosition(s string) bool {
 
 // joined returns the loop over S[T] for n, nil where there is none.
 func (n *forEach) joined() *forEach {
-	if len(n.body) != 1 || len(n.sorts) > 0 { // (a sort key may fail, and all of them decide how they compare)
+	if len(n.body) == 0 || len(n.sorts) > 0 { // (a sort key may fail, and all of them decide how they compare)
 		return nil
+	}
+	if len(n.body) > 1 {
+		return n.joinedEither()
 	}
 	var test *xpath.Parsed
 	var el *xmltree.Node
@@ -44,15 +47,14 @@ func (n *forEach) joined() *forEach {
 		test, el, out.body, out.shape = v.test, v.el, v.body, v.shape
 	case *chooseInstr:
 		if len(v.whens) != 1 || len(v.otherwise) != 0 {
-			return nil
+			return n.joinedEither()
 		}
 		w := &v.whens[0]
 		test, el, out.body, out.shape = w.test, w.el, w.body, w.shape
 	default:
 		return nil
 	}
-	if test == nil || len(el.Attrs) != 1 || len(el.NSDecls()) != 0 || el.Parent != n.el && (len(el.Parent.Attrs) != 0 || len(el.Parent.NSDecls()) != 0) ||
-		reReadsCurrent().MatchString(test.Text()) || readsPosition(n.el) {
+	if !n.plainTest(test, el) || readsPosition(n.el) {
 		return nil
 	}
 	if out.sel = xpath.WithTest(n.sel, test); out.sel == nil {
@@ -60,6 +62,47 @@ func (n *forEach) joined() *forEach {
 	}
 	out.itself = isContextItem(out.body)
 	return out
+}
+
+// plainTest reports whether test, written on el in the body of n, is evaluated for an item as
+// a predicate of the select would be.
+func (n *forEach) plainTest(test *xpath.Parsed, el *xmltree.Node) bool {
+	return test != nil && len(el.Attrs) == 1 && len(el.NSDecls()) == 0 &&
+		(el.Parent == n.el || len(el.Parent.Attrs) == 0 && len(el.Parent.NSDecls()) == 0) &&
+		!reReadsCurrent().MatchString(test.Text())
+}
+
+// joinedEither is joined for a body of several conditions, or one with several branches, that
+// makes nothing where none of them holds: the loop over the items for which one of the tests
+// may hold, its body as it is.
+func (n *forEach) joinedEither() *forEach {
+	var tests []*xpath.Parsed
+	for _, in := range n.body {
+		switch v := in.(type) {
+		case *ifInstr:
+			if !n.plainTest(v.test, v.el) {
+				return nil
+			}
+			tests = append(tests, v.test)
+		case *chooseInstr:
+			if len(v.otherwise) != 0 {
+				return nil
+			}
+			for i := range v.whens {
+				if w := &v.whens[i]; !n.plainTest(w.test, w.el) {
+					return nil
+				}
+				tests = append(tests, v.whens[i].test)
+			}
+		default:
+			return nil
+		}
+	}
+	sel := xpath.WithEither(n.sel, tests)
+	if sel == nil || readsPosition(n.el) {
+		return nil
+	}
+	return &forEach{el: n.el, sel: sel, body: n.body, shape: n.shape}
 }
 
 // readsPosition reports whether anything below the loop el may ask for the position of an item.

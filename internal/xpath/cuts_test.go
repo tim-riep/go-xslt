@@ -16,7 +16,9 @@ import (
 func TestPartsOfASequenceMatchEvaluation(t *testing.T) {
 	old := callMemoMin
 	callMemoMin = 2
-	defer func() { callMemoMin = old }()
+	oldTable := tableMin
+	tableMin = 3
+	defer func() { callMemoMin, tableMin = old, oldTable }()
 
 	parts := []string{"%s[position() <= $q]", "%s[position() < $q]", "%s[position() >= $q]", "%s[position() > $q]", "%s[$q]", "%s[position() = 3 to $q]", "subsequence(%s, 1, $q)", "subsequence(%s, $q)", "subsequence(%s, $q, 3)", "tail(subsequence(%s, 1, $q))"}
 	var exprs []string
@@ -37,6 +39,14 @@ func TestPartsOfASequenceMatchEvaluation(t *testing.T) {
 	}
 	for _, p := range []string{"//a[$q]", "//*[$q]", "//node()[$q]", "//text()[$q]", "$one//a[$q]", "$one//a[$q]/@k", "$as//a[$q]", "$one//a[position() < $q][@k]", "$one//comment()[$q]", "$one//zz[$q]", "$one/a//b[$q]", "$attrs//a[$q]", "$one//a[$q]//a[1]", "$one//a[@k = $q]"} {
 		exprs = append(exprs, p, "count("+p+")", "exists("+p+")", "("+p+")[1]")
+	}
+	for _, p := range []string{"%s[position() <= $q]", "%s[position() < $q]", "%s[position() >= $q]", "%s[position() = 3 to $q]", "%s[position() > 2 and position() < $q]"} {
+		for _, v := range []string{"$one/*/a", "$as/../a", "/r/*", "//a/node()", "$as[2]/../*"} {
+			for _, st := range []string{"", "/@n", "/@k", "/*", "//a", "/..", "/@n/number()", "/a[last()]/@k", "/following-sibling::a[1]"} {
+				e := fmt.Sprintf(p, v) + st
+				exprs = append(exprs, "sum("+e+")", "max("+e+")", "count("+e+")", "string-join("+e+")", e+" = '3'", "("+e+")[1]")
+			}
+		}
 	}
 	for _, p := range []string{"preceding::*", "preceding::*/@k", "preceding::a/@k", "preceding::*[@n]", "preceding::node()", "following::*/@n", "preceding::*[@k = $q]", "preceding::*[@n < $q]", "preceding::*[@k = $n/@k]/@n", "preceding::*[. >> $as[$q]]", "preceding::*[@k = $n/@k][1]", "preceding::node()[@n <= $n/@n]"} {
 		exprs = append(exprs, "for $n in //node() return count($n/"+p+")", strings.ReplaceAll("//node() ! count("+p+")", "$n", "."), "for $n in //node() return exists($n/"+p+")", "for $n in //node() return string-join($n/"+p+")", "for $n in //a return //* ! count($n/"+p+")")

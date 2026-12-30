@@ -21,6 +21,7 @@ func (rc *restrictionChecker) particleRestricts(r, b *particle) bool {
 // group that is among the members of its like only once a pointless one between
 // them is gone is pointless as well: every reading is taken.
 func (rc *restrictionChecker) particleRestricts10(r, b *particle) bool {
+	rc.sch.pollSome()
 	for _, how := range []reading10{{}, {written: true}, {members: true}} {
 		if rc.restricts10(rc.essential10(r, how), rc.essential10(b, how)) {
 			return true
@@ -159,6 +160,7 @@ func (rc *restrictionChecker) substChoice10(p *particle) *particle {
 }
 
 func (rc *restrictionChecker) restricts10(r, b *particle) bool {
+	rc.sch.pollSome()
 	if r == nil {
 		return b == nil || rc.emptiable10(b)
 	}

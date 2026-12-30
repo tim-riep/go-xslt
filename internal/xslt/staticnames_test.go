@@ -33,6 +33,8 @@ func TestUndeclaredNamesAreStaticErrors(t *testing.T) {
 		{"element(*, t)", "XPST0008"}, {"attribute(a, f:t)", "XPST0008"}, {"document-node(element(a, f:t?))", "XPST0008"},
 		{"element(, xs:string)", "XPST0003"}, {". instance of element(*, xs:untyped), attribute(*, xs:anySimpleType)", ""},
 		{"f:one(1), f:one#1, g:one(1), Q{urn:f}one(1), 1 => f:one(), $v, $f:p, $g:p, $Q{urn:f}p, $later", ""},
+		{"let $Q{}b := 1 return ($b, $Q{ }b)", ""}, {"let $b := 1 return $Q{}b", ""}, {"for $Q{}b in 1 return $b + $Q{}v", ""}, {"(function($Q{}b) { $b })(1)", ""},
+		{"some $Q{}b in 1 satisfies $b", ""}, {"let $Q{urn:q}b := 1 return $b", "XPST0008"}, {"let $b := 1 return $Q{urn:q}b", "XPST0008"},
 		{"for $a in 1, $b in $a return $b", ""}, {"let $f:a := 1, $b := $g:a return $b", ""}, {"some $a in 1 satisfies $a", ""},
 		{"function($a, $b) { $a + $b + (for $c in 1 return $c + $a) }", ""},
 		{"current-group(), current(), key('k', 1), math:pi(), xs:date('x'), concat(1, 2, 3, 4, 5), 1 instance of xs:date", ""},

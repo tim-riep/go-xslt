@@ -132,6 +132,9 @@ func beginsWithLookup(e Expr) bool {
 // focus: the items E is evaluated for. Of a loop over several variables it is the loop over
 // all but the last with one over the last as its body.
 func (n *ForExpr) joinForm(ctx *Context) Expr {
+	if p := n.placesForm(ctx); p != nil {
+		return p
+	}
 	last := len(n.Binds) - 1
 	v, ok := n.Body.(*IfExpr)
 	if !ok {
@@ -158,6 +161,12 @@ func (n *ForExpr) joinForm(ctx *Context) Expr {
 // evalJoin is n in its other form e. A loop over few items is evaluated as it is written, until
 // one was longer: the form pays where it is asked again.
 func (n *ForExpr) evalJoin(e Expr, ctx *Context) (Object, error) {
+	if p, ok := e.(*placesOf); ok {
+		if v, ok := p.find(ctx); ok {
+			return v, nil
+		}
+		return evalFor(n.Binds, 0, ctx, n.Body)
+	}
 	if len(n.Binds) > 1 {
 		f := e.(*ForExpr)
 		return evalFor(f.Binds, 0, ctx, f.Body)
@@ -281,6 +290,36 @@ func WithTest(sel, test *Parsed) *Parsed {
 		return nil
 	}
 	return &Parsed{root: withTest(sel.root, test.root), text: sel.text, nesting: sel.nesting + test.nesting + 1}
+}
+
+// WithEither is sel with a predicate that holds wherever one of tests does, for tests that
+// begin with a comparison a lookup can answer: "sel[A or C]" for the tests "A and B" and C.
+// nil for any others.
+func WithEither(sel *Parsed, tests []*Parsed) *Parsed {
+	if len(tests) == 0 || len(tests) > maxAnyOf || callsOut(sel.root) {
+		return nil
+	}
+	var either Expr
+	nesting := sel.nesting + 1
+	for _, t := range tests {
+		e := t.root
+		for {
+			b, ok := e.(*BinaryExpr)
+			if !ok || b.Op != "and" {
+				break
+			}
+			e = b.L
+		}
+		if !beginsWithLookup(e) || exprPosUse(e) != 0 || callsOut(e) {
+			return nil
+		}
+		if nesting += t.nesting; either == nil {
+			either = e
+		} else {
+			either = &BinaryExpr{Op: "or", L: either, R: e}
+		}
+	}
+	return &Parsed{root: withTest(sel.root, either), text: sel.text, nesting: nesting + maxAnyOf}
 }
 
 // pathFrom is e, the variable y or a path from it, with seq in place of y;

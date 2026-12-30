@@ -1905,10 +1905,13 @@ func splitQName(s string) (prefix, local string) {
 // splitVarName splits a variable name token. A braced EQName $Q{uri}local is
 // carried as the pseudo-prefix "Q{uri}" (URI whitespace already collapsed by
 // parseBracedName) so that varKey binds it by expanded name — $Q{ urn:x }v and
-// $Q{urn:x}v are the same variable, and $Q{}v is plain $v (eqname-024/025/
-// 032/033).
+// $Q{urn:x}v are the same variable. $Q{}v is $v (eqname-024/025/032/033): the names
+// of variables have no default namespace.
 func splitVarName(s string) (prefix, local string) {
 	if uri, l, ok := parseBracedName(s); ok {
+		if uri == "" {
+			return "", l
+		}
 		return "Q{" + uri + "}", l
 	}
 	return splitQName(s)

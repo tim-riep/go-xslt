@@ -27,7 +27,7 @@ func TestLoopTestsMatchEvaluation(t *testing.T) {
 		case 1:
 			return fmt.Sprintf("%s(%s, %s)", []string{"contains", "starts-with", "ends-with"}[r.Intn(3)], o, k)
 		case 2:
-			return []string{"@zz", "@t", "a", "exists(@t)", "empty(a)", ". intersect $some", "exists(. intersect $some)", "empty(. intersect $some)", "not(@t)", "boolean(a)", "@t[. = '1']", "exists(?k)"}[r.Intn(12)]
+			return []string{"@zz", "@t", "a", "exists(@t)", "empty(a)", ". intersect $some", "exists(. intersect $some)", "empty(. intersect $some)", "not(@t)", "boolean(a)", "@t[. = '1']", "exists(?k)", ". is $x", "$x is .", ". is $some", ". is $x/@t", "$x/a[1] is .", ". is ()", "$zz is .", "self::node() is $x"}[r.Intn(20)]
 		case 3:
 			return fmt.Sprintf("%s %s %s", o, ops[r.Intn(len(ops))], k)
 		}

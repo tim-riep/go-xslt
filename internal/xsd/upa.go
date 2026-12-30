@@ -18,6 +18,7 @@ import "slices"
 func (c *compiler) checkAllUPA() error {
 	u := newUPACheck(c.sch)
 	for _, ct := range c.allCTs { // named AND anonymous complex types
+		c.sch.poll()
 		if err := u.check(c.sch.effectiveParticle(ct)); err != nil {
 			if err = locateSchemaError(err, c.madeBy[ct]); !c.goOn(err) {
 				return err
@@ -355,6 +356,7 @@ func (c *upaCheck) matches(d *ElementDecl) span {
 // match-name sets intersect (substitution groups expanded), or two wildcards whose
 // namespace constraints overlap.
 func (c *upaCheck) noCollision(edge int32) error {
+	c.sch.pollSome()
 	c.set++
 	c.wilds = c.wilds[:0]
 	lists := false // whether there are wildcards that list namespaces

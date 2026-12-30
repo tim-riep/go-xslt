@@ -2,6 +2,7 @@ package xsd
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"slices"
 
@@ -35,7 +36,7 @@ var errStopSchema = errors.New("enough errors")
 
 // MoreErrors gives first, the error with which compiling the schema documents ended,
 // and after it the other errors they have, in the order of the documents.
-func MoreErrors(first error, docs []string, baseDir string, v Version, files *fsaccess.Guard) []error {
+func MoreErrors(ctx context.Context, first error, docs []string, baseDir string, v Version, files *fsaccess.Guard) []error {
 	var fe *Error
 	if !errors.As(first, &fe) || errors.Is(first, ErrUnsupported) {
 		return []error{first}
@@ -45,7 +46,7 @@ func MoreErrors(first error, docs []string, baseDir string, v Version, files *fs
 		// Whatever trips over a component that was not compiled: the errors found
 		// until then are right.
 		defer func() { _ = recover() }()
-		_, err := compileWith(suppliedDocs(docs), baseDir, v, false, files, nil, found)
+		_, err := compileWith(ctx, suppliedDocs(docs), baseDir, v, false, files, nil, found)
 		if e, ok := err.(*Error); ok {
 			found.errs = append(found.errs, e) // where nothing could go on
 		}
@@ -100,6 +101,7 @@ func (c *compiler) goOn(err error) bool {
 
 // startComponent prepares for the errors of the component of node.
 func (c *compiler) startComponent(node *xmltree.Node) {
+	c.sch.poll()
 	if f := c.found; f != nil {
 		f.tainted, f.mark = f.refersToBad(node), len(f.errs)
 	}

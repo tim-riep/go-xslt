@@ -62,6 +62,7 @@ func (g RegexGrammar) xpathExt() bool { return g == GrammarXPath }
 //     (F&O 3.0 added the non-capturing "(?:…)" form only);
 //   - an unescaped ']' outside a character class — ']' is not a NormalChar in
 //     either grammar;
+//   - an unescaped '}' that ends no quantifier, in XSD 1.1;
 //   - a '{' that does not open a well-formed {n}, {n,}, or {n,m} quantifier.
 //
 // '^' and '$' are ordinary characters in XSD and anchors in F&O; either way
@@ -101,6 +102,12 @@ func ValidateRegexGrammar(pat string, g RegexGrammar) error {
 			prevQuant, prevAtom = false, true
 		case ']':
 			return fmt.Errorf("invalid pattern %q: unescaped ']' outside a character class", pat)
+		case '}':
+			// No NormalChar in 1.1 (Datatypes 1.1 §G.3); 1.0 lists it as one (§F).
+			if g == GrammarXSD11 {
+				return fmt.Errorf("invalid pattern %q: unescaped '}' that ends no quantifier", pat)
+			}
+			prevQuant, prevAtom = false, true
 		case '*', '+':
 			// piece ::= atom quantifier? — a quantifier needs a preceding
 			// atom (reB62-65, reE3-5) and at most one may appear (a**,

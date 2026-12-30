@@ -2,9 +2,9 @@ package xpath
 
 import "github.com/tim-riep/go-xslt/internal/xmltree"
 
-// tableMin is the number of children (or of selected ones to walk past) from
+// tableMin (a constant but for the tests) is the number of children (or of selected ones to walk past) from
 // which a table of them is made for a parent asked again.
-const tableMin = 32
+var tableMin = 32
 
 // childTable holds the children of one parent a child:: step's test selects:
 // x[$i] in a loop over $i walked to the i-th from the first each time.
@@ -46,7 +46,18 @@ func (s *ArgStack) childAt(step *Step, cn *xmltree.Node, ctx *Context, m *stepMa
 	if hi = min(hi, len(t.list)); lo > hi {
 		return nil, true
 	}
+	if hi-lo >= tableMin {
+		ctx.noteNodeCut(t.list)
+	}
 	return t.list[lo-1 : hi : hi], true
+}
+
+// normalized is ns in document order. A part of a parent's children is.
+func (s *ArgStack) normalized(ns NodeSet) NodeSet {
+	if s != nil && len(ns) >= tableMin && (within(s.child[0].list, ns) || within(s.child[1].list, ns)) {
+		return ns
+	}
+	return ns.normalize()
 }
 
 // pathSiblings holds, for the parents fn:path came through more than once,
