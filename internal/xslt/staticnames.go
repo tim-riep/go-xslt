@@ -90,11 +90,11 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 		case xpath.UsePrefix:
 			u.Rebind(uri)
 		case xpath.UseType:
-			if uri != xsNS && schemaForElement(el) == nil && !inForwardsCompatScope(el) {
+			if uri != xsNS && !inForwardsCompatScope(el) {
 				return errAt(el, "err:XPST0051: there is no type %s", u)
 			}
 		case xpath.UseNodeType:
-			if schemaForElement(el) == nil && !inForwardsCompatScope(el) {
+			if !inForwardsCompatScope(el) {
 				if err := xpath.NodeTypeError(u, uri); err != nil {
 					return errAt(el, "%v", err)
 				}
@@ -112,7 +112,11 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 			u.Rebind(uri)
 			standard, _, arityOK := xpath.StandardFunction(uri, u.Local, u.Arity)
 			if !standard {
-				if uri != NS {
+				if uri == NS {
+					if (u.Local != "original" || !overridesFunction(el)) && !inForwardsCompatScope(el) && !inBackwardsCompatScope(el) {
+						return errAt(el, "err:XPST0017: there is no function %s() with %d arguments (xsl:original is one within an xsl:function in an xsl:override)", u, u.Arity)
+					}
+				} else {
 					c.openNames = append(c.openNames, openName{el, uri, u})
 				}
 				continue
@@ -272,6 +276,16 @@ type memoVar struct {
 type declVar struct {
 	top        *xmltree.Node
 	uri, local string
+}
+
+// overridesFunction reports whether el is an xsl:function in an xsl:override, or in one.
+func overridesFunction(el *xmltree.Node) bool {
+	for ; el != nil && el.Parent != nil; el = el.Parent {
+		if p := el.Parent; p.Kind == xmltree.KindElement && p.Space() == NS && p.Local() == "override" {
+			return el.Space() == NS && el.Local() == "function"
+		}
+	}
+	return false
 }
 
 // topDecl is the top-level declaration el is in, or el.

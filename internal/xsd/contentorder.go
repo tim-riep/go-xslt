@@ -51,7 +51,10 @@ type contentPart struct {
 	many  bool
 }
 
-var contentModels = func() map[string][]contentPart {
+// contentModels is contentSummaries taken apart (schemaTables).
+var contentModels map[string][]contentPart
+
+func makeContentModels() map[string][]contentPart {
 	models := make(map[string][]contentPart, len(contentSummaries))
 	for el, summary := range contentSummaries {
 		var parts []contentPart
@@ -62,7 +65,7 @@ var contentModels = func() map[string][]contentPart {
 		models[el] = parts
 	}
 	return models
-}()
+}
 
 // checkContentOrder reports the first child of el that stands in the wrong
 // place or is one too many.

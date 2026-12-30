@@ -284,6 +284,45 @@ func (n *itrIterate) carryOut(eng *engine, r rt, out *xmltree.Node, value *value
 	return err
 }
 
+// initial gives the parameters their first values. Each is visible in the
+// declarations of those that follow it (§9.9).
+func (n *itrIterate) initial(eng *engine, r rt) ([]xpath.Object, error) {
+	cur := make([]xpath.Object, len(n.params))
+	scoped := len(n.params) > 1
+	if scoped {
+		eng.pushScope()
+	}
+	for i, p := range n.params {
+		if p.requiredParam {
+			// xsl:iterate's own xsl:param declares a purely local iteration
+			// variable — there is no caller to supply a with-param override,
+			// so an implicitly-required param (an @as with no select/content
+			// whose declared type does not admit the empty-sequence default —
+			// compileVarDef) can never be initialized: it is unconditionally
+			// XTDE0700 (iterate-902).
+			if scoped {
+				eng.popScope()
+			}
+			return nil, errAt(p.el, "err:XTDE0700: required parameter $%s was not supplied", p.name.Local)
+		}
+		val, err := eng.evalVarDef(p, r)
+		if err != nil {
+			if scoped {
+				eng.popScope()
+			}
+			return nil, err
+		}
+		cur[i] = val
+		if scoped {
+			eng.bindVar(p.name, val)
+		}
+	}
+	if scoped {
+		eng.popScope()
+	}
+	return cur, nil
+}
+
 func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node, value *valueList) error {
 	v, err := eng.eval(n.sel, n.el, r)
 	if err != nil {
@@ -295,27 +334,17 @@ func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node, value *valueList)
 
 	// Establish the initial iteration-parameter values once, evaluated in the
 	// outer context (before any item is current).
-	cur := make([]xpath.Object, len(n.params))
-	for i, p := range n.params {
-		if p.requiredParam {
-			// xsl:iterate's own xsl:param declares a purely local iteration
-			// variable — there is no caller to supply a with-param override,
-			// so an implicitly-required param (an @as with no select/content
-			// whose declared type does not admit the empty-sequence default —
-			// compileVarDef) can never be initialized: it is unconditionally
-			// XTDE0700 (iterate-902).
-			return errAt(p.el, "err:XTDE0700: required parameter $%s was not supplied", p.name.Local)
-		}
-		val, err := eng.evalVarDef(p, r)
-		if err != nil {
-			return err
-		}
-		cur[i] = val
+	cur, err := n.initial(eng, r)
+	if err != nil {
+		return err
 	}
 
 	if value != nil {
 		value.room = size
 	}
+	outer := eng.patState().iter
+	defer func() { eng.patState().iter = outer }()
+	eng.patState().iter = n.params
 	for i, it := range items {
 		ir := rt{node: ctx.of(eng, it), pos: i + 1, size: size}
 		// The iteration's frame (the parameters and the body's locals) is
@@ -409,7 +438,17 @@ func (n *itrNextInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		nx.vals = make([]xpath.Object, len(n.params))
 	}
 	for i, p := range n.params {
-		v, err := eng.evalVarDef(p, r)
+		var v xpath.Object
+		var err error
+		if p.sel != nil && p.sel.IsSequence() {
+			if k := paramIndex(pat.iter, p.name); k >= 0 {
+				v, err = eng.evalSupplied(p, pat.iter[k], r)
+			} else {
+				v, err = eng.evalVarDef(p, r)
+			}
+		} else {
+			v, err = eng.evalVarDef(p, r)
+		}
 		if err != nil {
 			return err
 		}
@@ -446,4 +485,27 @@ func (n *itrBreakInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 	}
 	return itrBreak{}
+}
+
+// evalSupplied is evalVarDef(vd, r) for a value that is going to be the parameter p's.
+func (eng *engine) evalSupplied(vd, p *VarDef, r rt) (xpath.Object, error) {
+	if vd.sel == nil || vd.as != "" || p.as == "" || !eng.growInto(vd.sel, p.as, p.el) {
+		return eng.evalVarDef(vd, r)
+	}
+	v, err := eng.evalVarDef(vd, r)
+	eng.argStack.GrowAs(nil, nil, nil, nil)
+	return v, err
+}
+
+// growInto leaves the hint that the value of sel, evaluated next, is going to be converted to
+// the type as written on el.
+func (eng *engine) growInto(sel *xpath.Parsed, as string, el *xmltree.Node) bool {
+	if !sel.IsSequence() || eng.argStack == nil {
+		return false
+	}
+	d := eng.asDecls[el] // (nil before the first value was bound)
+	if d == nil || d.st == nil || d.as != as {
+		return false
+	}
+	return eng.argStack.GrowAs(sel, d.st, &d.known, func() *xpath.Context { return d.matchCtx(el) })
 }

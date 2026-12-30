@@ -34,12 +34,36 @@ var ErrOutsideRoots = errors.New("file access outside the allowed directories")
 
 // Guard confines file reads to its root directories.
 type Guard struct {
-	roots []string // absolute, cleaned, symlinks resolved
+	roots *rootSet // nil: none
 	all   bool     // every file: what a nil Guard says
 	log   *Log     // told of every read, when set
 	cat   Catalog  // says which file stands for a URI, when set
 
 	net *netfetch.Fetcher // retrieves http and https URIs, when they may be read
+}
+
+// rootSet are the directories of a Guard. Most runs read no file, so their symlinks are
+// resolved (a system call for every part of a path) when the first one asks.
+type rootSet struct {
+	dirs []string // absolute, cleaned
+	once sync.Once
+	real []string // the same, symlinks resolved
+}
+
+func (r *rootSet) resolved() []string {
+	if r == nil {
+		return nil
+	}
+	r.once.Do(func() {
+		r.real = make([]string, len(r.dirs))
+		for i, d := range r.dirs {
+			if real, err := filepath.EvalSymlinks(d); err == nil {
+				d = real
+			}
+			r.real[i] = filepath.Clean(d)
+		}
+	})
+	return r.real
 }
 
 // Catalog is a set of XML catalogs (internal/catalog).
@@ -55,8 +79,8 @@ func (g *Guard) WithCatalog(c Catalog) *Guard {
 	if g == nil {
 		return &Guard{all: true, cat: c}
 	}
-	roots := append(slices.Clip(g.roots), New(c.Files()...).roots...)
-	return &Guard{roots: roots, all: g.all, log: g.log, cat: c, net: g.net}
+	roots := append(slices.Clip(g.roots.resolved()), New(c.Files()...).roots.resolved()...)
+	return &Guard{roots: &rootSet{dirs: roots}, all: g.all, log: g.log, cat: c, net: g.net}
 }
 
 // WithNetwork returns a Guard that allows what g does and what f retrieves, if that is
@@ -213,14 +237,14 @@ func (g *Guard) Same(h *Guard) bool {
 	if g == nil || h == nil {
 		return (g == nil || g.all && g.cat == nil) && (h == nil || h.all && h.cat == nil)
 	}
-	return g.all == h.all && g.cat == h.cat && slices.Equal(g.roots, h.roots)
+	return g.all == h.all && g.cat == h.cat && (g.roots == h.roots || slices.Equal(g.roots.resolved(), h.roots.resolved()))
 }
 
 // New returns a Guard that allows reads under the given directories (and
 // their subdirectories). Empty entries are ignored; with no usable directory
 // at all, every read is refused.
 func New(dirs ...string) *Guard {
-	g := &Guard{}
+	var roots rootSet
 	for _, d := range dirs {
 		if strings.TrimSpace(d) == "" {
 			continue
@@ -229,12 +253,12 @@ func New(dirs ...string) *Guard {
 		if err != nil {
 			continue
 		}
-		if real, err := filepath.EvalSymlinks(abs); err == nil {
-			abs = real
-		}
-		g.roots = append(g.roots, filepath.Clean(abs))
+		roots.dirs = append(roots.dirs, abs)
 	}
-	return g
+	if len(roots.dirs) == 0 {
+		return &Guard{}
+	}
+	return &Guard{roots: &roots}
 }
 
 // Check reports whether path may be read: nil when it may, an error wrapping
@@ -251,7 +275,7 @@ func (g *Guard) Check(path string) error {
 		return fmt.Errorf("%w: %s", ErrOutsideRoots, path)
 	}
 	real := resolveExisting(filepath.Clean(abs))
-	for _, r := range g.roots {
+	for _, r := range g.roots.resolved() {
 		if within(real, r) {
 			return nil
 		}
@@ -262,11 +286,21 @@ func (g *Guard) Check(path string) error {
 // Allowed is Check as a boolean.
 func (g *Guard) Allowed(path string) bool { return g.Check(path) == nil }
 
+// clean is the path Check judges: behind a symlink, "link/.." is for the operating
+// system the directory above the link's target, not the one the link is in.
+func (g *Guard) clean(path string) string {
+	if g == nil || g.all || path == "" {
+		return path
+	}
+	return filepath.Clean(path)
+}
+
 // ReadFile is os.ReadFile behind Check.
 func (g *Guard) ReadFile(path string) ([]byte, error) {
 	if fileuri.IsRemote(path) {
 		return g.fetch(path)
 	}
+	path = g.clean(path)
 	if err := g.Check(path); err != nil {
 		return nil, err
 	}
@@ -299,6 +333,7 @@ func (g *Guard) ReadText(path string) (string, error) {
 
 // Open is os.Open behind Check.
 func (g *Guard) Open(path string) (io.ReadCloser, error) {
+	path = g.clean(path)
 	if err := g.Check(path); err != nil {
 		return nil, err
 	}
@@ -310,6 +345,7 @@ func (g *Guard) Open(path string) (io.ReadCloser, error) {
 
 // ReadDir is os.ReadDir behind Check.
 func (g *Guard) ReadDir(path string) ([]fs.DirEntry, error) {
+	path = g.clean(path)
 	if err := g.Check(path); err != nil {
 		return nil, err
 	}

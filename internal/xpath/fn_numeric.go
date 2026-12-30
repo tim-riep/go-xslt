@@ -1018,6 +1018,9 @@ func numFirstNumeric(ctx *Context, x Object) (*Atomic, bool, error) {
 	// applies the FULL number() conversion, where an empty node-set's
 	// string-value "" converts to NaN rather than passing through as empty
 	// (xpath-compat-0302: round(doc/none) with doc/none selecting no nodes).
+	if a, ok := x.(*Atomic); ok && a != nil && a.IsNumeric() {
+		return a, true, nil // (its own atomization, without a list for it)
+	}
 	bc10 := ctx != nil && ctx.BC10
 	if numIsEmpty(x) {
 		if bc10 {

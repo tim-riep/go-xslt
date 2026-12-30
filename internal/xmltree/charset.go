@@ -1,11 +1,14 @@
 package xmltree
 
 import (
+	"bytes"
+	"errors"
 	"io"
 	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/htmlindex"
 	"golang.org/x/text/encoding/ianaindex"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
@@ -52,7 +55,7 @@ func charsetReader(label string, input io.Reader) io.Reader {
 	case "iso-8859-1", "iso8859-1", "latin1", "latin-1", "l1":
 		return &latin1Reader{r: input}
 	}
-	if enc, err := ianaindex.IANA.Encoding(label); err == nil && enc != nil {
+	if enc := namedEncoding(strings.ToLower(strings.TrimSpace(label))); enc != nil {
 		return transform.NewReader(input, enc.NewDecoder())
 	}
 	return input // best effort
@@ -139,11 +142,44 @@ func decodeDeclared(src string) string {
 	if out == io.Reader(in) {
 		return src
 	}
-	rest, err := io.ReadAll(out)
+	all, err := decodeBehind(src, end, out)
 	if err != nil {
 		return src
 	}
-	return src[:end] + string(rest)
+	return all
+}
+
+// decodeBehind is s with what stands behind pos in UTF-8, as r, a reader of that
+// part, gives it.
+func decodeBehind(s string, pos int, r io.Reader) (string, error) {
+	rest := s[pos:]
+	n := len(rest) // no byte of a one-byte encoding gives more than three
+	_, latin1 := r.(*latin1Reader)
+	if latin1 {
+		for i := 0; i < len(rest); i++ {
+			n += int(rest[i] >> 7)
+		}
+	} else {
+		n += n / 8
+	}
+	var b strings.Builder
+	b.Grow(pos + n)
+	b.WriteString(s[:pos])
+	if !latin1 {
+		_, err := io.Copy(&b, r)
+		return b.String(), err
+	}
+	from := 0
+	for i := 0; i < len(rest); i++ {
+		if c := rest[i]; c >= 0x80 {
+			b.WriteString(rest[from:i])
+			b.WriteByte(0xc0 | c>>6)
+			b.WriteByte(0x80 | c&0x3f)
+			from = i + 1
+		}
+	}
+	b.WriteString(rest[from:])
+	return b.String(), nil
 }
 
 // xmlDeclEncoding returns the encoding named by a leading XML declaration, or
@@ -177,4 +213,91 @@ func xmlDeclEncoding(s string) string {
 		return ""
 	}
 	return rest[:j]
+}
+
+// namedEncoding is the encoding l (in lower case) names: a name registered with IANA, or
+// one of those in common use beside them (cp1252, iso8859-15). nil for one nothing here
+// can read.
+func namedEncoding(l string) encoding.Encoding {
+	if enc, err := ianaindex.IANA.Encoding(l); err == nil && enc != nil {
+		return enc
+	}
+	if enc, err := htmlindex.Get(l); err == nil {
+		return enc
+	}
+	return nil
+}
+
+// ErrEncoding is the reason for a text that is there, in an encoding nothing here can
+// read; ErrOctets for one that is not written in the encoding named.
+var (
+	ErrEncoding = errors.New("the encoding is not supported")
+	ErrOctets   = errors.New("the resource contains octets that are not of the encoding")
+)
+
+// DecodeTextIn is DecodeRetrievedText for a caller that names the encoding
+// (fn:unparsed-text's $encoding), which counts where the resource itself does
+// not say: a byte order mark or an XML declaration comes first (F&O 3.1
+// fn:unparsed-text). The error is ErrEncoding or ErrOctets.
+func DecodeTextIn(b []byte, label string) (string, error) {
+	var enc encoding.Encoding
+	l := strings.ToLower(strings.TrimSpace(label))
+	switch l {
+	case "utf-8", "utf8", "us-ascii", "ascii", "utf-16", "utf-16le", "utf-16be", "utf16",
+		"iso-8859-1", "iso8859-1", "latin1", "latin-1", "l1":
+	default:
+		if enc = namedEncoding(l); enc == nil {
+			return "", ErrEncoding
+		}
+	}
+	s := string(b)
+	if strings.HasPrefix(s, "\xFF\xFE") || strings.HasPrefix(s, "\xFE\xFF") {
+		return decodeUTF16(s)
+	}
+	if d := decodeBOM(s); d != s {
+		return d, nil // (that it is UTF-8 is tested where it is read, as below)
+	}
+	if xmlDeclEncoding(s) != "" {
+		return DecodeRetrievedText(b), nil
+	}
+	switch l {
+	case "utf-8", "utf8":
+		return s, nil
+	case "us-ascii", "ascii":
+		for i := range len(s) {
+			if s[i] >= 0x80 {
+				return "", ErrOctets
+			}
+		}
+		return s, nil
+	case "utf-16", "utf16", "utf-16be":
+		return decodeUTF16("\xFE\xFF" + s)
+	case "utf-16le":
+		return decodeUTF16("\xFF\xFE" + s)
+	}
+	out, err := io.ReadAll(charsetReader(l, strings.NewReader(s)))
+	if err != nil || l != "gb18030" && enc != nil && bytes.ContainsRune(out, utf8.RuneError) {
+		return "", ErrOctets // (no other of these encodings has U+FFFD itself)
+	}
+	return string(out), nil
+}
+
+// decodeUTF16 is s, which begins with a byte order mark, in UTF-8.
+func decodeUTF16(s string) (string, error) {
+	hi := 0
+	if s[0] == 0xFF {
+		hi = 1
+	}
+	pending := false // a high surrogate waits for its second half
+	for i := 0; i+1 < len(s); i += 2 {
+		c := s[i+hi]
+		if low := c&0xFC == 0xDC; low != pending {
+			return "", ErrOctets
+		}
+		pending = c&0xFC == 0xD8
+	}
+	if pending || len(s)%2 != 0 {
+		return "", ErrOctets
+	}
+	return decodeBOM(s), nil
 }

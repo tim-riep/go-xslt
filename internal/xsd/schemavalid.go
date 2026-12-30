@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -20,56 +21,58 @@ import (
 // enough to catch the large "misspelled / misplaced attribute" cluster while
 // keeping false-positive risk low.
 
-var xsdAllowedAttrs = map[string]map[string]bool{
-	"schema":             set("targetNamespace", "version", "elementFormDefault", "attributeFormDefault", "blockDefault", "finalDefault", "defaultAttributes", "xpathDefaultNamespace", "lang"),
-	"element":            set("name", "ref", "type", "minOccurs", "maxOccurs", "default", "fixed", "nillable", "abstract", "substitutionGroup", "block", "final", "form", "targetNamespace"),
-	"attribute":          set("name", "ref", "type", "use", "default", "fixed", "form", "targetNamespace", "inheritable"),
-	"complexType":        set("name", "abstract", "mixed", "block", "final", "defaultAttributesApply"),
-	"simpleType":         set("name", "final"),
-	"complexContent":     set("mixed"),
-	"simpleContent":      set(),
-	"restriction":        set("base"),
-	"extension":          set("base"),
-	"sequence":           set("minOccurs", "maxOccurs"),
-	"choice":             set("minOccurs", "maxOccurs"),
-	"all":                set("minOccurs", "maxOccurs"),
-	"group":              set("name", "ref", "minOccurs", "maxOccurs"),
-	"attributeGroup":     set("name", "ref"),
-	"any":                set("namespace", "processContents", "minOccurs", "maxOccurs", "notNamespace", "notQName"),
-	"anyAttribute":       set("namespace", "processContents", "notNamespace", "notQName"),
-	"key":                set("name", "ref"),
-	"keyref":             set("name", "ref", "refer"),
-	"unique":             set("name", "ref"),
-	"selector":           set("xpath", "xpathDefaultNamespace"),
-	"field":              set("xpath", "xpathDefaultNamespace"),
-	"annotation":         set(),
-	"appinfo":            set("source"),
-	"documentation":      set("source", "lang"),
-	"notation":           set("name", "public", "system"),
-	"import":             set("namespace", "schemaLocation"),
-	"include":            set("schemaLocation"),
-	"redefine":           set("schemaLocation"),
-	"override":           set("schemaLocation"),
-	"list":               set("itemType"),
-	"union":              set("memberTypes"),
-	"enumeration":        set("value"),
-	"pattern":            set("value"),
-	"whiteSpace":         set("value", "fixed"),
-	"length":             set("value", "fixed"),
-	"minLength":          set("value", "fixed"),
-	"maxLength":          set("value", "fixed"),
-	"minInclusive":       set("value", "fixed"),
-	"maxInclusive":       set("value", "fixed"),
-	"minExclusive":       set("value", "fixed"),
-	"maxExclusive":       set("value", "fixed"),
-	"totalDigits":        set("value", "fixed"),
-	"fractionDigits":     set("value", "fixed"),
-	"explicitTimezone":   set("value", "fixed"),
-	"assert":             set("test", "xpathDefaultNamespace"),
-	"assertion":          set("test", "xpathDefaultNamespace"),
-	"alternative":        set("test", "type", "xpathDefaultNamespace"),
-	"openContent":        set("mode"),
-	"defaultOpenContent": set("mode", "appliesToEmpty"),
+func xsdAllowedAttrs() map[string]map[string]bool {
+	return map[string]map[string]bool{
+		"schema":             set("targetNamespace", "version", "elementFormDefault", "attributeFormDefault", "blockDefault", "finalDefault", "defaultAttributes", "xpathDefaultNamespace", "lang"),
+		"element":            set("name", "ref", "type", "minOccurs", "maxOccurs", "default", "fixed", "nillable", "abstract", "substitutionGroup", "block", "final", "form", "targetNamespace"),
+		"attribute":          set("name", "ref", "type", "use", "default", "fixed", "form", "targetNamespace", "inheritable"),
+		"complexType":        set("name", "abstract", "mixed", "block", "final", "defaultAttributesApply"),
+		"simpleType":         set("name", "final"),
+		"complexContent":     set("mixed"),
+		"simpleContent":      set(),
+		"restriction":        set("base"),
+		"extension":          set("base"),
+		"sequence":           set("minOccurs", "maxOccurs"),
+		"choice":             set("minOccurs", "maxOccurs"),
+		"all":                set("minOccurs", "maxOccurs"),
+		"group":              set("name", "ref", "minOccurs", "maxOccurs"),
+		"attributeGroup":     set("name", "ref"),
+		"any":                set("namespace", "processContents", "minOccurs", "maxOccurs", "notNamespace", "notQName"),
+		"anyAttribute":       set("namespace", "processContents", "notNamespace", "notQName"),
+		"key":                set("name", "ref"),
+		"keyref":             set("name", "ref", "refer"),
+		"unique":             set("name", "ref"),
+		"selector":           set("xpath", "xpathDefaultNamespace"),
+		"field":              set("xpath", "xpathDefaultNamespace"),
+		"annotation":         set(),
+		"appinfo":            set("source"),
+		"documentation":      set("source", "lang"),
+		"notation":           set("name", "public", "system"),
+		"import":             set("namespace", "schemaLocation"),
+		"include":            set("schemaLocation"),
+		"redefine":           set("schemaLocation"),
+		"override":           set("schemaLocation"),
+		"list":               set("itemType"),
+		"union":              set("memberTypes"),
+		"enumeration":        set("value"),
+		"pattern":            set("value"),
+		"whiteSpace":         set("value", "fixed"),
+		"length":             set("value", "fixed"),
+		"minLength":          set("value", "fixed"),
+		"maxLength":          set("value", "fixed"),
+		"minInclusive":       set("value", "fixed"),
+		"maxInclusive":       set("value", "fixed"),
+		"minExclusive":       set("value", "fixed"),
+		"maxExclusive":       set("value", "fixed"),
+		"totalDigits":        set("value", "fixed"),
+		"fractionDigits":     set("value", "fixed"),
+		"explicitTimezone":   set("value", "fixed"),
+		"assert":             set("test", "xpathDefaultNamespace"),
+		"assertion":          set("test", "xpathDefaultNamespace"),
+		"alternative":        set("test", "type", "xpathDefaultNamespace"),
+		"openContent":        set("mode"),
+		"defaultOpenContent": set("mode", "appliesToEmpty"),
+	}
 }
 
 func set(names ...string) map[string]bool {
@@ -146,9 +149,16 @@ const (
 	attrQName
 )
 
-var schemaElems = map[string]schemaElem{}
+var (
+	schemaElems  = map[string]schemaElem{}
+	schemaTables sync.Once // makes schemaElems and contentModels
+)
 
-func init() {
+// They are made by the first compile (schemaTables), not at the start of a
+// program, which may never see a schema.
+func makeSchemaTables() {
+	contentModels = makeContentModels()
+	xsdAllowedAttrs := xsdAllowedAttrs()
 	// The two elements that are no annotated components have no id either.
 	delete(xsdAllowedAttrs["appinfo"], "id")
 	delete(xsdAllowedAttrs["documentation"], "id")
@@ -169,12 +179,12 @@ func init() {
 		}
 		schemaElems[el] = schemaElem{attrs: attrs}
 	}
-	for el, children := range xsdAllowedChildren {
+	for el, children := range xsdAllowedChildren() {
 		e := schemaElems[el]
 		e.children = children
 		schemaElems[el] = e
 	}
-	for el, d := range derivChildrenByParent {
+	for el, d := range derivChildrenByParent() {
 		e := schemaElems[el]
 		e.derivation = d
 		schemaElems[el] = e
@@ -209,54 +219,56 @@ func unboundPrefix(el, a *xmltree.Node) (string, bool) {
 // children differ between the simple- and complex-content contexts). annotation
 // is allowed everywhere (added by cset). Elements absent from this map are not
 // child-checked.
-var xsdAllowedChildren = map[string]map[string]bool{
-	"redefine":           cset("simpleType", "complexType", "group", "attributeGroup"),
-	"override":           cset("simpleType", "complexType", "group", "attributeGroup", "element", "attribute", "notation"),
-	"element":            cset("simpleType", "complexType", "key", "keyref", "unique", "alternative"),
-	"attribute":          cset("simpleType"),
-	"simpleType":         cset("restriction", "list", "union"),
-	"complexType":        cset("simpleContent", "complexContent", "group", "sequence", "choice", "all", "attribute", "attributeGroup", "anyAttribute", "assert", "openContent"),
-	"complexContent":     cset("restriction", "extension"),
-	"simpleContent":      cset("restriction", "extension"),
-	"sequence":           cset("element", "group", "sequence", "choice", "any"),
-	"choice":             cset("element", "group", "sequence", "choice", "any"),
-	"all":                cset("element", "group", "any"),
-	"group":              cset("sequence", "choice", "all"),
-	"attributeGroup":     cset("attribute", "attributeGroup", "anyAttribute"),
-	"key":                cset("selector", "field"),
-	"keyref":             cset("selector", "field"),
-	"unique":             cset("selector", "field"),
-	"list":               cset("simpleType"),
-	"union":              cset("simpleType"),
-	"selector":           cset(),
-	"field":              cset(),
-	"any":                cset(),
-	"anyAttribute":       cset(),
-	"openContent":        cset("any"),
-	"defaultOpenContent": cset("any"),
-	"notation":           cset(),
-	// xs:annotation holds only appinfo/documentation (and never another
-	// annotation), and the schema-assembly elements hold only an annotation —
-	// which is what makes a top-level-only declaration such as xs:notation
-	// invalid when it turns up inside one.
-	"annotation": {"appinfo": true, "documentation": true},
-	"include":    cset(),
-	"import":     cset(),
-	"schema": cset("include", "import", "redefine", "override", "element", "attribute",
-		"notation", "simpleType", "complexType", "group", "attributeGroup",
-		"defaultOpenContent"),
-	"enumeration":    cset(),
-	"pattern":        cset(),
-	"whiteSpace":     cset(),
-	"length":         cset(),
-	"minLength":      cset(),
-	"maxLength":      cset(),
-	"minInclusive":   cset(),
-	"maxInclusive":   cset(),
-	"minExclusive":   cset(),
-	"maxExclusive":   cset(),
-	"totalDigits":    cset(),
-	"fractionDigits": cset(),
+func xsdAllowedChildren() map[string]map[string]bool {
+	return map[string]map[string]bool{
+		"redefine":           cset("simpleType", "complexType", "group", "attributeGroup"),
+		"override":           cset("simpleType", "complexType", "group", "attributeGroup", "element", "attribute", "notation"),
+		"element":            cset("simpleType", "complexType", "key", "keyref", "unique", "alternative"),
+		"attribute":          cset("simpleType"),
+		"simpleType":         cset("restriction", "list", "union"),
+		"complexType":        cset("simpleContent", "complexContent", "group", "sequence", "choice", "all", "attribute", "attributeGroup", "anyAttribute", "assert", "openContent"),
+		"complexContent":     cset("restriction", "extension"),
+		"simpleContent":      cset("restriction", "extension"),
+		"sequence":           cset("element", "group", "sequence", "choice", "any"),
+		"choice":             cset("element", "group", "sequence", "choice", "any"),
+		"all":                cset("element", "group", "any"),
+		"group":              cset("sequence", "choice", "all"),
+		"attributeGroup":     cset("attribute", "attributeGroup", "anyAttribute"),
+		"key":                cset("selector", "field"),
+		"keyref":             cset("selector", "field"),
+		"unique":             cset("selector", "field"),
+		"list":               cset("simpleType"),
+		"union":              cset("simpleType"),
+		"selector":           cset(),
+		"field":              cset(),
+		"any":                cset(),
+		"anyAttribute":       cset(),
+		"openContent":        cset("any"),
+		"defaultOpenContent": cset("any"),
+		"notation":           cset(),
+		// xs:annotation holds only appinfo/documentation (and never another
+		// annotation), and the schema-assembly elements hold only an annotation —
+		// which is what makes a top-level-only declaration such as xs:notation
+		// invalid when it turns up inside one.
+		"annotation": {"appinfo": true, "documentation": true},
+		"include":    cset(),
+		"import":     cset(),
+		"schema": cset("include", "import", "redefine", "override", "element", "attribute",
+			"notation", "simpleType", "complexType", "group", "attributeGroup",
+			"defaultOpenContent"),
+		"enumeration":    cset(),
+		"pattern":        cset(),
+		"whiteSpace":     cset(),
+		"length":         cset(),
+		"minLength":      cset(),
+		"maxLength":      cset(),
+		"minInclusive":   cset(),
+		"maxInclusive":   cset(),
+		"minExclusive":   cset(),
+		"maxExclusive":   cset(),
+		"totalDigits":    cset(),
+		"fractionDigits": cset(),
+	}
 }
 
 // facetChildren: the constraining facets (plus annotation), for simple-type and
@@ -267,18 +279,20 @@ var facetChildren = cset("simpleType", "minExclusive", "minInclusive", "maxExclu
 
 // derivChildrenByParent gives, per parent element, the allowed children of a
 // restriction/extension nested under it.
-var derivChildrenByParent = map[string]map[string]map[string]bool{
-	"simpleType": {
-		"restriction": facetChildren,
-	},
-	"simpleContent": {
-		"restriction": union(facetChildren, cset("attribute", "attributeGroup", "anyAttribute", "assert")),
-		"extension":   cset("attribute", "attributeGroup", "anyAttribute", "assert"),
-	},
-	"complexContent": {
-		"restriction": cset("group", "sequence", "choice", "all", "attribute", "attributeGroup", "anyAttribute", "assert", "openContent"),
-		"extension":   cset("group", "sequence", "choice", "all", "attribute", "attributeGroup", "anyAttribute", "assert", "openContent"),
-	},
+func derivChildrenByParent() map[string]map[string]map[string]bool {
+	return map[string]map[string]map[string]bool{
+		"simpleType": {
+			"restriction": facetChildren,
+		},
+		"simpleContent": {
+			"restriction": union(facetChildren, cset("attribute", "attributeGroup", "anyAttribute", "assert")),
+			"extension":   cset("attribute", "attributeGroup", "anyAttribute", "assert"),
+		},
+		"complexContent": {
+			"restriction": cset("group", "sequence", "choice", "all", "attribute", "attributeGroup", "anyAttribute", "assert", "openContent"),
+			"extension":   cset("group", "sequence", "choice", "all", "attribute", "attributeGroup", "anyAttribute", "assert", "openContent"),
+		},
+	}
 }
 
 func union(a, b map[string]bool) map[string]bool {
@@ -928,7 +942,7 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 				}
 				is := spec.attrs[a.Local()]
 				if is&attrAllowed == 0 {
-					return invalidf(attNotAllowed, "attribute %q is not allowed on xs:%s", a.Local(), el.Local())
+					return invalidf(attNotAllowed, "attribute %q is not allowed on xs:%s%s", a.Local(), el.Local(), attrHint(spec, a.Local()))
 				}
 				if is&attrOnly11 != 0 && v == Version10 {
 					return invalidAt(el, attNotAllowed, "attribute %q of xs:%s is not allowed in XSD 1.0", a.Local(), el.Local())
@@ -964,14 +978,14 @@ func checkSchemaElement(el *xmltree.Node, v Version) error {
 				if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
 					continue // text / foreign elements handled elsewhere
 				}
-				if v == Version10 && el.Local() == "all" && ch.Local() == "any" {
+				if v == Version10 && el.Local() == "all" && (ch.Local() == "any" || ch.Local() == "group") {
 					return invalidAt(ch, errElementContent, "an XSD 1.0 xs:all group may contain only element declarations")
 				}
 				if v == Version10 && xsd11OnlyElements[ch.Local()] {
 					return invalidAt(ch, errElementContent, "xs:%s is an XSD 1.1 construct (not valid in a 1.0 schema)", ch.Local())
 				}
 				if !allowedCh[ch.Local()] {
-					return invalidAt(ch, errElementContent, "element xs:%s is not allowed inside xs:%s", ch.Local(), el.Local())
+					return invalidAt(ch, errElementContent, "element xs:%s is not allowed inside xs:%s%s", ch.Local(), el.Local(), elementHint(allowedCh, ch.Local()))
 				}
 			}
 		}

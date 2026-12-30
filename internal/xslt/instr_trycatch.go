@@ -125,6 +125,9 @@ func tcCompileCatch(c *compiler, el *xmltree.Node) (*tcCatch, error) {
 				cat.all = true
 				continue
 			}
+			if !isNameTest(tok) {
+				return nil, errAt(el, "err:XTSE0020: %q in xsl:catch/@errors is not a name test", tok)
+			}
 			cat.codes = append(cat.codes, tcParseNameTest(el, tok))
 		}
 		if len(cat.codes) == 0 && !cat.all {
@@ -180,7 +183,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// is: the items keep their types, their places and their identity, and
 	// flushItems makes of them what the destination makes of such a sequence
 	// (catalog-006/007, higher-order-functions-067).
-	frag := newValueFrag()
+	frag := eng.takeFrag()
 	var tryErr error
 	savedErrEl := eng.errEl
 	eng.errEl = nil
@@ -212,7 +215,14 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err := eng.flushItems(frag, out); err != nil {
 			return err
 		}
+		eng.giveFrag(frag)
 		return tryErr
+	}
+	if b := eng.budget; b != nil && b.ctx != nil && b.ctx.Err() != nil {
+		return b.stop() // whatever the error was: a long one may not have asked
+	}
+	if err := eng.ended(); err != nil {
+		return err // a cancelled run is not to be recovered
 	}
 	if eng.ofGlobal(tryErr) || eng.ofOuter(tryErr, ps.trys) {
 		// It did not arise in the try part, which only reads the variable (§8.3;

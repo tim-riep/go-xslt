@@ -3,6 +3,7 @@ package xslt
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -23,6 +24,10 @@ type staticEnv struct {
 	// shadow attribute may read the stylesheet back with doc('')
 	// (package-version-011). nil is fine: fn:doc then reports FODC0002.
 	resolver xpath.ResourceResolver
+	// interrupt ends an evaluation when the compile is cancelled; may be nil.
+	interrupt func() error
+	// now is the current time of all static expressions (§9.7: one execution scope).
+	now time.Time
 	// unset, when non-nil, names static parameters with no known value: they
 	// resolve as UNBOUND (an error) rather than as the empty string, so a
 	// shadow attribute that depends on one is left unexpanded instead of
@@ -88,7 +93,7 @@ func (e *staticEnv) ResolveFunc(prefix, local string, args []xpath.Object, _ *xp
 			// false here while still being available at run time (fn:generate-id
 			// reports true because it is a genuine F&O 3.0 function, which is
 			// what the StdFuncArity check below distinguishes).
-			if _, xsltOnly := xsltExtraArity[local]; xsltOnly {
+			if _, xsltOnly := xsltExtraArity()[local]; xsltOnly {
 				if _, _, known := xpath.StdFuncArity(uri, local); !known {
 					return false, true, nil
 				}
@@ -224,9 +229,29 @@ func (e *staticEnv) eval(expr string) (xpath.Object, error) {
 		// for a module compiled from text and is wrong even when it succeeds
 		// (package-version-011 reads its own xsl:package/@version through a
 		// _package-version shadow attribute).
-		HomeDoc: staticHomeDoc(e.el),
-		NoFocus: true,
+		HomeDoc:   staticHomeDoc(e.el),
+		NoFocus:   true,
+		Interrupt: e.interrupt,
+		Now:       e.now,
 	})
+}
+
+// HostFuncArity implements xpath.HostFuncCatalog: the functions of XSLT that a static
+// expression has (§9.7), for fn:function-lookup and named function references.
+func (e *staticEnv) HostFuncArity(uri, local string) (int, int, bool) {
+	if uri != xpathFunctionsNS || !staticContextXSLTFuncs[local] {
+		return 0, 0, false
+	}
+	r, ok := xsltExtraArity()[local]
+	return r[0], r[1], ok
+}
+
+// now is the current time for the static expressions of the stylesheet.
+func (c *compiler) now() time.Time {
+	if c.started.IsZero() {
+		c.started = time.Now().UTC()
+	}
+	return c.started
 }
 
 // staticSystemProperty answers fn:system-property in the static context, with
@@ -238,22 +263,9 @@ func staticSystemProperty(uri, local string, f Features) string {
 	return xsltSystemProperty(local, f)
 }
 
-// settleStaticDecl records a static="yes" xsl:param's HOST-SUPPLIED value into
-// c.staticDecls — the map bindSettledStatic (compile.go) reads to bind the
-// RUNTIME value of the corresponding VarDef. For a multi-module stylesheet
-// this is (also) done by resolveStaticDecls, which additionally enforces
-// cross-module import-precedence/consistency (XTSE3450) over every static
-// declaration, not just host-supplied ones; this single-module fast path
-// only needs to cover the host-supplied case specifically (there is only one
-// module, so only one declaration of any given name can exist here either
-// way) — deliberately NOT the declaration's own plain @select default, which
-// stays dynamically re-evaluated at run time exactly as before, because the
-// static evaluation context does not (yet) support every expression shape a
-// plain runtime @select does (available-system-properties-001 declares
-// several static variables selecting named-function-references/
-// function-lookup results with no host override at all, which is why this
-// is scoped to the host-supplied branch only, not every settled static
-// declaration).
+// settleStaticDecl records the value of a static declaration of a stylesheet of one module
+// in c.staticDecls, which bindSettledStatic (compile.go) reads: the run then has the value
+// the static expressions had. resolveStaticDecls does it for several modules.
 func (c *compiler) settleStaticDecl(key string, value xpath.Object, unset bool) {
 	if c.staticDecls == nil {
 		c.staticDecls = map[string]staticDecl{}
@@ -285,7 +297,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 	// (use-when-0227). Nothing is declared before the root, so no static
 	// variable of the module is in scope for its use-when.
 	if uw, ok := useWhenAttr(root); ok && principal {
-		env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver()}
+		env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 		use, err := env.evalBool(uw)
 		if err != nil {
 			return errAt(root, "use-when: %v", err)
@@ -358,7 +370,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 		// declaration entirely (never added to c.staticParams), same as an
 		// ordinary element use-when-pruned elsewhere in the tree.
 		if uw, ok := useWhenAttr(ch); ok {
-			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 			use, err := env.evalBool(uw)
 			if err != nil {
 				return errAt(ch, "use-when: %v", err)
@@ -402,7 +414,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 		// not re-bind it out of order (staticdecl.go).
 		_, settled := c.staticDecls[key]
 		if sel, ok := c.hostStaticSelect(ch, key); ok {
-			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 			v, err := env.eval(sel)
 			if err != nil {
 				return errAt(ch, "static param %s: %v", name, err)
@@ -428,7 +440,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 			continue
 		}
 		if sel, ok := ch.AttrLocal("select"); ok {
-			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 			v, err := env.eval(sel)
 			if err != nil {
 				return errAt(ch, "static %s %s: %v", ch.Local(), name, err)
@@ -438,6 +450,12 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 				return cerr
 			}
 			val = cv
+			if !settled {
+				// The value is the one of the static expressions also when the
+				// stylesheet runs, where the same expression may give another
+				// (function-available of a function of the stylesheet, §9.7).
+				c.settleStaticDecl(key, cv, false)
+			}
 		} else {
 			// The XTSE0010 "no @select means empty content" check for a
 			// static param/variable (unlike a dynamic xsl:param/xsl:variable,
@@ -465,7 +483,7 @@ func (c *compiler) applyStatic(root *xmltree.Node, principal bool) error {
 	// the whole module (use-when-0116); the principal module's is handled
 	// above.
 	if uw, ok := useWhenAttr(root); ok && !principal {
-		env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver()}
+		env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 		use, err := env.evalBool(uw)
 		if err != nil {
 			return errAt(root, "use-when: %v", err)
@@ -581,7 +599,7 @@ func (c *compiler) evalStaticAVT(el *xmltree.Node, value string) (result string,
 	if lit, ok := a.isConstant(); ok {
 		return lit, true, nil
 	}
-	env := &staticEnv{el: el, params: c.staticParams, unset: c.staticUnset, resolver: c.staticResolver()}
+	env := &staticEnv{el: el, params: c.staticParams, unset: c.staticUnset, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 	var b strings.Builder
 	for _, part := range a.parts {
 		if part.expr == nil {
@@ -595,8 +613,10 @@ func (c *compiler) evalStaticAVT(el *xmltree.Node, value string) (result string,
 			Resolver:      env.resolver,
 			// doc('') in a shadow attribute names this very module
 			// (package-version-011 reads its own xsl:package/@version).
-			HomeDoc: staticHomeDoc(el),
-			NoFocus: true,
+			HomeDoc:   staticHomeDoc(el),
+			NoFocus:   true,
+			Interrupt: env.interrupt,
+			Now:       env.now,
 		})
 		if everr != nil {
 			if env.sawUnset {
@@ -675,7 +695,7 @@ func (c *compiler) pruneChild(ch *xmltree.Node) (bool, error) {
 			uw, ok = useWhenAttr(ch)
 		}
 		if ok {
-			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+			env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 			use, err := env.evalBool(uw)
 			if err != nil {
 				// An XSLT element this version does not recognize, under

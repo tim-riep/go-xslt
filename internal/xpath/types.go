@@ -335,12 +335,30 @@ func Flatten(items []Item) []Item {
 	if flat {
 		return items
 	}
+	// A stack of its own: arrays may nest a million levels deep.
 	out := make([]Item, 0, len(items))
-	for _, it := range items {
-		if a, ok := it.(*Array); ok {
-			for _, m := range a.members {
-				out = append(out, Flatten(Items(m))...)
+	type level struct {
+		items   []Item   // what is left of a member (or of the sequence)
+		members []Object // and the members after it
+	}
+	stack := []level{{items: items}}
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		if len(top.items) == 0 {
+			if len(top.members) == 0 {
+				stack = stack[:len(stack)-1]
+				continue
 			}
+			top.items, top.members = Items(top.members[0]), top.members[1:]
+			continue
+		}
+		it := top.items[0]
+		top.items = top.items[1:]
+		if a, ok := it.(*Array); ok {
+			if len(top.items) == 0 && len(top.members) == 0 {
+				stack = stack[:len(stack)-1]
+			}
+			stack = append(stack, level{members: a.members})
 			continue
 		}
 		out = append(out, it)

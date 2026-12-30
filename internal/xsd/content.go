@@ -1,5 +1,7 @@
 package xsd
 
+import "math/bits"
+
 import "github.com/tim-riep/go-xslt/internal/xmltree"
 
 // --- effective (post-derivation) content model and attributes ---------------
@@ -15,9 +17,15 @@ import "github.com/tim-riep/go-xslt/internal/xmltree"
 // (ctSeen), which lives on the caller's stack.
 
 // ctSeen is the set of complex types a derivation-chain walk has visited.
+// A long chain is no reason to search it for every type: each type of a chain has one
+// base, so from the 16th on the type met at the last power of two is enough to find a
+// cycle, a little later.
 type ctSeen []*ComplexType
 
 func (v ctSeen) has(ct *ComplexType) bool {
+	if n := len(v); n >= 16 {
+		return v[1<<(bits.Len(uint(n))-1)-1] == ct
+	}
 	for _, c := range v {
 		if c == ct {
 			return true
@@ -382,7 +390,7 @@ func (s *Schema) substitutionAllowed(head, m *ElementDecl) bool {
 		blocked = merged
 	}
 	if len(blocked) == 0 {
-		return true
+		return !blockedBetween(head, m)
 	}
 	if blocked["substitution"] {
 		return false
@@ -390,12 +398,41 @@ func (s *Schema) substitutionAllowed(head, m *ElementDecl) bool {
 	if head.typ == nil || m.typ == nil || m.typ == head.typ {
 		return true
 	}
-	for meth := range derivationMethodsTo(m.typ, head.typ) {
+	methods := derivationMethodsTo(m.typ, head.typ)
+	for meth := range methods {
 		if blocked[meth] {
 			return false
 		}
 	}
-	return true
+	return !blockedBetween(head, m)
+}
+
+// blockedBetween reports whether a type between that of m and that of head blocks a
+// method used in the derivation (Substitution Group OK (Transitive), clause 2.3).
+func blockedBetween(head, m *ElementDecl) bool {
+	if len(m.substGroups) == 0 || head.typ == nil {
+		return false
+	}
+	ct, _ := m.typ.(*ComplexType)
+	var methods map[string]bool
+	for n := 0; ct != nil && n < maxDerivation; n++ {
+		ct, _ = ct.baseType.(*ComplexType)
+		if ct == nil || typeIdentityEqual(ct, head.typ) {
+			break
+		}
+		if len(ct.block) == 0 {
+			continue
+		}
+		if methods == nil {
+			methods = derivationMethodsTo(m.typ, head.typ)
+		}
+		for meth := range ct.block {
+			if methods[meth] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func wildcardMatches(w *wildcard, nn xname) bool { return wildcardAdmits(w, nn, true) }

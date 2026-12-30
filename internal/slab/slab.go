@@ -4,6 +4,8 @@
 // block alive.
 package slab
 
+import "slices"
+
 // Of hands out values of one type. The zero value is ready.
 type Of[T any] struct {
 	free []T
@@ -40,7 +42,16 @@ func (s *Of[T]) List(n int) []T {
 	return l
 }
 
+// grow makes the next block. (Not inlined, so that New is.)
+//
+//go:noinline
 func (s *Of[T]) grow() {
 	s.size = min(max(2*s.size, firstBlock), lastBlock)
-	s.free = make([]T, s.size)
+	if s.size < lastBlock/2 {
+		s.free = make([]T, s.size)
+		return
+	}
+	// As many as the allocator's size class holds, which is up to an eighth more.
+	free := slices.Grow([]T(nil), s.size)
+	s.free = free[:cap(free)]
 }

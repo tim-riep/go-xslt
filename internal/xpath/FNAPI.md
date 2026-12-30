@@ -101,8 +101,9 @@ XPTY0004 (an `xs:untypedAtomic` for `xs:QName`: XPTY0117), an `xs:untypedAtomic`
 that cannot be cast to the declared type is the cast's error (FORG0001). Do not
 repeat these checks in the implementation. Exceptions: a function-typed
 parameter is checked as `function(*)` (check its arity and convert what you pass
-and get back yourself), and XSLT 1.0 compatibility mode (`Context.BC10`) skips
-the check entirely, so never crash on an argument of the wrong shape.
+and get back yourself), and in XSLT 1.0 compatibility mode (`Context.BC10`) an
+argument of another type is first converted by the rules of 1.0 (its first item,
+`fn:string`, `fn:number`) and then checked as usual.
 `TestBuiltinCatalogComplete` fails for a registered function without a line.
 
 The XSLT-defined functions (`current`, `key`, `document`, …) are declared the
@@ -134,21 +135,5 @@ tree using `xpStrCtx(t, expr, xmlString)` (also in helpers_test.go).
 2. Prefix all your private helper funcs/vars with your family initials
    (e.g. `dt`, `uri`, `qn`, `sq`) to avoid name clashes with other agents.
 3. Do NOT redefine anything listed above or any already-registered function.
-4. Do NOT run `go build`/`go test` on the package (sibling files are being
-   written concurrently and will not compile until integration). Just write
-   correct code per this contract.
-5. Use only Go stdlib: strings, math, math/big, time, regexp, unicode,
-   unicode/utf8, net/url, encoding/base64, encoding/hex, encoding/json, sort, fmt.
-
-## Already-registered functions — DO NOT redefine
-
-fn: last position count local-name name namespace-uri id root string concat
-starts-with ends-with contains substring substring-before substring-after
-string-length normalize-space translate upper-case lower-case matches replace
-string-join exists empty abs tokenize distinct-values reverse subsequence
-index-of head tail min max avg boolean not true false lang number sum floor
-ceiling round for-each filter fold-left fold-right for-each-pair sort
-
-math: pi sqrt pow sin cos exp log log10
-map: get contains size keys put remove entry merge for-each
-array: size get append flatten join for-each
+4. Use the Go standard library; for a regular expression of the user `CompileRegex`,
+   for the mathematical functions `mathfn.go`, never package `math`.

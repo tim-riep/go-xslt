@@ -212,12 +212,6 @@ var xmlNameExtraRanges = xmltree.NameExtraRanges()
 
 var xmlNameCharRanges = append(append([][2]rune{}, xmlNameStartRanges...), xmlNameExtraRanges...)
 
-// The same two productions with ':' removed — the NCName forms.
-var (
-	ncNameStartRanges = dropColon(xmlNameStartRanges)
-	ncNameCharRanges  = dropColon(xmlNameCharRanges)
-)
-
 // dropColon returns rs without the ':' character (NCName is Name without colons).
 func dropColon(rs [][2]rune) [][2]rune {
 	out := make([][2]rune, 0, len(rs))

@@ -1,11 +1,15 @@
 package xsd
 
 import (
+	"errors"
 	"iter"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/tim-riep/go-xslt/internal/fileuri"
+	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -85,8 +89,14 @@ func nameHint(n xname, declared iter.Seq[xname]) string {
 }
 
 // errNotDeclared is the error for a document element without a declaration.
-func (s *Schema) errNotDeclared(name xname) *Error {
+func (s *Schema) errNotDeclared(name xname, root *xmltree.Node) *Error {
 	return withMore(invalidf("cvc-elt.1", "element %s is not declared", name), func() string {
+		if why := s.unusedHints(root); why != "" {
+			return why
+		}
+		if len(s.elements) == 0 {
+			return " (there is no schema with element declarations)"
+		}
 		return nameHint(name, func(yield func(xname) bool) {
 			for n := range s.elements {
 				if !yield(n) {
@@ -95,6 +105,60 @@ func (s *Schema) errNotDeclared(name xname) *Error {
 			}
 		})
 	})
+}
+
+// unusedHints says why the schema documents that root's xsi:schemaLocation or
+// xsi:noNamespaceSchemaLocation names are not in use, "" when they are.
+func (s *Schema) unusedHints(root *xmltree.Node) string {
+	pairs, _ := root.Attr(xsiNS, "schemaLocation")
+	f := xmltree.Fields(pairs)
+	if len(f)%2 != 0 {
+		return " (xsi:schemaLocation holds pairs of a namespace and a location, but has " + strconv.Itoa(len(f)) + " parts)"
+	}
+	var locs []string
+	for i := 1; i < len(f); i += 2 {
+		locs = append(locs, f[i])
+	}
+	if v, ok := root.Attr(xsiNS, "noNamespaceSchemaLocation"); ok {
+		locs = append(locs, xmltree.TrimSpace(v))
+	}
+	files := s.files.Fresh()
+	for _, loc := range locs {
+		path := fileuri.Clean(files.Resolve(s.baseDir, loc))
+		if d, ok := s.loaded[path]; ok && d.err == nil {
+			continue
+		}
+		not := " (the schema document " + strconv.Quote(loc) + " was not used: "
+		if files.Unread(path) {
+			return not + "network access is not allowed)"
+		}
+		text, err := files.ReadText(path)
+		if err != nil {
+			return not + fsaccess.Reason(err).Error() + ")"
+		}
+		if _, err := compile([]sourceDoc{{text, path}}, s.baseDir, s.version, false, files, nil); err != nil {
+			at := ""
+			var e *Error
+			if errors.As(err, &e) && e.Line > 0 {
+				at = "line " + strconv.Itoa(e.Line) + ": "
+			}
+			return not + at + err.Error() + ")"
+		}
+	}
+	return ""
+}
+
+// errTextInContent is the error for text beside the children of el, at its place.
+func (s *Schema) errTextInContent(el *xmltree.Node) *Error {
+	for _, ch := range el.Children {
+		if ch.Kind == xmltree.KindText && nonWSText(ch.Value) {
+			e := invalidf("cvc-complex-type.2.3", "text %s is not allowed in %s, which has only elements",
+				xpath.ShortText(xmltree.TrimSpace(ch.Value)), nameOf(el))
+			e.Line, e.Col = int(ch.Line), int(ch.Col)
+			return e
+		}
+	}
+	return invalidf("cvc-complex-type.2.3", "text is not allowed in %s, which has only elements", nameOf(el))
 }
 
 func errAttrNotAllowed(name xname, uses []*attrUse) *Error {
@@ -132,4 +196,21 @@ func ofAttr(name xname, err error) error {
 		e.Message = "attribute " + name.String() + ": " + e.Message
 	}
 	return err
+}
+
+// builtinHint names the built-in type that name is probably meant to be.
+func builtinHint(name string) string { return xpath.DidYouMean(name, xpath.AtomTypeNames()) }
+
+// attrHint does the same for an attribute of a schema element.
+func attrHint(spec schemaElem, name string) string {
+	return xpath.DidYouMean(name, maps.Keys(spec.attrs))
+}
+
+// elementHint does it for an element of a schema document, unless there is one of the
+// name, which only stands in the wrong place.
+func elementHint(allowed map[string]bool, name string) string {
+	if _, known := schemaElems[name]; known {
+		return ""
+	}
+	return xpath.DidYouMean(name, maps.Keys(allowed))
 }

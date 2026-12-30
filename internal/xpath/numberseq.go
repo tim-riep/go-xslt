@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -12,7 +13,7 @@ import (
 // alphabets are the ones numbers are written in like A, B, … Z, AA, by the token
 // that stands for 1. A letter called for by its place in the alphabet only: no
 // final sigma. (い is the first letter of the iroha.)
-var alphabets = func() map[string][]rune {
+var alphabets = sync.OnceValue(func() map[string][]rune {
 	m := map[string][]rune{"Α": greekAlphabet(true), "α": greekAlphabet(false)}
 	for _, a := range []string{
 		"あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわゐゑをん",
@@ -26,7 +27,7 @@ var alphabets = func() map[string][]rune {
 		m[string(hira[:1])], m[string(kata[:1])] = hira, kata
 	}
 	return m
-}()
+})
 
 // NumberInSequence writes n in the numbering sequence token stands for the one
 // of; ok is false if there is none, or if it does not go as far as n.
@@ -47,7 +48,7 @@ func numberInSequence(n int64, token string) (s string, ok bool) {
 		}
 		return kanjiNumeral(n), true
 	}
-	if a := alphabets[token]; a != nil {
+	if a := alphabets()[token]; a != nil {
 		return alphabetSequence(n, a), true
 	}
 	if start, length, ok := unicodeNumberSeq(token); ok && n <= int64(length) {

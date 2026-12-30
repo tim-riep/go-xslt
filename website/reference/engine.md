@@ -23,7 +23,7 @@ Full generated documentation:
 | `Validate(ValidateRequest) ValidateResult` | Validates an XML document against XSD schemas. |
 | `CompileSchema(ValidateRequest) (*Schema, []Diagnostic)` | Compiles XSD schemas for repeated use. |
 | `ParseDocument(DocumentRequest) (*Document, []Diagnostic)` | Parses a document for repeated use. |
-| `TransformContext`, `TransformToContext`, `EvalXPathContext`, `ValidateContext` | The same, taking a `context.Context` first: the run stops when it is done. See [Time](/guide/security#time-cancel-with-a-context). |
+| `TransformContext`, `TransformToContext`, `TransformFromReaderContext`, `CompileContext`, `EvalXPathContext`, `ValidateContext`, `CompileSchemaContext` | The same, taking a `context.Context` first: the run stops when it is done. See [Time](/guide/security#time-cancel-with-a-context). |
 
 ## Stylesheet
 
@@ -129,7 +129,7 @@ type Result struct {
 	Output           string            // principal result, serialized
 	Diagnostics      []Diagnostic
 	DurationMs       int64
-	Method           string            // "xml", "html", "text" or "json"
+	Method           string            // "xml", "xhtml", "html", "text", "json" or "adaptive"
 	Encoding         string            // the output encoding; see EncodeText
 	Messages         []string          // xsl:message output
 	SecondaryOutputs []SecondaryOutput // xsl:result-document output
@@ -219,7 +219,7 @@ type ValidateRequest struct {
 	BaseDir   string
 	Language  string     // xml:lang of assertion messages
 	MaxErrors int        // 0 = no limit
-	Security  Security   // file access only; no network
+	Security  Security   // files, and http(s) with AllowNetwork, that includes, imports and hints name
 }
 
 type ValidateResult struct {
@@ -312,7 +312,7 @@ type Diagnostic struct {
 	Col      int
 	Code     string // W3C error code
 	Message  string
-	Phase    string // "parse", "compile" or "run"
+	Phase    string // "parse", "compile", "run", "validate" or "read" (the reader failed)
 	Rule     string // XSD assertion rule
 	Path     string // XSD element path
 	Particle string // XSD content-model particle

@@ -83,22 +83,13 @@ func toAtomic(it Item) (*Atomic, error) {
 		// (notation-0103/0201/0202/0501/0502), and building the value here
 		// leaves the cast path untouched.
 		if at, ok := nodeAnnotationType(v); ok && (at == XSqname || at == XSnotation) {
-			s := xmltree.TrimSpace(v.StringValue())
-			pre, local := "", s
-			if i := strings.IndexByte(s, ':'); i >= 0 {
-				pre, local = s[:i], s[i+1:]
-			}
-			if uri, ok := v.LookupPrefix(pre); ok || pre == "" {
-				// The prefix is kept: it is what the lexical form of the value
-				// is built from (notation-0303 asserts the written prefixes).
-				//
+			if qa, ok := qnameOfNode(v, xmltree.TrimSpace(v.StringValue()), at); ok {
 				// The node's USER-DEFINED type identity is carried across just
 				// as the general path below does it: a NOTATION is only ever
 				// usable through a named restriction of xs:NOTATION (XSD 1.0
 				// Part 2 §3.2.19), so `data(@a) instance of my:nota` — exactly
 				// what notation-0101/0102 ask — can only be answered from the
 				// annotation's own name, never from the primitive.
-				qa := newAtomRest(at, atomRest{qn: xmltree.Name{Space: uri, Local: local, Prefix: pre}})
 				return qa.withSchemaType(v.SchemaType()), nil
 			}
 		}
@@ -113,6 +104,22 @@ func toAtomic(it Item) (*Atomic, error) {
 		return NewUntyped(v.StringValue()), nil
 	}
 	return nil, fmt.Errorf("item of type %T is not atomizable", it)
+}
+
+// qnameOfNode is the value of type at (xs:QName or xs:NOTATION) that s is within the
+// namespaces of n; false for a prefix that is not bound there. The prefix is kept: it is
+// what the lexical form of the value is built from (notation-0303 asserts the written
+// prefixes).
+func qnameOfNode(n *xmltree.Node, s string, at AtomType) (*Atomic, bool) {
+	pre, local := "", s
+	if i := strings.IndexByte(s, ':'); i >= 0 {
+		pre, local = s[:i], s[i+1:]
+	}
+	uri, ok := n.LookupPrefix(pre)
+	if !ok && pre != "" {
+		return nil, false
+	}
+	return newAtomRest(at, atomRest{qn: xmltree.Name{Space: uri, Local: local, Prefix: pre}}), true
 }
 
 // Atomize implements fn:data: it converts a value to a sequence of atomic
@@ -295,16 +302,53 @@ func functionKind(it Item) string {
 	return "function"
 }
 
+// maxValueDepth bounds the arrays and maps that lie one in the other where a value is
+// walked to its end: fold-left(1 to 5000000, [], function($a, $b) { [$a] }).
+const maxValueDepth = 100000
+
+func errValueDepth() error {
+	return fmt.Errorf("err:XPDY0130: arrays or maps nested more than %d levels deep", maxValueDepth)
+}
+
+func atomizeArray(out []Item, a *Array, depth int) (_ []Item, err error) {
+	if depth > maxValueDepth {
+		return out, errValueDepth()
+	}
+	for _, m := range a.Members() {
+		if in := oneArray(m); in != nil {
+			out, err = atomizeArray(out, in, depth+1)
+		} else {
+			for _, it := range Items(m) {
+				if in, ok := it.(*Array); ok {
+					out, err = atomizeArray(out, in, depth+1)
+				} else {
+					out, err = atomizeItem(out, it)
+				}
+				if err != nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// oneArray is the array o is, or nil.
+func oneArray(o Object) *Array {
+	if s, ok := o.(Sequence); ok && len(s) == 1 {
+		o = s[0]
+	}
+	a, _ := o.(*Array)
+	return a
+}
+
 func atomizeItem(out []Item, it Item) ([]Item, error) {
 	switch v := it.(type) {
 	case *Array:
-		for _, m := range v.Members() {
-			sub, err := Atomize(m)
-			if err != nil {
-				return out, err
-			}
-			out = append(out, sub...)
-		}
+		return atomizeArray(out, v, 1)
 	case *Map, *Function:
 		return out, fmt.Errorf("err:FOTY0013: cannot atomize a %s", functionKind(it))
 	default:
@@ -733,8 +777,10 @@ func integerFromLexical(lex string, target AtomType) (*Atomic, error) {
 		}
 		z = big.NewInt(n)
 	} else {
-		var ok bool
-		z, ok = new(big.Int).SetString(s, 10)
+		ok, _ := castableLexical(s, XSinteger) // (big.Int makes much of what it refuses)
+		if ok = ok || len(s) > 18; ok {
+			z, ok = new(big.Int).SetString(s, 10)
+		}
 		if !ok {
 			return nil, fmt.Errorf("err:FORG0001: invalid integer %q", s)
 		}

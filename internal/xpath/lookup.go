@@ -984,7 +984,7 @@ func lookupStep(n *PathExpr, p *lookupPlan, ctx *Context, one *xmltree.Node, lim
 			return nil, false, nil
 		}
 		if !e.built {
-			if unfinishedTree(one) {
+			if changingTree(one) {
 				e.built = true
 				return nil, false, nil
 			}
@@ -1419,7 +1419,7 @@ func lookupFilter(n *FilterExpr, nodes NodeSet, ctx *Context) (ns NodeSet, done 
 	}
 	if !e.built {
 		for _, c := range nodes {
-			if c == nil || unfinishedTree(c) {
+			if c == nil || changingTree(c) {
 				e.built = true
 				return nil, false, nil
 			}
@@ -1463,7 +1463,7 @@ func lookupItems(n *FilterExpr, items []Item, ctx *Context) (picked []Item, done
 	if !e.built {
 		e.built = true
 		for _, it := range items {
-			if nd, isNode := it.(*xmltree.Node); isNode && (nd == nil || isCarrier(nd) || unfinishedTree(nd)) {
+			if nd, isNode := it.(*xmltree.Node); isNode && (nd == nil || isCarrier(nd) || changingTree(nd)) {
 				return nil, false, nil
 			}
 		}

@@ -37,12 +37,7 @@ func TransformToContext(ctx context.Context, w io.Writer, req Request) (res Resu
 	start := time.Now()
 	defer func() {
 		if r := recover(); r != nil {
-			res.Diagnostics = append(res.Diagnostics, Diagnostic{
-				Severity: SeverityError,
-				Code:     "INTERNAL",
-				Phase:    "run",
-				Message:  "internal engine error: " + toString(r),
-			})
+			res.Diagnostics = append(res.Diagnostics, panicDiag(r, "run", "internal engine error: "))
 		}
 		res.DurationMs = time.Since(start).Milliseconds()
 	}()
@@ -51,10 +46,11 @@ func TransformToContext(ctx context.Context, w io.Writer, req Request) (res Resu
 }
 
 func runTo(ctx context.Context, w io.Writer, req Request) Result {
-	if d := checkParamExprs(req.ParamExprs); len(d) > 0 {
+	values, d := checkParamExprs(ctx, req.ParamExprs)
+	if len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	opts := compileOptions(req)
+	opts := compileOptions(ctx, req)
 	files := opts.Files
 	if d, ok := useEmbeddedStylesheet(&req, opts); !ok {
 		return Result{Diagnostics: []Diagnostic{d}}
@@ -64,15 +60,17 @@ func runTo(ctx context.Context, w io.Writer, req Request) Result {
 		return Result{Diagnostics: compileDiags(err)}
 	}
 
-	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, Fetcher: files.Network(), Files: files, Limits: req.Limits.internal(), Context: ctx, EncodeOutput: req.EncodeOutput}
+	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, ParamResults: values, Fetcher: files.Network(), Files: files, Limits: req.Limits.internal(), Context: ctx, EncodeOutput: req.EncodeOutput}
 	lw := &limitWriter{w: w, max: math.MaxInt64}
 	if req.Limits.MaxOutputBytes > 0 {
 		lw.max = req.Limits.MaxOutputBytes
 	}
 	entry.SourceMemory = xmltree.NewParseMemory()
+	var msgs []string
+	entry.Messages = &msgs
 	rr, terr := ss.TransformEntryTo(lw, req.Source, entry, req.BaseDir, chunkableStylesheet(req.Stylesheet))
 	if terr != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(terr, "run")}}
+		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(terr, "run")}}
 	}
 	res := Result{Encoding: rr.Encoding, Method: rr.Method, Messages: rr.Messages}
 	for _, s := range rr.Secondary {
@@ -80,7 +78,7 @@ func runTo(ctx context.Context, w io.Writer, req Request) Result {
 	}
 	entry.SourceMemory.Release() // the result holds texts only
 	if err := req.Limits.checkOutputSize(lw.n, res); err != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
+		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
 	return res
 }

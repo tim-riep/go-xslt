@@ -290,7 +290,9 @@ func (c *compiler) collectConsistent11(p *particle) error {
 						continue
 					}
 					seen[m.name] = true
-					if err := c.addConsistent11(m); err != nil {
+					if !c.sch.substitutionAllowed(t, m) {
+						// not in the group of t (§3.3.6.4), though members of m may be
+					} else if err := c.addConsistent11(m); err != nil {
 						return err
 					}
 					if err := walk(m.name); err != nil {
@@ -463,11 +465,73 @@ func (c *compiler) closeAttrGroups() error {
 	return nil
 }
 
+// checkReadded refuses an extension that brings back an attribute or element which a
+// restriction further up has removed, with a type that is not derived from the one it
+// had (cos-ct-extends 1.5; 1.1 also 1.6 with §3.4.4.1).
+func (c *compiler) checkReadded(ct *ComplexType) error {
+	cut := false
+	base, _ := ct.baseType.(*ComplexType)
+	for b, n := base, 0; b != nil && n < maxDerivation; n++ {
+		up, _ := b.baseType.(*ComplexType)
+		cut = cut || b.derivation == "restriction" && up != nil && up.name != (xname{xsNS, "anyType"})
+		b = up
+	}
+	if !cut {
+		return nil
+	}
+	rule := c.sch.version.rule("cos-ct-extends.1.5", "cos-ct-extends.1.6")
+	own := map[xname]*ElementDecl{}
+	c.sch.contentDecls(ct.particle, own)
+	met := map[xname]bool{}
+	metAttr := map[xname]bool{}
+	// Only the base of a restriction can have what the types below it have not.
+	below := false
+	for b, n := base, 0; b != nil && b.name != (xname{xsNS, "anyType"}) && n < maxDerivation; n++ {
+		up, _ := b.baseType.(*ComplexType)
+		if b != base && !below {
+			below = b.derivation == "restriction"
+			b = up
+			continue
+		}
+		below = b.derivation == "restriction"
+		uses, _ := c.sch.effectiveAttrs(b)
+		for _, bu := range uses {
+			name := bu.decl.name
+			if bu.prohibited || metAttr[name] {
+				continue
+			}
+			metAttr[name] = true
+			for _, du := range ct.attrUses {
+				if b != base && du != bu && !du.prohibited && du.decl.name == name && !derivesFrom(du.decl.typ, bu.decl.typ) {
+					return invalidAt(c.madeBy[ct], rule, "attribute %s had another type before a restriction removed it", name)
+				}
+			}
+		}
+		decls := map[xname]*ElementDecl{}
+		c.sch.contentDecls(c.sch.effectiveParticle(b), decls)
+		for _, name := range sortedNames(decls) {
+			if d := own[name]; d != nil && !met[name] && !derivesFrom(d.typ, decls[name].typ) {
+				return invalidAt(c.madeBy[ct], rule, "element %s had another type before a restriction removed it", name)
+			}
+			met[name] = true
+		}
+		b = up
+	}
+	return nil
+}
+
 // checkAttrDerivation enforces two attribute constraints on a complex type
 // derived by restriction: an attribute carried over from the base must keep the
 // base's fixed value, and a required base attribute may not be made optional or
 // removed.
 func (c *compiler) checkAttrDerivation() error {
+	for _, ct := range c.allCTs {
+		if ct.derivation == "extension" {
+			if err := c.checkReadded(ct); err != nil && !c.goOn(err) {
+				return err
+			}
+		}
+	}
 	for _, ct := range c.allCTs { // named AND anonymous complex types
 		at := c.madeBy[ct]
 		base, ok := ct.baseType.(*ComplexType)
@@ -481,7 +545,7 @@ func (c *compiler) checkAttrDerivation() error {
 			// name. (One use that both have from one attribute group is one.)
 			for _, bu := range baseUses {
 				for _, du := range ct.attrUses {
-					if du != bu && !du.prohibited && !bu.prohibited && du.decl != bu.decl && du.decl.name == bu.decl.name {
+					if du != bu && !du.prohibited && !bu.prohibited && (du.decl != bu.decl || c.sch.version == Version11) && du.decl.name == bu.decl.name {
 						return invalidAt(at, "ct-props-correct.4", "attribute %s is declared by the base type already", du.decl.name)
 					}
 				}
@@ -536,17 +600,22 @@ func (c *compiler) parseComplexTypeInto(ct *ComplexType, node *xmltree.Node) (er
 	ct.docs = c.docsOf(node)
 	ct.abstract = attrIs(node, "abstract", "true")
 	if f, ok := node.AttrLocal("final"); ok {
-		ct.final = parseBlockSet(f)
+		ct.final = c.blockSet(f)
 	} else if c.finalDefault != "" {
-		ct.final = parseBlockSet(c.finalDefault)
+		ct.final = c.blockSet(c.finalDefault)
 	}
 	if b, ok := node.AttrLocal("block"); ok {
 		ct.block = parseBlockSet(b)
+		delete(ct.block, "substitution") // "#all" is extension and restriction here
 	} else if c.blockDefault != "" {
 		ct.block = parseBlockSet(c.blockDefault)
+		delete(ct.block, "substitution") // for elements only (§3.4.2)
 	}
 	mixed := boolAttrTrue(node, "mixed")
 	if sc := firstXSChild(node, "simpleContent"); sc != nil {
+		if mixed && c.sch.version == Version11 {
+			return invalidAt(node, "src-ct.1", "mixed is not allowed beside xs:simpleContent")
+		}
 		if err := c.parseSimpleContent(ct, sc); err != nil {
 			return err
 		}
@@ -674,7 +743,9 @@ func (c *compiler) applyDefaultAttrs(ct *ComplexType, node *xmltree.Node) error 
 	ag := c.attrGroups[sd.defaultAttrs] // resolved in compile
 	seen := map[xname]bool{}
 	for _, u := range ct.attrUses {
-		seen[u.decl.name] = true
+		if !u.prohibited { // corresponds to no component (§3.4.2.4)
+			seen[u.decl.name] = true
+		}
 	}
 	for _, u := range ag.uses {
 		if slices.Contains(ct.attrUses, u) {
@@ -689,6 +760,7 @@ func (c *compiler) applyDefaultAttrs(ct *ComplexType, node *xmltree.Node) error 
 			return invalidf("ct-props-correct.4",
 				"attribute %s appears both on the type and in the defaultAttributes group", u.decl.name)
 		}
+		ct.attrUses = slices.DeleteFunc(ct.attrUses, func(p *attrUse) bool { return p.prohibited && p.decl.name == u.decl.name })
 		ct.attrUses = append(ct.attrUses, u)
 	}
 	if ag.wildcard != nil {
@@ -750,6 +822,7 @@ func (c *compiler) parseSimpleContent(ct *ComplexType, sc *xmltree.Node) (err er
 			return err
 		}
 		if ct.derivation == "restriction" {
+			ct.inlineSimple = true
 			c.inlined = append(c.inlined, inlinedSimple{st, inline, base})
 		}
 		simple = st
@@ -759,6 +832,9 @@ func (c *compiler) parseSimpleContent(ct *ComplexType, sc *xmltree.Node) (err er
 		// or else the base's (§3.4.2).
 		ct.simpleType = simple
 		if res != nil && hasFacetChildren(body) {
+			if err := checkSimpleFinal(simple, "restriction", c.sch.version); err != nil {
+				return err
+			}
 			nst := &SimpleType{}
 			linkBase(nst, simple)
 			if err := c.restrictSimple(nst, body); err != nil {
@@ -1119,7 +1195,7 @@ func (c *compiler) checkContentBaseKind(ct *ComplexType) error {
 		// halves cannot disagree about whether character data is allowed. Only
 		// checked when both sides actually carry a particle.
 		if b, ok := ct.baseType.(*ComplexType); ok && ct.derivation == "extension" &&
-			b.name != (xname{xsNS, "anyType"}) &&
+			(b.name != (xname{xsNS, "anyType"}) || c.sch.version == Version11) &&
 			(b.kind == contentMixed || !isEmptyParticle(c.sch.effectiveParticle(b))) {
 			derivedMixed, baseMixed := ct.kind == contentMixed, b.kind == contentMixed
 			if !isEmptyParticle(ct.particle) && derivedMixed != baseMixed {
@@ -1154,6 +1230,9 @@ func (c *compiler) checkContentBaseKind(ct *ComplexType) error {
 		// child src-ct.2.2 then demands is checked in schemavalid.go.
 		if ct.derivation == "restriction" && b.kind == contentMixed &&
 			particleEmptiable(c.sch.effectiveParticle(b), 0) {
+			if !ct.inlineSimple {
+				return invalidf(c.sch.version.rule("src-ct.2.2", "cos-st-restricts.1.1"), "a simpleContent restriction of the mixed type %s needs a simpleType", b.name)
+			}
 			return nil
 		}
 		return invalidf(simpleBaseRule(ct.derivation, c.sch.version), "simpleContent base %s does not have simple content", b.name)
@@ -1497,7 +1576,7 @@ func (c *compiler) checkDerivedContent(ct *ComplexType) error {
 	// The restriction's own attribute wildcard may only narrow the base's
 	// (Schema Component Constraint: Attribute Wildcard Subset).
 	if rw := ct.attrWildcard; rw != nil {
-		if _, bw := c.sch.effectiveAttrs(base); bw == nil || !c.sch.attrWildcardRestricts(rw, bw) {
+		if _, bw := c.sch.effectiveAttrs(base); bw == nil || !c.sch.attrWildcardRestricts(rw, bw, c.sch.version == Version10 && base.name == xname{xsNS, "anyType"}) {
 			return invalidf(c.sch.version.rule("derivation-ok-restriction.4", "derivation-ok-restriction.3"), "attribute wildcard is not a valid restriction of base type %s", base.name)
 		}
 	}
@@ -1711,7 +1790,7 @@ func union10(w *wildcard) *wildcard {
 // attrWildcardRestricts reports whether an attribute wildcard may restrict
 // another (Derivation Valid (Restriction, Complex), clause 4 in 1.0): it admits
 // no more names and its {process contents} is not weaker.
-func (s *Schema) attrWildcardRestricts(r, b *wildcard) bool {
+func (s *Schema) attrWildcardRestricts(r, b *wildcard, ur bool) bool {
 	if s.version == Version10 {
 		// Two negations are a subset only with "the same value" (Wildcard Subset
 		// clause 2): not(t) is none of not(absent), what a union may be.
@@ -1719,7 +1798,7 @@ func (s *Schema) attrWildcardRestricts(r, b *wildcard) bool {
 			return false
 		}
 	}
-	return s.nsSubset(r, b) && wcProcessRank(r.process) >= wcProcessRank(b.process) && wcNameSubsetOK(r, b)
+	return s.nsSubset(r, b) && (ur || wcProcessRank(r.process) >= wcProcessRank(b.process)) && wcNameSubsetOK(r, b)
 }
 
 func wcNameSubsetOK(a, b *wildcard) bool {
@@ -1777,7 +1856,7 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 		if bc.name == (xname{xsNS, "anyType"}) {
 			return true // every type derives from xs:anyType
 		}
-		for cur, n := dc, 0; cur != nil && n < 64; n++ {
+		for cur, n := dc, 0; cur != nil && n < maxDerivation; n++ {
 			if cur == bc || cur.name == bc.name && !bc.name.zero() {
 				return true
 			}
@@ -1798,7 +1877,7 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 			return true
 		}
 		cur := derived
-		for n := 0; n < 64; n++ {
+		for n := 0; n < maxDerivation; n++ {
 			switch v := cur.(type) {
 			case *ComplexType:
 				if v == nil || v.baseType == nil {
@@ -1827,7 +1906,7 @@ func typeRestrictsFromDepth(derived, base Type, depth int, restrictionOnly bool)
 	}
 	// Both simple. Walk the derived restriction chain looking for the base type
 	// itself — the membership test applies to every variety (atomic, list, union).
-	for s, n := ds, 0; s != nil && n < 64; s, n = s.base, n+1 {
+	for s, n := ds, 0; s != nil && n < maxDerivation; s, n = s.base, n+1 {
 		if s == bs || (!s.name.zero() && s.name == bs.name) {
 			return true
 		}
@@ -2245,6 +2324,7 @@ func (l *useList) add(u *attrUse) {
 func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcard, err error) {
 	defer locate(&err, node)
 	var seen useList
+	var prohibited []*attrUse
 	var wc *wildcard
 	for _, ch := range node.Children {
 		switch {
@@ -2255,6 +2335,16 @@ func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcar
 					continue
 				}
 				return nil, nil, err
+			}
+			if u != nil && u.prohibited {
+				// It corresponds to no component (§3.2.2); in a restriction it says which
+				// use of the base is not inherited, unless there is one of the name anyway.
+				// (A complexType without a derivation restricts xs:anyType; the public
+				// model shows what it says.)
+				if node.Local() == "restriction" || node.Local() == "complexType" {
+					prohibited = append(prohibited, u)
+				}
+				continue
 			}
 			if u != nil {
 				if seen.has(u.decl.name) {
@@ -2321,6 +2411,11 @@ func (c *compiler) parseAttributes(node *xmltree.Node) (_ []*attrUse, _ *wildcar
 				return nil, nil, errWildcardIntersection(ch)
 			}
 			wc = intersectWildcards(w, wc)
+		}
+	}
+	for _, u := range prohibited {
+		if !seen.has(u.decl.name) {
+			seen.add(u)
 		}
 	}
 	return seen.uses, wc, nil

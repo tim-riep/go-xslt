@@ -184,6 +184,12 @@ const (
 	nodeFlagFixup
 	// nodeFlagBorrowed: see Borrow.
 	nodeFlagBorrowed
+	// nodeFlagIncomplete: see StreamReader.Incomplete.
+	nodeFlagIncomplete
+	// nodeFlagFinished marks a collector (NoAtomicMerge) whose value was handed out:
+	// nothing is put into it any more. It shares the last bit, for a collector is never
+	// a node of a stream: ask Collecting.
+	nodeFlagFinished = nodeFlagIncomplete
 )
 
 // XSINS is the XML Schema instance namespace.
@@ -369,6 +375,9 @@ func (a *NodeAlloc) List(k int) (l []*Node) {
 	return
 }
 
+// HasRoom reports whether List(k) has its place in the slab begun.
+func (a *NodeAlloc) HasRoom(k int) bool { return k <= len(a.lists) }
+
 // moreLists starts a slab of lists with room for one of k nodes.
 func (a *NodeAlloc) moreLists(k int) {
 	n := int(a.room)
@@ -428,6 +437,9 @@ type TreeAlloc struct {
 	nodeSlab []Node
 	ptrSlab  []*Node
 	extSlab  []nodeExt
+	// How much of each slab Init or Reset lent: a slab made for a large tree keeps its size,
+	// and only what the last tree took of it is cleared.
+	lentNodes, lentPtrs, lentExts int
 }
 
 // Init sizes the slabs for nodes nodes and ptrs pointer slots in all, and no
@@ -437,6 +449,7 @@ func (a *TreeAlloc) Init(nodes, ptrs int) {
 	a.ptrSlab = make([]*Node, ptrs)
 	a.nodes, a.ptrs = a.nodeSlab, a.ptrSlab
 	a.extSlab, a.exts = nil, nil
+	a.lentNodes, a.lentPtrs, a.lentExts = nodes, ptrs, 0
 }
 
 // Reset prepares a for a tree of nodes nodes, ptrs pointer slots and exts
@@ -444,9 +457,15 @@ func (a *TreeAlloc) Init(nodes, ptrs int) {
 // large enough and allocating larger ones where not. What the previous tree
 // used is cleared, so it is let go of; nothing of it may still be in use.
 func (a *TreeAlloc) Reset(nodes, ptrs, exts int) {
-	a.nodeSlab, a.nodes = resetSlab(a.nodeSlab, len(a.nodeSlab)-len(a.nodes), nodes)
-	a.ptrSlab, a.ptrs = resetSlab(a.ptrSlab, len(a.ptrSlab)-len(a.ptrs), ptrs)
-	a.extSlab, a.exts = resetSlab(a.extSlab, len(a.extSlab)-len(a.exts), exts)
+	a.nodeSlab, a.nodes = resetSlab(a.nodeSlab, a.lentNodes-len(a.nodes), nodes)
+	a.ptrSlab, a.ptrs = resetSlab(a.ptrSlab, a.lentPtrs-len(a.ptrs), ptrs)
+	a.extSlab, a.exts = resetSlab(a.extSlab, a.lentExts-len(a.exts), exts)
+	a.lentNodes, a.lentPtrs, a.lentExts = nodes, ptrs, exts
+}
+
+// Size is how many nodes, pointers and extensions a has room for.
+func (a *TreeAlloc) Size() int {
+	return len(a.nodeSlab) + len(a.ptrSlab) + len(a.extSlab)
 }
 
 // resetSlab returns a slab of at least n zero elements and the n of them to
@@ -529,6 +548,9 @@ func (n *Node) SetAttrFrom(a *NodeAlloc, name *Name, value string) *Node {
 	at := a.New()
 	at.Kind, at.NameRef, at.Value = KindAttribute, name, value
 	at.Parent = n
+	if k := len(n.Attrs); k == cap(n.Attrs) && k < 16 && a.HasRoom(max(2, 2*k)) {
+		n.Attrs = append(a.List(max(2, 2*k)), n.Attrs...) // (a list that grows, in the slab too)
+	}
 	n.Attrs = append(n.Attrs, at)
 	return at
 }
@@ -731,6 +753,7 @@ func (n *Node) AppendSpaced(s string) {
 }
 
 func (n *Node) appendLongText(sep, s string) {
+	CheckString(len(n.Value) + len(sep) + len(s))
 	e := n.ext()
 	var t *textBuf
 	if e.rare != nil {

@@ -88,7 +88,7 @@ func evalArith(ctx *Context, op string, l, r Object) (Object, error) {
 	// operand is empty, which makes the result empty first.
 	for _, a := range [2]*Atomic{la, ra} {
 		if !a.IsNumeric() && !isDateTimeType(a.T) && !isDurationType(a.T) {
-			return nil, fmt.Errorf("err:XPTY0004: %s is not a valid arithmetic operand", a.T)
+			return nil, fmt.Errorf("err:XPTY0004: %s is no operand of %s: %s%s", a.T, op, ShortText(a.Lexical()), joinHint(op, a))
 		}
 	}
 	return dateDurationArith(op, la, ra)
@@ -248,6 +248,9 @@ func integerArith(op string, a, b *big.Int) (Object, error) {
 	case "-":
 		return NewIntegerBig(z.Sub(a, b)), nil
 	case "*":
+		if a.BitLen()+b.BitLen() > maxNumberBits {
+			return nil, errNumberTooLong
+		}
 		return NewIntegerBig(z.Mul(a, b)), nil
 	case "idiv":
 		if b.Sign() == 0 {
@@ -314,6 +317,9 @@ func decOperand(a *Atomic) (m int64, s int, ok bool) {
 }
 
 func decimalArith(op string, a, b *big.Rat) (Object, error) {
+	if ratBits(a)+ratBits(b) > maxNumberBits/16 {
+		return nil, errNumberTooLong // (the sum or quotient of two fractions is as long as the product)
+	}
 	z := new(big.Rat)
 	switch op {
 	case "+":
@@ -436,6 +442,15 @@ func dateDurationArith(op string, a, b *Atomic) (Object, error) {
 			// duration div duration → xs:decimal ratio (same duration subtype),
 			// computed EXACTLY: a float64 quotient rounded back to a decimal
 			// misses the 16th digit (op-divide-dayTimeDuration-by-dTD-1).
+			ma, mb := float64(a.durv().Months), float64(b.durv().Months)
+			if dt {
+				ma, mb = a.durv().Secs, b.durv().Secs
+			}
+			if mb != 0 && math.Abs(ma) < 1<<53 && math.Abs(mb) < 1<<53 && ma == math.Trunc(ma) && mb == math.Trunc(mb) {
+				if q, ok := intDivFast(int64(ma), int64(mb)); ok {
+					return q, nil
+				}
+			}
 			var num, den *big.Rat
 			if ym {
 				num, den = new(big.Rat).SetInt64(int64(a.durv().Months)), new(big.Rat).SetInt64(int64(b.durv().Months))
@@ -475,7 +490,7 @@ func dateDurationArith(op string, a, b *Atomic) (Object, error) {
 		// number * duration (multiplication is commutative).
 		return scaleDuration(b, a.Float(), false)
 	}
-	return nil, fmt.Errorf("err:XPTY0004: invalid operand types for %q", op)
+	return nil, fmt.Errorf("err:XPTY0004: there is no operation %s %s %s", a.T, op, b.T)
 }
 
 // scaleDuration multiplies a duration by a factor. A month count is rounded

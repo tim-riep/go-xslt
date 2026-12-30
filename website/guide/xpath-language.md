@@ -76,8 +76,9 @@ parameter is not supported.
 ## Regular expressions
 
 Regular expressions follow the XSD/XPath grammar and are checked against it.
-Back-references, which Go's RE2 engine cannot handle, are supported through a
-separate matcher that is only used for patterns that need it.
+What Go's RE2 engine cannot handle (back-references, repetitions above 1000, the
+end of a text under the `m` flag) is done by a matcher of our own, which is only
+used for patterns that need it.
 
 ## Not implemented
 

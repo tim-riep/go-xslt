@@ -2,9 +2,10 @@ package xslt
 
 import (
 	"fmt"
-	"regexp"
+	"github.com/tim-riep/go-xslt/internal/lazyre"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -322,7 +323,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		if len(eng.regexGroups) > 0 {
 			g := eng.regexGroups[len(eng.regexGroups)-1]
 			if n >= 0 && n < len(g) {
-				return g[n], true, nil
+				return xpath.StringResult(ctx, g[n]), true, nil
 			}
 		}
 		return "", true, nil
@@ -344,7 +345,13 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 				return items[0], true, nil
 			}
 		}
-		return xpath.NodeSet{env.current}, true, nil
+		// (Asked for once per candidate in a predicate: the set is read only, like
+		// every set handed out.)
+		cur := &eng.patState().current
+		if cur.node != env.current {
+			cur.node, cur.set = env.current, xpath.SetOf(env.current)
+		}
+		return cur.set, true, nil
 
 	case "document":
 		// document($uri-sequence[, $base-node]) — XSLT's legacy analog of
@@ -948,8 +955,8 @@ func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
 			cv, ok := eng.coerceAs(p.as, v, p.el)
 			if !ok {
 				err := xpath.DeclaredTypeError(p.as, v, asTypeCtx(p.el),
-					fmt.Sprintf("supplied value of parameter $%s does not match declared type %q: it is %s", p.name.Local, p.as, xpath.DescribeValue(v)))
-				return errAt(p.el, "%v", err)
+					fmt.Sprintf("%s(): argument %d ($%s) does not match its declared type %q: it is %s", funcLabel(fd), i+1, p.name.Local, p.as, xpath.DescribeValue(v)))
+				return err // (its place is that of the call, where the argument comes from)
 			}
 			v = cv
 		}
@@ -997,10 +1004,16 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 		switch b := fd.body[0].(type) {
 		case *sequenceInstr:
 			if b.sel != nil { // body (content) form falls through to general handling
+				if err := eng.enterCall(); err != nil {
+					return nil, err
+				}
 				if b.tail != 0 {
 					return eng.evalTailSequence(b, r)
 				}
 				v, err := eng.eval(b.sel, b.el, r)
+				if err != nil {
+					eng.errAtElement(err, b.el)
+				}
 				return v, err
 			}
 		case *valueOf:
@@ -1009,6 +1022,7 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 			}
 			s, err := eng.valueOfString(b, r)
 			if err != nil {
+				eng.errAtElement(err, b.el)
 				return nil, err
 			}
 			if fd.as != "" && !xpath.SeqTypeWantsNodes(fd.as) {
@@ -1031,6 +1045,9 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 			// A function body that is a single xsl:evaluate returns the
 			// dynamic expression's SEQUENCE (evaluate-028/029).
 			v, err := b.value(eng, r)
+			if err != nil {
+				eng.errAtElement(err, b.el)
+			}
 			return v, err
 		case *performSort:
 			// xsl:perform-sort's result is a SEQUENCE, and a function whose
@@ -1157,6 +1174,8 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 	// the returned nodes — see xmltree.AssignOrder's doc comment.
 	numberValue(frag)
 	if fragHasMarkup(frag) {
+		// (The nodes of the sequence are parentless, as in every other collector.)
+		frag.SetNoAtomicMerge(true)
 		return fnUntypeAtomics(fragAsSequence(frag)), nil
 	}
 	if len(frag.Children) == 0 {
@@ -1295,16 +1314,14 @@ fn:available-system-properties() as xs:QName*
 `
 
 // xsltSigs is xsltSigSrc, parsed.
-var xsltSigs = func() *xpath.SigCatalog {
-	c, err := xpath.NewSigCatalog(xsltSigSrc)
-	if err != nil {
-		panic("xslt: function catalogue: " + err.Error())
-	}
-	return c
-}()
+var xsltSigs = xpath.LazySigCatalog(xsltSigSrc)
 
 // xsltExtraArity is the [min,max] arity of each function in xsltSigSrc.
-var xsltExtraArity = xsltSigs.ArityRanges()
+var xsltExtraArity = sync.OnceValue(func() map[string][2]int {
+	ranges := xsltSigs.ArityRanges()
+	ranges["transform"] = [2]int{1, 1} // fn_transform.go
+	return ranges
+})
 
 // elementAvailableExtra names XSLT elements this processor implements that
 // have no entry in xsltElemSpecs (whose purpose is STATIC validation, which
@@ -1340,7 +1357,7 @@ func (e *evalEnv) HostFuncArity(uri, local string) (int, int, bool) {
 	if uri != xpathFunctionsNS || !xsltDynamicCallable[local] {
 		return 0, 0, false
 	}
-	if r, ok := xsltExtraArity[local]; ok {
+	if r, ok := xsltExtraArity()[local]; ok {
 		return r[0], r[1], true
 	}
 	return 0, 0, false
@@ -1444,7 +1461,7 @@ func resolveAvailableName(el *xmltree.Node, name, defaultNS string) (uri, local 
 // stylesheet check eng.sheet.functions first).
 func stdFuncAvailable(uri, local string, arity int, hasArity bool) bool {
 	if uri == xpathFunctionsNS {
-		if r, ok := xsltExtraArity[local]; ok {
+		if r, ok := xsltExtraArity()[local]; ok {
 			return !hasArity || (arity >= r[0] && arity <= r[1])
 		}
 	}
@@ -1475,13 +1492,30 @@ func (eng *engine) funcAvailable(env *evalEnv, name string, arity int, hasArity 
 		el = env.el
 	}
 	uri, local := funcAvailableName(el, name)
+	if uri == NS {
+		return false // xsl:original has no name at run time (§3.5.3.4)
+	}
+	if uri != xsNS && (!hasArity || arity == 1) && schemaConstructor(el, uri, local) {
+		return true
+	}
+	p := eng.sheet.pkgAt(el)
 	if hasArity {
-		if _, ok := eng.sheet.funcFor(el, uri, local, arity); ok {
-			return true
+		fd, ok := eng.sheet.funcFor(el, uri, local, arity)
+		if p != nil && p.id != "" {
+			// What a using package overrides is not considered, as for function-lookup.
+			fd = p.lookupFunc[funcRef{uri, local, arity}]
+			ok = fd != nil
 		}
-	} else if p := eng.sheet.pkgAt(el); p != nil {
-		for ref := range p.funcs {
-			if ref.uri == uri && ref.local == local {
+		if ok {
+			return fd.visibility != "abstract" // (§3.5.3.6)
+		}
+	} else if p != nil {
+		funcs := p.funcs
+		if p.id != "" {
+			funcs = p.lookupFunc
+		}
+		for ref, fd := range funcs {
+			if ref.uri == uri && ref.local == local && fd.visibility != "abstract" {
 				return true
 			}
 		}
@@ -1494,6 +1528,17 @@ func (eng *engine) funcAvailable(env *evalEnv, name string, arity int, hasArity 
 		}
 	}
 	return stdFuncAvailable(uri, local, arity, hasArity)
+}
+
+// schemaConstructor reports whether a simple type of the schemas imported for el has
+// that name: it has a constructor function of one argument (XPath 3.1 §3.18.5).
+func schemaConstructor(el *xmltree.Node, uri, local string) bool {
+	is := schemaForElement(el)
+	if is == nil {
+		return false
+	}
+	t, ok := is.sch.TypeByName(uri, local)
+	return ok && !t.Complex
 }
 
 // nodeInSubtree reports whether n is top or a descendant of top (attributes
@@ -1539,7 +1584,7 @@ func nodeInSubtree(n, top *xmltree.Node) bool {
 // error: id-001's document('#non-existent', /)).
 // reSchemePointer matches an XPointer scheme-based pointer: one or more
 // SchemeName(SchemeData) parts, such as element(/1/2) or xpointer(id('a')).
-var reSchemePointer = regexp.MustCompile(`^(\s*[\pL_][\pL\pN_.:\-]*\(.*\)\s*)+$`)
+var reSchemePointer = lazyre.New(`^(\s*[\pL_][\pL\pN_.:\-]*\(.*\)\s*)+$`)
 
 // checkXMLFragment implements the syntax half of XTDE1160 for the XML media
 // types this processor reads: a fragment identifier of an XML resource is an
@@ -1549,7 +1594,7 @@ var reSchemePointer = regexp.MustCompile(`^(\s*[\pL_][\pL\pN_.:\-]*\(.*\)\s*)+$`
 // #123456789 starts with a digit. A well-formed pointer that selects nothing
 // is not an error; the REC lets a fragment select "zero or more nodes".
 func checkXMLFragment(frag string) error {
-	if frag == "" || isNCName(frag) || reSchemePointer.MatchString(frag) {
+	if frag == "" || isNCName(frag) || reSchemePointer().MatchString(frag) {
 		return nil
 	}
 	return errAt(nil, "err:XTDE1160: the fragment identifier %q is not a valid XPointer for an XML resource", frag)

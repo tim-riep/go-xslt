@@ -239,6 +239,12 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 	case nil:
 		ok = ok && n.Absolute
 	case *VarRef:
+	case *UnionExpr:
+		// (preceding-sibling::x | .)/@n: see widerPart.
+		if ok && stepsOnly(n.Steps, ctx) {
+			return memoPicked
+		}
+		ok = false
 	case *FilterExpr:
 		if ok && stepsOnly(n.Steps, ctx) && lookupPlanOf(n, ctx) == nil {
 			return memoPicked
@@ -412,7 +418,7 @@ func (s *ArgStack) pathMemo(n *PathExpr, ctx *Context, one *xmltree.Node, curren
 		}
 		return nil, nil, false, nil
 	}
-	if s.memoNodes >= maxMemoNodes || (one != nil && unfinishedTree(one)) || (one == nil && unfinishedTree(current[0])) {
+	if s.memoNodes >= maxMemoNodes || (one != nil && changingTree(one)) || (one == nil && changingTree(current[0])) {
 		return nil, nil, false, nil
 	}
 	from := ctx
@@ -447,6 +453,14 @@ func (s *ArgStack) pathMemo(n *PathExpr, ctx *Context, one *xmltree.Node, curren
 func unfinishedTree(n *xmltree.Node) bool {
 	root := n.Root()
 	return root.Streamed() || root.NoAtomicMerge()
+}
+
+// changingTree is unfinishedTree for what depends on the nodes alone, not on where
+// they are: the items of a typed variable, whose collector is no parent of theirs but
+// holds them as if it were, are finished once the value was handed out.
+func changingTree(n *xmltree.Node) bool {
+	root := n.Root()
+	return root.Streamed() || root.Collecting()
 }
 
 // holderMemo is the list of the nodes below one node (and it itself) that have

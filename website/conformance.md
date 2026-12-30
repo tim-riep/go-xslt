@@ -15,8 +15,8 @@ Measured on 2026-12-29 against the suite commits `fddf1cf9` (xslt30-test), `201a
 | XSD 1.0 | [w3c/xsdtests](https://github.com/w3c/xsdtests) | **99.99%** (39,399 of 39,401) |
 | XSD 1.1 | same | **99.99%** (41,550 of 41,553) |
 
-All basic cases written for XSLT 1.0 pass; of the six that fail, three were
-written for 2.0 and three for 3.0.
+All basic cases written for XSLT 1.0 pass; the four that fail
+need the network, XInclude or a date that has gone by.
 
 ## Every failure is documented
 
@@ -27,7 +27,7 @@ listed there makes the test fail.
 
 The remaining failures fall into a few groups:
 
-- cases that need live web pages (they pass when network access is enabled)
+- cases that need live web pages (most of them pass when network access is enabled)
 - cases that contradict the W3C text or another case of the same suite, each
   with the paragraph it contradicts
 - features outside the scope of the engine: XQuery modules, XPath's optional

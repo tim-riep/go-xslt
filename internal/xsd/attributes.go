@@ -173,12 +173,12 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 				if err := s.noteIDValues(u.decl.typ, u.def, el, el); err != nil {
 					return err
 				}
-				s.noteDefaultAttr(el, u.decl.name, u.def, u.decl.typ)
+				s.noteDefaultAttr(el, u.decl.name, u.def, u.decl.typ, u.vcScope)
 			case u.hasFixed:
 				if err := s.noteIDValues(u.decl.typ, u.fixed, el, el); err != nil {
 					return err
 				}
-				s.noteDefaultAttr(el, u.decl.name, u.fixed, u.decl.typ)
+				s.noteDefaultAttr(el, u.decl.name, u.fixed, u.decl.typ, u.vcScope)
 			}
 		}
 	}
@@ -275,26 +275,13 @@ func (ix *attrUseIndex) markPresent(n xname, i int) {
 	ix.seen |= 1 << uint(i)
 }
 
-// presentAt is present(n) for the use at position i, which is named n: its
-// own bit answers at once, and only an unset bit falls back to the scan
-// (another use of the same name may have been the one marked).
+// presentAt reports whether the use at position i, which is named n, was present:
+// no other use has its name (see lookup), so its own mark says it.
 func (ix *attrUseIndex) presentAt(i int, n xname) bool {
-	if ix.seenMap == nil && ix.seen&(1<<uint(i)) != 0 {
-		return true
-	}
-	return ix.present(n)
-}
-
-func (ix *attrUseIndex) present(n xname) bool {
 	if ix.seenMap != nil {
 		return ix.seenMap[n]
 	}
-	for i, u := range ix.uses {
-		if u.decl.name == n && ix.seen&(1<<uint(i)) != 0 {
-			return true
-		}
-	}
-	return false
+	return ix.seen&(1<<uint(i)) != 0
 }
 
 // sameFixed reports whether two fixed value constraints are the same value of

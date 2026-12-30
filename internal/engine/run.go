@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
+	"github.com/tim-riep/go-xslt/internal/xpath"
 	"github.com/tim-riep/go-xslt/internal/xslt"
 )
 
@@ -18,12 +19,21 @@ func toString(v any) string {
 	return fmt.Sprintf("%v", v)
 }
 
+// panicDiag is the diagnostic of a panic: a limit of the engine that is one, or a bug.
+func panicDiag(r any, phase, what string) Diagnostic {
+	if le, ok := r.(xpath.LimitError); ok {
+		return diagFromErr(le, phase)
+	}
+	return Diagnostic{Severity: SeverityError, Code: "INTERNAL", Phase: phase, Message: what + toString(r)}
+}
+
 // run compiles the stylesheet and executes the transformation.
 func run(ctx context.Context, req Request) Result {
-	if d := checkParamExprs(req.ParamExprs); len(d) > 0 {
+	values, d := checkParamExprs(ctx, req.ParamExprs)
+	if len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	opts := compileOptions(req)
+	opts := compileOptions(ctx, req)
 	files := opts.Files
 	if d, ok := useEmbeddedStylesheet(&req, opts); !ok {
 		return Result{Diagnostics: []Diagnostic{d}}
@@ -33,11 +43,13 @@ func run(ctx context.Context, req Request) Result {
 		return Result{Diagnostics: compileDiags(err)}
 	}
 
-	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, Fetcher: files.Network(), Files: files, Limits: req.Limits.internal(), Context: ctx}
+	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, ParamResults: values, Fetcher: files.Network(), Files: files, Limits: req.Limits.internal(), Context: ctx}
 	entry.SourceMemory = xmltree.NewParseMemory()
+	var msgs []string
+	entry.Messages = &msgs
 	rr, terr := ss.TransformEntry(req.Source, entry, req.BaseDir)
 	if terr != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(terr, "run")}}
+		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(terr, "run")}}
 	}
 	res := Result{Output: rr.Output, Encoding: rr.Encoding, Method: rr.Method, Messages: rr.Messages}
 	for _, s := range rr.Secondary {
@@ -45,7 +57,7 @@ func run(ctx context.Context, req Request) Result {
 	}
 	entry.SourceMemory.Release() // the result holds texts only
 	if err := req.Limits.checkOutputSize(0, res); err != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
+		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
 	return res
 }

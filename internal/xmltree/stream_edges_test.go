@@ -135,7 +135,7 @@ func TestStreamSkipSubtreeErrors(t *testing.T) {
 	const dtd = "<!DOCTYPE a [<!ENTITY e 'x'>]>"
 	for src, want := range map[string]string{
 		"<a><b>":                "element <a> is not closed",
-		"<a><b></a>":            "element <a> closed by </b>",
+		"<a><b></a>":            "element <b> closed by </a>",
 		"<a><b><c>&no;</c></b>": "invalid character entity",
 		dtd + "<a k='&e;'><b k='&e;'>&e;</b></c>": "element <a> closed by </c>",
 	} {
@@ -146,8 +146,7 @@ func TestStreamSkipSubtreeErrors(t *testing.T) {
 		if _, err = s.Advance(); err != nil {
 			t.Fatal(err)
 		}
-		// Skipping reads tags without matching those inside, only the
-		// element's own end tag.
+		// What is skipped is checked like everything else.
 		if err = s.SkipSubtree(); err == nil || (!strings.Contains(err.Error(), want) && !strings.Contains(err.Error(), "is not closed")) {
 			t.Errorf("%s: %v, want %s", src, err, want)
 		}

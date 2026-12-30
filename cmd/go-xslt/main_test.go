@@ -47,6 +47,8 @@ func TestCLI(t *testing.T) {
 <xsl:template match="/">embedded</xsl:template></xsl:stylesheet></d>`)
 	out := filepath.Join(dir, "out")
 	nsDoc := write("ns.xml", `<r xmlns="urn:q"/>`)
+	empty := write("empty.xml", " \n")
+	keep := write("keep.xml", "what it was")
 	slow := write("slow.xsl", `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
   <xsl:template name="xsl:initial-template"><xsl:iterate select="1 to 9000000"><xsl:value-of select="."/></xsl:iterate></xsl:template>
 </xsl:stylesheet>`)
@@ -66,11 +68,16 @@ func TestCLI(t *testing.T) {
 		{"valid", []string{"validate", "-x", schema, good}, 0, "valid", ""},
 		{"invalid", []string{"validate", "-x", schema, invalid}, 1, "invalid", "error"},
 		{"hints", []string{"validate", hinted}, 1, "invalid", ""},
-		{"schema error position", []string{"validate", "-xsd", "1.1", "-x", misplaced, small}, 1, "invalid", "schema line 5, column 3: xs:assert is not allowed in an xs:complexType with xs:simpleContent"},
-		{"schema error code", []string{"validate", "-xsd", "1.1", "-x", misplaced, small}, 1, "invalid", "[s4s-elt-invalid-content.1]"},
+		{"schema error position", []string{"validate", "-xsd", "1.1", "-x", misplaced, small}, 1, "not validated", ".xsd:5:3: error: [s4s-elt-invalid-content.1] xs:assert is not allowed in an xs:complexType with xs:simpleContent"},
+		{"schema error code", []string{"validate", "-xsd", "1.1", "-x", misplaced, small}, 1, "not validated", "[s4s-elt-invalid-content.1]"},
 		{"xpath", []string{"xpath", "count(//i), 'x'", src}, 0, "2\nx\n", ""},
 		{"xpath stdin", []string{"xpath", "count(//i)", "-"}, 0, "1\n", ""},
 		{"long flags", []string{"transform", "--stylesheet", style, "--param", "who=all", "--output-dir", out, src}, 0, "hello all (2)", ""},
+		{"empty source", []string{"transform", "-s", style, empty}, 1, "", "empty.xml: error: the source is empty"},
+		{"empty xpath source", []string{"xpath", "1", empty}, 1, "", "empty.xml: error: the source is empty"},
+		{"xpath without source", []string{"xpath", "/a"}, 1, "", "XPDY0002"},
+		{"failed run keeps the file", []string{"transform", "-s", style, "-o", keep, "--param-expr", "who=(", src}, 1, "", "error"},
+		{"what the file holds", []string{"xpath", "unparsed-text('keep.xml')", src}, 0, "what it was\n", ""},
 		{"timeout", []string{"transform", "-s", slow, "--timeout", "1ns"}, 1, "", "stopped"},
 		{"max output", []string{"transform", "-s", style, "--max-output", "3", src}, 1, "", "XPDY0130"},
 		{"xpath typed", []string{"xpath", "-t", "1 + 1"}, 0, "xs:integer\t2", ""},

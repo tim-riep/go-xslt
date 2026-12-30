@@ -38,7 +38,7 @@ const (
 // regex-syntax-0056/0086/0102 and their XSD_1.1 counterparts) tagged with the
 // dependency they need — the QT3 harness now honors a case's own
 // xsd-version dependency (Context.XSDVersion, wired only through
-// fn:matches's compileRegexForXSDVersion so nothing else's grammar choice
+// fn:matches, so that nothing else's grammar choice
 // moves), so BOTH members of each pair now pass rather than exactly one
 // being unwinnable.
 func (g RegexGrammar) strictClasses() bool { return g == GrammarXSD10 }

@@ -40,6 +40,56 @@ type staticModule struct {
 	done bool // numbered: a module still open imports the one being read
 }
 
+// pkgStatics is what the static variables and parameters of ONE package are: their scope
+// is the package (XSLT 3.0 §9.7, "static variables and parameters are private").
+type pkgStatics struct {
+	// staticDecls records the effective binding of each static variable/param
+	// established by the cross-module tree-order pass (staticdecl.go), with
+	// the import precedence that set it. A name present here is already
+	// settled: applyStatic must not overwrite it while walking one module.
+	staticDecls map[string]staticDecl
+	// staticRecs is every static declaration the cross-module pass met, in
+	// stylesheet tree order.
+	staticRecs []staticDeclRec
+	staticBy   map[string]*staticModule // whose declaration of a static name is in scope during that pass
+	// staticUnset names static parameters that were declared with neither a
+	// @select default nor a host-supplied value. Their value is genuinely
+	// UNKNOWN; use-when keeps the historical "" behaviour, but shadow-
+	// attribute expansion (expandShadowAttrs) leaves the written attribute
+	// alone rather than substituting an empty string.
+	staticUnset  map[string]bool
+	staticParams map[string]xpath.Object // static="yes" parameters, for use-when (clark name -> value)
+}
+
+// ownStatics runs load, which reads the modules of a used package, with static names of
+// their own.
+func (c *compiler) ownStatics(load func() error) error {
+	outer, first := c.pkgStatics, len(c.moduleRoots)
+	c.pkgStatics = pkgStatics{}
+	err := load()
+	own := c.pkgStatics
+	c.pkgStatics = outer
+	if c.pkgStaticsOf == nil {
+		c.pkgStaticsOf = map[*xmltree.Node]*pkgStatics{}
+	}
+	for _, r := range c.moduleRoots[first:] {
+		if top := topElement(r); c.pkgStaticsOf[top] == nil { // (else one of a package it uses itself)
+			c.pkgStaticsOf[top] = &own
+		}
+	}
+	return err
+}
+
+// staticsOf gives the static names of the package el is written in.
+func (c *compiler) staticsOf(el *xmltree.Node) *pkgStatics {
+	if c.pkgStaticsOf != nil {
+		if s := c.pkgStaticsOf[topElement(el)]; s != nil {
+			return s
+		}
+	}
+	return &c.pkgStatics
+}
+
 // staticDeclRec is one static variable/parameter declaration, in the order the
 // cross-module walk met it.
 type staticDeclRec struct {
@@ -81,7 +131,7 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 	// excludes all its children too, see applyStatic).
 	{
 		if uw, ok := useWhenAttr(root); ok {
-			env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver()}
+			env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 			use, err := env.evalBool(uw)
 			if err != nil {
 				return errAt(root, "use-when: %v", err)
@@ -105,7 +155,7 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 		switch ch.Local() {
 		case "include", "import":
 			if uw, ok := useWhenAttr(ch); ok {
-				env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+				env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 				use, err := env.evalBool(uw)
 				if err != nil {
 					return errAt(ch, "use-when: %v", err)
@@ -155,7 +205,7 @@ func (c *compiler) recordStaticDecl(ch *xmltree.Node, owner *staticModule) error
 		return nil
 	}
 	if uw, ok := useWhenAttr(ch); ok {
-		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 		use, err := env.evalBool(uw)
 		if err != nil {
 			return errAt(ch, "use-when: %v", err)
@@ -170,14 +220,14 @@ func (c *compiler) recordStaticDecl(ch *xmltree.Node, owner *staticModule) error
 
 	rec := staticDeclRec{key: key, mod: owner, el: ch, kind: ch.Local(), name: name}
 	if sel, ok := c.hostStaticSelect(ch, key); ok {
-		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 		v, err := env.eval(sel)
 		if err != nil {
 			return errAt(ch, "static param %s: %v", name, err)
 		}
 		rec.value = v
 	} else if sel, ok := ch.AttrLocal("select"); ok {
-		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 		v, err := env.eval(sel)
 		if err != nil {
 			return errAt(ch, "static %s %s: %v", ch.Local(), name, err)

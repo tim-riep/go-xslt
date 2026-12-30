@@ -67,6 +67,9 @@ func (n *nestedSheets) keep(e *nestedSheet) {
 // earlier call.
 func (host *xfHost) compile(src, selfPath string, statics map[string]string, cache bool) (*Stylesheet, error) {
 	o := CompileOptions{Files: host.files, Features: host.feat}
+	if host.budget != nil {
+		o.Context = host.budget.ctx
+	}
 	if !cache || host.nested == nil || readsClock([]byte(src)) {
 		return compileModule(src, fileuri.Dir(selfPath), selfPath, statics, host.packages, nil, o)
 	}

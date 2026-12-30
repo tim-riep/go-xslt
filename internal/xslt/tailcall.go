@@ -43,6 +43,7 @@ type tailState struct {
 	mode     string
 	supplied []suppliedParam // read before the body runs, so used again
 	tunnel   map[string]xpath.Object
+	spare    []suppliedParam // an array for supplied, empty and free
 }
 
 // disableTailCalls makes every call an ordinary one, for the tests.
@@ -174,8 +175,9 @@ func (eng *engine) evalTailSequence(n *sequenceInstr, r rt) (xpath.Object, error
 func (eng *engine) evalTail(p *xpath.Parsed, el *xmltree.Node, r rt, t *tailState) (v xpath.Object, args []xpath.Object, err error) {
 	eng.depth++
 	sc := eng.checkoutEvalScratch()
-	if eng.tooDeep() {
+	if !sc.args.Enter(p) || eng.tooDeep() {
 		eng.depth--
+		sc.args.Leave(p)
 		eng.releaseEvalScratch(sc)
 		return nil, nil, fmt.Errorf("err:XPDY0130: evaluation recursion too deep (possible non-terminating stylesheet)")
 	}
@@ -196,6 +198,7 @@ func (eng *engine) evalTail(p *xpath.Parsed, el *xmltree.Node, r rt, t *tailStat
 		eng.errEl = el
 	}
 	eng.depth--
+	sc.args.Leave(p)
 	eng.releaseEvalScratch(sc)
 	if eng.pendingErr != nil {
 		err, eng.pendingErr = eng.pendingErr, nil
@@ -215,7 +218,12 @@ func (eng *engine) runTailTemplate(tmpl *Template, r rt, out *xmltree.Node, supp
 		t.fd, t.tmpl, t.depth, t.args, t.again = nil, tmpl, eng.depth, nil, false
 		v, err := eng.runTemplate(tmpl, r, out, supplied)
 		if err != nil || !t.again {
+			spare := t.supplied
+			clear(spare)
 			*t, eng.curMode = outer, mode
+			if cap(spare) > cap(t.spare) {
+				t.spare = spare
+			}
 			return v, err
 		}
 		supplied = t.supplied
@@ -247,7 +255,11 @@ func (eng *engine) supplyTail(t *tailState, tmpl *Template, w *withParams, tunne
 	var supplied []suppliedParam
 	if w != nil {
 		if supplied = t.supplied; len(supplied) != len(tmpl.params) {
-			supplied = make([]suppliedParam, len(tmpl.params))
+			if k := len(tmpl.params); cap(t.spare) >= k {
+				supplied, t.spare = t.spare[:k], nil
+			} else {
+				supplied = make([]suppliedParam, k)
+			}
 		}
 		clear(supplied)
 		if err := eng.supplyParams(tmpl, w, supplied); err != nil {

@@ -184,7 +184,7 @@ func IsName(s string) bool {
 // (a Name never changes), so it must not outlive the documents whose names it was
 // asked for (ParseMemory).
 type QNames struct {
-	at [16]struct {
+	at [64]struct {
 		name *Name
 		text string
 	}
@@ -193,7 +193,7 @@ type QNames struct {
 // Of returns n.Prefix + ":" + n.Local; the local part is not empty.
 func (c *QNames) Of(n *Name) string {
 	l := n.Local
-	e := &c.at[(len(l)*7+int(l[0])+int(l[len(l)-1]))&15]
+	e := &c.at[(uint(len(l))*7+uint(l[0])+uint(l[len(l)/2])*5+uint(l[len(l)-1])*3)&63]
 	if e.name != n {
 		// (Another Name for the same name: every literal result element of a
 		// stylesheet has its own.)

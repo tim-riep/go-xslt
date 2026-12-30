@@ -8,15 +8,17 @@ import (
 
 // What an arithmetic operator gives to the next one, to a comparison, as the key of a
 // map or as a position is read once and dropped, and so is the typed value of a node
-// among its operands: an xs:integer of 64 bits or an xs:double needs no atom there
+// among its operands: an xs:integer of 64 bits, a compact xs:decimal or an xs:double needs no atom there
 // ($y * 100 + $x + 1 made three, @price * @qty two more than the result).
 
-// A number is the value of an operand: an integer in n, a double in f, or any value in v.
+// A number is the value of an operand: an integer in n, a decimal n / 10^scale, a double
+// in f, or any value in v.
 type number struct {
-	kind numKind
-	n    int64
-	f    float64
-	v    Object // of an operand that had it already, too; else nil
+	kind  numKind
+	scale uint8
+	n     int64
+	f     float64
+	v     Object // of an operand that had it already, too; else nil
 }
 
 type numKind uint8
@@ -25,6 +27,7 @@ const (
 	numOther numKind = iota
 	numInt
 	numDouble
+	numDecimal
 )
 
 // object is the value.
@@ -35,16 +38,54 @@ func (x *number) object() Object {
 			return newIntFast(x.n)
 		case numDouble:
 			return NewDouble(x.f)
+		case numDecimal:
+			return newDecFast(x.n, int(x.scale))
 		}
 	}
 	return x.v
 }
 
 func (x *number) float() float64 {
-	if x.kind == numInt {
+	switch x.kind {
+	case numInt:
 		return float64(x.n)
+	case numDecimal:
+		if f, ok := decFloat(x.n, int(x.scale)); ok {
+			return f
+		}
+		a := Atomic{T: XSdecimal, f: math.Float64frombits(uint64(x.n)), ds: x.scale}
+		return a.Float()
 	}
 	return x.f
+}
+
+// decimal is the value of an operator between two integers or decimals, one of them a
+// decimal or the operator div, where that is a compact decimal (decimalArithFast).
+func (x *number) decimal(op string, y, out *number) (ok bool) {
+	m, s := int64(0), 0
+	switch op {
+	case "+", "-":
+		b := y.n
+		if op == "-" {
+			if b == math.MinInt64 {
+				return false
+			}
+			b = -b
+		}
+		if m, s, ok = decAddRaw(x.n, int(x.scale), b, int(y.scale)); ok {
+			m, s = decNormalize(m, s)
+		}
+	case "*":
+		m, s, ok = decMulRaw(x.n, int(x.scale), y.n, int(y.scale))
+	case "div":
+		if m, s, ok = decDivRaw(x.n, int(x.scale), y.n, int(y.scale)); ok {
+			m, s = decNormalize(m, s)
+		}
+	}
+	if ok {
+		out.kind, out.n, out.scale = numDecimal, m, uint8(s)
+	}
+	return ok
 }
 
 // isArith reports whether e is an arithmetic operator between two operands.
@@ -77,6 +118,8 @@ func evalNumber(e Expr, ctx *Context, x *number) error {
 				x.kind, x.n = numInt, int64(math.Float64bits(a.f))
 			} else if a.T == XSdouble {
 				x.kind, x.f = numDouble, a.f
+			} else if a.T == XSdecimal && a.d == nil {
+				x.kind, x.n, x.scale = numDecimal, int64(math.Float64bits(a.f)), a.ds
 			} else if isIntegerType(a.T) {
 				if n, ok := a.intFast(); ok {
 					x.kind, x.n = numInt, n
@@ -107,7 +150,7 @@ func numberOperand(e Expr, ctx *Context, x *number) error {
 			if ok {
 				keepScratch(ctx, ns)
 				if len(ns) != 1 || !x.ofNode(ns[0]) {
-					x.v = detachNodes(ns)
+					x.v = detached(ns)
 				}
 				return nil
 			}
@@ -167,9 +210,17 @@ func (b *BinaryExpr) number(ctx *Context, out *number) error {
 			if ok = y.n != 0 && y.n != -1; ok {
 				n = x.n % y.n
 			}
+		case "div":
+			if x.decimal(b.Op, &y, out) {
+				return nil
+			}
 		}
 		if ok {
 			out.kind, out.n = numInt, n
+			return nil
+		}
+	case x.kind != numDouble && y.kind != numDouble:
+		if x.kind != numOther && y.kind != numOther && x.decimal(b.Op, &y, out) {
 			return nil
 		}
 	case x.kind != numOther && y.kind != numOther && b.Op != "idiv" && b.Op != "mod":
@@ -215,6 +266,12 @@ func (n *CompareExpr) compareNumbers(ctx *Context) (res, done bool, l, r Object,
 	switch {
 	case x.kind == numInt && y.kind == numInt:
 		return compared(n.Op, x.n, y.n), true, nil, nil, nil
+	case x.kind != numDouble && y.kind != numDouble:
+		if x.kind != numOther && y.kind != numOther {
+			if a, b, _, ok := decAlign(x.n, int(x.scale), y.n, int(y.scale)); ok {
+				return compared(n.Op, a, b), true, nil, nil, nil
+			}
+		}
 	case x.kind != numOther && y.kind != numOther:
 		return compared(n.Op, x.float(), y.float()), true, nil, nil, nil
 	}

@@ -590,7 +590,7 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd, mem *ParseMemory
 		if pendingIsStr {
 			s, pendingStr, pendingIsStr = pendingStr, "", false
 		} else {
-			s = internText(&pendingBuf, &wsRuns)
+			s = internText(tz, &pendingBuf, &wsRuns)
 		}
 		if s == "" {
 			return // <![CDATA[]]>: no text node is empty (XDM 3.1 §6.7)
@@ -698,7 +698,14 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd, mem *ParseMemory
 			// The pass over the attributes for declarations runs only for a
 			// tag that has one (attrNS): nearly every tag has none, and the
 			// pass copied every attribute into its variable.
-			for i := 0; tz.attrNS && i < len(attrs); i++ {
+			if tz.attrNS {
+				// The declarations of an element beside it, once more?
+				if s := tz.knownScope(scope); s != nil {
+					frame, def, scope = s.frame, s.def, s.scope
+					decls = s.nodes(&slab, &ptrSlab)
+				}
+			}
+			for i := 0; tz.attrNS && !tz.names.again && i < len(attrs); i++ {
 				if tz.twice != nil {
 					return nil, &ParseError{Line: line, Col: col, Msg: twiceMsg(tz.twice.raw)}
 				}
@@ -722,7 +729,7 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd, mem *ParseMemory
 					scopes++
 					scope = scopes
 				}
-				uri := wellKnownURI(a.Value)
+				uri := tz.names.declared(a.Value)
 				tz.names.noteDecl(local, uri)
 				frame[local] = uri
 				if local == "" {
@@ -732,6 +739,7 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd, mem *ParseMemory
 					doc.flags &^= nodeFlagNoXSI
 				}
 				decls = append(decls, &Node{Kind: KindNamespace, NameRef: &Name{Local: local}, Value: uri})
+				tz.names.noteScope(par.scope, decls, frame, def, scope)
 			}
 			el := newNode() // zeroed: see flushPending
 			el.Kind, el.Line, el.Col = KindElement, int32(line), int32(col)
@@ -885,7 +893,8 @@ func parseDecoded(src string, strip StripSpaceHook, types *dtd, mem *ParseMemory
 				flushPending()
 			}
 			line, col := 1+nl, startOff-ls+1
-			c := &Node{Kind: KindComment, Value: normalizeLineEnds(tz.str), Line: int32(line), Col: int32(col)}
+			c := newNode()
+			c.Kind, c.Value, c.Line, c.Col = KindComment, normalizeLineEnds(tz.str), int32(line), int32(col)
 			stamp(c)
 			addChild(open[len(open)-1].node, c)
 
@@ -1013,6 +1022,9 @@ func assignOrder(root *Node) {
 				counter++
 			}
 		}
+		if n.Borrowed() {
+			return // the rest is another tree's
+		}
 		for _, a := range n.Attrs {
 			a.order = counter
 			a.tree = tree
@@ -1043,15 +1055,18 @@ const maxInternedWS = 64
 // for reuse. A short run made only of XML whitespace is looked up in (and added
 // to) runs, so repeated indentation allocates once per distinct run, not once
 // per text node.
-func internText(buf *[]byte, runs *wsIntern) string {
+func internText(tz *tokenizer, buf *[]byte, runs *wsIntern) string {
 	b := *buf
 	*buf = b[:0]
 	if len(b) == 0 || len(b) > maxInternedWS {
+		if len(b) < arenaChunk/8 {
+			return tz.arenaString(b)
+		}
 		return string(b)
 	}
 	for _, c := range b {
 		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
-			return string(b)
+			return tz.arenaString(b)
 		}
 	}
 	return runs.get(b)

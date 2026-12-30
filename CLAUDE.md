@@ -430,7 +430,7 @@ Desktop GUI (**run from `desktop/`**):
   character map, no normalization form, an unrestricted encoding, not
   XML 1.1), lets an attribute value or text node be escaped and nothing
   else: a new per-value step must go into BOTH the plain and the general
-  path (`mapChars` → `escapeRepertoire` → `xmlVersion11`) or clear
+  path (`mapChars` → `appendEscaped` → `xmlVersion11`) or clear
   `plain`; a serializer built as a bare literal has it false and takes
   the general path. `serializer.plainText` (plain, the xml method, no
   cdata-section-elements) is the rule for a text node — escaped by
@@ -603,7 +603,8 @@ Desktop GUI (**run from `desktop/`**):
   stream reader does not push it, priming its exit event instead
   (`primed` is a two-slot stack, since the constructor's first event may
   sit above an empty root's exit; `SkipSubtree` drops a primed empty
-  element instead of reading to its end tag) — the tokenizer's own token
+  element instead of reading to its end tag, and checks what it passes over like any other
+  content) — the tokenizer's own token
   stream still has the end tag, which `FuzzTokenizer` and the suites
   compare with encoding/xml. Both readers read a token from the tokenizer's own
   fields (`tz.name`, `tz.attrs`), which hold until its next call; nothing
@@ -710,7 +711,8 @@ Desktop GUI (**run from `desktop/`**):
   `TestEntityExpansionAllocationIsBounded` the bytes allocated.
 - **Cancellation**: `TransformContext`/`TransformToContext`/
   `Stylesheet.TransformContext`/`EvalXPathContext`/`ValidateContext`. The
-  run's `budget` holds the ctx (checked every 1024 steps) and hands XPath an
+  run's `budget` holds the ctx (whose end sets `budget.canceled`, by context.AfterFunc: an
+  atomic flag looked at in every step; `release` ends that) and hands XPath an
   `Interrupt` hook (set on the main eval context in `transform.go`); XPath
   polls it in for/some/every/`!`/predicate loops, range building and inline
   calls (`Context.derive` hands it on). XSD polls per element
@@ -1176,7 +1178,7 @@ Desktop GUI (**run from `desktop/`**):
   shape of a static step union is kept on the `Parsed` (`unionState`,
   decided on first use, after every rewrite a host applies, like `prefVars`),
   and a child or attribute step keeps the plain name test decided for an
-  UNPREFIXED test under one default element namespace (`Step.pnTest`,
+  UNPREFIXED test under one default element namespace (`Step.pnTests`,
   published by `pnState`, claimed by CAS: a compiled expression is shared by
   concurrent runs; another namespace decides afresh, a prefixed test is
   decided per evaluation) — `stepPlainName` is the one reader and writer, and
@@ -1855,7 +1857,7 @@ Desktop GUI (**run from `desktop/`**):
   `knownName.inXML` spares `normalizeIDAttr` and the xml:space test for every
   attribute that is not xml:…. Slabs of nodes or pointers leave room for the
   allocator's 8-byte header (73 nodes, 1023 pointers): a power of two wastes an
-  eighth of the next class. `xsltElemSpecs` is taken apart in `init`; a list
+  eighth of the next class. `xsltElemSpecs` is taken apart on first use; a list
   changed later has no effect. `TestKnownNamesMatchDecoder`.
 - **Round 38's rules** (corrections found by comparing 100,000 generated
   expressions with another processor, each settled by the W3C text).
@@ -2059,7 +2061,7 @@ Desktop GUI (**run from `desktop/`**):
   (`declaredAround` then finds it before an error is reported), never invent one.
   A `PathExpr` and a `Pattern` come with the room for their one step or
   alternative; `vSpec` holds what the tables of validate.go say of an element,
-  taken apart once in `init`. Tests: `TestUndeclaredNamesAreStaticErrors`,
+  taken apart once, on first use. Tests: `TestUndeclaredNamesAreStaticErrors`,
   `TestSeesLocalMatchesWalk`, `TestStandaloneNamesAreChecked`.
 - **Round 47's rules** (identity constraints, compared with a second validator
   on random schemas; Structures 1.1 §3.11.4 and §3.11.5). An absent attribute
@@ -2236,7 +2238,8 @@ Desktop GUI (**run from `desktop/`**):
   `TestStreamedRandomSheetsMatch` (stream_gen_test.go) writes random stylesheets
   and documents and compares the two. After a change to anything streaming run it
   with `STREAM_GEN=100000 STREAM_SEED=n` (a minute), also with `STREAM_SKIP=1`
-  (what the executor alone admits); a new form goes into the generator. A record
+  (what the executor alone admits), `STREAM_MUTATE=1` (documents that are not well-formed) and
+  `STREAM_FALL=1` (also what is not streamed); a new form goes into the generator. A record
   has its ancestors, but no siblings, and an accumulator rule sees a node before
   its content is read: what may ask for more is not streamed. So the patterns of
   groups and of reachable template rules must be `Pattern.Unplaced`, stylesheet
@@ -2921,16 +2924,86 @@ Desktop GUI (**run from `desktop/`**):
   xmltree/borrow.go). Nothing below it may be changed or asked for its parent's place: an
   instruction that changes a copy afterwards sets `patState.lent` to 0 while it copies
   (`execCopyOf` for copy-namespaces="no"), the ChunkWriter does not descend into one, and no
-  expression may ever see a node of a final result. Checked by the same test, which compares
+  expression may see one: content that is looked at although the output state is final
+  (xsl:perform-sort, `$err:value` of a message) is built with `execOwn`. Checked by the same test, which compares
   every address in the source before and after, and by `DOCUMENTS=1` in the DEFAULT mode
   (XSLT30_FULL=1 claims schema awareness, which declines). *xsl:try*
-  takes back the result documents written in it (`undoResults`; XSLT 3.0 §8.3.1): new state
-  that xsl:result-document leaves behind goes into `resultsBefore`. What a failed
+  takes back what an xsl:result-document in it wrote to the principal result (`undoResults`;
+  XSLT 3.0 §8.3.1): new state that one leaves behind goes into `resultsBefore`. A secondary
+  result that was finished before the error stays (try-022). What a failed
   instruction leaves behind is seen by whatever follows its xsl:catch: a cache is filled
   only by what succeeded (an index of xsl:key with nodes missing was taken for a whole one;
   now `keyState.failed`), and `TestTryRestoresTheContext` runs every instruction that
   changes the dynamic context and compares what is seen after it. Tests:
   copyahead_test.go, tryresults_test.go, trystate_test.go.
+- **Round 85's rules.** *A run that is over* (cancelled, or out of steps) has no result:
+  `budget.over` remembers it, `patternAnswer`, xsl:try and the two entry points look at it,
+  for a pattern takes an error for "no match". Every `xpath.Context` made for an expression
+  of the user gets an `Interrupt`: static expressions (`compiler.interrupt`, silent once the
+  compile has ended, since function items of static variables live on), ParamExprs, and the
+  tests and identity constraints of a schema (`xpathInterrupt`, which leaves by a panic: an
+  error would be a false test). `TestCancelledEverywhere` cancels runs that would not
+  end by themselves. The messages of a
+  run that fails are in `Result.Messages` (`Entry.Messages`). ParamExprs are evaluated once
+  (`ParamResults`). A retrieval ends with the call it is made for (`netfetch.Fetcher.Until`, set by
+  `guardUntil`; `Fresh` does not take the ctx along), and whoever takes "not retrieved" for an
+  answer (doc-available, xs:include) relies on the ctx being asked once more at the end.
+  *What small inputs can do*: nesting of expressions times recursion is one count per run
+  (`ArgStack` depth, `maxNesting`), a chain of operators has `maxChain` links, walkers of nested
+  arrays and maps carry their depth; every eighth call of a function that is one expression is
+  a step (`enterCall`), attribute sets count theirs. A constant may be worked out when it is parsed
+  only if it is short (`fixedRange`). In internal/xsd, whatever walks unions, substitution groups,
+  type chains or groups visits each component once (`SimpleType.scan`, `anyBasic`; modelsize.go
+  refuses more than 2^21 particles): a new walk does too (`TestSmallInputsStayBounded`,
+  `TestSmallSchemasStayBounded`, `TestChainOfUnions`). `Guard.clean` gives the path that is judged
+  AND read: never read the one that was asked for.
+  *Static expressions* (§9.7): their functions are those of `staticEnv.HostFuncArity` and
+  XPath's; the value of a static variable is worked out once and is the one the run sees
+  (`settleStaticDecl`), unless a function item is in it: that holds the counters, the documents
+  and the cancellation of the compile, so every run makes its own (`hasFunction`,
+  `TestStaticValuesOfConcurrentRuns`, with -race); one current time for all of them
+  (`compiler.now`).
+  *Tables* that only some runs need (functions, schema for schemas, elements of XSLT, regular
+  expressions: internal/lazyre) are made on first use, under a sync.Once: none goes back into `init`.
+  *Assertions* (internal/xsd): `xpath.ReadsOf` says what a test can read below its element, and
+  `assertTree` copies no more. A new kind of expression, step or function says "all" there until
+  it is listed (`TestAssertionCopiesMatchWholeOnes`, `ASSERT_GEN=40000 ASSERT_SEED=n`).
+  *Lax validation* goes on below an element that nothing declares (§25.4.1.1), but without any
+  imported schema nothing is assessed and nothing annotated (stream-013).
+  *Streaming*: what a skipped subtree holds is checked for well-formedness; a predicate is
+  streamed only if it cannot be a number (`Parsed.YesNo`); a node copied out of a record carries
+  its accumulator values (`Carried`); `nodeFlagIncomplete` marks what is not read or not finished
+  yet, a collector being filled included (`FinishCollector`), and `changingTree` keeps every memo
+  away from it.
+  *Shorter ways in internal/xpath*: `GrowAs`/`Grown` (growas.go) lengthen a typed list in place
+  for its next version, `sortkeys.go` compares columns of one type, regex_table.go and
+  regex_row.go answer patterns that are a set, or a row of sets, of characters without RE2 (a row
+  only where every repetition ends for certain: `runeSet.meets`), and all of them must give what
+  the general way gives (round85_test.go, growas_test.go, regex_row_test.go). `setOf(n)` is a
+  `NodeSet` of one node as an Object, in ONE allocation; its array is read only like every set
+  handed out. `asObject` as destination of `evalPathInto` allows it.
+  *Texts put together* from several xsl:value-of or literal texts in the final result live in a
+  `TextArena` (xmltree): only the last value may grow, and a node's older value stays as it was.
+  `nameResult` keeps the strings of fn:name by the name's pointer.
+  *Memory* (internal/xmltree/maxstring.go, internal/xpath/maxstring.go): a process that runs out
+  of it cannot be recovered, and a short expression doubles a value forty times over. Whatever
+  puts strings together asks `xmltree.CheckString` BEFORE it makes the result, whatever puts
+  sequences or arrays together `checkJoined`; both panic with a `LimitError`, which the
+  facades (`panicDiag`) report as XPDY0130 and no xsl:try catches. A product of integers, and
+  any arithmetic of decimals, beyond `maxNumberBits` is FOAR0002. `TestLongestString`,
+  `TestLongestNumber`, `TestLongestStringDiagnostics`.
+  *Packages* (XSLT 3.0 §3.5, §3.6): each has static variables of its own
+  (`pkgStatics`, `staticsOf`); the types of an overriding component are compared by
+  `SameSeqType`/`identicalTypes` (§3.5.3.3), never by their text; `overridesFunction` says
+  where `xsl:original` may be called; an abstract component has parameters at most
+  (`checkAbstract`; white space is no content); a function is visible to xsl:evaluate if its
+  package `shows` it. `checkUseAccumulators` (XTSE3300) asks at the end that every accumulator
+  named exists, never that it is streamable: the W3C suite names others.
+  *Constructor functions* of the types a schema declares are looked for wherever functions are
+  (`schemaConstructor`: function-available, function-lookup, `name#1`), and `Q{}t(…)` keeps its
+  empty namespace. *Lax assessment* of an undeclared element checks its attributes too
+  (`laxAssessSubtree` with `laxType`; laxassess_test.go).
+  A terminating message is evaluated once (`msgFailed`). Tests: pkgrules_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

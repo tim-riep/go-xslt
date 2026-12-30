@@ -68,16 +68,8 @@ func sourceURIOf(s string) string {
 	if s == "" {
 		return ""
 	}
-	if i := strings.IndexByte(s, ':'); i >= 2 {
-		isScheme := s[0] >= 'A' && s[0] <= 'Z' || s[0] >= 'a' && s[0] <= 'z'
-		for _, c := range s[:i] {
-			if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.') {
-				isScheme = false
-			}
-		}
-		if isScheme {
-			return s
-		}
+	if fileuri.HasScheme(s) {
+		return s
 	}
 	abs, err := filepath.Abs(s)
 	if err != nil {
@@ -101,7 +93,10 @@ func (r *standaloneResolver) located(uri string) (loc string, net, known bool) {
 	return loc, netfetch.IsNetworkURI(loc), loc != uri
 }
 
-func (r *standaloneResolver) ResolveText(uri string) (string, bool) {
+func (r *standaloneResolver) ResolveText(uri string) (string, bool) { return r.ResolveTextIn(uri, "") }
+
+// ResolveTextIn is ResolveText with the encoding a caller names.
+func (r *standaloneResolver) ResolveTextIn(uri, encoding string) (string, bool) {
 	uri, net, known := r.located(uri)
 	if net {
 		resp, err := r.net.Fetch(uri)
@@ -109,7 +104,10 @@ func (r *standaloneResolver) ResolveText(uri string) (string, bool) {
 			r.why = err
 			return "", false
 		}
-		return xmltree.DecodeRetrievedTextAs(resp.Body, resp.Charset), true
+		if encoding == "" || resp.Charset != "" { // ("external encoding information" comes first)
+			return xmltree.DecodeRetrievedTextAs(resp.Body, resp.Charset), true
+		}
+		return r.decodeIn(resp.Body, encoding)
 	}
 	if r.noDisk && !known {
 		r.why = errNoBaseDir
@@ -120,7 +118,19 @@ func (r *standaloneResolver) ResolveText(uri string) (string, bool) {
 		r.why = fsaccess.Reason(err)
 		return "", false
 	}
+	if encoding != "" {
+		return r.decodeIn(b, encoding)
+	}
 	return xmltree.DecodeRetrievedText(b), true
+}
+
+// decodeIn is the text b in the encoding a caller names.
+func (r *standaloneResolver) decodeIn(b []byte, encoding string) (string, bool) {
+	s, err := xmltree.DecodeTextIn(b, encoding)
+	if err != nil {
+		r.why = err
+	}
+	return s, err == nil
 }
 
 func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {

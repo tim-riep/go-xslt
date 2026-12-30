@@ -357,7 +357,9 @@ func evalSimpleAssertions(asserts []*assertion, value xpath.Object) error {
 			NoFocus:       true,
 		})
 		if err != nil || !holds(obj) {
-			e := invalidf("cvc-assertions-valid", "assertion on the value failed")
+			e := withMore(invalidf("cvc-assertions-valid", "assertion on the value failed"), func() string {
+				return ": " + a.test.Text()
+			})
 			e.msgs = a.msgs
 			return e
 		}
@@ -368,7 +370,7 @@ func evalSimpleAssertions(asserts []*assertion, value xpath.Object) error {
 // effectiveAsserts collects the assertions of a complex type and its base chain.
 func (s *Schema) effectiveAsserts(ct *ComplexType) []*assertion {
 	var out []*assertion
-	for c, n := ct, 0; c != nil && n < 64; n++ {
+	for c, n := ct, 0; c != nil && n < maxDerivation; n++ {
 		out = append(out, c.asserts...)
 		base, ok := c.baseType.(*ComplexType)
 		if !ok || c.derivation == "" {
@@ -391,9 +393,13 @@ func (s *Schema) effectiveAsserts(ct *ComplexType) []*assertion {
 // the next element's copy is carved from the same memory. The first walk
 // also looks up each node's typed-XDM annotation and leaves it in sc.annos
 // for the second, in the same order, so a node is looked up once.
-func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node {
+func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch, reads *xpath.Reads) *xmltree.Node {
+	whole := reads == nil
+	if whole {
+		reads = wholeElement
+	}
 	c := assertCopier{s: s, el: el, annos: sc.annos[:0], defaults: len(s.nodeDefaults) > 0, supplied: len(s.suppliedText) > 0}
-	c.count(el)
+	c.count(el, reads)
 	sc.annos = c.annos
 	c.alloc = &sc.tree
 	// The tree is DETACHED, so namespace bindings declared on ANCESTORS of
@@ -401,7 +407,9 @@ func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node
 	// bindings (QName-typed content — assert024's @name — resolves against
 	// them). They are the same for all children of one parent.
 	var above []xmltree.Name
-	if !el.NSBarrier() && el.Parent != nil {
+	// Tests that read a known part of the tree look at them only through the value
+	// of a QName.
+	if (whole || c.qnames) && !el.NSBarrier() && el.Parent != nil {
 		if sc.nsParent != el.Parent {
 			sc.nsParent, sc.nsScope = el.Parent, scopeOf(el.Parent, sc.nsScope[:0])
 			sc.nsNames = make([]xmltree.Name, len(sc.nsScope)) // the names of the nodes, shared by their trees
@@ -420,7 +428,7 @@ func (s *Schema) assertTree(el *xmltree.Node, sc *validateScratch) *xmltree.Node
 		el.OwnNSDecls() // they go into one list with nodes made here
 	}
 	c.alloc.Reset(c.nodes, c.ptrs, c.exts)
-	root := c.clone(el)
+	root := c.clone(el, reads)
 	if len(above) > 0 {
 		own := root.NSDecls()
 		all := append(c.alloc.Ptrs(len(own)+len(above)), own...)
@@ -462,6 +470,9 @@ func scopeOf(el *xmltree.Node, out []xmltree.Name) []xmltree.Name {
 	return out
 }
 
+// wholeElement stands for tests of which it is not known what they read.
+var wholeElement = &xpath.Reads{All: true, Attrs: true}
+
 // assertCopier is the state of assertTree's two walks: count sizes the
 // allocator and leaves each annotated node's annotation in annos, clone
 // reads them back in the same order (k). A struct with methods, not a pair
@@ -473,6 +484,7 @@ type assertCopier struct {
 	nodes, ptrs, exts int
 	defaults          bool // s.nodeDefaults has entries
 	supplied          bool // s.suppliedText has entries
+	qnames            bool // a value is a QName
 	shift             int  // the text nodes clone has supplied so far
 	alloc             *xmltree.TreeAlloc
 	k                 int // the next entry of annos: clone visits in count's order
@@ -489,34 +501,61 @@ func (c *assertCopier) note(n *xmltree.Node) {
 	c.annos = append(c.annos, a)
 	if a.prim != 0 {
 		c.exts++
+		if at := xpath.AtomType(a.prim); at == xpath.XSqname || at == xpath.XSnotation {
+			c.qnames = true
+		}
 	}
 }
 
-func (c *assertCopier) count(n *xmltree.Node) {
+// count sizes the copy of n, of which r says what is read.
+func (c *assertCopier) count(n *xmltree.Node, r *xpath.Reads) {
 	// Only elements and attributes are ever annotated (annotateAssertType),
 	// so a text node is not looked up — and clone reads annos for the same
 	// nodes, in the same order.
 	if n != c.el && n.Kind == xmltree.KindElement {
 		c.note(n)
 	}
-	attrs := len(n.Attrs)
-	for _, at := range n.Attrs {
-		c.note(at)
+	c.nodes++
+	if r.Attrs {
+		attrs := len(n.Attrs)
+		for _, at := range n.Attrs {
+			c.note(at)
+		}
+		if c.defaults {
+			d := len(c.s.nodeDefaults[n])
+			for _, a := range c.s.nodeDefaults[n] { // (they never pass note)
+				if holdsQName(simpleContentType(a.typ)) {
+					c.qnames = true
+				}
+			}
+			attrs += d
+			c.exts += d
+		}
+		c.nodes += attrs
+		c.ptrs += attrs
 	}
-	if c.defaults {
-		d := len(c.s.nodeDefaults[n])
-		attrs += d
-		c.exts += d
-	}
-	c.nodes += 1 + attrs
-	c.ptrs += attrs
 	kids := 0
+	if !r.All {
+		if len(r.Kids) > 0 {
+			for _, ch := range n.Children {
+				if ch.Kind != xmltree.KindElement {
+					continue
+				}
+				if kr := r.Kid(ch.Local()); kr != nil {
+					kids++
+					c.count(ch, kr)
+				}
+			}
+			c.ptrs += kids
+		}
+		return
+	}
 	for _, ch := range n.Children {
 		if ch.Kind == xmltree.KindComment || ch.Kind == xmltree.KindPI {
 			continue
 		}
 		kids++
-		c.count(ch)
+		c.count(ch, r)
 	}
 	if kids == 0 && c.supplied && c.s.suppliedText[n] != "" {
 		kids = 1
@@ -525,7 +564,7 @@ func (c *assertCopier) count(n *xmltree.Node) {
 	c.ptrs += kids
 }
 
-func (c *assertCopier) clone(n *xmltree.Node) *xmltree.Node {
+func (c *assertCopier) clone(n *xmltree.Node, r *xpath.Reads) *xmltree.Node {
 	s, alloc := c.s, c.alloc
 	cp := alloc.Node()
 	// The fields that identify the node; Parent, Children and Attrs are
@@ -542,56 +581,61 @@ func (c *assertCopier) clone(n *xmltree.Node) *xmltree.Node {
 	if own.prim == 0 {
 		cp.CloneExt() // annotateAssertNode below gives an annotated clone its own
 	}
-	// Attributes the element OMITTED but whose use carries a default or
-	// fixed value constraint (cvc-complex-type.4) are part of the
-	// post-schema-validation element the assertion is evaluated against —
-	// validateAttributes has already recorded them for this element, and
-	// it runs before checkAsserts.
-	//
-	// The W3C's own schema-for-xslt30.xsd settles that reading for this
-	// engine: xsl:number declares level with default="single" and then
-	// asserts `normalize-space(@level)='single'` whenever @value is
-	// present, which is its way of spelling "@level was not written". A
-	// plain <xsl:number value="$x"/> — legal XSLT, and used three times in
-	// the Recommendation's OWN examples — can satisfy that assertion only
-	// if the default is visible to it.
-	var defaults []defaultAttr
-	if c.defaults {
-		defaults = s.nodeDefaults[n]
-	}
-	// Attributes are VALUE-cloned so their typed-XDM annotation lives
-	// only on the assertion tree (assert_002/018, d4_3_15v02/v11: a
-	// validated @length atomizes as its declared type, not untyped).
-	cp.Attrs = alloc.Ptrs(len(n.Attrs) + len(defaults))
-	for _, at := range n.Attrs {
-		ac := alloc.Node()
-		ac.CopyIdentity(at)
-		if c.shift > 0 {
-			xmltree.SetOrder(ac, at.Order()+c.shift, at.Tree())
+	if r.Attrs {
+		// Attributes the element OMITTED but whose use carries a default or
+		// fixed value constraint (cvc-complex-type.4) are part of the
+		// post-schema-validation element the assertion is evaluated against —
+		// validateAttributes has already recorded them for this element, and
+		// it runs before checkAsserts.
+		//
+		// The W3C's own schema-for-xslt30.xsd settles that reading for this
+		// engine: xsl:number declares level with default="single" and then
+		// asserts `normalize-space(@level)='single'` whenever @value is
+		// present, which is its way of spelling "@level was not written". A
+		// plain <xsl:number value="$x"/> — legal XSLT, and used three times in
+		// the Recommendation's OWN examples — can satisfy that assertion only
+		// if the default is visible to it.
+		var defaults []defaultAttr
+		if c.defaults {
+			defaults = s.nodeDefaults[n]
 		}
-		ac.Parent = cp
-		if a := c.annos[c.k]; a.prim == 0 {
-			ac.CloneExt()
-		} else {
-			s.annotateAssertNode(ac, at, a, alloc)
+		// Attributes are VALUE-cloned so their typed-XDM annotation lives
+		// only on the assertion tree (assert_002/018, d4_3_15v02/v11: a
+		// validated @length atomizes as its declared type, not untyped).
+		cp.Attrs = alloc.Ptrs(len(n.Attrs) + len(defaults))
+		for _, at := range n.Attrs {
+			ac := alloc.Node()
+			ac.CopyIdentity(at)
+			if c.shift > 0 {
+				xmltree.SetOrder(ac, at.Order()+c.shift, at.Tree())
+			}
+			ac.Parent = cp
+			if a := c.annos[c.k]; a.prim == 0 {
+				ac.CloneExt()
+			} else {
+				s.annotateAssertNode(ac, at, a, alloc)
+			}
+			c.k++
+			cp.Attrs = append(cp.Attrs, ac)
 		}
-		c.k++
-		cp.Attrs = append(cp.Attrs, ac)
-	}
-	for _, d := range defaults {
-		if _, exists := n.Attr(d.name.Space, d.name.Local); exists {
-			continue
+		for _, d := range defaults {
+			if _, exists := n.Attr(d.name.Space, d.name.Local); exists {
+				continue
+			}
+			ac := alloc.Node()
+			ac.Kind = xmltree.KindAttribute
+			ac.NameRef = &xmltree.Name{Space: d.name.Space, Local: d.name.Local}
+			ac.Value = d.value
+			ac.Parent = cp
+			alloc.Ext(ac)
+			if d.scope != nil {
+				bindDefault(cp, n, d)
+			}
+			ac.SetTypeAnno(int32(typeAnnoForNode(d.typ, ac)))
+			ac.SetListTyped(listTypedFor(d.typ))
+			ac.SetListItemType(s.listItemTypeName(d.typ))
+			cp.Attrs = append(cp.Attrs, ac)
 		}
-		ac := alloc.Node()
-		ac.Kind = xmltree.KindAttribute
-		ac.NameRef = &xmltree.Name{Space: d.name.Space, Local: d.name.Local}
-		ac.Value = d.value
-		ac.Parent = cp
-		alloc.Ext(ac)
-		ac.SetTypeAnno(int32(typeAnnoForNode(d.typ, ac)))
-		ac.SetListTyped(listTypedFor(d.typ))
-		ac.SetListItemType(s.listItemTypeName(d.typ))
-		cp.Attrs = append(cp.Attrs, ac)
 	}
 	// Typed-XDM view (§3.13.4.1): an already-validated simple-typed
 	// DESCENDANT atomizes to its typed value (assert018 data(d),
@@ -602,6 +646,12 @@ func (c *assertCopier) clone(n *xmltree.Node) *xmltree.Node {
 	// node's lookup is skipped.
 	if n != c.el && n.Kind == xmltree.KindElement {
 		s.annotateAssertNode(cp, n, own, alloc)
+	}
+	if !r.All {
+		if len(r.Kids) > 0 {
+			c.cloneRead(n, cp, r)
+		}
+		return cp
 	}
 	kids := 0
 	for _, ch := range n.Children {
@@ -615,7 +665,7 @@ func (c *assertCopier) clone(n *xmltree.Node) *xmltree.Node {
 			if ch.Kind == xmltree.KindComment || ch.Kind == xmltree.KindPI {
 				continue
 			}
-			c2 := c.clone(ch)
+			c2 := c.clone(ch, r)
 			c2.Parent = cp
 			cp.Children = append(cp.Children, c2)
 		}
@@ -625,6 +675,27 @@ func (c *assertCopier) clone(n *xmltree.Node) *xmltree.Node {
 		}
 	}
 	return cp
+}
+
+// cloneRead gives cp, the copy of n, those of n's children that are read.
+func (c *assertCopier) cloneRead(n, cp *xmltree.Node, r *xpath.Reads) {
+	kids := 0
+	for _, ch := range n.Children {
+		if ch.Kind == xmltree.KindElement && r.Kid(ch.Local()) != nil {
+			kids++
+		}
+	}
+	cp.Children = c.alloc.Ptrs(kids)
+	for _, ch := range n.Children {
+		if ch.Kind != xmltree.KindElement {
+			continue
+		}
+		if kr := r.Kid(ch.Local()); kr != nil {
+			c2 := c.clone(ch, kr)
+			c2.Parent = cp
+			cp.Children = append(cp.Children, c2)
+		}
+	}
 }
 
 // suppliedNode is the text node for the value a value constraint supplied as
@@ -707,7 +778,7 @@ func (s *Schema) checkAssertsIn(ct *ComplexType, el *xmltree.Node, cm *childMode
 		sc = &validateScratch{}
 	}
 	sc.busy = true
-	err := s.evalAsserts(asserts, el, value, sc)
+	err := s.evalAsserts(asserts, el, value, sc, cm.reads)
 	sc.busy = false
 	return err
 }
@@ -718,9 +789,9 @@ var assertStackMin = 64
 
 // evalAsserts runs asserts against the detached copy of el, with $value
 // bound to value.
-func (s *Schema) evalAsserts(asserts []*assertion, el *xmltree.Node, value xpath.Object, sc *validateScratch) error {
+func (s *Schema) evalAsserts(asserts []*assertion, el *xmltree.Node, value xpath.Object, sc *validateScratch, reads *xpath.Reads) error {
 	orig := el
-	el = s.assertTree(el, sc)
+	el = s.assertTree(el, sc, reads)
 	args := s.argStack()
 	if len(sc.annos) >= assertStackMin {
 		// A large tree has a stack of its own, which remembers what was
@@ -744,6 +815,7 @@ func (s *Schema) evalAsserts(asserts []*assertion, el *xmltree.Node, value xpath
 			Vars:          vars,
 			RootlessTree:  true,
 			ArgStack:      args,
+			Interrupt:     s.xpathInterrupt,
 		}
 		obj, err := a.test.Eval(ctx)
 		if err != nil {
@@ -751,13 +823,13 @@ func (s *Schema) evalAsserts(asserts []*assertion, el *xmltree.Node, value xpath
 			// (§3.13.4.1): the rootless-tree '/' error (d4_3_15ii31/ii32),
 			// division by zero (assert012), an unavailable doc() (assert011
 			// expects BOTH instances invalid).
-			if cont, ret := s.failAssert(a, orig); !cont {
+			if cont, ret := s.failAssert(a, orig, err); !cont {
 				return ret
 			}
 			continue
 		}
 		if !holds(obj) {
-			if cont, ret := s.failAssert(a, orig); !cont {
+			if cont, ret := s.failAssert(a, orig, nil); !cont {
 				return ret
 			}
 		}
@@ -857,6 +929,7 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) Type
 			NS:            xsdNS(alt.ns),
 			DefaultElemNS: alt.defaultNS,
 			ArgStack:      s.argStack(),
+			Interrupt:     s.xpathInterrupt,
 		}
 		if alt.apart {
 			if alone == nil {
@@ -876,4 +949,36 @@ func (s *Schema) selectAlternativeType(decl *ElementDecl, el *xmltree.Node) Type
 		}
 	}
 	return nil
+}
+
+// disableReads copies the whole element for every assertion (tests).
+var disableReads bool
+
+// readsOf is what the assertions read of their element.
+func readsOf(asserts []*assertion) *xpath.Reads {
+	if len(asserts) == 0 || disableReads {
+		return nil
+	}
+	tests := make([]*xpath.Parsed, len(asserts))
+	for i, a := range asserts {
+		tests[i] = a.test
+	}
+	return xpath.ReadsOf(tests...)
+}
+
+// bindDefault declares on cp, the copy of n, the prefixes in the value of a defaulted
+// attribute that n does not know: the value is the one the schema means.
+func bindDefault(cp, n *xmltree.Node, d defaultAttr) {
+	for _, tok := range xmltree.Fields(d.value) {
+		pre, _, ok := strings.Cut(tok, ":")
+		if !ok {
+			continue
+		}
+		if _, known := n.LookupPrefix(pre); known {
+			continue
+		}
+		if uri, ok := d.scope.LookupPrefix(pre); ok {
+			cp.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: pre}, Value: uri, Parent: cp})
+		}
+	}
 }

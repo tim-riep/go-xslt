@@ -10,6 +10,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,6 +77,13 @@ func FileGuard(s Security, baseDir string) *fsaccess.Guard {
 		g = g.WithCatalog(catalog.Load(s.Catalogs))
 	}
 	return g.WithNetwork(s.fetcher())
+}
+
+// guardUntil is FileGuard for a call that ends with ctx: so do its retrievals.
+func guardUntil(ctx context.Context, s Security, baseDir string) *fsaccess.Guard {
+	g := FileGuard(s, baseDir)
+	g.Network().Until(ctx)
+	return g
 }
 
 // fetcher is the per-run retriever for s, nil when s allows no network access.
@@ -223,12 +232,16 @@ func (lw *limitWriter) Write(p []byte) (int, error) {
 // checkParamExprs reports an expression of ParamExprs that does not
 // evaluate. The engine would otherwise fall back to the Params text for it
 // without a word; it evaluates them the same way, without a context item.
-func checkParamExprs(exprs map[string]string) []Diagnostic {
+func checkParamExprs(ctx context.Context, exprs map[string]string) (map[string]xpath.Object, []Diagnostic) {
+	if len(exprs) == 0 {
+		return nil, nil
+	}
 	var diags []Diagnostic
-	for name, expr := range exprs {
-		p, err := xpath.Parse(expr)
+	values := make(map[string]xpath.Object, len(exprs))
+	for _, name := range slices.Sorted(maps.Keys(exprs)) {
+		p, err := xpath.Parse(exprs[name])
 		if err == nil {
-			_, err = p.Eval(&xpath.Context{NoFocus: true})
+			values[name], err = p.Eval(&xpath.Context{NoFocus: true, Interrupt: interrupt(ctx)})
 		}
 		if err != nil {
 			d := xpathDiag("parse", err)
@@ -239,7 +252,23 @@ func checkParamExprs(exprs map[string]string) []Diagnostic {
 			diags = append(diags, d)
 		}
 	}
-	return diags
+	return values, diags
+}
+
+// interrupt is the Interrupt hook of an XPath evaluation under ctx: nil where it
+// can never be cancelled.
+func interrupt(ctx context.Context) func() error {
+	if ctx.Done() == nil {
+		return nil
+	}
+	polls := 0
+	return func() error {
+		polls++
+		if polls&1023 == 0 && ctx.Err() != nil {
+			return fmt.Errorf("evaluation stopped: %w", ctx.Err())
+		}
+		return nil
+	}
 }
 
 func (l Limits) internal() xslt.Limits {
@@ -270,16 +299,17 @@ type Features struct {
 }
 
 // compileOptions are the internal compile settings for a request.
-func compileOptions(req Request) xslt.CompileOptions {
+func compileOptions(ctx context.Context, req Request) xslt.CompileOptions {
 	feat := req.Features
 	var pkgs []xslt.PackageSource
 	for _, p := range req.Packages {
 		pkgs = append(pkgs, xslt.PackageSource{Name: p.Name, Version: p.Version, Path: p.Path})
 	}
 	return xslt.CompileOptions{
-		Files:     FileGuard(req.Security, req.BaseDir),
+		Files:     guardUntil(ctx, req.Security, req.BaseDir),
 		Packages:  pkgs,
 		AllErrors: true,
+		Context:   ctx,
 		URI:       sourceURIOf(req.StylesheetURI),
 
 		StaticParams: staticParams(req),
@@ -418,12 +448,7 @@ func TransformContext(ctx context.Context, req Request) (res Result) {
 	start := time.Now()
 	defer func() {
 		if r := recover(); r != nil {
-			res.Diagnostics = append(res.Diagnostics, Diagnostic{
-				Severity: SeverityError,
-				Code:     "INTERNAL",
-				Phase:    "run",
-				Message:  "internal engine error: " + toString(r),
-			})
+			res.Diagnostics = append(res.Diagnostics, panicDiag(r, "run", "internal engine error: "))
 		}
 		res.DurationMs = time.Since(start).Milliseconds()
 	}()

@@ -20,6 +20,8 @@ type ParseMemory struct {
 	ptrs  []*Node
 	used  int // how many of both the document was given
 
+	uris *URIs // see SetURIs
+
 	child []*Node // the stack children are collected on
 
 	attrs    []xml.Attr // of the tokenizer
@@ -34,6 +36,8 @@ type ParseMemory struct {
 	usedKnown bool
 	usedShare bool
 	usedSlots bool
+	// How many of known and shared, at their ends, no document has touched.
+	leftKnown, leftShared int
 
 	// made is what a NodeAlloc takes (NodeAlloc.In): the nodes of a result tree
 	// of which only the text is wanted.
@@ -41,6 +45,41 @@ type ParseMemory struct {
 		nodes keptSlabs[Node]
 		lists keptSlabs[*Node]
 	}
+}
+
+// URIs holds one string for each namespace URI, so that comparing the names of the
+// documents parsed with it ends at the pointer.
+type URIs struct {
+	known  map[string]string
+	frozen bool // read by several documents at a time: nothing is added any more
+}
+
+// Intern returns the one string for uri; a frozen set gives one it does not know back.
+func (u *URIs) Intern(uri string) string {
+	if v, ok := u.known[uri]; ok {
+		return v
+	}
+	uri = wellKnownURI(uri)
+	if !u.frozen {
+		if u.known == nil {
+			u.known = map[string]string{}
+		}
+		u.known[uri] = uri
+	}
+	return uri
+}
+
+// Freeze ends the additions.
+func (u *URIs) Freeze() { u.frozen = true }
+
+// SetURIs has the namespace URIs of the next document taken from u, until Release.
+func (m *ParseMemory) SetURIs(u *URIs) { m.uris = u }
+
+func (t *nameTable) declared(uri string) string {
+	if t.mem != nil && t.mem.uris != nil {
+		return t.mem.uris.Intern(uri)
+	}
+	return wellKnownURI(uri)
 }
 
 // keptSlabs are slabs used again in the order they were made in.
@@ -131,6 +170,15 @@ func (m *ParseMemory) takeBack(tz *tokenizer, child []*Node) {
 		return
 	}
 	m.attrs, m.tagAttrs, m.buf, m.child = tz.attrs, tz.tagAttrs, tz.buf, child
+	m.leftKnown, m.leftShared = restOf(m.known, tz.names.known), restOf(m.shared, tz.names.shared)
+}
+
+// restOf returns the length of rest if it is the end of slab, else 0.
+func restOf[T any](slab, rest []T) int {
+	if len(rest) == 0 || len(rest) > len(slab) || &rest[0] != &slab[len(slab)-len(rest)] {
+		return 0
+	}
+	return len(rest)
 }
 
 // slabs sets the first slabs for the document src: zero nodes, and room for
@@ -165,6 +213,7 @@ func (m *ParseMemory) slabs(src string, nodes *[]Node, ptrs *[]*Node) {
 
 // Release lets go of every document parsed in m and gives m back.
 func (m *ParseMemory) Release() {
+	m.uris = nil
 	if poisonParseMemory {
 		for i := range m.nodes {
 			m.nodes[i] = Node{Kind: 99, NameRef: &Name{Space: "released", Local: "released"}, Value: "released"}
@@ -183,15 +232,16 @@ func (m *ParseMemory) Release() {
 	m.made.lists.release()
 	m.child = emptied(m.child)
 	if m.usedKnown {
-		clear(m.known)
+		clear(m.known[:len(m.known)-m.leftKnown])
 	}
 	if m.usedShare {
-		clear(m.shared)
+		clear(m.shared[:len(m.shared)-m.leftShared])
 	}
 	if m.usedSlots {
 		clear(m.slots)
 	}
 	m.usedKnown, m.usedShare, m.usedSlots = false, false, false
+	m.leftKnown, m.leftShared = 0, 0
 	m.attrs, m.tagAttrs, m.buf = emptied(m.attrs), emptied(m.tagAttrs), emptied(m.buf)
 	parseMemory.Put(m)
 }

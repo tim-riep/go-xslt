@@ -162,7 +162,7 @@ func log10(x float64) float64 {
 // pow is x**y; math.Pow has the special cases.
 func pow(x, y float64) float64 {
 	whole := y == math.Trunc(y)
-	if x == 0 || y == 0 || x == 1 || y == 1 || !whole && x < 0 ||
+	if x == 0 || y == 0 || x == 1 || x == -1 || y == 1 || !whole && x < 0 ||
 		!(math.Abs(x) <= math.MaxFloat64 && math.Abs(y) <= math.MaxFloat64) {
 		return math.Pow(x, y)
 	}

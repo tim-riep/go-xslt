@@ -110,7 +110,7 @@ func (c *collector) sorted() []Error {
 // assessDeclaredChildren validates the children of an element whose content
 // model did not match, as far as their declarations can be told by name.
 // It reports whether every child could be assigned.
-func (s *Schema) assessDeclaredChildren(ct *ComplexType, kids []*xmltree.Node, scopes map[xname]*keyTable) (all bool, err error) {
+func (s *Schema) assessDeclaredChildren(ct *ComplexType, kids []*xmltree.Node) (all bool, err error) {
 	p := s.effectiveParticle(ct)
 	decls := map[xname]*ElementDecl{}
 	s.contentDecls(p, decls)
@@ -134,13 +134,13 @@ func (s *Schema) assessDeclaredChildren(ct *ComplexType, kids []*xmltree.Node, s
 			all = false
 			// What a wildcard would take is assessed as if it had.
 			if g := s.elements[nn]; g != nil && (matchesAnyWildcard(cm.laxWc, nn) || matchesAnyWildcard(cm.strictWc, nn)) {
-				if cont, ret := s.soft(s.validateElementAgainst(g, kid, scopes), kid); !cont && ret != nil {
+				if cont, ret := s.soft(s.validateElementAgainst(g, kid), kid); !cont && ret != nil {
 					return false, ret
 				}
 			}
 			continue
 		}
-		if e := s.validateElementAgainst(d, kid, scopes, fixed[nn]...); e != nil {
+		if e := s.validateElementAgainst(d, kid, fixed[nn]...); e != nil {
 			if e == errStopped {
 				return false, e
 			}
@@ -155,11 +155,11 @@ func (s *Schema) assessDeclaredChildren(ct *ComplexType, kids []*xmltree.Node, s
 // afterModelError finishes validateComplex when validateChildren failed. A
 // recorded content-model mismatch still lets the declared children and — when
 // every child could be assigned — the element's own assertions be checked.
-func (s *Schema) afterModelError(err error, ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, scopes map[xname]*keyTable) error {
+func (s *Schema) afterModelError(err error, ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node) error {
 	if err != errModelMismatch {
 		return err
 	}
-	all, e := s.assessDeclaredChildren(ct, kids, scopes)
+	all, e := s.assessDeclaredChildren(ct, kids)
 	if e != nil {
 		return e
 	}
@@ -171,8 +171,8 @@ func (s *Schema) afterModelError(err error, ct *ComplexType, el *xmltree.Node, k
 
 // failAssert reports a failed assertion: while collecting it is recorded and
 // the next assertion is tried, otherwise it ends the check.
-func (s *Schema) failAssert(a *assertion, el *xmltree.Node) (bool, error) {
-	return s.soft(s.assertionFailed(a, el), el)
+func (s *Schema) failAssert(a *assertion, el *xmltree.Node, why error) (bool, error) {
+	return s.soft(s.assertionFailed(a, el, why), el)
 }
 
 // collected is the number of errors recorded so far.

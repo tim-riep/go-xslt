@@ -93,16 +93,21 @@ func ShortText(s string) string {
 // DidYouMean is ` (did you mean "x"?)` for the candidate that name is most likely a
 // slip of the pen for, or "".
 func DidYouMean(name string, candidates iter.Seq[string]) string {
-	most := min(1+len(name)/4, 3)
-	if len(name) < 2 || len(name) > 60 {
+	most := min(1+len(name)/5, 3)
+	if len(name) < 2 || len(name) > maxNameLen {
 		return ""
 	}
-	best := ""
+	best, name0 := "", name
+	name = strings.ToLower(name)
 	for c := range candidates {
-		if c == name || len(c) < 2 || len(c)-len(name) > most || len(name)-len(c) > most {
+		if c == name0 || len(c) < 2 || len(c)-len(name) > most || len(name)-len(c) > most {
 			continue
 		}
-		d := editDistance(strings.ToLower(name), strings.ToLower(c))
+		lc := strings.ToLower(c)
+		if len(lc) > maxNameLen+3 { // (a letter may get longer)
+			continue
+		}
+		d := editDistance(name, lc, most)
 		if d < most || d == most && (best == "" || c < best) {
 			most, best = d, c
 		}
@@ -113,15 +118,20 @@ func DidYouMean(name string, candidates iter.Seq[string]) string {
 	return fmt.Sprintf(" (did you mean %q?)", best)
 }
 
-// editDistance counts the letters to add, drop, change or swap with the next one.
-func editDistance(a, b string) int {
-	before, last := make([]int, len(b)+1), make([]int, len(b)+1)
-	row := make([]int, len(b)+1)
+const maxNameLen = 60
+
+// editDistance counts the letters to add, drop, change or swap with the next one; it
+// gives up, with a number above most, once there are more than that.
+func editDistance(a, b string, most int) int {
+	var rows [3][maxNameLen + 4]int // (DidYouMean compares no longer names)
+	before, last, row := rows[0][:len(b)+1], rows[1][:len(b)+1], rows[2][:len(b)+1]
 	for j := range last {
 		last[j] = j
 	}
+	lowest := 0 // of the last row
 	for i := 1; i <= len(a); i++ {
 		row[0] = i
+		least := i
 		for j := 1; j <= len(b); j++ {
 			d := last[j-1]
 			if a[i-1] != b[j-1] {
@@ -132,10 +142,30 @@ func editDistance(a, b string) int {
 				d = min(d, before[j-2]+1)
 			}
 			row[j] = d
+			least = min(least, d)
 		}
+		if least > most && lowest > most {
+			return most + 1
+		}
+		lowest = least
 		before, last, row = last, row, before
 	}
 	return last[len(b)]
+}
+
+// foreignNames says what functions of other languages are called in XPath, where a name
+// like it would lead astray (trim is not tail).
+var foreignNames = map[string]string{
+	"trim": "normalize-space", "strip": "normalize-space", "length": "string-length or count", "len": "string-length or count",
+	"strlen": "string-length", "size": "count, map:size or array:size", "substr": "substring", "mid": "substring",
+	"split": "tokenize", "explode": "tokenize", "join": "string-join", "implode": "string-join", "charat": "substring",
+	"indexof": "index-of for sequences, string-length(substring-before(…)) + 1 for strings",
+	"tolower": "lower-case", "tolowercase": "lower-case", "lcase": "lower-case", "lower": "lower-case",
+	"toupper": "upper-case", "touppercase": "upper-case", "ucase": "upper-case", "upper": "upper-case",
+	"now": "current-dateTime", "today": "current-date", "getdate": "current-date", "sysdate": "current-date",
+	"isnull": "empty", "isempty": "empty", "notempty": "exists", "coalesce": "($a, $b)[1]", "if": "if (…) then … else …",
+	"parseint": "xs:integer", "tonumber": "number", "tostring": "string", "average": "avg", "str": "string",
+	"int": "xs:integer", "uuid": "generate-id", "node-set": "not needed, the variable itself",
 }
 
 // NoSuchFunction is the error of a call of a function that the namespace uri, one of
@@ -161,6 +191,9 @@ func NoSuchFunction(u NameUse, uri string, more *SigCatalog) error {
 		add(more.set[u.Local])
 	}
 	if len(arities) == 0 {
+		if here := foreignNames[strings.ToLower(u.Local)]; here != "" && (uri == nsFn || uri == nsXS) {
+			return fmt.Errorf("err:XPST0017: there is no function %s() (in XPath: %s)", u, here)
+		}
 		return fmt.Errorf("err:XPST0017: there is no function %s()%s", u, DidYouMean(u.Local, func(yield func(string) bool) {
 			for name := range sigSetFor(uri) {
 				if !yield(name) {
@@ -194,7 +227,7 @@ func NoSuchFunction(u NameUse, uri string, more *SigCatalog) error {
 	case len(arities) > 2:
 		takes += " to " + strconv.Itoa(last)
 	}
-	return fmt.Errorf("err:XPST0017: %s() does not accept %d arguments, it takes %s", u, u.Arity, takes)
+	return fmt.Errorf("err:XPST0017: %s() does not accept %s, it takes %s", u, argCount(u.Arity), takes)
 }
 
 const maxNamedArity = 20
@@ -238,4 +271,19 @@ func (p *parser) place() int {
 		end = at + len(t)
 	}
 	return at
+}
+
+// joinHint tells whoever joins strings with a plus sign how XPath writes that.
+func joinHint(op string, a *Atomic) string {
+	if op == "+" && a.T == XSstring {
+		return " (strings are joined with || or concat())"
+	}
+	return ""
+}
+
+func argCount(n int) string {
+	if n == 1 {
+		return "1 argument"
+	}
+	return strconv.Itoa(n) + " arguments"
 }

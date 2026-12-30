@@ -51,7 +51,7 @@ func (a *Atomic) intCopy() *big.Int {
 // newIntFast builds the compact xs:integer n (a cached one when small).
 func newIntFast(n int64) *Atomic {
 	if n >= -16 && n < 1024 {
-		return smallInts[n+16]
+		return &smallInts[n+16]
 	}
 	return &Atomic{T: XSinteger, f: math.Float64frombits(uint64(n))}
 }

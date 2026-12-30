@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"iter"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -21,6 +23,10 @@ type XPathRequest struct {
 	// the expression is evaluated with no context item (e.g. 1 + 2,
 	// current-dateTime(), string-length('abc')).
 	Source string `json:"source"`
+	// SourceURI is where Source was read from, a path or URI: it is the document's
+	// document-uri and base-uri. Empty: the document has no document-uri, and its
+	// relative references are resolved against BaseDir.
+	SourceURI string `json:"sourceURI,omitempty"`
 	// BaseDir resolves relative URIs in fn:doc/fn:unparsed-text/fn:collection.
 	// Empty disables disk resolution (those functions report the resource as
 	// unavailable rather than erroring).
@@ -161,12 +167,7 @@ func EvalXPathContext(ctx context.Context, req XPathRequest) (res XPathResult) {
 	start := time.Now()
 	defer func() {
 		if r := recover(); r != nil {
-			res.Diagnostics = append(res.Diagnostics, Diagnostic{
-				Severity: SeverityError,
-				Code:     "INTERNAL",
-				Phase:    "run",
-				Message:  "internal engine error: " + toString(r),
-			})
+			res.Diagnostics = append(res.Diagnostics, panicDiag(r, "run", "internal engine error: "))
 		}
 		res.DurationMs = time.Since(start).Milliseconds()
 	}()
@@ -186,10 +187,11 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 	ctx := &xpath.Context{Pos: 1, Size: 1, ArgStack: new(xpath.ArgStack)} // (with it come the indexes, too)
 	var mem *xmltree.ParseMemory
 	if cctx.Done() != nil {
-		polls := 0
+		var ended atomic.Bool // (read far more often than the context itself could be)
+		ended.Store(cctx.Err() != nil)
+		defer context.AfterFunc(cctx, func() { ended.Store(true) })()
 		ctx.Interrupt = func() error {
-			polls++
-			if polls&1023 == 0 && cctx.Err() != nil {
+			if ended.Load() {
 				return fmt.Errorf("evaluation stopped: %w", cctx.Err())
 			}
 			return nil
@@ -197,10 +199,10 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 	}
 	if strings.TrimSpace(req.Source) != "" {
 		// ParseLenient11WithBase (not the plain Parse EvalXPath used before)
-		// so a DOCTYPE's external SYSTEM subset resolves against BaseDir too,
-		// consistent with how the XSLT engine parses its own source document.
+		// so a DOCTYPE's external SYSTEM subset is read, as for the source of a
+		// transformation.
 		mem = xmltree.NewParseMemory()
-		doc, perr := xmltree.ParseIn(mem, req.Source, req.BaseDir, FileGuard(req.Security, req.BaseDir), nil)
+		doc, perr := xmltree.ParseIn(mem, req.Source, fileuri.SourceDir(req.SourceURI, req.BaseDir), guardUntil(cctx, req.Security, req.BaseDir), nil)
 		if perr != nil {
 			d := xpathDiag("parse", perr)
 			if pe, ok := perr.(*xmltree.ParseError); ok {
@@ -208,7 +210,14 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 			}
 			return XPathResult{Diagnostics: []Diagnostic{d}}
 		}
+		if uri := sourceURIOf(req.SourceURI); uri != "" {
+			doc.SetBase(uri)
+		} else {
+			doc.SetNoDocURI(true)
+		}
 		ctx.Node = doc
+	} else {
+		ctx.NoFocus = true
 	}
 	ns := nsBindings{}
 	for p, uri := range predeclaredNS {
@@ -230,17 +239,17 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 	ctx.DefaultElemNS = req.DefaultElementNamespace
 	if strings.TrimSpace(req.BaseDir) != "" {
 		r := newStandaloneResolver(req.BaseDir)
-		r.files = FileGuard(req.Security, req.BaseDir)
+		r.files = guardUntil(cctx, req.Security, req.BaseDir)
 		r.net = r.files.Network()
 		ctx.Resolver = r
 		ctx.BaseURI = baseDirURI(req.BaseDir)
-	} else if f := req.Security.fetcher(); f != nil || len(req.Security.Catalogs) > 0 {
+	} else if f := req.Security.fetcher().Until(cctx); f != nil || len(req.Security.Catalogs) > 0 {
 		// No directory, but the network is allowed, or there is a catalog: absolute
 		// URIs still resolve, and nothing else is ever read from disk.
 		r := newStandaloneResolver("")
 		r.net, r.noDisk = f, true
 		if len(req.Security.Catalogs) > 0 {
-			r.files = FileGuard(req.Security, "")
+			r.files = guardUntil(cctx, req.Security, "")
 		}
 		ctx.Resolver = r
 	}
@@ -273,6 +282,9 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 	v, eerr := parsed.Eval(ctx)
 	if eerr != nil {
 		return XPathResult{Diagnostics: []Diagnostic{xpathDiag("run", eerr)}}
+	}
+	if err := cctx.Err(); err != nil { // what is not retrieved is not available
+		return XPathResult{Diagnostics: []Diagnostic{xpathDiag("run", fmt.Errorf("evaluation stopped: %w", err))}}
 	}
 	items := xpath.Items(v)
 	res := XPathResult{Count: len(items)}

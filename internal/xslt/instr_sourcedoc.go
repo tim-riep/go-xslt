@@ -94,6 +94,9 @@ func sdNeedsWholeDocument(req *valRequest) bool {
 }
 
 func sdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
+	if _, ok := el.AttrLocal("use-accumulators"); ok {
+		c.accUsers = append(c.accUsers, el)
+	}
 	n := &sdSourceDocument{el: el}
 	h, ok := el.AttrLocal("href")
 	if !ok {

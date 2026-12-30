@@ -60,8 +60,11 @@ func assertMessages(a *xmltree.Node) []assertMsg {
 }
 
 // assertionFailed builds the diagnostic for assertion a failing on el.
-func (s *Schema) assertionFailed(a *assertion, el *xmltree.Node) *Error {
-	e := invalidf("cvc-assertion", "assertion failed on %s", nameOf(el))
+func (s *Schema) assertionFailed(a *assertion, el *xmltree.Node, why error) *Error {
+	e := invalidf("cvc-assertion", "assertion failed on %s: %s", nameOf(el), a.test.Text())
+	if why != nil {
+		e.Message += " (" + strings.TrimPrefix(why.Error(), "err:") + ")"
+	}
 	e.Line, e.Col = int(el.Line), int(el.Col)
 	e.Path = s.coll.path(el)
 	e.msgs = a.msgs

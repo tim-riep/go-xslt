@@ -323,3 +323,42 @@ func (r *axisRun) distinct(n int) (Object, bool) {
 	k := r.upTo[n-1]
 	return FromItems(r.distincts[:k:k]), true
 }
+
+var noStep = new(Step)
+
+// ofRun answers nodes ! e, the nodes being a part of a run and e a function of
+// each of them alone.
+func (n *SimpleMapExpr) ofRun(ns NodeSet, ctx *Context) (Object, bool) {
+	if len(n.Steps) != 2 || ctx == nil || ctx.ArgStack == nil || ctx.ArgStack.runs == nil || disableLazy || ctx.ArgStack.treesReused || ctx.PatternTop != nil {
+		return nil, false
+	}
+	step := n.each.Load()
+	if step == nil {
+		step = noStep
+		if e := n.Steps[1]; valueOnly(e, ctx) && exprPosUse(e)&(posReads|posLast) == 0 {
+			step = &Step{Postfix: e}
+		}
+		if !n.each.CompareAndSwap(nil, step) {
+			step = n.each.Load()
+		}
+	}
+	if step == noStep {
+		return nil, false
+	}
+	return ctx.ArgStack.valuesOnRun(step, ns, ctx)
+}
+
+// valuesOnRun is what the expression of step gives on the nodes of part, where
+// that is a part of a run.
+func (s *ArgStack) valuesOnRun(step *Step, part NodeSet, ctx *Context) (Object, bool) {
+	r, at := s.runOf(part)
+	if r == nil || r.dns != ctx.DefaultElemNS {
+		return nil, false
+	}
+	vals := r.valuesOf(step, ctx)
+	if vals.items == nil {
+		return nil, false
+	}
+	lo, hi := vals.off[at], vals.off[at+len(part)]
+	return FromItems(vals.items[lo:hi:hi]), true
+}

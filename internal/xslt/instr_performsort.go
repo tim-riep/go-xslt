@@ -83,7 +83,7 @@ func psInput(n *performSort, eng *engine, r rt) ([]*xmltree.Node, error) {
 		return psNodes(xpath.Items(v)), nil
 	}
 	frag := newValueFrag()
-	if err := eng.execSequence(n.body, r, frag); err != nil {
+	if err := eng.execOwn(n.body, r, frag); err != nil {
 		return nil, err
 	}
 	numberValue(frag)

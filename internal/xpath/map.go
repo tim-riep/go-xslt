@@ -491,13 +491,17 @@ func (m *Map) With(key Item, val Object) *Map {
 
 // behind is front with the entries of m, the larger map, whose keys front has
 // not: map:merge((front, m)). m is frozen from now on.
-func (m *Map) behind(front *Map) *Map {
+func (m *Map) behind(front *Map, own bool) *Map {
 	nm := m.share()
 	nm.log = &mapLog{}
 	nm.order = make([]mapSlot, 0, len(m.order)+len(front.order))
 	nm.order = append(nm.order, front.order...)
 	replaced := false
 	for _, s := range front.order {
+		if own && m.root.find(s.h, s.k) != nil {
+			replaced = true
+			continue
+		}
 		e := front.root.find(s.h, s.k)
 		var old *hentry
 		nm.root, old = nm.root.assoc(nm, 0, &hentry{h: e.h, k: e.k, key: e.key, val: e.val})

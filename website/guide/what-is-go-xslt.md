@@ -22,7 +22,7 @@ CGo and does not need a Java runtime. The only dependency is
 ## How it is tested
 
 Development is measured against the official W3C conformance test suites,
-not against hand-picked examples. About 99% of the applicable cases pass in
+not against hand-picked examples. More than 99.6% of the applicable cases pass in
 each suite; see [Conformance](/conformance). Every case that still fails is
 listed with its reason, and the test harness fails if an undocumented failure
 appears.

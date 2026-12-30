@@ -153,10 +153,19 @@ A run that exceeds a limit stops with `XPDY0130` ("implementation limit
 exceeded"). Nested `fn:transform` runs spend from the caller's budget, so they
 cannot multiply it.
 
+Some limits are fixed, because a few characters can ask for a result that no
+computer holds: a string of more than 1 GB, a range of more than 10 million
+integers or a sequence put together to more than 33 million items is an
+`XPDY0130` as well, and a product with more than about a million digits is an
+overflow (`FOAR0002`). They do not replace a limit on the memory of the process:
+a large document, or a stylesheet that keeps many large values at a time, may
+still need more than the machine has.
+
 ### Time: cancel with a context
 
 `TransformContext`, `TransformToContext`, `Stylesheet.TransformContext`,
-`EvalXPathContext`, `ValidateContext` and `Schema.ValidateContext` stop when their `context.Context` is
+`CompileContext`, `EvalXPathContext`, `ValidateContext`, `CompileSchemaContext` and
+`Schema.ValidateContext` stop when their `context.Context` is
 done, the usual Go way to give a request a deadline:
 
 ```go
@@ -165,9 +174,9 @@ defer cancel()
 res := engine.TransformContext(ctx, req)
 ```
 
-The context is checked every 1024 instructions, inside long XPath
-evaluations and for every element validated, so a run stops shortly after the
-deadline. The run then ends with an error diagnostic naming `ctx.Err()`.
+The context is checked at every instruction, inside long XPath
+evaluations, for every element validated and while a resource is retrieved from the
+network, so a run stops shortly after the deadline. The run then ends with an error diagnostic naming `ctx.Err()`.
 
 Some limits always apply, because the input would otherwise crash the Go
 process (a stack overflow is a fatal error that no `recover` catches) or,
@@ -179,7 +188,11 @@ out:
 | element nesting in a document | 10,000 levels | parse error |
 | text produced by entity expansion (DTD entities) | 8 × the input, at least 16 MiB | parse error |
 | nesting of an XPath expression | 5,000 levels | `XPDY0130` |
-| inline functions calling each other | 10,000 levels | `XPDY0130` |
+| operators in a row in one expression | 50,000 | `XPDY0130` |
+| functions calling each other | 10,000 levels, fewer where the calls stand deep in an expression | `XPDY0130` |
+| arrays and maps within each other, when they are written or compared | 10,000 levels | `XPDY0130` |
+| minimum width in a picture of `format-date` | 100,000 characters | `FOFD1340` |
+| particles of a content model | 2 million, groups counted wherever they are used | not supported |
 
 Not limited by go-xslt: the memory a run uses for its trees. `MaxOutputBytes`
 bounds the results, and the input is as large as you pass in; for a hard

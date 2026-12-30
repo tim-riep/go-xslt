@@ -584,8 +584,8 @@ func (t *tokenizer) xmlDecl(content string) bool {
 	if r == io.Reader(in) { // passed through unchanged
 		return true
 	}
-	rest, rerr := io.ReadAll(r)
-	t.s = t.s[:t.pos] + string(rest)
+	var rerr error
+	t.s, rerr = decodeBehind(t.s, t.pos, r)
 	if rerr != nil {
 		t.eofErr = rerr
 	}

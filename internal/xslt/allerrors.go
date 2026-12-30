@@ -124,6 +124,7 @@ func (f *foundErrors) validate(root *xmltree.Node) {
 	if root.Kind != xmltree.KindElement {
 		return
 	}
+	elemTables.Do(makeElemTables)
 	var specs specCache
 	var walk func(el *xmltree.Node, spec, parent *vSpec)
 	walk = func(el *xmltree.Node, spec, parent *vSpec) {

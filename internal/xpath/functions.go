@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -162,6 +163,10 @@ func evalFunc(n *FuncCall, ctx *Context, slot *Atomic) (Object, error) {
 				v, err = sig.callToSlot(ctx, args, slot)
 			}
 		}
+	} else if slot != nil && n.Prefix == "" && n.Local == "regex-group" {
+		ctx.ArgStack.out = slot // (it evaluates nothing before it takes the slot)
+		v, err = dispatchFunc("", n.Local, args, ctx)
+		ctx.ArgStack.out = nil
 	} else {
 		v, err = dispatchFunc(n.Prefix, n.Local, args, ctx)
 	}
@@ -239,7 +244,7 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 		return ns[0], nil
 	}
 	if inBuf {
-		return detachNodes(ns), nil
+		return detached(ns), nil
 	}
 	return ns, nil
 }
@@ -262,7 +267,7 @@ func (p *argSpec) fusedSelf(a Expr, ctx *Context, bc bool) (Object, error) {
 		}
 		return ns[0], nil
 	}
-	return detachNodes(ns), nil
+	return detached(ns), nil
 }
 
 // evalBareArgCall is the call of a bareArgCall (planBareArg) when the
@@ -316,7 +321,7 @@ func (n *FuncCall) evalBareArgCall(ctx *Context, slot *Atomic) (Object, bool, er
 	if len(ns) == 1 && plainNode(ns[0]) && ns[0].RealItem() == nil {
 		args[0] = ns[0]
 	} else {
-		args[0] = detachNodes(ns)
+		args[0] = detached(ns)
 	}
 	ctx.ArgStack.out = slot // (nil for a constructor: only a string function is given one)
 	v, err := dispatchFunc(n.Prefix, n.Local, args, ctx)
@@ -858,7 +863,12 @@ func schemaTypeConstructor(prefix, local string, args []Object, ctx *Context) (O
 		return nil, false, nil
 	}
 	lex := local
-	if prefix != "" {
+	switch {
+	case prefix == "Q{}":
+		lex = "Q{}" + local
+	case prefix != "" && !xmltree.IsNCName(prefix): // Q{uri}local, see bracedPrefixForURI
+		lex = "Q{" + prefix + "}" + local
+	case prefix != "":
 		lex = prefix + ":" + local
 	}
 	t, ok := sn.LookupSchemaType(lex)
@@ -1113,7 +1123,7 @@ var coreFuncs = func() map[string]coreFunc {
 				// regular expression, without compiling or matching one.
 				return splitToSeq(input, pat), nil
 			}
-			re, matchesEmpty, err := compileRegexEmpty(ToString(a[1]), flags)
+			re, matchesEmpty, err := compileRegexEmpty(c, ToString(a[1]), flags)
 			if err != nil {
 				return nil, err
 			}
@@ -1121,6 +1131,11 @@ var coreFuncs = func() map[string]coreFunc {
 			// fn:tokenize (fn-tokenize-1/36/37/38 — '.?', '^'/'$'/'^[\s]*$' m).
 			if matchesEmpty {
 				return nil, fmt.Errorf("err:FORX0003: the pattern matches a zero-length string")
+			}
+			if re.row != nil {
+				if v := re.row.tokens(input); v != nil {
+					return v, nil
+				}
 			}
 			parts, err := re.Split(input)
 			if err != nil {
@@ -1370,7 +1385,7 @@ func fnLocalName(c *Context, a []Object) (Object, error) {
 	if n == nil {
 		return "", nil
 	}
-	return strResult(c, n.Local()), nil
+	return nameResult(c, n.NameRef, n.Local()), nil
 }
 
 func fnName(c *Context, a []Object) (Object, error) {
@@ -1411,9 +1426,9 @@ func fnName(c *Context, a []Object) (Object, error) {
 		if c.ArgStack.qnames == nil {
 			c.ArgStack.qnames = new(xmltree.QNames)
 		}
-		return strResult(c, c.ArgStack.qnames.Of(n.NameRef)), nil
+		return nameResult(c, n.NameRef, c.ArgStack.qnames.Of(n.NameRef)), nil
 	}
-	return strResult(c, n.Local()), nil
+	return nameResult(c, n.NameRef, n.Local()), nil
 }
 
 // literalPattern reports whether a regular expression is a non-empty string
@@ -1514,8 +1529,11 @@ func joinParts(parts []string, total int, sep string) string {
 	case 1:
 		return parts[0]
 	}
+	checkString(total)
+	total += len(sep) * (len(parts) - 1)
+	checkString(total)
 	var b strings.Builder
-	b.Grow(total + len(sep)*(len(parts)-1))
+	b.Grow(total)
 	for i, p := range parts {
 		if i > 0 {
 			b.WriteString(sep)
@@ -1621,7 +1639,6 @@ func fnSubstring(c *Context, a []Object) (Object, error) {
 		}
 		return strResult(c, str[from:to]), nil
 	}
-	s := []rune(str)
 	// F&O 3.1 §5.4.3: the characters at the 1-based positions p with
 	// start <= p < end. A NaN bound (and -INF + INF) compares false with
 	// every p, so nothing is selected. The bounds are clamped to the string
@@ -1631,6 +1648,31 @@ func fnSubstring(c *Context, a []Object) (Object, error) {
 	if math.IsNaN(start) || math.IsNaN(end) {
 		return "", nil
 	}
+	if utf8.ValidString(str) {
+		// The result is a part of the string (see textIndexOf): no character past
+		// it is looked at.
+		if !(start < end) || end <= 1 {
+			return "", nil
+		}
+		from, at := -1, 1.0
+		for i := range str {
+			if from < 0 && at >= start {
+				from = i
+			}
+			if at >= end {
+				if from < 0 || from == i {
+					return "", nil
+				}
+				return strResult(c, str[from:i]), nil
+			}
+			at++
+		}
+		if from < 0 {
+			return "", nil
+		}
+		return strResult(c, str[from:]), nil
+	}
+	s := []rune(str) // (every byte that is none becomes U+FFFD)
 	n := float64(len(s))
 	lo := math.Min(math.Max(start, 1), n+1)
 	hi := math.Min(math.Max(end, 1), n+1)
@@ -1665,6 +1707,9 @@ func fnNormalizeSpace(c *Context, a []Object) (Object, error) {
 	}
 	return strResult(c, normalizeSpace(s)), nil
 }
+
+// NormalizeSpace is what fn:normalize-space makes of s.
+func NormalizeSpace(s string) string { return normalizeSpace(s) }
 
 // normalizeSpace is s with its runs of XML white space (xmltree.IsSpace: F&O
 // 3.1 §5.4.5 names the production S, so a no-break space stays) made one space
@@ -1818,7 +1863,16 @@ func fnSum(c *Context, a []Object) (Object, error) {
 			return NewDouble(sum), nil
 		}
 	}
-	return aggregate(arg(a, 0), "sum", arg(a, 1), nil)
+	zero := arg(a, 1)
+	if zero != nil && itemCount(arg(a, 0)) == 0 {
+		// $zero is an xs:anyAtomicType: a node stands for its typed value.
+		atoms, err := Atomize(zero)
+		if err != nil {
+			return nil, err
+		}
+		zero = FromItems(atoms)
+	}
+	return aggregate(arg(a, 0), "sum", zero, nil)
 }
 
 func roundHalfUp(f float64) float64 {
@@ -2021,7 +2075,12 @@ func fnMatches(c *Context, a []Object) (Object, error) {
 		xsdVersion = c.XSDVersion
 	}
 	input := ToString(arg(a, 0))
-	re, err := compileRegexForXSDVersion(pattern, flags, xsdVersion)
+	g := GrammarXPath
+	if xsdVersion == "1.0" {
+		g = GrammarXSD10
+	}
+	r := c.regex(regexKey{pattern, flags, true, true, g})
+	re, err := r.re, r.err
 	if err != nil {
 		return nil, err
 	}
@@ -2071,7 +2130,7 @@ func fnReplace(c *Context, a []Object) (Object, error) {
 		}
 		return strResult(c, strings.ReplaceAll(in, pat, replStr)), nil
 	}
-	re, matchesEmpty, err := compileRegexEmpty(ToString(arg(a, 1)), flags)
+	re, matchesEmpty, err := compileRegexEmpty(c, ToString(arg(a, 1)), flags)
 	if err != nil {
 		return nil, err
 	}
@@ -2207,21 +2266,6 @@ func compileRegex(pattern, flags string) (*Regex, error) {
 	return compileRegexOpts(pattern, flags, true, true, GrammarXPath)
 }
 
-// compileRegexForXSDVersion is compileRegex, but selecting the STRICT XSD 1.0
-// character-class grammar instead of this engine's default XSD-1.1-lenient
-// one when the caller has explicitly declared xsd-version 1.0 in force
-// (re00056/re00086/re00102a: a chained range like [a-d-b-c] is FORX0002
-// under 1.0, but legal under 1.1's rewritten charGroupPart production — see
-// RegexGrammar's own doc comment for why the engine defaults to the lenient
-// 1.1 reading absent this signal).
-func compileRegexForXSDVersion(pattern, flags, xsdVersion string) (*Regex, error) {
-	g := GrammarXPath
-	if xsdVersion == "1.0" {
-		g = GrammarXSD10
-	}
-	return compileRegexOpts(pattern, flags, true, true, g)
-}
-
 // checkRegexBraces rejects an unescaped '{' or '}' outside a character class
 // that is not a {n,m} quantifier or a \p{…}/\P{…} property (FORX0002 —
 // XSLT30 analyze-string-097's '(\{[^}]+})', which RE2 would read literally).
@@ -2281,8 +2325,8 @@ func compileRegexOpts(pattern, flags string, strictBraces, allowBackref bool, gr
 // matches a zero-length string (FORX0003 for fn:tokenize, fn:replace and
 // fn:analyze-string), which is decided once per cached pattern rather than
 // by a match per call.
-func compileRegexEmpty(pattern, flags string) (*Regex, bool, error) {
-	r := compileRegexCached(pattern, flags, true, true, GrammarXPath)
+func compileRegexEmpty(c *Context, pattern, flags string) (*Regex, bool, error) {
+	r := c.regex(regexKey{pattern, flags, true, true, GrammarXPath})
 	if r.err != nil {
 		return nil, false, r.err
 	}
@@ -2423,8 +2467,19 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 		})
 	}
 	r.findText()
+	if goFlags == "" && !literal && r.text == "" && r.one == nil {
+		r.any = &searchTable{src: pattern}
+	}
 	return r, nil
 }
+
+// classText is a class expression of a pattern and what RE2 is given for it.
+type classText struct {
+	expr []rune
+	re2  string
+}
+
+const maxClasses = 7
 
 // xsdRegexToGo translates the XSD-regex-specific constructs our RE2 engine does
 // not understand natively: the multi-character escapes \i \I \c \C, and (under
@@ -2447,21 +2502,39 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 	rs := []rune(p)
 	// The escapes for a set of characters are "unaffected by the i flag"
 	// (F&O 3.1 §5.6.2).
+	afterSet := -1 // the place behind an escape for a set of characters, in a class
 	exact, exactEnd := "", ""
+	var classes []classText
 	if caseInsensitive {
 		exact, exactEnd = "(?-i:", ")"
 	}
 	for i := 0; i < len(rs); i++ {
 		r := rs[i]
 		if r == '[' && !inClass && (caseInsensitive || hasSubtraction(rs, i)) {
-			if set, end, ok := classSet(rs, i, caseInsensitive); ok {
-				b.WriteString(setToGo(set, caseInsensitive))
-				i = end
+			// (A class written twice is worked out once.)
+			k := slices.IndexFunc(classes, func(c classText) bool {
+				return len(c.expr) <= len(rs)-i && slices.Equal(c.expr, rs[i:i+len(c.expr)])
+			})
+			if k < 0 {
+				if set, end, ok := classSet(rs, i, caseInsensitive); ok {
+					k = min(len(classes), maxClasses)
+					classes = append(classes[:k], classText{rs[i : end+1], setToGo(set, caseInsensitive)})
+				}
+			}
+			if k >= 0 {
+				b.WriteString(classes[k].re2)
+				i += len(classes[k].expr) - 1
 				continue
 			}
 		}
 		if r == '\\' && i+1 < len(rs) {
 			n := rs[i+1]
+			if inClass && strings.ContainsRune("iIcCdDwWsSpP", n) {
+				afterSet = i + 2
+				for (n == 'p' || n == 'P') && afterSet < len(rs) && rs[afterSet-1] != '}' {
+					afterSet++
+				}
+			}
 			switch n {
 			case 'i', 'I', 'c', 'C':
 				cls := iClass
@@ -2650,6 +2723,13 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 			inClass = true
 		case ']':
 			inClass = false
+		case '-':
+			if i == afterSet {
+				// A "-" behind such an escape is itself: the set is written
+				// out, and RE2 would take its last character for the start of
+				// a range ("[\\s-.]").
+				b.WriteByte('\\')
+			}
 		case '(':
 			// XSD allows only "(" and "(?:"; inline-flag groups "(?i)", named
 			// groups "(?<n>", and look-around "(?=" are not part of the grammar.
@@ -2707,6 +2787,7 @@ func xpathReplToGo(s string, ngroups int) string {
 		return s
 	}
 	var b strings.Builder
+	b.Grow(len(s) + 8)
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '\\':
@@ -2730,7 +2811,14 @@ func xpathReplToGo(s string, ngroups int) string {
 				}
 				k--
 			}
-			b.WriteString("${" + digits[:k] + "}")
+			// regexp takes a number with a leading zero for a group's name.
+			n := strings.TrimLeft(digits[:k], "0")
+			if n == "" {
+				n = "0"
+			}
+			b.WriteString("${")
+			b.WriteString(n)
+			b.WriteByte('}')
 			i += k
 		default:
 			b.WriteByte(s[i])

@@ -7,7 +7,6 @@ import (
 	"math"
 	"math/big"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -535,11 +534,17 @@ func fnIndexOf(c *Context, a []Object) (Object, error) {
 }
 
 // indexOfString is fnIndexOf for one string in a list of strings under the codepoint
-// collation; ok is false for anything else.
+// collation, or one integer in a list of integers; ok is false for anything else.
 func indexOfString(list, search Object) (Object, bool) {
-	s, ok := plainStringItem(search)
 	seq, isSeq := list.(Sequence)
-	if !ok || !isSeq {
+	if !isSeq {
+		return nil, false
+	}
+	if a, ok := search.(*Atomic); ok && a != nil && isIntegerType(a.T) {
+		return indexOfInteger(seq, a)
+	}
+	s, ok := plainStringItem(search)
+	if !ok {
 		return nil, false
 	}
 	var first *Atomic
@@ -567,6 +572,41 @@ func indexOfString(list, search Object) (Object, bool) {
 		return emptySeq, true
 	case out == nil:
 		return first, true
+	}
+	return out, true
+}
+
+func indexOfInteger(seq Sequence, target *Atomic) (Object, bool) {
+	n, ok := target.intFast()
+	if !ok {
+		return nil, false
+	}
+	first := 0
+	var out Sequence // where there are several
+	for i, it := range seq {
+		a, ok := it.(*Atomic)
+		if !ok || !isIntegerType(a.T) {
+			return nil, false
+		}
+		if v, ok := a.intFast(); !ok {
+			return nil, false
+		} else if v != n {
+			continue
+		}
+		if first == 0 {
+			first = i + 1
+			continue
+		}
+		if out == nil {
+			out = append(out, newIntFast(int64(first)))
+		}
+		out = append(out, newIntFast(int64(i+1)))
+	}
+	switch {
+	case first == 0:
+		return emptySeq, true
+	case out == nil:
+		return newIntFast(int64(first)), true
 	}
 	return out, true
 }
@@ -876,7 +916,7 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 				}
 				if op == "avg" {
 					n := float64(len(atoms))
-					tot.Months = int(math.Round(float64(tot.Months) / n))
+					tot.Months = int(math.Floor(float64(float64(tot.Months)/n) + 0.5))
 					tot.Secs = normSecs(tot.Secs / n)
 				}
 				return NewDuration(dt, tot), nil
@@ -1087,7 +1127,9 @@ func fnFilter(c *Context, a []Object) (Object, error) {
 		// (filter-901); a map/array predicate returns the stored value.
 		b, ok := singleBoolean(r)
 		if !ok {
-			return nil, fmt.Errorf("err:XPTY0004: filter predicate must return xs:boolean")
+			if b, err = convertedBoolean(r, "fn:filter"); err != nil {
+				return nil, err
+			}
 		}
 		if b {
 			out = append(out, it)
@@ -1111,6 +1153,29 @@ func singleBoolean(o Object) (val, ok bool) {
 		}
 	}
 	return false, false
+}
+
+// convertedBoolean brings the result of a predicate to the xs:boolean its type
+// declares, by the function conversion rules (function coercion, XPath 3.1
+// §3.1.5.3): it is atomized and an xs:untypedAtomic value is cast.
+func convertedBoolean(o Object, fn string) (bool, error) {
+	atoms, err := Atomize(o)
+	if err != nil {
+		return false, err
+	}
+	if len(atoms) == 1 {
+		if at, ok := atoms[0].(*Atomic); ok && at.T == XSuntypedAtomic {
+			c, err := CastTo(at, XSboolean)
+			if err != nil {
+				return false, err
+			}
+			return c.Bool(), nil
+		}
+		if b, ok := singleBoolean(singleItem(atoms[0])); ok {
+			return b, nil
+		}
+	}
+	return false, fmt.Errorf("err:XPTY0004: the predicate of %s must return one xs:boolean", fn)
 }
 
 func fnFoldLeft(c *Context, a []Object) (Object, error) {
@@ -1175,13 +1240,13 @@ func fnForEachPair(c *Context, a []Object) (Object, error) {
 // sort is stable.
 func fnSort(c *Context, a []Object) (Object, error) {
 	items := Items(arg(a, 0))
-	coll := ctxCollation(c) // also for an empty $collation (F&O 3.1 §16.2.7)
-	if len(a) >= 2 && !numIsEmpty(arg(a, 1)) {
-		cf, err := collationArg(c, arg(a, 1))
-		if err != nil {
-			return nil, err
-		}
-		coll = cf
+	var uri Object
+	if len(a) >= 2 {
+		uri = arg(a, 1)
+	}
+	coll, collKeys, err := sortCollation(c, uri)
+	if err != nil {
+		return nil, err
 	}
 	var keyFn *Function
 	if len(a) >= 3 {
@@ -1208,23 +1273,9 @@ func fnSort(c *Context, a []Object) (Object, error) {
 		}
 		keys[i] = atoms
 	}
-	idx := make([]int, len(items))
-	for i := range idx {
-		idx[i] = i
-	}
-	var sortErr error
-	sort.SliceStable(idx, func(i, j int) bool {
-		cmp, err := maKeySeqCompareColl(keys[idx[i]], keys[idx[j]], coll)
-		if err != nil {
-			if sortErr == nil {
-				sortErr = err
-			}
-			return false
-		}
-		return cmp < 0
-	})
-	if sortErr != nil {
-		return nil, sortErr
+	idx, err := sortedPlaces(keys, coll, collKeys)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]Item, len(items))
 	for i, k := range idx {
@@ -1399,7 +1450,8 @@ var mapFuncs = map[string]coreFunc{
 		// the end, with the last key item (as Put replaces it).
 		type combined struct {
 			key   Item
-			items []Item
+			first Object // what the first map has, and
+			items []Item // what the others add
 		}
 		var byKey map[mkey]*combined
 		var gathered []*combined
@@ -1409,9 +1461,9 @@ var mapFuncs = map[string]coreFunc{
 			// that shares all of the first (as map:put's result does).
 			if m, ok := maps[0].(*Map); ok && m.Size() >= callMemoMin && !disableLazy {
 				out, maps = m.share(), maps[1:]
-			} else if last, isMap := maps[1].(*Map); ok && isMap && len(maps) == 2 && dup == "use-first" && last.Size() >= max(callMemoMin, 4*m.Size()) && !disableLazy {
+			} else if last, isMap := maps[1].(*Map); ok && isMap && len(maps) == 2 && (dup == "use-first" || dup == "use-last") && last.Size() >= max(callMemoMin, 4*m.Size()) && !disableLazy {
 				// map:merge((map{...}, $map))
-				return last.behind(m), nil
+				return last.behind(m, dup == "use-last"), nil
 			}
 		}
 		var room []hentry
@@ -1457,7 +1509,7 @@ var mapFuncs = map[string]coreFunc{
 						if byKey == nil {
 							byKey = map[mkey]*combined{}
 						}
-						g = &combined{items: appendItems(nil, has.val)}
+						g = &combined{first: has.val}
 						byKey[slot.k] = g
 						gathered = append(gathered, g)
 					}
@@ -1467,7 +1519,11 @@ var mapFuncs = map[string]coreFunc{
 			}
 		}
 		for _, g := range gathered {
-			out.Put(g.key, FromItems(g.items))
+			if n := itemCount(g.first); n >= growMin && n >= len(g.items) && c != nil {
+				out.Put(g.key, c.ArgStack.Join(nil, g.first, g.items))
+				continue
+			}
+			out.Put(g.key, FromItems(append(appendItems(make([]Item, 0, 1+len(g.items)), g.first), g.items...)))
 		}
 		return out, nil
 	},
@@ -1557,6 +1613,7 @@ var arrayFuncs = map[string]coreFunc{
 		var members []Object
 		for _, it := range arrays {
 			if ar, ok := it.(*Array); ok {
+				checkJoined(len(members) + ar.Size())
 				members = append(members, ar.Members()...)
 			}
 		}

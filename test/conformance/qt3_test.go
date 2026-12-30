@@ -1095,6 +1095,9 @@ func (r *fotsResolver) textPath(uri string) (string, bool) {
 		if absBase, aerr := filepath.Abs(r.base); aerr == nil {
 			if relPath, rerr := filepath.Rel(absBase, u.Path); rerr == nil {
 				rel = filepath.ToSlash(relPath)
+				if p, ok := r.path(rel); ok { // declared by a relative URI (UseCaseJSON)
+					return p, true
+				}
 			}
 		}
 	}

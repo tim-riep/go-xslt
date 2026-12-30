@@ -180,6 +180,9 @@ func mrgCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 }
 
 func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
+	if _, ok := el.AttrLocal("use-accumulators"); ok {
+		c.accUsers = append(c.accUsers, el)
+	}
 	_, hasItem := el.AttrLocal("for-each-item")
 	_, hasSrc := el.AttrLocal("for-each-source")
 	if hasItem && hasSrc {
@@ -869,7 +872,7 @@ func (s mrgKeySpec) differsIn(o mrgKeySpec) string {
 // since a real collator already fixes case ordering itself.
 func mrgCollatorFor(k *mrgKey, spec mrgKeySpec) (coll func(a, b string) int, caseOrder string, err error) {
 	if k.hasCollation && spec.collation != "" {
-		if coll, err = xpath.ResolveCollator(spec.collation); err != nil {
+		if coll, err = xpath.ResolveCollator(absCollation(k.el, spec.collation)); err != nil {
 			return nil, "", errAt(k.el, "err:XTDE1035: unsupported collation %q", spec.collation)
 		}
 	}
@@ -1095,5 +1098,14 @@ func mrgEffectiveDataType(items []*mrgItem, ki int, k *mrgKey) string {
 		}
 		col.add(a)
 	}
-	return col.dataType()
+	dt := col.dataType()
+	if dt == "number" && col.float && !col.double {
+		// The least common type of floats and decimals, as in sortOrder.
+		for _, it := range items {
+			if key := &it.keys[ki]; key.item != nil {
+				key.n, key.hasNum = float64(float32(sortNumber(key.item, key.s))), true
+			}
+		}
+	}
+	return dt
 }

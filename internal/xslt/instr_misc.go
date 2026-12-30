@@ -1,6 +1,8 @@
 package xslt
 
 import (
+	"strings"
+
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -10,12 +12,44 @@ import (
 type tvtText struct {
 	a  *avt
 	el *xmltree.Node
+	// plain: el has 1.0 behavior, which never holds for a text value template (§3.9.1).
+	plain bool
 }
 
 func (*tvtText) instr() {}
 
+func newTVT(a *avt, el *xmltree.Node) *tvtText {
+	return &tvtText{a: a, el: el, plain: inBackwardsCompatScope(el)}
+}
+
+// evalPlain evaluates t without 1.0 behavior.
+func (t *tvtText) evalPlain(eng *engine, r rt) (string, error) {
+	var sb strings.Builder
+	for _, part := range t.a.parts {
+		if part.expr == nil {
+			sb.WriteString(part.literal)
+			continue
+		}
+		v, err := eng.evalWith(part.expr, t.el, r, evalOverride{dynamic: true})
+		if err == nil {
+			err = rejectFunctionItems(t.el, v, "a text value template")
+		}
+		if err != nil {
+			return "", err
+		}
+		sb.WriteString(joinSeq(v, " "))
+	}
+	return sb.String(), nil
+}
+
 func (t *tvtText) exec(eng *engine, r rt, out *xmltree.Node) error {
-	s, err := eng.evalTemplate(t.a, t.el, r, false)
+	var s string
+	var err error
+	if t.plain {
+		s, err = t.evalPlain(eng, r)
+	} else {
+		s, err = eng.evalTemplate(t.a, t.el, r, false)
+	}
 	if err != nil {
 		return err
 	}
@@ -145,7 +179,7 @@ func (n *wherePopulated) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// re-appended to `out` (appendIfPopulated) — coco-003/coco-018 need
 	// exactly one space between two SURVIVING atomics even when an empty one
 	// used to sit between them in the original sequence.
-	frag := newValueFrag()
+	frag := eng.takeFrag()
 	if err := eng.execSequence(n.body, r, frag); err != nil {
 		return err
 	}
@@ -178,7 +212,11 @@ func (n *wherePopulated) exec(eng *engine, r rt, out *xmltree.Node) error {
 		n.SetSeqIndex(len(kept))
 	}
 	frag.Children = kept
-	return eng.flushItems(frag, out)
+	if err := eng.flushItems(frag, out); err != nil {
+		return err
+	}
+	eng.giveFrag(frag)
+	return nil
 }
 
 // itemPopulated reports whether n survives xsl:where-populated, that is, whether
@@ -447,59 +485,82 @@ type condContent struct {
 func (*condContent) instr() {}
 
 func (n *condContent) exec(eng *engine, r rt, out *xmltree.Node) error {
+	// Until something counts, what the instructions give waits in collectors;
+	// from then on everything goes to its place at once.
 	type slot struct {
 		marker *onEmptyInstr
 		frag   *xmltree.Node
 	}
-	slots := make([]slot, 0, len(n.parts))
+	var few [4]slot
+	slots := few[:0]
 	empty := true
+	var frag *xmltree.Node
 	for _, p := range n.parts {
-		// NoAtomicMerge keeps each atomic value its own text node in the
-		// scratch fragment. §8.4.2 tests a sibling instruction on the SEQUENCE
-		// it yields, where an atomic value casting to a zero-length string is
-		// itself "deemed empty" — merging first would leave only the separator
-		// spaces behind and make six empty strings look like content
-		// (si-on-non-empty-044). transferContent re-joins them on the way out,
-		// so the emitted text is unchanged.
-		frag := newValueFrag()
 		if m, ok := p.(*onEmptyInstr); ok {
-			// Its content never counts toward the emptiness test.
-			if m.nonEmpty != empty {
-				if err := m.emit(eng, r, frag); err != nil {
+			switch {
+			case empty: // decided later
+				slots = append(slots, slot{marker: m})
+			case m.nonEmpty:
+				if err := m.emit(eng, r, out); err != nil {
 					return err
 				}
 			}
-			slots = append(slots, slot{marker: m, frag: frag})
 			continue
+		}
+		if !empty {
+			if err := eng.execInstr(p, r, out); err != nil {
+				return err
+			}
+			continue
+		}
+		// The collector keeps each atomic value its own text node: §8.4.2 tests
+		// a sibling instruction on the SEQUENCE it yields, where an atomic value
+		// casting to a zero-length string is itself "deemed empty" — merging
+		// first would leave only the separator spaces behind and make six empty
+		// strings look like content (si-on-non-empty-044).
+		if frag == nil {
+			frag = eng.takeFrag()
 		}
 		if err := eng.execInstr(p, r, frag); err != nil {
 			return err
 		}
-		if empty && !fragEmptyContent(frag) {
-			empty = false
-			for _, s := range slots { // the xsl:on-non-empty that waited
-				if s.marker != nil {
-					if err := s.marker.emit(eng, r, s.frag); err != nil {
-						return err
-					}
+		if fragEmptyContent(frag) {
+			if len(frag.Children) > 0 { // what is written if something counts
+				slots, frag = append(slots, slot{frag: frag}), nil
+			}
+			continue
+		}
+		empty = false
+		for _, s := range slots {
+			switch {
+			case s.marker == nil:
+				if err := eng.flushItems(s.frag, out); err != nil {
+					return err
+				}
+			case s.marker.nonEmpty:
+				if err := s.marker.emit(eng, r, out); err != nil {
+					return err
 				}
 			}
 		}
-		slots = append(slots, slot{frag: frag})
-	}
-	for _, s := range slots {
-		if s.marker != nil && s.marker.nonEmpty == empty {
-			continue // marker whose condition is not met
-		}
-		if s.marker == nil && empty {
-			// Every non-marker part yielded only items "deemed to be empty"
-			// (§8.4.1) — otherwise empty would be false. Emitting them anyway
-			// would leak the separator spaces simple-content construction puts
-			// BETWEEN them, which is content the sequence never had.
-			continue
-		}
-		if err := eng.flushItems(s.frag, out); err != nil {
+		if err := eng.flushItems(frag, out); err != nil {
 			return err
+		}
+		eng.giveFrag(frag)
+		frag = nil
+	}
+	if frag != nil {
+		eng.giveFrag(frag)
+	}
+	if empty {
+		// Items "deemed to be empty" are not written: that would leak the
+		// separator spaces simple-content construction puts BETWEEN them.
+		for _, s := range slots {
+			if s.marker != nil && !s.marker.nonEmpty {
+				if err := s.marker.emit(eng, r, out); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

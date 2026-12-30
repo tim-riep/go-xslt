@@ -180,7 +180,8 @@ func fnCompare(c *Context, a []Object) (Object, error) {
 	if len(a) >= 3 {
 		uri, err := collationURI(c, arg(a, 2))
 		if err == nil {
-			cmpFn, err = resolveCollator(uri)
+			nc := namedCollation(c, uri)
+			cmpFn, err = nc.cmp, nc.err
 		}
 		if err != nil {
 			return nil, err
@@ -276,11 +277,14 @@ func fnCollationKey(c *Context, a []Object) (Object, error) {
 			return nil, err
 		}
 	}
-	keyer, err := resolveCollationKeyer(coll)
-	if err != nil {
-		return nil, err
+	nc := namedCollation(c, coll)
+	if nc.err == nil && nc.keyer == nil {
+		nc.keyer, nc.err = resolveCollationKeyer(coll)
 	}
-	return NewBinary(XSbase64Binary, keyer(ToString(arg(a, 0)))), nil
+	if nc.err != nil {
+		return nil, nc.err
+	}
+	return NewBinary(XSbase64Binary, nc.keyer(ToString(arg(a, 0)))), nil
 }
 
 // fnGenerateID implements fn:generate-id (XPath 3.0): a stable NCName-shaped

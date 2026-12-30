@@ -156,7 +156,7 @@ libxslt's time to where it is now:
   for a transform made of function calls).
 
 - a seventh round, with a committed A/B harness (`scripts/perfab`) that
-  runs 25 workloads on two builds — timed, and counted in instructions
+  runs 29 workloads on two builds — timed, and counted in instructions
   under cachegrind where the machine is too noisy to time — and passes a
   change only if no workload gets slower, bigger or different: `xsl:number` builds one evaluation
   context per numbering instead of one per candidate node (numbering 2,000
@@ -2415,8 +2415,17 @@ libxslt's time to where it is now:
   copied at all: the result refers to the nodes of the source. A plain identity
   transformation takes 54 % fewer instructions, `xsl:copy-of` of a whole document 17 %, and
   both need little more than half the memory; one with a hundred rules takes 7 % less.
+- an eighty-fifth round went through the engine area by area. Starting takes half the
+  instructions, for a run builds only the tables it needs. In the validator, an assertion
+  copies what its test can read and nothing else, and a large WordprocessingML document
+  is checked with a hundredth of the allocations. Streamed runs take 22 to 47 % fewer
+  instructions, more stylesheets are streamed, and results written piece by piece need
+  a tenth of the memory. Running totals, lookups in typed variables and lists that grow
+  item by item are no longer quadratic; `castable`, sorting, named collations and
+  simple regular expressions take half to a tenth of the work. Everyday stylesheets
+  make a tenth to a third fewer objects.
 
-The sixth to eighty-fourth rounds were each measured on Linux (a 4-core x86-64
+The sixth to eighty-fifth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

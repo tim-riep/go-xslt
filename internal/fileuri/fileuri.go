@@ -95,6 +95,38 @@ func Dir(path string) string {
 	return path // (a host alone)
 }
 
+// HasScheme reports whether s begins with a URI scheme of two or more letters (a single
+// one before the colon is a Windows drive).
+func HasScheme(s string) bool {
+	i := strings.IndexByte(s, ':')
+	if i < 2 || !(s[0] >= 'A' && s[0] <= 'Z' || s[0] >= 'a' && s[0] <= 'z') {
+		return false
+	}
+	for _, c := range s[:i] {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// SourceDir is the directory a source document's own references (its DTD) are resolved
+// against (XML 1.0 §4.2.2: relative to the document): that of its URI, a path or a file:,
+// http: or https: URI. Another URI (urn:x:y) names no place, and base counts, as where
+// there is none.
+func SourceDir(uri, base string) string {
+	if uri == "" {
+		return base
+	}
+	if p := Local(uri); IsRemote(uri) || p != uri {
+		return Dir(p)
+	}
+	if HasScheme(uri) {
+		return base
+	}
+	return Dir(uri)
+}
+
 // Clean is filepath.Clean, and Abs filepath.Abs, for a file; a URI stays as it is.
 func Clean(path string) string {
 	if IsRemote(path) {

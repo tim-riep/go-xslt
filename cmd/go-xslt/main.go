@@ -216,6 +216,12 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "go-xslt:", err)
 			return 1
 		}
+		if xmlEmpty(text) {
+			// Without this it would count as "no source", and a pipeline whose
+			// first program failed would go on.
+			fmt.Fprintf(stderr, "%s: error: the source is empty: no root element\n", inputName(sourceName))
+			return 1
+		}
 		req.Source = text
 		if sourceName != "-" {
 			sourceDir = filepath.Dir(sourceName)
@@ -257,14 +263,16 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	req.EncodeOutput = true
 
 	w := stdout
+	var outFile *resultFile
 	if *out != "" {
-		f, err := os.Create(*out)
+		f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE, 0o666)
 		if err != nil {
 			fmt.Fprintln(stderr, "go-xslt:", err)
 			return 1
 		}
 		defer f.Close()
-		w = f
+		outFile = &resultFile{f: f}
+		w = outFile
 	}
 	ctx, cancel := withTimeout(*timeout)
 	defer cancel()
@@ -281,6 +289,12 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if res.HasErrors() {
 		return 1
 	}
+	if outFile != nil {
+		if err := outFile.close(); err != nil {
+			fmt.Fprintln(stderr, "go-xslt:", err)
+			return 1
+		}
+	}
 	if *secondary != "" {
 		if err := writeSecondary(*secondary, res.SecondaryOutputs); err != nil {
 			fmt.Fprintln(stderr, "go-xslt:", err)
@@ -290,6 +304,51 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "go-xslt: %d xsl:result-document output(s) not written; use -d dir\n", len(res.SecondaryOutputs))
 	}
 	return 0
+}
+
+// xmlEmpty says whether a document that was read holds nothing.
+func xmlEmpty(text string) bool {
+	return strings.Trim(text, " \t\r\n\ufeff") == ""
+}
+
+func inputName(name string) string {
+	if name == "-" {
+		return "standard input"
+	}
+	return name
+}
+
+// resultFile is the file of -o. What it held stays until there is a result: the run
+// may read it, and one that fails leaves it as it was.
+type resultFile struct {
+	f       *os.File
+	emptied bool
+}
+
+func (r *resultFile) empty() error {
+	if r.emptied {
+		return nil
+	}
+	r.emptied = true
+	if st, err := r.f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return err
+	}
+	return r.f.Truncate(0)
+}
+
+func (r *resultFile) Write(p []byte) (int, error) {
+	if err := r.empty(); err != nil {
+		return 0, err
+	}
+	return r.f.Write(p)
+}
+
+// close ends a run that succeeded, with an empty result perhaps.
+func (r *resultFile) close() error {
+	if err := r.empty(); err != nil {
+		return err
+	}
+	return r.f.Close()
 }
 
 // inside returns the path below dir an xsl:result-document href means: a
@@ -391,7 +450,31 @@ func validate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	req.Security = acc.security(dirs...)
 	ctx, cancel := withTimeout(*timeout)
 	defer cancel()
-	res := engine.ValidateContext(ctx, req)
+	var res engine.ValidateResult
+	if schema, wrong := engine.CompileSchemaContext(ctx, req); schema != nil {
+		res = schema.ValidateContext(ctx, engine.InstanceRequest{Instance: inst, Language: *lang, MaxErrors: *maxErrors})
+	} else {
+		// The schema is wrong: that says nothing of the instance.
+		if !*quiet {
+			for i := range wrong {
+				d := &wrong[i]
+				for j, s := range schemas { // (a document handed over as a text)
+					if d.Document == fmt.Sprintf("Schemas[%d]", j) || j == 0 && d.Document == "" {
+						d.Document = s
+					}
+				}
+			}
+			name := instName
+			if len(schemas) > 0 {
+				name = schemas[0]
+			}
+			report(stderr, name, wrong)
+			if ctx.Err() == nil {
+				fmt.Fprintf(stdout, "%s: not validated, the schema has errors\n", instName)
+			}
+		}
+		return 1
+	}
 	if !*quiet {
 		report(stderr, instName, res.Diagnostics)
 		if res.Valid {
@@ -433,9 +516,16 @@ func xpath(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "go-xslt:", err)
 			return 1
 		}
+		if xmlEmpty(text) {
+			fmt.Fprintf(stderr, "%s: error: the source is empty: no root element\n", inputName(name))
+			return 1
+		}
 		req.Source = text
 		if name != "-" {
 			srcDir = filepath.Dir(name)
+			if abs, err := filepath.Abs(name); err == nil {
+				req.SourceURI = abs
+			}
 		}
 	} else if wd, err := os.Getwd(); err == nil {
 		srcDir = wd

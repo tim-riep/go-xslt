@@ -125,7 +125,7 @@ func (eng *engine) graft(nd, out *xmltree.Node) {
 	if noteGraft != nil {
 		noteGraft()
 	}
-	eng.patState().copied.from = nil // it goes into another scope now
+	eng.patState().copied = copiedScopes{} // it goes into another scope now
 	if nd.Base() != "" {
 		nd.SetBase("")
 	}

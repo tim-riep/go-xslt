@@ -50,7 +50,7 @@ func TestSharedRangeStays(t *testing.T) {
 		}
 	}
 	for i, a := range smallIntItems {
-		if n, ok := a.(*Atomic).intFast(); !ok || n != int64(i-16) || a != Item(smallInts[i]) {
+		if n, ok := a.(*Atomic).intFast(); !ok || n != int64(i-16) || a != Item(&smallInts[i]) {
 			t.Fatalf("%d is now %v", i-16, a)
 		}
 	}

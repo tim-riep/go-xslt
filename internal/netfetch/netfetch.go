@@ -14,6 +14,7 @@
 package netfetch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -81,6 +82,7 @@ type result struct {
 type Fetcher struct {
 	policy Policy
 	client *http.Client
+	ctx    context.Context // ends every retrieval; see Until
 
 	mu    sync.Mutex
 	cache map[string]result
@@ -107,6 +109,15 @@ func New(p Policy) *Fetcher {
 			}
 			return f.check(req.URL)
 		},
+	}
+	return f
+}
+
+// Until makes ctx end what f retrieves, and returns f. It is called before f is used, by
+// the call f was made for; Fresh does not take ctx along.
+func (f *Fetcher) Until(ctx context.Context) *Fetcher {
+	if f != nil {
+		f.ctx = ctx
 	}
 	return f
 }
@@ -182,6 +193,9 @@ func (f *Fetcher) Fetch(uri string) (*Response, error) {
 	f.mu.Unlock()
 
 	resp, err := f.get(u)
+	if err != nil && f.ctx != nil && f.ctx.Err() != nil {
+		return nil, f.ctx.Err() // no answer about the resource
+	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -197,7 +211,11 @@ func (f *Fetcher) get(u *url.URL) (*Response, error) {
 	if err := f.check(u); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	ctx := f.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}

@@ -63,7 +63,7 @@ func partialFunc(f *Function, template []Object, isHole []bool, holes int, ctx *
 			template[i] = v
 		}
 	}
-	out.Call = func(supplied []Object) (Object, error) {
+	out.Call = counted(ctx, func(supplied []Object) (Object, error) {
 		filled := make([]Object, len(template))
 		si := 0
 		for i := range template {
@@ -75,7 +75,8 @@ func partialFunc(f *Function, template []Object, isHole []bool, holes int, ctx *
 			}
 		}
 		return call(filled)
-	}
+	})
+
 	return out, nil
 }
 

@@ -2,8 +2,8 @@ package xpath
 
 import (
 	"fmt"
+	"github.com/tim-riep/go-xslt/internal/lazyre"
 	"net/url"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -56,9 +56,9 @@ func resolveAgainstBase(base, ref string) string {
 
 // reEncodingName matches the XML EncName production; an encoding argument that
 // fails it is FOUT1190 (fn-unparsed-text-036: "123").
-var reEncodingName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]*$`)
+var reEncodingName = lazyre.New(`^[A-Za-z][A-Za-z0-9._-]*$`)
 
-func validEncodingName(s string) bool { return reEncodingName.MatchString(s) }
+func validEncodingName(s string) bool { return reEncodingName().MatchString(s) }
 
 // hrefArg returns the $href argument of the resource functions ($href as
 // xs:string?); ok is false for the empty sequence. (A value that is no string
@@ -82,7 +82,7 @@ func encodingArg(a []Object) (enc string, present bool) {
 // retrieveText fetches $href through the resolver and checks the result is
 // text: undecodable bytes (not UTF-8 under the assumed encoding) or a
 // non-XML character are FOUT1200 (fn-unparsed-text-037/038/039).
-func retrieveText(c *Context, uri string) (string, error) {
+func retrieveText(c *Context, uri, encoding string) (string, error) {
 	if c.Resolver == nil {
 		return "", fmt.Errorf("err:FOUT1170: cannot retrieve unparsed text %q", uri)
 	}
@@ -94,11 +94,28 @@ func retrieveText(c *Context, uri string) (string, error) {
 	if strings.ContainsRune(uri, '#') {
 		return "", fmt.Errorf("err:FOUT1170: unparsed text URI %q contains a fragment identifier", uri)
 	}
-	s, ok := c.Resolver.ResolveText(uri)
+	var s string
+	var ok bool
+	if r, can := c.Resolver.(TextInResolver); can && encoding != "" {
+		s, ok = r.ResolveTextIn(uri, encoding)
+	} else {
+		s, ok = c.Resolver.ResolveText(uri)
+	}
 	if !ok {
+		if re, is := c.Resolver.(ResourceErrors); is && encoding != "" {
+			switch re.LastResourceError() {
+			case xmltree.ErrEncoding:
+				return "", fmt.Errorf("err:FOUT1190: the encoding %q is not supported", encoding)
+			case xmltree.ErrOctets:
+				return "", fmt.Errorf("err:FOUT1190: resource %q cannot be decoded as %s", uri, encoding)
+			}
+		}
 		return "", fmt.Errorf("err:FOUT1170: cannot retrieve unparsed text %q%s", uri, WhyMissing(c.Resolver))
 	}
 	if !utf8.ValidString(s) {
+		if encoding != "" {
+			return "", fmt.Errorf("err:FOUT1190: resource %q cannot be decoded as %s", uri, encoding)
+		}
 		return "", fmt.Errorf("err:FOUT1200: resource %q cannot be decoded as text", uri)
 	}
 	// F&O 3.1: FOUT1190 covers octets that cannot be decoded with the chosen
@@ -114,14 +131,15 @@ func retrieveText(c *Context, uri string) (string, error) {
 
 func fnUnparsedText(c *Context, a []Object) (Object, error) {
 	href, ok := hrefArg(a)
-	if enc, present := encodingArg(a); present && !validEncodingName(enc) {
+	enc, present := encodingArg(a)
+	if present && !validEncodingName(enc) {
 		return nil, fmt.Errorf("err:FOUT1190: invalid encoding name %q", enc)
 	}
 	if !ok {
 		return emptySeq, nil
 	}
 	uri := resolveAgainstBase(c.StaticBase(), href)
-	s, err := retrieveText(c, uri)
+	s, err := retrieveText(c, uri, enc)
 	if err != nil {
 		return nil, err
 	}
@@ -132,14 +150,15 @@ func fnUnparsedText(c *Context, a []Object) (Object, error) {
 // without a trailing empty line for a terminating newline.
 func fnUnparsedTextLines(c *Context, a []Object) (Object, error) {
 	href, ok := hrefArg(a)
-	if enc, present := encodingArg(a); present && !validEncodingName(enc) {
+	enc, present := encodingArg(a)
+	if present && !validEncodingName(enc) {
 		return nil, fmt.Errorf("err:FOUT1190: invalid encoding name %q", enc)
 	}
 	if !ok {
 		return emptySeq, nil
 	}
 	uri := resolveAgainstBase(c.StaticBase(), href)
-	s, err := retrieveText(c, uri)
+	s, err := retrieveText(c, uri, enc)
 	if err != nil {
 		return nil, err
 	}
@@ -149,16 +168,7 @@ func fnUnparsedTextLines(c *Context, a []Object) (Object, error) {
 	if s == "" {
 		return emptySeq, nil
 	}
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	lines := strings.Split(s, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	items := make([]Item, 0, len(lines))
-	for _, line := range lines {
-		items = append(items, NewString(line))
-	}
+	items := lineItems(s)
 	return FromItems(items), nil
 }
 
@@ -177,7 +187,7 @@ func fnUnparsedTextAvailable(c *Context, a []Object) (Object, error) {
 		return NewBool(false), nil
 	}
 	uri := resolveAgainstBase(c.StaticBase(), href)
-	if _, err := retrieveText(c, uri); err != nil {
+	if _, err := retrieveText(c, uri, enc); err != nil {
 		return NewBool(false), nil
 	}
 	return NewBool(true), nil
@@ -275,7 +285,7 @@ func fnParseXML(c *Context, a []Object) (Object, error) {
 	if len(Items(in)) == 0 {
 		return emptySeq, nil
 	}
-	doc, err := xmltree.Parse(ToString(in))
+	doc, err := xmltree.Parse(xmltree.Decoded(ToString(in)))
 	if err != nil {
 		return nil, fmt.Errorf("err:FODC0006: not a well-formed document: %v", xmltree.Placed(err))
 	}
@@ -301,18 +311,13 @@ func fnParseXMLFragment(c *Context, a []Object) (Object, error) {
 	// A leading text declaration is allowed, but per the XML TextDecl grammar
 	// it MUST carry an encoding and MUST NOT carry a standalone pseudo-attr;
 	// strip a valid one, reject an invalid one (parse-xml-fragment-014/016).
-	if strings.HasPrefix(s, "<?xml") {
-		if end := strings.Index(s, "?>"); end >= 0 {
-			decl := s[:end]
-			if strings.Contains(decl, "standalone") || !strings.Contains(decl, "encoding") {
-				return nil, fmt.Errorf("err:FODC0006: a fragment text declaration must have an encoding and no standalone")
-			}
-			s = s[end+2:]
+	s = strings.TrimPrefix(s, "\uFEFF")
+	if len(s) > 5 && strings.HasPrefix(s, "<?xml") && xmltree.IsSpace(s[5]) {
+		end := strings.Index(s, "?>")
+		if end < 0 || !xmltree.IsTextDecl(s[:end+2]) {
+			return nil, fmt.Errorf("err:FODC0006: a fragment text declaration must have an encoding and no standalone")
 		}
-	}
-	// A DOCTYPE declaration is not permitted in a fragment (parse-xml-fragment-020).
-	if strings.Contains(s, "<!DOCTYPE") {
-		return nil, fmt.Errorf("err:FODC0006: a fragment must not contain a DOCTYPE declaration")
+		s = s[end+2:]
 	}
 	// Wrap the fragment in a synthetic root so multiple top-level items and
 	// bare text parse; the wrapper is stripped afterwards. Its name must be a
@@ -323,6 +328,7 @@ func fnParseXMLFragment(c *Context, a []Object) (Object, error) {
 	}
 	root := xmltree.RootElement(doc)
 	frag := &xmltree.Node{Kind: xmltree.KindDocument}
+	frag.SetEphemeral(true) // (no document-uri)
 	if root != nil {
 		for _, ch := range root.Children {
 			ch.Parent = frag
@@ -379,4 +385,44 @@ func fnURICollection(c *Context, a []Object) (Object, error) {
 		items[i] = NewAnyURI(u)
 	}
 	return FromItems(items), nil
+}
+
+// TextInResolver is implemented by a Resolver that can read a text resource in
+// the encoding the caller names; the reason for a refusal is xmltree.ErrEncoding
+// where it does not know the encoding, xmltree.ErrOctets where the text is not in it.
+type TextInResolver interface {
+	ResolveTextIn(uri, encoding string) (string, bool)
+}
+
+// lineItems are the lines of s, which end at "\r\n", "\r" or "\n"; what follows
+// the last end is a line unless it is empty.
+func lineItems(s string) []Item {
+	n := strings.Count(s, "\n") + 1
+	cr := strings.IndexByte(s, '\r') >= 0
+	if cr {
+		n += strings.Count(s, "\r") - strings.Count(s, "\r\n")
+	}
+	if last := s[len(s)-1]; last == '\n' || last == '\r' {
+		n--
+	}
+	items := make([]Item, 0, n)
+	var atoms stringAtoms
+	for s != "" {
+		var at int
+		if cr {
+			at = strings.IndexAny(s, "\r\n")
+		} else {
+			at = strings.IndexByte(s, '\n')
+		}
+		if at < 0 {
+			items = append(items, atoms.of(s, n-len(items)))
+			break
+		}
+		items = append(items, atoms.of(s[:at], n-len(items)))
+		if s[at] == '\r' && at+1 < len(s) && s[at+1] == '\n' {
+			at++
+		}
+		s = s[at+1:]
+	}
+	return items
 }

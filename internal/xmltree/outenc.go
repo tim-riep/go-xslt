@@ -28,6 +28,8 @@ type outEncoding struct {
 	// enc writes the encoding; nil when the UTF-8 text is it already (UTF-8
 	// itself, and ASCII, whose text holds nothing else).
 	enc encoding.Encoding
+	// cm is enc where every character is one octet.
+	cm *charmap.Charmap
 }
 
 func (e *outEncoding) fits(r rune) bool {
@@ -55,7 +57,7 @@ func lookupOutEncoding(name string) (outEncoding, bool) {
 	case "US-ASCII", "ASCII":
 		return outEncoding{limited: true, limit: 0x7F}, true
 	case "ISO-8859-1", "ISO8859-1", "LATIN1", "LATIN-1", "L1":
-		return outEncoding{limited: true, limit: 0xFF, enc: charmap.ISO8859_1}, true
+		return outEncoding{limited: true, limit: 0xFF, enc: charmap.ISO8859_1, cm: charmap.ISO8859_1}, true
 	}
 	enc, err := ianaindex.IANA.Encoding(name)
 	if err != nil || enc == nil {
@@ -65,7 +67,7 @@ func lookupOutEncoding(name string) (outEncoding, bool) {
 		if b, ok := cm.EncodeRune('<'); !ok || b != '<' {
 			return outEncoding{}, false // an EBCDIC code page
 		}
-		return outEncoding{limited: true, limit: 0x7F, enc: enc, has: func(r rune) bool {
+		return outEncoding{limited: true, limit: 0x7F, enc: enc, cm: cm, has: func(r rune) bool {
 			_, ok := cm.EncodeRune(r)
 			return ok
 		}}, true
@@ -74,8 +76,26 @@ func lookupOutEncoding(name string) (outEncoding, bool) {
 		return outEncoding{}, false
 	}
 	one := enc.NewEncoder()
+	var src, dst [16]byte
+	// What is known of the BMP's characters: a text has few different ones.
+	var known, can *[1 << 10]uint64
 	return outEncoding{limited: true, limit: 0x7F, enc: enc, has: func(r rune) bool {
-		_, err := one.String(string(r))
+		word, bit := r>>6, uint64(1)<<(r&63)
+		bmp := r < 1<<16
+		if bmp {
+			if known == nil {
+				known, can = new([1 << 10]uint64), new([1 << 10]uint64)
+			}
+			if known[word]&bit != 0 {
+				return can[word]&bit != 0
+			}
+			known[word] |= bit
+		}
+		one.Reset()
+		_, _, err := one.Transform(dst[:], src[:utf8.EncodeRune(src[:], r)], true)
+		if err == nil && bmp {
+			can[word] |= bit
+		}
 		return err == nil
 	}}, true
 }
@@ -118,7 +138,9 @@ func OutputEncodingName(name string) string {
 func NewOutputWriter(w io.Writer, name string, convert bool) io.WriteCloser {
 	e, _ := lookupOutEncoding(name)
 	ow := &outputWriter{w: w, e: e, name: TrimSpace(name)}
-	if convert && e.enc != nil {
+	if convert && e.cm != nil {
+		ow.octets = true
+	} else if convert && e.enc != nil {
 		ow.tw = transform.NewWriter(w, e.enc.NewEncoder())
 		ow.w = ow.tw
 		ow.dropBOM = strings.EqualFold(ow.name, "UTF-16") || strings.EqualFold(ow.name, "UTF16")
@@ -136,12 +158,57 @@ func (e *outEncoding) check(text, name string) error {
 	if !e.limited {
 		return nil
 	}
-	for _, r := range text {
-		if r >= utf8.RuneSelf && !e.fits(r) {
-			return fmt.Errorf("err:SERE0008: character #x%X cannot be represented in the output encoding %s, and stands where no character reference can be written", r, name)
+	for {
+		if text = text[asciiLen(text):]; text == "" {
+			return nil
+		}
+		r, n := utf8.DecodeRuneInString(text)
+		if !e.fits(r) {
+			return errUnencodable(r, name)
+		}
+		text = text[n:]
+	}
+}
+
+func errUnencodable(r rune, name string) error {
+	return fmt.Errorf("err:SERE0008: character #x%X cannot be represented in the output encoding %s, and stands where no character reference can be written", r, name)
+}
+
+// asciiLen is the length of the ASCII text s begins with, eight bytes a step.
+func asciiLen[T string | []byte](s T) int {
+	i := 0
+	for ; i+8 <= len(s); i += 8 {
+		if (s[i]|s[i+1]|s[i+2]|s[i+3]|s[i+4]|s[i+5]|s[i+6]|s[i+7])&0x80 != 0 {
+			break
 		}
 	}
-	return nil
+	for i < len(s) && s[i] < utf8.RuneSelf {
+		i++
+	}
+	return i
+}
+
+// writeOctets writes p, whole characters, in a one-octet encoding: the check and
+// the conversion are one look at each character.
+func (o *outputWriter) writeOctets(p []byte) error {
+	buf := o.buf[:0]
+	for len(p) > 0 {
+		k := asciiLen(p)
+		buf = append(buf, p[:k]...)
+		if p = p[k:]; len(p) == 0 {
+			break
+		}
+		r, n := utf8.DecodeRune(p)
+		b, ok := o.e.cm.EncodeRune(r)
+		if !ok {
+			return errUnencodable(r, o.name)
+		}
+		buf = append(buf, b)
+		p = p[n:]
+	}
+	o.buf = buf
+	_, err := o.w.Write(buf)
+	return err
 }
 
 // ReplaceUnencodable writes "?" for every character CheckOutputEncoding would
@@ -167,6 +234,8 @@ type outputWriter struct {
 	name string
 	// dropBOM: the encoder writes the byte order mark itself.
 	dropBOM bool
+	octets  bool   // convert with e.cm
+	buf     []byte // writeOctets
 	// rest holds the beginning of a character split between two writes.
 	rest []byte
 }
@@ -193,6 +262,12 @@ func (o *outputWriter) Write(p []byte) (int, error) {
 	if o.dropBOM {
 		p = bytes.TrimPrefix(p, []byte("\ufeff"))
 		o.dropBOM = false
+	}
+	if o.octets {
+		if err := o.writeOctets(p); err != nil {
+			return 0, err
+		}
+		return n, nil
 	}
 	if o.e.limited {
 		if err := o.e.check(string(p), o.name); err != nil {

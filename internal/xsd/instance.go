@@ -46,6 +46,7 @@ type canceled struct{ err error }
 // error that wraps ctx.Err().
 func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, maxErrors int) (res *Result, rerr error) {
 	mem := xmltree.NewParseMemory()
+	mem.SetURIs(s.uris)
 	doc, err := xmltree.ParseLenient11In(mem, instance)
 	if err != nil {
 		mem.Release()
@@ -84,7 +85,10 @@ func (s *Schema) validateTree(ctx context.Context, doc *xmltree.Node, unparsed m
 	if root == nil {
 		return &Result{Valid: false, Errors: []Error{{Message: "no document element"}}}, nil
 	}
-	s = s.withHints(root)
+	s = s.withHints(ctx, root)
+	if err := ctx.Err(); err != nil { // the hinted documents may not be there
+		return nil, fmt.Errorf("validation stopped: %w", err)
+	}
 	if err := s.checkLateHints(root); err != nil {
 		return &Result{Valid: false, Errors: []Error{*err}}, nil
 	}
@@ -118,6 +122,12 @@ func (s *Schema) validateIn(mem *callMemory, ctx context.Context, doc, root *xml
 			polls++
 			if polls&255 == 0 && ctx.Err() != nil {
 				return fmt.Errorf("validation stopped: %w", ctx.Err())
+			}
+			return nil
+		}
+		local.xpathInterrupt = func() error {
+			if err := local.interrupt(); err != nil {
+				panic(canceled{err})
 			}
 			return nil
 		}
@@ -165,12 +175,11 @@ func (s *Schema) validateIn(mem *callMemory, ctx context.Context, doc, root *xml
 	if len(s.coll.errs) > 0 {
 		return finish(), nil
 	}
-	if verr := s.ids.check(); verr != nil {
-		var e *Error
-		if errors.As(verr, &e) {
-			return &Result{Valid: false, Errors: []Error{*e}}, nil
-		}
+	if verr := s.checkIDRefs(); verr != nil && verr != errStopped {
 		return nil, verr
+	}
+	if len(s.coll.errs) > 0 {
+		return finish(), nil
 	}
 	return &Result{Valid: true}, nil
 }
@@ -300,18 +309,47 @@ func hintBelow(el *xmltree.Node) bool {
 // everything the hinted ones refer to is read behind s's file guard, like the
 // hinted documents themselves. A hinted document's own relative references are
 // resolved against its directory, not against baseDir (sourceDoc.dir).
-func (s *Schema) withHints(root *xmltree.Node) *Schema {
+func (s *Schema) withHints(ctx context.Context, root *xmltree.Node) *Schema {
 	files := s.files.Fresh() // (a compiled Schema outlives the call)
+	files.Network().Until(ctx)
 	hinted := slices.DeleteFunc(s.hintDocs(root, files), s.holdsDoc)
 	if len(hinted) == 0 {
 		return s
+	}
+	if s.hinted != nil && files.Network() == nil {
+		if h := s.hinted.Load(); h != nil && slices.Equal(h.docs, hinted) && s.current(h.schema, files) {
+			return h.schema
+		}
 	}
 	merged := slices.Concat(s.sourceDocs, hinted)
 	ms, err := compile(merged, s.baseDir, s.version, false, files, s.loaded)
 	if err != nil {
 		return s
 	}
+	if s.hinted != nil && files.Network() == nil {
+		s.hinted.Store(&hintedSchema{hinted, ms})
+	}
 	return ms
+}
+
+// hintedSchema is the Schema of a compiled one and the documents an instance named.
+type hintedSchema struct {
+	docs   []sourceDoc
+	schema *Schema
+}
+
+// current reports whether every document that ms was compiled from beyond those of s
+// still has the text it had then.
+func (s *Schema) current(ms *Schema, files *fsaccess.Guard) bool {
+	for path, d := range ms.loaded {
+		if _, own := s.loaded[path]; own {
+			continue
+		}
+		if text, err := files.ReadText(path); d.err != nil || err != nil || text != d.text {
+			return false
+		}
+	}
+	return true
 }
 
 // holdsDoc reports whether the hinted document is one s was compiled from, so
@@ -397,13 +435,20 @@ func (t *idTable) bindID(v string, el, src *xmltree.Node, ver Version) error {
 	return nil
 }
 
-func (t *idTable) addRef(v string) { t.refs = append(t.refs, v) }
+func (t *idTable) addRef(v string, at *xmltree.Node) { t.refs = append(t.refs, idRef{v, at}) }
 
-// check resolves the collected IDREF values against the bound IDs.
-func (t *idTable) check() error {
-	for _, r := range t.refs {
-		if _, ok := t.bound[r]; !ok {
-			return invalidf("cvc-id.1", "IDREF %q does not match any ID", r)
+// checkIDRefs resolves the collected IDREF values against the bound IDs.
+func (s *Schema) checkIDRefs() error {
+	for _, r := range s.ids.refs {
+		if _, ok := s.ids.bound[r.value]; !ok {
+			at := r.at
+			if at.Kind == xmltree.KindAttribute {
+				at = at.Parent
+			}
+			err := invalidf("cvc-id.1", "IDREF %q does not match any ID", r.value)
+			if cont, ret := s.soft(err, at); !cont {
+				return ret
+			}
 		}
 	}
 	return nil
@@ -445,7 +490,7 @@ func (s *Schema) noteIDValuesSlow(st *SimpleType, value string, bind, src *xmltr
 			}
 			return s.ids.bindID(v, bind, src, s.version)
 		case xpath.XSidref:
-			s.ids.addRef(v)
+			s.ids.addRef(v, src)
 		case xpath.XSentity:
 			// Structures 1.0 §3.14.4 clause 2.1 (1.1: §3.16.4), String Valid: an
 			// ENTITY value names an unparsed entity of the instance's DTD.
@@ -482,6 +527,7 @@ func (s *Schema) noteIDValuesSlow(st *SimpleType, value string, bind, src *xmltr
 func (s *Schema) markUnassessed(el *xmltree.Node) {
 	if s.unassessed != nil && s.version == Version11 {
 		s.unassessed[el] = true
+		s.icVisible = [2]*xmltree.Node{}
 	}
 }
 
@@ -520,7 +566,7 @@ func (s *Schema) icNodeVisible(n *xmltree.Node) bool {
 	// unassessed is empty for a document without a skip wildcard's child:
 	// then the lookup is spared (a call, for every ancestor of every node).
 	skipped := len(s.unassessed) > 0
-	for cur := n; cur != nil && cur.Kind == xmltree.KindElement; cur = cur.Parent {
+	for cur := n; cur != nil && cur.Kind == xmltree.KindElement && cur != s.icVisible[0] && cur != s.icVisible[1]; cur = cur.Parent {
 		if skipped && s.unassessed[cur] {
 			return false
 		}
@@ -546,6 +592,7 @@ func (s *Schema) icNodeVisible(n *xmltree.Node) bool {
 			return false
 		}
 	}
+	s.icVisible = [2]*xmltree.Node{n, n.Parent}
 	return true
 }
 
@@ -765,32 +812,31 @@ func (s *Schema) validateElement(el *xmltree.Node) (err error) {
 			if err != nil {
 				return err
 			}
-			return s.validateAgainstType(t, el, map[xname]*keyTable{}, nil)
+			return s.validateAgainstType(t, el, nil)
 		}
-		return s.errNotDeclared(name)
+		return s.errNotDeclared(name, el)
 	}
 	if err := errAbstractElement(decl); err != nil {
 		return err
 	}
-	return s.validateElementAgainst(decl, el, map[xname]*keyTable{})
+	return s.validateElementAgainst(decl, el)
 }
 
 // validateElementAgainst validates el against element declaration decl, honouring
-// xsi:type, xsi:nil, and the declaration's identity constraints (scopes carries
-// the key/unique tables in scope for keyref resolution).
-func (s *Schema) validateElementAgainst(decl *ElementDecl, el *xmltree.Node, scopes map[xname]*keyTable, extraFixed ...string) error {
+// xsi:type, xsi:nil, and the declaration's identity constraints.
+func (s *Schema) validateElementAgainst(decl *ElementDecl, el *xmltree.Node, extraFixed ...string) error {
 	// The location is stamped on the way out by this wrapper, not by a
 	// deferred call in the body: a defer per element validated cost more
 	// than the call it arranged. A panic (cancellation, a limit) passes
 	// through both the same way, with no error to stamp.
-	err := s.validateElementAgainstIn(decl, el, scopes, extraFixed...)
+	err := s.validateElementAgainstIn(decl, el, extraFixed...)
 	if err != nil {
 		stampLoc(&err, el, s.coll)
 	}
 	return err
 }
 
-func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, scopes map[xname]*keyTable, extraFixed ...string) error {
+func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, extraFixed ...string) error {
 	typ := decl.typ
 	// The two xsi attributes this function reads are found in one pass over
 	// the element's attributes (each the first of its name, as el.Attr finds
@@ -873,11 +919,10 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 	// own stays nil for an element declared without constraints,
 	// nearly every element: a map made for each would draw a hash seed from
 	// the runtime's random source (see ctSeen in content.go).
-	childScopes := scopes
 	var own *icScope
 	if len(decl.constraints) > 0 {
 		var err error
-		if childScopes, own, err = s.openScope(decl, el, scopes); err != nil {
+		if own, err = s.openScope(decl, el); err != nil {
 			return err
 		}
 	}
@@ -896,7 +941,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 		// type annotation (noted by assessNilledElement) — nilled says the
 		// element has no value, not that it has no type.
 		s.noteNodeNilled(el)
-	} else if err := s.validateAgainstType(typ, el, childScopes, decl); err != nil {
+	} else if err := s.validateAgainstType(typ, el, decl); err != nil {
 		if own == nil {
 			return err
 		}
@@ -943,7 +988,7 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 			eq = eq || match(alt)
 		}
 		if !eq {
-			return invalidf("cvc-elt.5.2.2.2", "element %s must equal its fixed value", decl.name.Local)
+			return invalidf("cvc-elt.5.2.2.2", "element %s must have its fixed value %s, not %s", decl.name.Local, xpath.ShortText(decl.fixed), xpath.ShortText(content))
 		}
 	}
 
@@ -957,33 +1002,42 @@ func (s *Schema) validateElementAgainstIn(decl *ElementDecl, el *xmltree.Node, s
 // its content is validated: its key and unique tables, and the number of node
 // tables (Schema.icTables) there were before it.
 type icScope struct {
-	tables map[xname]*keyTable
+	tables []icTable // read by the keyrefs of the element: kept if it has any
 	mark   int
 }
 
-// openScope builds the key and unique tables of el. scopes with them added is
-// what its content sees.
-func (s *Schema) openScope(decl *ElementDecl, el *xmltree.Node, scopes map[xname]*keyTable) (map[xname]*keyTable, *icScope, error) {
-	own := &icScope{mark: len(s.icTables), tables: make(map[xname]*keyTable, len(decl.constraints))}
-	if s.icHost == nil && slices.ContainsFunc(decl.constraints, func(ic *identityConstraint) bool { return ic.kind == "keyref" }) {
+func (o *icScope) table(name xname) *keyTable {
+	for _, t := range slices.Backward(o.tables) {
+		if t.name == name {
+			return t.tbl
+		}
+	}
+	return nil
+}
+
+// openScope builds the key and unique tables of el.
+func (s *Schema) openScope(decl *ElementDecl, el *xmltree.Node) (*icScope, error) {
+	own := &icScope{mark: len(s.icTables)}
+	refs := slices.ContainsFunc(decl.constraints, func(ic *identityConstraint) bool { return ic.kind == "keyref" })
+	if s.icHost == nil && refs {
 		s.icHost = el
 	}
-	child := cloneScopes(scopes)
 	for _, ic := range decl.constraints {
 		if ic.kind == "keyref" {
 			continue
 		}
 		tbl, err := s.buildKeyTable(ic, el)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		child[ic.name] = tbl
-		own.tables[ic.name] = tbl
+		if refs {
+			own.tables = append(own.tables, icTable{el, ic.name, tbl})
+		}
 		if s.icHost != nil && s.icHost != el && ic.referred {
 			s.icTables = append(s.icTables, icTable{el, ic.name, tbl})
 		}
 	}
-	return child, own, nil
+	return own, nil
 }
 
 // closeScope checks the keyrefs of el, whose content has been validated.
@@ -992,13 +1046,13 @@ func (s *Schema) closeScope(decl *ElementDecl, el *xmltree.Node, own *icScope) e
 		if ic.kind != "keyref" {
 			continue
 		}
-		if err := s.checkKeyref(ic, el, own.tables, s.icTables[own.mark:]); err != nil {
+		if err := s.checkKeyref(ic, el, own); err != nil {
 			return err
 		}
 	}
 	if s.icHost == el {
 		clear(s.icTables)
-		s.icTables, s.icHost = s.icTables[:0], nil
+		s.icTables, s.icHost, s.icIndexes = s.icTables[:0], nil, nil
 	}
 	return nil
 }
@@ -1060,7 +1114,7 @@ func (s *Schema) assessNilledComplex(ct *ComplexType, el *xmltree.Node) error {
 	return err
 }
 
-func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xname]*keyTable, decl *ElementDecl) error {
+func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, decl *ElementDecl) error {
 	if s.interrupt != nil {
 		if err := s.interrupt(); err != nil {
 			panic(canceled{err})
@@ -1099,7 +1153,7 @@ func (s *Schema) validateAgainstType(typ Type, el *xmltree.Node, scopes map[xnam
 		s.annotateAssertType(el, t)
 		return s.noteIDValues(t, text, idBindingParent(el), el)
 	case *ComplexType:
-		return s.validateComplex(t, el, scopes, decl)
+		return s.validateComplex(t, el, decl)
 	}
 	return ErrUnsupported
 }
@@ -1182,10 +1236,10 @@ func (s *Schema) noteSuppliedTextSlow(decl *ElementDecl, el *xmltree.Node) {
 	s.suppliedText[el] = constraintText(decl, el)
 }
 
-func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[xname]*keyTable, decl *ElementDecl) error {
+func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, decl *ElementDecl) error {
 	kids := len(s.scratchBuf.kids)
 	if s.assertAnnos == nil {
-		err := s.validateComplexContent(ct, el, scopes, decl, nil)
+		err := s.validateComplexContent(ct, el, decl, nil)
 		s.scratchBuf.kids = s.scratchBuf.kids[:kids]
 		return err
 	}
@@ -1203,7 +1257,7 @@ func (s *Schema) validateComplex(ct *ComplexType, el *xmltree.Node, scopes map[x
 	if open {
 		s.openAsserts(el)
 	}
-	err := s.validateComplexContent(ct, el, scopes, decl, cm)
+	err := s.validateComplexContent(ct, el, decl, cm)
 	s.scratchBuf.kids = s.scratchBuf.kids[:kids]
 	if open {
 		s.assertOpen--
@@ -1277,7 +1331,7 @@ func (s *Schema) setAssertAnno(el *xmltree.Node, a assertAnno) {
 // assertion-annotation bookkeeping around it. cm is ct's child model when
 // the caller has looked it up already (nil otherwise): the model is memoised
 // per type, and this element's validation looked it up three times.
-func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scopes map[xname]*keyTable, decl *ElementDecl, cm *childModel) error {
+func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, decl *ElementDecl, cm *childModel) error {
 	if ct.abstract {
 		if cont, ret := s.soft(invalidf("cvc-type.2", "type is abstract and cannot be used directly"), el); !cont {
 			return ret
@@ -1302,8 +1356,8 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 					return ret
 				}
 			}
-			if err := s.validateChildrenIn(ct, el, kids, scopes, cm); err != nil {
-				return s.afterModelError(err, ct, el, kids, scopes)
+			if err := s.validateChildrenIn(ct, el, kids, cm); err != nil {
+				return s.afterModelError(err, ct, el, kids)
 			}
 			break
 		}
@@ -1336,7 +1390,7 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 		}
 	case contentElementOnly:
 		if nonWS {
-			err := invalidf("cvc-complex-type.2.3", "element-only content must not contain character data")
+			err := s.errTextInContent(el)
 			if cont, ret := s.soft(err, el); !cont {
 				return ret
 			}
@@ -1349,12 +1403,12 @@ func (s *Schema) validateComplexContent(ct *ComplexType, el *xmltree.Node, scope
 			s.effectiveOpenContent(ct) == nil && s.emptyContentType(ct) {
 			return invalidf("cvc-complex-type.2.1", "empty content admits no character data at all")
 		}
-		if err := s.validateChildrenIn(ct, el, kids, scopes, cm); err != nil {
-			return s.afterModelError(err, ct, el, kids, scopes)
+		if err := s.validateChildrenIn(ct, el, kids, cm); err != nil {
+			return s.afterModelError(err, ct, el, kids)
 		}
 	case contentMixed:
-		if err := s.validateChildrenIn(ct, el, kids, scopes, cm); err != nil {
-			return s.afterModelError(err, ct, el, kids, scopes)
+		if err := s.validateChildrenIn(ct, el, kids, cm); err != nil {
+			return s.afterModelError(err, ct, el, kids)
 		}
 	}
 	return s.checkAssertsIn(ct, el, cm, false)
@@ -1400,7 +1454,7 @@ func (s *Schema) yearZeroOKSlow(st *SimpleType, raw string) error {
 		}
 		// A union: a value of a member counts only if the member has it in 1.0.
 		var first error
-		for _, m := range st.members {
+		for _, m := range st.scan() {
 			if !m.accepts(raw, nil) {
 				continue
 			}
@@ -1466,7 +1520,7 @@ func (s *Schema) contextType(ct *ComplexType, cm *childModel, nn xname) Type {
 	}
 	if !cm.baseTypesDone {
 		cm.baseTypesDone = true
-		for c, n := ct, 0; n < 64; n++ {
+		for c, n := ct, 0; n < maxDerivation; n++ {
 			base, ok := c.baseType.(*ComplexType)
 			if !ok || base == nil || base == c {
 				break
@@ -1520,6 +1574,7 @@ type childModel struct {
 	fixedsByName            map[xname][]string
 	skipWc, laxWc, strictWc []*wildcard
 	asserts                 []*assertion // the type's effective assertions (1.1)
+	reads                   *xpath.Reads // what they read below the element (nil: anything)
 }
 
 type declEntry struct {
@@ -1646,6 +1701,7 @@ func (s *Schema) childModelOf(ct *ComplexType) *childModel {
 	collectWildcards(cm.p, "strict", &cm.strictWc)
 	if s.version == Version11 && s.hasAsserts {
 		cm.asserts = s.effectiveAsserts(ct)
+		cm.reads = readsOf(cm.asserts)
 	}
 	if oc := cm.oc; oc != nil && oc.wc != nil {
 		// Children admitted by the open-content wildcard are assessed per its
@@ -1669,7 +1725,7 @@ func (s *Schema) childModelOf(ct *ComplexType) *childModel {
 // and recursively validates each child against its governing declaration.
 // validateChildrenIn is validateChildren given ct's child model when the
 // caller holds it (nil: looked up here).
-func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, scopes map[xname]*keyTable, cm *childModel) error {
+func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, cm *childModel) error {
 	if cm == nil {
 		cm = s.childModelOf(ct)
 	}
@@ -1685,16 +1741,16 @@ func (s *Schema) validateChildrenIn(ct *ComplexType, el *xmltree.Node, kids []*x
 		sc.declStack = slices.Grow(sc.declStack, len(kids))[:base+len(kids)]
 		rec := sc.declStack[base:]
 		clear(rec)
-		err := s.validateChildrenRec(ct, el, kids, scopes, cm, rec)
+		err := s.validateChildrenRec(ct, el, kids, cm, rec)
 		sc.declStack = sc.declStack[:base]
 		return err
 	}
-	return s.validateChildrenRec(ct, el, kids, scopes, cm, nil)
+	return s.validateChildrenRec(ct, el, kids, cm, nil)
 }
 
 // validateChildrenRec is validateChildrenIn given the region the matcher
 // records the children's declarations in (nil: none; see there).
-func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, scopes map[xname]*keyTable, cm *childModel, rec []*ElementDecl) error {
+func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*xmltree.Node, cm *childModel, rec []*ElementDecl) error {
 	p, oc := cm.p, cm.oc
 	var matched, ok bool
 	if rec != nil {
@@ -1788,7 +1844,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 			if d.abstract { // (XSD 1.1: takesName)
 				err = errAbstractElement(d)
 			} else {
-				err = s.validateElementAgainstIn(d, kid, scopes, fixeds...)
+				err = s.validateElementAgainstIn(d, kid, fixeds...)
 			}
 			if err != nil {
 				stampLoc(&err, kid, s.coll)
@@ -1830,7 +1886,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 		if g, ok := s.elements[nn]; ok {
 			err := errAbstractElement(g)
 			if err == nil {
-				err = s.validateElementAgainst(g, kid, scopes)
+				err = s.validateElementAgainst(g, kid)
 			}
 			if err != nil {
 				if cont, ret := s.soft(err, kid); !cont {
@@ -1839,7 +1895,7 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 			}
 			continue
 		}
-		if err := s.assessUndeclared(kid, nn, tc, scopes, strict); err != nil {
+		if err := s.assessUndeclared(kid, nn, tc, strict); err != nil {
 			if cont, ret := s.soft(err, kid); !cont {
 				return ret
 			}
@@ -1855,10 +1911,10 @@ func (s *Schema) validateChildrenRec(ct *ComplexType, el *xmltree.Node, kids []*
 // governed by tc, the type its parent declares for its name (1.1, governing type
 // definition 7), and without one ·laxly assessed· (clause 2): it has no type of its own, but its children are
 // each assessed against their own global declaration where one can be found.
-func (s *Schema) assessUndeclared(el *xmltree.Node, nn xname, tc Type, scopes map[xname]*keyTable, strict bool) error {
+func (s *Schema) assessUndeclared(el *xmltree.Node, nn xname, tc Type, strict bool) error {
 	if xt, ok := el.Attr(xsiNS, "type"); ok {
 		if _, err := s.resolveInstanceType(el, xt); err == nil {
-			return s.validateElementAgainst(&ElementDecl{name: nn, typ: tc, undeclared: true}, el, scopes)
+			return s.validateElementAgainst(&ElementDecl{name: nn, typ: tc, undeclared: true}, el)
 		} else if strict {
 			return err
 		}
@@ -1867,9 +1923,9 @@ func (s *Schema) assessUndeclared(el *xmltree.Node, nn xname, tc Type, scopes ma
 		return invalidf("cvc-assess-elt", "element %s has no declaration to assess it against", nn)
 	}
 	if tc != nil {
-		return s.validateElementAgainst(&ElementDecl{name: nn, typ: tc, undeclared: true}, el, scopes)
+		return s.validateElementAgainst(&ElementDecl{name: nn, typ: tc, undeclared: true}, el)
 	}
-	return s.laxAssessSubtree(el, scopes)
+	return s.laxAssessSubtree(el)
 }
 
 // laxAssessSubtree carries out ·lax assessment· (XSD 1.0 §3.3.4 clause 2)
@@ -1885,27 +1941,45 @@ func (s *Schema) assessUndeclared(el *xmltree.Node, nn xname, tc Type, scopes ma
 // untyped — count(//schema-element(xsl:instruction)) gave 57 of the document's
 // 108 instructions, exactly those with no literal result element above them
 // (validation-0501/0601/0701).
-func (s *Schema) laxAssessSubtree(n *xmltree.Node, scopes map[xname]*keyTable) error {
+//
+// Its attributes are assessed the same way: one with a global declaration must
+// be valid against it (1.1 §3.3.4.6: "the schema-validity of E's [attributes] and
+// [children] is assessed as described in clause 2 and clause 3"; 1.0 §3.3.4, clause 2).
+func (s *Schema) laxAssessSubtree(n *xmltree.Node) error {
+	if len(n.Attrs) > 0 && len(s.attributes) > 0 {
+		if err := s.validateAttributes(laxType, n); err != nil {
+			return err
+		}
+	}
 	for _, kid := range n.Children {
 		if kid.Kind != xmltree.KindElement {
 			continue
 		}
 		nn := nameOf(kid)
 		if g, ok := s.elements[nn]; ok {
-			if err := errAbstractElement(g); err != nil {
-				return err
+			err := errAbstractElement(g)
+			if err == nil {
+				err = s.validateElementAgainst(g, kid)
 			}
-			if err := s.validateElementAgainst(g, kid, scopes); err != nil {
-				return err
+			if err != nil {
+				if cont, ret := s.soft(err, kid); !cont {
+					return ret
+				}
 			}
 			continue
 		}
-		if err := s.assessUndeclared(kid, nn, nil, scopes, false); err != nil {
-			return err
+		if err := s.assessUndeclared(kid, nn, nil, false); err != nil {
+			if cont, ret := s.soft(err, kid); !cont {
+				return ret
+			}
 		}
 	}
 	return nil
 }
+
+// laxType is what an element without a declaration or type is assessed with, xs:anyType:
+// read only.
+var laxType = anyType()
 
 // errContentModel says of el that its children do not match p, without the
 // particulars.
@@ -2023,13 +2097,8 @@ func matchesAnyWildcard(ws []*wildcard, nn xname) bool {
 	return false
 }
 
-func cloneScopes(m map[xname]*keyTable) map[xname]*keyTable {
-	out := make(map[xname]*keyTable, len(m)+1)
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
-}
+// instanceAnyType is xs:anyType as an xsi:type names it.
+var instanceAnyType = anyType()
 
 func (s *Schema) resolveInstanceType(el *xmltree.Node, q string) (Type, error) {
 	q = xmltree.TrimSpace(q)
@@ -2053,10 +2122,10 @@ func (s *Schema) resolveInstanceType(el *xmltree.Node, q string) (Type, error) {
 			return lt, nil
 		}
 		if at, ok := builtinAtom(n.Local); ok {
-			return &SimpleType{variety: vAtomic, baseBuiltin: true, prim: at}, nil
+			return builtinType(at), nil
 		}
 		if n.Local == "anyType" {
-			return anyType(), nil
+			return instanceAnyType, nil
 		}
 		return nil, invalidf("cvc-elt.4.2", "xsi:type names an unknown built-in xs:%s", n.Local)
 	}
@@ -2079,6 +2148,31 @@ func parseBlockSet(v string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// parseSimpleFinal is parseBlockSet for the {final} of a simple type, where "#all"
+// stands for {restriction, extension, list, union} (§3.16.2; 1.0 without extension).
+func parseSimpleFinal(v string) map[string]bool {
+	out := parseBlockSet(v)
+	if out["substitution"] {
+		delete(out, "substitution")
+		out["list"], out["union"] = true, true
+	}
+	return out
+}
+
+// blockSet is parseBlockSet with one set per value for the whole compile, which
+// nobody writes to: most come from the defaults of a document.
+func (c *compiler) blockSet(v string) map[string]bool {
+	set, ok := c.blockSets[v]
+	if !ok {
+		if c.blockSets == nil {
+			c.blockSets = map[string]map[string]bool{}
+		}
+		set = parseBlockSet(v)
+		c.blockSets[v] = set
+	}
+	return set
 }
 
 // blockedMethod returns a method by which t is derived from base although it is
@@ -2106,7 +2200,7 @@ func derivationMethodsTo(t, base Type) map[string]bool {
 	}
 	methods := map[string]bool{}
 	cur := t
-	for i := 0; cur != nil && i < 64; i++ {
+	for i := 0; cur != nil && i < maxDerivation; i++ {
 		if typeIdentityEqual(cur, base) {
 			return methods
 		}
@@ -2144,7 +2238,8 @@ func derivationMethodsTo(t, base Type) map[string]bool {
 				// from it (disallowedSubst00501m2: a facet-less restriction of
 				// xs:string IS derived-by-restriction from xs:string).
 				if bs, ok := base.(*SimpleType); ok && bs != nil && bs.builtinRef() &&
-					c.baseBuiltin && xpath.AtomDerivesFrom(c.prim, bs.prim) {
+					(c.baseBuiltin && xpath.AtomDerivesFrom(c.prim, bs.prim) ||
+						c.variety != vAtomic && bs.prim == xpath.XSanyAtomicType) {
 					return methods
 				}
 				// A simple-type root's ultimate base is xs:anySimpleType → xs:anyType,
@@ -2238,7 +2333,7 @@ func derivesFromMode(t, base Type, unionSubst bool) bool {
 		}
 	}
 	cur := t
-	for i := 0; !isNilType(cur) && i < 64; i++ {
+	for i := 0; !isNilType(cur) && i < maxDerivation; i++ {
 		if typeIdentityEqual(cur, base) {
 			return true
 		}

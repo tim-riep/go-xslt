@@ -50,7 +50,7 @@ func TestDateTimeLexicalMatchers(t *testing.T) {
 	add("13:20:00\n")
 
 	for s := range corpus {
-		if m := reDateTime.FindStringSubmatch(s); m != nil {
+		if m := reDateTime().FindStringSubmatch(s); m != nil {
 			p, ok := matchDateTime(s)
 			if !ok {
 				t.Errorf("dateTime %q: regexp matches, matcher does not", s)
@@ -64,7 +64,7 @@ func TestDateTimeLexicalMatchers(t *testing.T) {
 		} else if _, ok := matchDateTime(s); ok {
 			t.Errorf("dateTime %q: matcher matches, regexp does not", s)
 		}
-		if m := reDate.FindStringSubmatch(s); m != nil {
+		if m := reDate().FindStringSubmatch(s); m != nil {
 			p, ok := matchDate(s)
 			if !ok {
 				t.Errorf("date %q: regexp matches, matcher does not", s)
@@ -78,7 +78,7 @@ func TestDateTimeLexicalMatchers(t *testing.T) {
 		} else if _, ok := matchDate(s); ok {
 			t.Errorf("date %q: matcher matches, regexp does not", s)
 		}
-		if m := reTime.FindStringSubmatch(s); m != nil {
+		if m := reTime().FindStringSubmatch(s); m != nil {
 			p, ok := matchTime(s)
 			if !ok {
 				t.Errorf("time %q: regexp matches, matcher does not", s)

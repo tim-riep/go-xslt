@@ -134,3 +134,45 @@ func TestPowMatchesExact(t *testing.T) {
 		}
 	}
 }
+
+// Regular expressions, averages, serialization: found by comparing with a second processor.
+func TestFunctionCorrections(t *testing.T) {
+	tyCheck(t, []tyCase{
+		// F&O 3.1 §5.6.4: N is the number all the digits form.
+		{`replace('ab', '(a)', '[$01]')`, "[a]b"},
+		{`replace('ab', '(a)', '[$00]')`, "[a]b"},
+		{`replace('ab', '(a)(b)', '$002$001')`, "ba"},
+		// XSD 1.1 Part 2 §G.4.2.1: behind an escape a hyphen is a hyphen.
+		{`replace('a!b (1)#-.', '[^\w\s-.]', '')`, "ab 1-."},
+		{`matches('0', '^[\s-=B]$')`, "false"},
+		{`matches('x', '[\s-\p{L}]')`, "true"},
+		// §14.4.2, §8.4.4: rounded like fn:round.
+		{`avg((xs:yearMonthDuration('-P3M'), xs:yearMonthDuration('P0M')))`, "-P1M"},
+		{`avg((xs:yearMonthDuration('P3M'), xs:yearMonthDuration('P0M')))`, "P2M"},
+		// §14.7.1: a string has no encoding any more.
+		{`string(parse-xml('<?xml version="1.0" encoding="ISO-8859-1"?><a>é</a>'))`, "é"},
+		{`string(parse-xml('<?xml version="1.0" encoding="UTF-16"?><a>é</a>'))`, "é"},
+		{`string(parse-xml-fragment('<?xml encoding="utf-16"?><a>é</a>b'))`, "éb"},
+		{`parse-xml-fragment('<?xmlfoo ?><a/>')/processing-instruction()/name()`, "xmlfoo"},
+		{`string(parse-xml-fragment('<a><![CDATA[<!DOCTYPE]]></a>'))`, "<!DOCTYPE"},
+		{`parse-xml-fragment('<!DOCTYPE a><a/>')`, "!FODC0006"},
+		{`parse-xml-fragment('<?xml version="1.0" encoding="utf-8" foo?><a/>')`, "!FODC0006"},
+		// Serialization 3.1 §7.4.6: one DOCTYPE, before the first element.
+		{`serialize((parse-xml('<html/>'), parse-xml('<html/>')), map{'method':'html'})`, "<!DOCTYPE html><html></html><html></html>"},
+		{`serialize(('a', parse-xml('<html/>')), map{'method':'html'})`, "a<html></html>"},
+		// §5.1.4, §7.4.3: nothing is added below xml:space="preserve" or in a formatted element.
+		{`serialize(parse-xml('<b xml:space="preserve"><c/><d/></b>')/*, map{'indent':true()})`, `<b xml:space="preserve"><c/><d/></b>`},
+		{`serialize(parse-xml('<pre><p/><p/></pre>')/*, map{'indent':true(), 'method':'html', 'html-version':4})`, `<pre><p></p><p></p></pre>`},
+		{`serialize(parse-xml('<A><p/></A>')/*, map{'indent':true(), 'method':'html', 'html-version':4, 'suppress-indentation':xs:QName('a')})`, `<A><p></p></A>`},
+		// §11: what a character map puts in is written as it is.
+		{`serialize('b', map{'encoding':'us-ascii', 'use-character-maps':map{'b':'é'}})`, "!SERE0008"},
+		// §7.3.
+		{`serialize(parse-xml('<a>&#x85;</a>'), map{'method':'html', 'html-version':4})`, "!SERE0014"},
+		{`serialize(parse-xml('<a xmlns="http://www.w3.org/1999/xhtml"><source/><frame/></a>')/*, map{'method':'xhtml', 'html-version':5, 'omit-xml-declaration':true()})`,
+			`<a xmlns="http://www.w3.org/1999/xhtml"><source /><frame></frame></a>`},
+		// Nesting is limited, not the stack.
+		{`serialize(fold-left(1 to 20000, [], function($a, $i) {[$a]}), map{'method':'json'})`, "!XPDY0130"},
+		{`serialize(fold-left(1 to 20000, [], function($a, $i) {[$a]}), map{'method':'adaptive'})`, "!XPDY0130"},
+		{`string-length(serialize((1 to 30000) ! string(.)))`, "168893"},
+	})
+}

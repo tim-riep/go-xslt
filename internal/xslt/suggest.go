@@ -48,6 +48,15 @@ func nearFunc(o openName, ss *Stylesheet) string {
 	})
 }
 
+// noStylesheet says why a module with the document element root is no stylesheet.
+func noStylesheet(root *xmltree.Node) string {
+	switch root.Local() {
+	case "stylesheet", "transform", "package":
+		return fmt.Sprintf("<%s> is in the namespace %q; that of XSLT is %q", tagName(root), root.Space(), NS)
+	}
+	return fmt.Sprintf("this is no stylesheet: its document element is <%s>, not xsl:stylesheet, and has no xsl:version attribute (needed by a simplified stylesheet)", tagName(root))
+}
+
 // nearTemplate looks among the named templates.
 func nearTemplate(ss *Stylesheet, name string) string {
 	return xpath.DidYouMean(name, func(yield func(string) bool) {

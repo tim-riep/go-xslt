@@ -42,10 +42,10 @@ func (s *Schema) typeByName(n xname) (Type, bool) {
 			return lt, true
 		}
 		if at, ok := builtinAtom(n.Local); ok {
-			return &SimpleType{variety: vAtomic, baseBuiltin: true, prim: at}, true
+			return &builtinRefs[uint8(at)], true
 		}
 		if n.Local == "anyType" {
-			return anyType(), true
+			return anyTypeRef, true
 		}
 		return nil, false
 	}
@@ -58,6 +58,18 @@ func (s *Schema) typeByName(n xname) (Type, bool) {
 	}
 	return t, true
 }
+
+// builtinRefs and anyTypeRef are what typeByName gives for a built-in type: like
+// the references of a compiled schema (compiler.builtins) shared and never changed.
+var (
+	builtinRefs = func() (refs [256]SimpleType) {
+		for i := range refs {
+			refs[i] = SimpleType{variety: vAtomic, baseBuiltin: true, prim: xpath.AtomType(i)}
+		}
+		return refs
+	}()
+	anyTypeRef = anyType()
+)
 
 func typeIsComplex(t Type) bool {
 	c, ok := t.(*ComplexType)
@@ -476,8 +488,16 @@ func (s *Schema) ValidateNode(n *xmltree.Node, opts NodeValidateOptions) error {
 		// Schema.hasAsserts.
 		local.assertAnnos = map[*xmltree.Node]assertAnno{}
 	}
-	local.nodeTypes = map[*xmltree.Node]Type{}
-	local.nodeNilled = map[*xmltree.Node]bool{}
+	if m.nodeTypes == nil {
+		m.nodeTypes = map[*xmltree.Node]Type{}
+	}
+	if m.nodeNilled == nil {
+		m.nodeNilled = map[*xmltree.Node]bool{}
+	}
+	if m.back == nil {
+		m.back = map[*xmltree.Node]*xmltree.Node{}
+	}
+	local.nodeTypes, local.nodeNilled = m.nodeTypes, m.nodeNilled
 	// No instance TEXT exists to re-scan for <!ENTITY … NDATA …> declarations,
 	// so the xs:ENTITY value space comes from the owning document's own
 	// already-parsed table (Node.Unparsed, set by the parser and carried across
@@ -492,7 +512,7 @@ func (s *Schema) ValidateNode(n *xmltree.Node, opts NodeValidateOptions) error {
 			return e // the same verdict as Validate
 		}
 	}
-	clone, back := cloneForValidation(n)
+	clone, back := cloneForValidation(n, &m.copied, m.back)
 	if err := s.validateCloned(clone, opts); err != nil {
 		return err
 	}
@@ -505,11 +525,14 @@ func (s *Schema) ValidateNode(n *xmltree.Node, opts NodeValidateOptions) error {
 	// plucked-out subtree and invents exactly those errors (accumulator-073
 	// copies three ITEM elements whose IDREF points at an ID left behind).
 	if opts.Document {
-		if err := s.ids.check(); err != nil {
+		if err := s.checkIDRefs(); err != nil {
 			return err
 		}
 	}
-	s.annotate(back)
+	if m.names == nil || len(m.names) > maxKeptModels {
+		m.names = map[Type]*xmltree.SchemaTypeName{}
+	}
+	s.annotate(back, m.names)
 	s.supplyDefaults(back)
 	if opts.StripElementOnlyWhitespace {
 		s.stripElementOnlyWhitespace(back)
@@ -560,7 +583,7 @@ func (s *Schema) validateCloned(el *xmltree.Node, opts NodeValidateOptions) erro
 		if el.Kind == xmltree.KindAttribute {
 			return s.validateAttributeValue(el, t)
 		}
-		return s.validateAgainstType(t, el, map[xname]*keyTable{}, nil)
+		return s.validateAgainstType(t, el, nil)
 	}
 	name := nameOf(el)
 	if el.Kind == xmltree.KindAttribute {
@@ -593,23 +616,21 @@ func (s *Schema) validateCloned(el *xmltree.Node, opts NodeValidateOptions) erro
 			if terr != nil {
 				return terr
 			}
-			return s.validateAgainstType(t, el, map[xname]*keyTable{}, nil)
+			return s.validateAgainstType(t, el, nil)
 		}
 		// Lax validation of an element with no top-level declaration leaves it
-		// (and, in this implementation, its whole subtree) unassessed rather
-		// than erroring — XSLT 3.0 §24.4.1's "lax" is not an error, it is an
-		// absence of assessment. RESIDUAL: the spec's lax also descends,
-		// assessing any DESCENDANT that does have a declaration; skipping the
-		// subtree wholesale under-annotates but never mis-annotates.
+		// unassessed, but its attributes and children are validated all the
+		// same, laxly again: "this recursive checking is required" (XSLT 3.0
+		// §25.4.1.1).
 		if opts.Strict {
-			return s.errNotDeclared(name)
+			return s.errNotDeclared(name, el)
 		}
-		return nil
+		return s.laxAssessSubtree(el)
 	}
 	if decl.abstract {
 		return invalidf("cvc-elt.2", "abstract element %s cannot appear directly", name)
 	}
-	return s.validateElementAgainst(decl, el, map[xname]*keyTable{})
+	return s.validateElementAgainst(decl, el)
 }
 
 // validateAttributeValue assesses a STANDALONE attribute node (xsl:attribute's
@@ -677,30 +698,60 @@ func unparsedOf(n *xmltree.Node) map[string]bool {
 // rest survive; order is re-stamped afterwards because a constructed tree's is
 // frequently unassigned, which would break any document-order-dependent
 // identity-constraint or assertion evaluation.
-func cloneForValidation(el *xmltree.Node) (*xmltree.Node, map[*xmltree.Node]*xmltree.Node) {
-	back := map[*xmltree.Node]*xmltree.Node{}
+func cloneForValidation(el *xmltree.Node, a *xmltree.TreeAlloc, back map[*xmltree.Node]*xmltree.Node) (*xmltree.Node, map[*xmltree.Node]*xmltree.Node) {
+	nodes, ptrs, exts := 0, 0, 0
+	var count func(n *xmltree.Node)
+	count = func(n *xmltree.Node) {
+		nodes += 1 + len(n.Attrs)
+		ptrs += len(n.Attrs) + len(n.Children)
+		if n.HasExt() {
+			exts++
+		}
+		for _, at := range n.Attrs {
+			if at.HasExt() {
+				exts++
+			}
+		}
+		for _, ch := range n.Children {
+			count(ch)
+		}
+	}
+	count(el)
+	if nodes > maxKeptEntries {
+		a = &xmltree.TreeAlloc{} // too large to be kept
+	}
+	a.Reset(nodes, ptrs, exts)
+	own := func(src *xmltree.Node) *xmltree.Node {
+		n := a.Node()
+		*n = *src
+		if n.HasExt() {
+			a.Ext(n)
+		}
+		return n
+	}
 
 	var clone func(n *xmltree.Node) *xmltree.Node
 	clone = func(n *xmltree.Node) *xmltree.Node {
-		cp := *n
-		cp.CloneExt()
+		cp := own(n)
 		cp.Parent = nil
 		cp.Children = nil
-		cp.Attrs = make([]*xmltree.Node, len(n.Attrs))
+		cp.Attrs = a.Ptrs(len(n.Attrs))[:len(n.Attrs)]
 		for i, at := range n.Attrs {
-			ac := *at
-			ac.CloneExt()
-			ac.Parent = &cp
-			cp.Attrs[i] = &ac
-			back[&ac] = at
+			ac := own(at)
+			ac.Parent = cp
+			cp.Attrs[i] = ac
+			back[ac] = at
 		}
-		cp.SetNSDecls(make([]*xmltree.Node, len(n.NSDecls())))
-		for i, ns := range n.NSDecls() {
-			nc := *ns
-			nc.CloneExt()
-			nc.Parent = &cp
-			cp.NSDecls()[i] = &nc
+		if len(n.NSDecls()) > 0 {
+			cp.SetNSDecls(make([]*xmltree.Node, len(n.NSDecls())))
+			for i, ns := range n.NSDecls() {
+				nc := *ns
+				nc.CloneExt()
+				nc.Parent = cp
+				cp.NSDecls()[i] = &nc
+			}
 		}
+		cp.Children = a.Ptrs(len(n.Children))
 		for _, ch := range n.Children {
 			// Merge an adjacent text RUN into the node that opened it, and drop
 			// a run that turns out to be empty — exactly the two shapes Parse
@@ -716,11 +767,11 @@ func cloneForValidation(el *xmltree.Node) (*xmltree.Node, map[*xmltree.Node]*xml
 				}
 			}
 			c2 := clone(ch)
-			c2.Parent = &cp
+			c2.Parent = cp
 			cp.Children = append(cp.Children, c2)
 		}
-		back[&cp] = n
-		return &cp
+		back[cp] = n
+		return cp
 	}
 
 	root := clone(el)
@@ -772,11 +823,11 @@ func (s *Schema) noteNodeNilled(n *xmltree.Node) {
 // noteDefaultAttr records one attribute a value constraint supplied for an
 // element that omitted it — see Schema.nodeDefaults. Like noteNodeType this is
 // a single nil check on the string-based Validate path, which builds no tree.
-func (s *Schema) noteDefaultAttr(el *xmltree.Node, name xname, value string, t Type) {
-	if s.nodeDefaults == nil || el == nil {
-		return
+func (s *Schema) noteDefaultAttr(el *xmltree.Node, name xname, value string, t Type, scope *xmltree.Node) {
+	if s.nodeDefaults == nil || el == nil || s.nodeTypes == nil && s.assertOpen == 0 {
+		return // nobody reads it: neither annotate nor an assertion
 	}
-	s.nodeDefaults[el] = append(s.nodeDefaults[el], defaultAttr{name: name, value: value, typ: t})
+	s.nodeDefaults[el] = append(s.nodeDefaults[el], defaultAttr{name: name, value: value, typ: t, scope: scope})
 }
 
 // supplyDefaults materializes the recorded default/fixed attributes on the
@@ -881,7 +932,7 @@ func nsFixupPrefix(el *xmltree.Node, space string) string {
 // (absorbed by a skip wildcard, or below an unassessed ancestor) and has its
 // annotation CLEARED: validation replaces a node's type annotation, so leaving
 // a stale one behind would be worse than leaving none.
-func (s *Schema) annotate(back map[*xmltree.Node]*xmltree.Node) {
+func (s *Schema) annotate(back map[*xmltree.Node]*xmltree.Node, names map[Type]*xmltree.SchemaTypeName) {
 	for cl, orig := range back {
 		if orig == nil {
 			continue
@@ -914,12 +965,14 @@ func (s *Schema) annotate(back map[*xmltree.Node]*xmltree.Node) {
 		if k := idKindFor(t); k != xmltree.IDKindNone {
 			orig.SetIDKind(k)
 		}
-		if name := s.typeNameOf(t); name.Namespace != "" || name.Local != "" {
-			n := name
-			orig.SetSchemaType(&n)
-		} else {
-			orig.SetSchemaType(nil) // anonymous: no nameable identity (typeNameOf)
+		name, ok := names[t]
+		if !ok {
+			if n := s.typeNameOf(t); n.Namespace != "" || n.Local != "" {
+				name = &n
+			}
+			names[t] = name
 		}
+		orig.SetSchemaType(name) // nil: anonymous, no nameable identity (typeNameOf)
 	}
 }
 
@@ -1045,11 +1098,16 @@ func typeAnnoForNode(t Type, n *xmltree.Node) xpath.AtomType {
 // v — the same "first member wins" rule validateIn itself applies, so the
 // answer is the member the instance was actually validated against. Members
 // are searched through a restriction chain, since a restriction of a union
-// keeps the members on its base.
+// keeps the members on its base. Of a member that is a union itself it is the
+// member of that one: the active BASIC member, whose value it is (Datatypes
+// 1.1 §2.4.1.3).
 func acceptingUnionMember(st *SimpleType, v string, at *xmltree.Node) *SimpleType {
 	for cur := st; cur != nil; cur = cur.base {
 		for _, m := range cur.members {
 			if m.accepts(v, at) {
+				if m.variety == vUnion {
+					return acceptingUnionMember(m, v, at)
+				}
 				return m
 			}
 		}

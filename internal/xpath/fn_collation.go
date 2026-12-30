@@ -305,6 +305,9 @@ type strMatcher struct {
 	// and the catalog accepts "no match" or FOCH0004 there).
 	numeric bool
 	uri     string // the collation, for primaryKeys; "" when it is not known
+
+	primary     func(string) []byte // primaryKeys(uri), once asked for
+	primaryDone bool
 }
 
 // primaryKeys returns a function giving the primary weights of a string
@@ -348,13 +351,16 @@ type primaryPrefix struct {
 }
 
 // primaryMin is the length of a string from which primaryPrefix is used.
-const primaryMin = 32
+const primaryMin = 8
 
 func (m *strMatcher) primaryPrefix(s, sub string) (p primaryPrefix) {
 	if m.uri == "" || len(s) < primaryMin || disableLazy {
 		return p
 	}
-	if p.key = primaryKeys(m.uri); p.key != nil {
+	if !m.primaryDone {
+		m.primary, m.primaryDone = primaryKeys(m.uri), true
+	}
+	if p.key = m.primary; p.key != nil {
 		p.sub = append([]byte(nil), p.key(sub)...)
 	}
 	return p
@@ -397,11 +403,14 @@ func strMatcherArg(c *Context, a []Object, i int) (*strMatcher, error) {
 	case collHTMLCase, collFOTSCaseBlind:
 		return &strMatcher{fold: true}, nil
 	}
-	cmp, err := resolveCollator(uri)
-	if err != nil {
-		return nil, err
+	nc := namedCollation(c, uri)
+	if nc.err != nil {
+		return nil, nc.err
 	}
-	return &strMatcher{cmp: cmp, numeric: strings.Contains(uri, "numeric=yes"), uri: uri}, nil
+	if nc.matcher == nil {
+		nc.matcher = &strMatcher{cmp: nc.cmp, numeric: strings.Contains(uri, "numeric=yes"), uri: uri}
+	}
+	return nc.matcher, nil
 }
 
 // asciiFold lowers the ASCII letters of s and nothing else, so byte offsets
@@ -631,7 +640,51 @@ func collationArg(c *Context, o Object) (func(a, b string) int, error) {
 	if err != nil || uri == collCodepoint {
 		return nil, err
 	}
-	return resolveCollator(uri)
+	nc := namedCollation(c, uri)
+	return nc.cmp, nc.err
+}
+
+// collMemo keeps what the last collations named by an argument were resolved
+// to: a collator of golang.org/x/text comes with buffers of 5 KB. Like every
+// comparator it belongs to one run.
+type collMemo struct {
+	next int
+	ents [4]*collNamed
+}
+
+type collNamed struct {
+	uri     string
+	cmp     func(a, b string) int
+	err     error
+	matcher *strMatcher
+	keyer   func(string) []byte
+
+	keys     CollationKeys // sortKeys
+	keysDone bool
+}
+
+// namedCollation resolves the collation uri, once per run while it is among
+// the last few.
+func namedCollation(c *Context, uri string) *collNamed {
+	var m *collMemo
+	if c != nil && c.ArgStack != nil {
+		if m = c.ArgStack.colls; m == nil {
+			m = new(collMemo)
+			c.ArgStack.colls = m
+		}
+		for _, e := range m.ents {
+			if e != nil && e.uri == uri {
+				return e
+			}
+		}
+	}
+	e := &collNamed{uri: uri}
+	e.cmp, e.err = resolveCollator(uri)
+	if m != nil {
+		m.ents[m.next] = e
+		m.next = (m.next + 1) % len(m.ents)
+	}
+	return e
 }
 
 // collationURI reads an explicit $collation argument. A relative reference is

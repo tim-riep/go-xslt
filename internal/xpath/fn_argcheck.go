@@ -1014,8 +1014,28 @@ func itemKind(it Item) string {
 // key, document, current-group, …), checked by the same function conversion
 // rules as the built-ins.
 type SigCatalog struct {
-	set sigSet
+	src  string // parsed when the first function is looked up
+	once sync.Once
+	set  sigSet
 }
+
+// sigs is the parsed catalogue.
+func (c *SigCatalog) sigs() sigSet {
+	c.once.Do(c.parse)
+	return c.set
+}
+
+func (c *SigCatalog) parse() {
+	sets, err := parseSigCatalog(c.src, hostCatalogPrefixes)
+	if err != nil {
+		panic("xpath: host function catalogue: " + err.Error())
+	}
+	c.set = sets[nsFn]
+}
+
+// LazySigCatalog is NewSigCatalog for a source known to be right, which is
+// parsed when the first function is looked up.
+func LazySigCatalog(src string) *SigCatalog { return &SigCatalog{src: src} }
 
 // NewSigCatalog parses signature lines in the notation of builtinCatalogSrc,
 // all in the fn: namespace.
@@ -1024,7 +1044,9 @@ func NewSigCatalog(src string) (*SigCatalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SigCatalog{set: sets[nsFn]}, nil
+	c := &SigCatalog{set: sets[nsFn]}
+	c.once.Do(func() {})
+	return c, nil
 }
 
 // Has reports whether local is catalogued, and whether it has arity n.
@@ -1032,7 +1054,7 @@ func (c *SigCatalog) Has(local string, n int) (known, arityOK bool) {
 	if c == nil {
 		return false, false
 	}
-	s := c.set[local]
+	s := c.sigs()[local]
 	if s == nil {
 		return false, false
 	}
@@ -1047,7 +1069,7 @@ func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out [
 	if c == nil {
 		return args, false, false, nil
 	}
-	s := c.set[local]
+	s := c.sigs()[local]
 	if s == nil {
 		return args, false, false, nil
 	}
@@ -1071,8 +1093,8 @@ func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out [
 
 // ArityRanges returns the [min,max] arity of every catalogued function.
 func (c *SigCatalog) ArityRanges() map[string][2]int {
-	out := make(map[string][2]int, len(c.set))
-	for n, s := range c.set {
+	out := make(map[string][2]int, len(c.sigs()))
+	for n, s := range c.sigs() {
 		out[n] = [2]int{s.lo, s.hi}
 	}
 	return out
@@ -1086,7 +1108,7 @@ func (c *SigCatalog) Check(local string, args []Object, ctx *Context) ([]Object,
 	if c == nil || len(args) == 0 {
 		return args, nil
 	}
-	s := c.set[local]
+	s := c.sigs()[local]
 	if s == nil {
 		return args, nil
 	}

@@ -831,6 +831,16 @@ func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, e
 		return int(math.Floor(f)) + 1, allPositions, true, nil
 	case ">=", "ge":
 		return int(math.Ceil(f)), allPositions, true, nil
+	case "!=", "ne":
+		// All but the first, all but the last ([position() != last()]), or all.
+		switch {
+		case f == 1:
+			return 2, allPositions, true, nil
+		case f < 1 || f != math.Trunc(f):
+			return 1, allPositions, true, nil
+		case shape == predPosLast && f == float64(sub.Size):
+			return 1, sub.Size - 1, true, nil
+		}
 	}
 	return 0, 0, false, nil
 }

@@ -67,6 +67,9 @@ func (ss *Stylesheet) TransformEntryTo(w io.Writer, srcXML string, e Entry, base
 		tgt.sink = ss.outSink(w)
 	}
 	eng, root, err := ss.transformEntryInto(srcXML, e, baseDir, tgt)
+	if err == nil {
+		err = eng.ended()
+	}
 	if err != nil {
 		return nil, err
 	}

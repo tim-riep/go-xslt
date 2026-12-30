@@ -42,8 +42,8 @@ file `instr_<name>.go` with tests in `instr_<name>_test.go`.
   with-param), `nonSortChildren(el)`.
 - `resolveQName(el, q) xmltree.Name`, `errAt(el, format, args...) error`,
   `el.AttrLocal("name") (string,bool)`.
-- `parseXPathFor(el, src) (*xpath.Parsed, error)` / `parsePatternFor(el, src)
-  (*xpath.Pattern, error)` — use these, NOT `xpath.Parse`/`xpath.ParsePattern`,
+- the METHODS `c.parseXPathFor(el, src)`, `c.parseAVTFor(el, src)` and `c.parsePatternFor(el, src)`
+  (the functions of these names check no names of variables, functions and prefixes) — use these, NOT `xpath.Parse`/`xpath.ParsePattern`,
   for an expression or pattern written on a stylesheet element. They resolve
   any schema component name in it (`element(N,T)`, `schema-element(N)`)
   against the components `xsl:import-schema` brought in and el's own namespace
@@ -80,7 +80,7 @@ initialise lazily: `if eng.scratch == nil { eng.scratch = map[string]any{} }`).
 `out.Append(child *xmltree.Node)`; `xmltree.NewElement(xmltree.Name{Local,Space,Prefix})`;
 `xmltree.NewText(s)`; `deepCopyInto(node, out)` (deep copy a node into out);
 `&xmltree.Node{Kind: xmltree.KindComment, Value: s}`. To run a body into a
-temporary tree (e.g. xsl:try, xsl:variable RTF): `frag := &xmltree.Node{Kind: xmltree.KindDocument}; eng.execSequence(body, r, frag)` then append `frag.Children`.
+temporary tree (e.g. xsl:try, xsl:variable RTF): `frag := newValueFrag(); eng.execSequence(body, r, frag)`, then `flushItems` (moving `frag.Children` by hand loses the attributes). If an expression sees it: `eng.execOwn`.
 
 ## XPath values (package xpath)
 
@@ -122,6 +122,5 @@ Drive instructions from a `match="/r"` (or `match="/"` + select="…") template.
 3. Do NOT redefine existing helpers/types (instruction, execer, rt, engine,
    compiler, evalEnv, avt, sortKey, VarDef, errAt, resolveQName, clark,
    childNodesForBody, deepCopyInto, etc.).
-4. Do NOT run go build/test (siblings are written concurrently). Write correct
-   code per this contract.
-5. stdlib + goxslt/internal/xpath + goxslt/internal/xmltree only.
+4. The standard library, `github.com/tim-riep/go-xslt/internal/xpath` and
+   `github.com/tim-riep/go-xslt/internal/xmltree` only.

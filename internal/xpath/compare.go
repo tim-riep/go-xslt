@@ -130,6 +130,9 @@ compare:
 				}
 			}
 		}
+		if v, ok := typedNumbers(n.Op, &l, &r); ok {
+			return v, nil
+		}
 		n.literalAtoms(&l, &r)
 		var la, ra Item
 		var ln, rn int
@@ -172,6 +175,9 @@ compare:
 		}
 		n.literalAtoms(&l, &r)
 		if l.count() == 1 && r.count() == 1 {
+			if v, ok := typedNumbers(n.Op, &l, &r); ok {
+				return v, nil
+			}
 			// One item on either side: no lists of them.
 			var la, ra [1]Item
 			var ln, rn int
@@ -1516,4 +1522,68 @@ func sameGenerateID(a, b *xmltree.Node) bool {
 		return false
 	}
 	return !aNS || a.Local() == b.Local()
+}
+
+// typedNumbers answers a value or general comparison of one node that is annotated
+// as an xs:integer or xs:decimal with another such node or a number of these types,
+// @qty le 9 in a schema's assertion, from what is written: no atom is made. ok is
+// false for anything else, for errors too (TestTypedNumbersMatchAtoms).
+func typedNumbers(op string, l, r *operand) (Object, bool) {
+	if !l.isNodes && !r.isNodes {
+		return nil, false
+	}
+	lm, ls, ok := l.decimal()
+	if !ok {
+		return nil, false
+	}
+	rm, rs, ok := r.decimal()
+	if !ok {
+		return nil, false
+	}
+	if max(ls, rs) >= len(pow10i64) {
+		return nil, false
+	}
+	if ls < rs {
+		lm, ok = mulInt64(lm, pow10i64[rs-ls])
+	} else if rs < ls {
+		rm, ok = mulInt64(rm, pow10i64[ls-rs])
+	}
+	if !ok {
+		return nil, false
+	}
+	return compared(op, lm, rm), true
+}
+
+// decimal is the operand's one value, m / 10^s, if it is an integer or decimal.
+func (o *operand) decimal() (m int64, s int, ok bool) {
+	if !o.isNodes {
+		a, _ := o.v.(*Atomic)
+		if a == nil {
+			return 0, 0, false
+		}
+		if a.T == XSdecimal {
+			return a.decFast()
+		}
+		if a.T != XSinteger {
+			return 0, 0, false
+		}
+		m, ok = a.intFast()
+		return m, 0, ok
+	}
+	if len(o.nodes) != 1 {
+		return 0, 0, false
+	}
+	n := o.nodes[0]
+	if n == nil || n.TypeAnno() == 0 || n.RealItem() != nil || n.Nilled() || n.ListTyped() {
+		return 0, 0, false
+	}
+	t := AtomType(n.TypeAnno())
+	if t != XSdecimal && !isIntegerType(t) {
+		return 0, 0, false
+	}
+	m, s, ok = plainDecimal(xmltree.TrimSpace(n.StringValue()))
+	if ok && t != XSdecimal {
+		ok = s == 0 && (t == XSinteger || int64InRange(m, t))
+	}
+	return m, s, ok
 }

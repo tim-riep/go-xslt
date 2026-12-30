@@ -1,6 +1,8 @@
 package xslt
 
 import (
+	"sort"
+
 	"maps"
 	"slices"
 
@@ -46,19 +48,24 @@ type strbAccSet struct {
 	// trees holds the values, by the live nodes: dropping a node drops its
 	// values too.
 	trees []*accTree
+	// byNode: records are kept beyond the next one (a group), so the values are
+	// filed by node; else they are a stack, accTree.spans.
+	byNode bool
 }
 
 // strbAccStart evaluates every accumulator's initial value and marks each one
 // as already-evaluated for this root, so acc2ensure hands lookups straight to
 // the cache this file maintains instead of trying to walk the tree.
-func strbAccStart(eng *engine, defs []*acc2Def, root *xmltree.Node) (*strbAccSet, error) {
+func strbAccStart(eng *engine, defs []*acc2Def, root *xmltree.Node, byNode bool) (*strbAccSet, error) {
 	if len(defs) == 0 {
 		return nil, nil
 	}
-	s := &strbAccSet{defs: defs, cur: make([]xpath.Object, len(defs)), eng: eng}
+	s := &strbAccSet{defs: defs, cur: make([]xpath.Object, len(defs)), eng: eng, byNode: byNode}
 	for i, def := range defs {
 		t := eng.accTreeOf(accKey{def, root})
-		*t = accTree{byNode: map[*xmltree.Node]accPair{}, done: true}
+		if *t = (accTree{done: true}); byNode {
+			t.byNode = map[*xmltree.Node]accPair{}
+		}
 		s.trees = append(s.trees, t)
 		s.cur[i] = eng.acc2initial(def, root)
 	}
@@ -74,12 +81,20 @@ func strbAccStart(eng *engine, defs []*acc2Def, root *xmltree.Node) (*strbAccSet
 // enter applies the start-phase rules for a node and records its before-value.
 func (s *strbAccSet) enter(n *xmltree.Node) error {
 	for i, def := range s.defs {
-		v, _, err := s.eng.acc2step(def, n, s.cur[i], false)
+		v, changed, err := s.eng.acc2step(def, n, s.cur[i], false)
 		if err != nil {
 			return err
 		}
 		s.cur[i] = v
-		s.put(i, n, false, v)
+		t := s.trees[i]
+		if s.byNode {
+			t.byNode[n] = accPair{before: v}
+			continue
+		}
+		if changed || len(t.values) == 0 {
+			t.values = append(t.values, v)
+		}
+		t.spans = append(t.spans, accSpan{order: int32(n.Order()), before: int32(len(t.values) - 1), after: -1})
 	}
 	return nil
 }
@@ -87,24 +102,39 @@ func (s *strbAccSet) enter(n *xmltree.Node) error {
 // exit applies the end-phase rules for a node and records its after-value.
 func (s *strbAccSet) exit(n *xmltree.Node) error {
 	for i, def := range s.defs {
-		v, _, err := s.eng.acc2step(def, n, s.cur[i], true)
+		v, changed, err := s.eng.acc2step(def, n, s.cur[i], true)
 		if err != nil {
 			return err
 		}
 		s.cur[i] = v
-		s.put(i, n, true, v)
+		t := s.trees[i]
+		if s.byNode {
+			p := t.byNode[n]
+			p.after, p.left = v, true
+			t.byNode[n] = p
+			continue
+		}
+		if changed {
+			t.values = append(t.values, v)
+		}
+		if at := t.spanOf(n); at >= 0 {
+			t.spans[at].after = int32(len(t.values) - 1)
+		}
 	}
 	return nil
 }
 
-func (s *strbAccSet) put(i int, n *xmltree.Node, after bool, v xpath.Object) {
-	p := s.trees[i].byNode[n]
-	if after {
-		p.after, p.left = v, true
-	} else {
-		p.before = v
+// spanOf is the place of n in the spans, which are in document order, or -1.
+func (t *accTree) spanOf(n *xmltree.Node) int {
+	o := int32(n.Order())
+	if k := len(t.spans) - 1; k >= 0 && t.spans[k].order == o {
+		return k
 	}
-	s.trees[i].byNode[n] = p
+	k := sort.Search(len(t.spans), func(k int) bool { return t.spans[k].order >= o })
+	if k < len(t.spans) && t.spans[k].order == o {
+		return k
+	}
+	return -1
 }
 
 // forget releases the cached values of a node and its whole subtree. It is
@@ -112,6 +142,26 @@ func (s *strbAccSet) put(i int, n *xmltree.Node, after bool, v xpath.Object) {
 // the size of the live working set rather than the size of the document.
 func (s *strbAccSet) forget(n *xmltree.Node) {
 	if s == nil || n == nil {
+		return
+	}
+	if !s.byNode {
+		// What is dropped is read to its end and nothing after it has begun, so its
+		// spans are the last ones, and those before belong to its ancestors.
+		for i, t := range s.trees {
+			at := t.spanOf(n)
+			if at < 0 {
+				continue
+			}
+			t.spans = t.spans[:at]
+			keep := 0
+			if at > 0 {
+				keep = int(t.spans[at-1].before) + 1
+			}
+			if last := len(t.values) - 1; keep <= last {
+				clear(t.values[keep:])
+				t.values = append(t.values[:keep], s.cur[i])
+			}
+		}
 		return
 	}
 	for _, t := range s.trees {

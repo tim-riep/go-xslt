@@ -3,7 +3,6 @@ package xpath
 import (
 	"fmt"
 	"math"
-	"sort"
 )
 
 // This file implements the "maparray" family: additional map: and array:
@@ -93,12 +92,17 @@ func maArraySubarray(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FOAY0001: subarray range out of bounds")
 	}
 	part := m[start-1 : start-1+length : start-1+length]
-	if 2*length < len(m) {
+	if length <= arrayShareMin || 8*length < len(m) {
 		// (A small part of a large array does not keep it alive.)
-		part = append([]Object{}, part...)
+		out := newArray(length)
+		copy(out.members, part)
+		return out, nil
 	}
 	return NewArray(part), nil
 }
+
+// arrayShareMin is the size up to which a part of an array is a copy.
+const arrayShareMin = 8
 
 // maArrayRemove implements array:remove($a, $positions). $positions may be a
 // sequence of integer positions to drop (1-based).
@@ -108,6 +112,13 @@ func maArrayRemove(c *Context, a []Object) (Object, error) {
 	drop := map[int]bool{}
 	if one, ok := arg(a, 1).(*Atomic); ok {
 		if p := sqToInt(one); p >= 1 && p <= len(m) {
+			switch {
+			case len(m) <= arrayShareMin:
+			case p == 1: // (as array:tail)
+				return NewArray(m[1:]), nil
+			case p == len(m):
+				return NewArray(m[: p-1 : p-1]), nil
+			}
 			out := newArray(len(m) - 1)
 			copy(out.members, m[:p-1])
 			copy(out.members[p-1:], m[p:])
@@ -215,7 +226,9 @@ func maArrayFilter(c *Context, a []Object) (Object, error) {
 		// returns a string).
 		b, ok := singleBoolean(r)
 		if !ok {
-			return nil, fmt.Errorf("err:XPTY0004: array:filter predicate must return xs:boolean")
+			if b, err = convertedBoolean(r, "array:filter"); err != nil {
+				return nil, err
+			}
 		}
 		if b {
 			out = append(out, m)
@@ -292,17 +305,20 @@ func maArraySort(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
 	var keyFn *Function
 	if len(a) > 2 && arg(a, 2) != nil {
-		keyFn, _ = asFunc(a[2])
+		var err error
+		if keyFn, err = maFuncArg(a, 2, 1); err != nil {
+			return nil, err
+		}
 	}
 	// $collation (2nd argument) orders string-family keys; nil keeps the
 	// codepoint comparison (fn-function-lookup-800: array:sort#2 caseblind).
-	coll := ctxCollation(c)
-	if len(a) > 1 && !numIsEmpty(arg(a, 1)) {
-		c, err := collationArg(c, arg(a, 1))
-		if err != nil {
-			return nil, err
-		}
-		coll = c
+	var uri Object
+	if len(a) > 1 {
+		uri = arg(a, 1)
+	}
+	coll, collKeys, err := sortCollation(c, uri)
+	if err != nil {
+		return nil, err
 	}
 	members := ar.Members()
 	// Precompute each member's atomized sort key, propagating any key-function
@@ -324,23 +340,9 @@ func maArraySort(c *Context, a []Object) (Object, error) {
 		}
 		keys[i] = atoms
 	}
-	idx := make([]int, len(members))
-	for i := range idx {
-		idx[i] = i
-	}
-	var sortErr error
-	sort.SliceStable(idx, func(i, j int) bool {
-		cmp, err := maKeySeqCompareColl(keys[idx[i]], keys[idx[j]], coll)
-		if err != nil {
-			if sortErr == nil {
-				sortErr = err
-			}
-			return false
-		}
-		return cmp < 0
-	})
-	if sortErr != nil {
-		return nil, sortErr
+	idx, err := sortedPlaces(keys, coll, collKeys)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]Object, len(members))
 	for i, k := range idx {

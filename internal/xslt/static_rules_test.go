@@ -31,6 +31,11 @@ func TestStaticRulesOfModules(t *testing.T) {
 		{"character map settled", `<xsl:import href="m.xsl"/><xsl:output use-character-maps="m"/><xsl:character-map name="m"><xsl:output-character character="x" string="2"/></xsl:character-map><xsl:template match="/">x</xsl:template>`, cmap + cmap, "2"},
 		{"character map", `<xsl:import href="m.xsl"/><xsl:output use-character-maps="m"/><xsl:template match="/">x</xsl:template>`, cmap + cmap, "XTSE1580"},
 
+		// §9.7: the functions of a static expression, and its value when the stylesheet runs.
+		{"static function-lookup", `<xsl:variable name="s" static="yes" select="count(function-lookup(xs:QName('fn:available-system-properties'), 0)), count(function-lookup(xs:QName('fn:current'), 0)), count(function-lookup(xs:QName('f:x'), 0))" xmlns:fn="http://www.w3.org/2005/xpath-functions"/><xsl:template match="/"><xsl:value-of select="$s"/></xsl:template>` + dup, "", "1 0 0"},
+		{"static function-available", `<xsl:variable name="s" static="yes" select="function-available('f:x')"/><xsl:template match="/"><xsl:value-of select="$s, function-available('f:x')"/></xsl:template>` + dup, "", "false true"},
+		{"one current time", `<xsl:variable name="s" static="yes" select="current-dateTime()"/><xsl:variable name="r" static="yes" select="count((1 to 100000)[. mod 7 = 0]), current-dateTime()"/><xsl:template match="/"><xsl:value-of select="$s = $r[2]"/></xsl:template>`, "", "true"},
+
 		// The static variable of the highest precedence so far is in scope.
 		{"higher first", `<xsl:variable name="s" static="yes" select="1"/><xsl:import href="m.xsl"/><xsl:variable name="r" static="yes" select="$s"/><xsl:template match="/"><xsl:value-of select="$r"/><xsl:if test="true()" use-when="$s = 1">!</xsl:if></xsl:template>`,
 			`<xsl:variable name="s" static="yes" select="2"/>`, "1!"},

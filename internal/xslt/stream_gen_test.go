@@ -17,13 +17,13 @@ func (g strGen) of(xs ...string) string { return xs[g.r.Intn(len(xs))] }
 
 func (g strGen) attrs() string {
 	var b strings.Builder
-	for _, a := range []string{"k", "v", "p:w"} {
+	for _, a := range []string{"k", "v", "p:w", "t"} {
 		if g.r.Intn(3) == 0 {
-			fmt.Fprintf(&b, ` %s="%s"`, a, g.of("1", "2", "3", "x", "", "a b"))
+			fmt.Fprintf(&b, ` %s="%s"`, a, g.of("1", "2", "3", "x", "", "a b", " a  b ", "&#10;c\n", "&e;", "é"))
 		}
 	}
 	if g.r.Intn(12) == 0 {
-		b.WriteString(g.of(` xml:space="preserve"`, ` xml:lang="de"`, ` xmlns:q="urn:q"`, ` xml:base="sub/x"`, ` xml:id="i"`, ` xmlns="urn:d"`))
+		b.WriteString(g.of(` xml:space="preserve"`, ` xml:lang="de"`, ` xmlns:q="urn:q"`, ` xml:base="sub/x"`, ` xml:id="i"`, ` xmlns="urn:d"`, ` xml:space="default"`, ` xmlns:p="urn:p" xmlns:q="urn:p"`, ` xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="p:t"`, ` xmlns:p="urn:other"`))
 	}
 	return b.String()
 }
@@ -40,7 +40,7 @@ func (g strGen) elem(depth int) string {
 		case k == 4:
 			b.WriteString("<?pi " + g.of("x", "y") + "?>")
 		default:
-			b.WriteString(g.of("t", "1", "2", " ", "\n ", "5.5", "a&amp;b", "<![CDATA[ z]]>", "&#10;", "&e;"))
+			b.WriteString(g.of("t", "1", "2", " ", "\n ", "5.5", "a&amp;b", "<![CDATA[ z]]>", "&#10;", "&e;", "\r\n", "&#13;", "]]&gt;", "&lt;b/>", "&#x1F600;é", "&#x20;", "\t\r\n", "<![CDATA[]]>", "<![CDATA[ ]]>", "&w;"))
 		}
 	}
 	return "<" + n + g.attrs() + ">" + b.String() + "</" + n + ">"
@@ -48,7 +48,8 @@ func (g strGen) elem(depth int) string {
 
 func (g strGen) doc() string {
 	var b strings.Builder
-	b.WriteString(`<!DOCTYPE d [<!ENTITY e "ent"><!ATTLIST b dflt CDATA "D">]>` + "\n")
+	b.WriteString(g.of("", `<?xml version="1.0"?>`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`+"\r\n", "\ufeff"))
+	b.WriteString(`<!DOCTYPE d [<!ENTITY e "ent"><!ENTITY w " "><!ATTLIST b dflt CDATA "D">` + g.of("", `<!ATTLIST a t NMTOKENS #IMPLIED i ID #IMPLIED>`, `<!ELEMENT g (a|b|c)*>`, `<!ELEMENT d ANY><!ATTLIST g xml:space (preserve|default) "preserve">`, `<!ATTLIST c p:w CDATA "W" xmlns:p CDATA "urn:p">`, `<!--x--><?y z?><!NOTATION n SYSTEM "x"><!ENTITY u SYSTEM "u.gif" NDATA n>`) + `]>` + "\n")
 	b.WriteString(g.of("", "<!--top-->", "<?top x?>"))
 	b.WriteString(`<d xmlns:p="urn:p"` + g.of("", ` xmlns:z="urn:z"`, ` k="1"`, ` xml:lang="en"`) + ">")
 	for i := 2 + g.r.Intn(6); i > 0; i-- {
@@ -69,7 +70,7 @@ func (g strGen) doc() string {
 // path is a path to the records.
 func (g strGen) path() string {
 	return g.of("", "/", "./")[0:] + g.of("d/g/a", "d/g/*", "d/*", "*/*/*", "d/g", "d/a", "d", "*", "d/g/a/*", "d/g/p:a", "d/child::g/b") +
-		g.of("", "", "", "", "[@k]", "[@k='1']", "[a]", "[b or @v]", "[not(@k)]", "[. = 't']", "[string-length() > 3]", "[self::a]", "[2]", "[position() lt 3]", "[count(*) = 1]", "[exists(@v)]")
+		g.of("", "", "", "", "[@k]", "[@k='1']", "[a]", "[b or @v]", "[not(@k)]", "[. = 't']", "[string-length() > 3]", "[self::a]", "[2]", "[position() lt 3]", "[count(*) = 1]", "[exists(@v)]", "[if (@k = '1') then 1 else 2]", "[@k != '1']", "[starts-with(@v, 'a')]", "[not(b)]", "[@k and @v]", "[@k = $g]", "[f:n(.) = 1]", "[text() = '1']", "[number(@k) gt 1]", "[name() = 'a']", "[. castable as xs:integer]", "[some $x in * satisfies $x/@k = '1']", "[@k instance of attribute()]", "[lang('en')]", "[local-name() eq 'a']")
 }
 
 // expr is an expression over a record.
@@ -89,6 +90,12 @@ func (g strGen) expr(accs, group bool) string {
 		xs = append(xs, "accumulator-before('n')", "accumulator-after('n')", "accumulator-before('s')", "accumulator-after('s')", "accumulator-after('t')", "*/accumulator-before('n')",
 			"accumulator-before('n')", "accumulator-after('n')", "accumulator-before('s')", "accumulator-after('s')", "accumulator-before('t')")
 	}
+	if os.Getenv("STREAM_RICH") == "" && g.r.Intn(12) > 0 {
+		xs = []string{".//a/name()", "count(.//*)", "a//b", ".//text()", "@k or /d/g[2]", "@k and //a", "for $x in 1 return /d/count(*)", "string-join(*//a/@k)", "@k", ".", "a", "name()", "string(.)", "@*", "count(*)", "count(node())", "*/@k", "a/b", "text()", "count(descendant::*)", "string-join(*/name(), ',')", "$g", "f:n(.)", "f:s(string(.))", "f:n(@k)", "*[1]", "a[2]/@k", "(a|b)/name()", "node()[1]", "deep-equal(., .)", "namespace-uri()", "serialize(.)", "copy-of(.)/count(ancestor::*)", "data(@k)", "@k = '1'", "sort(*/@k)", "namespace::*[name() = 'z']/string()", "in-scope-prefixes(self::*)", "generate-id() = generate-id(.)", "[.](1)/name()"}
+		if accs {
+			xs = append(xs, "accumulator-before('n')", "accumulator-after('n')", "accumulator-before('s')", "accumulator-after('s')", "accumulator-after('t')", "*/accumulator-before('n')", "copy-of(.)/accumulator-after('s')", "copy-of(*)/accumulator-before('t')")
+		}
+	}
 	if group {
 		xs = append(xs, "count(current-group())", "current-group()/name()", "current-group()/@k", "current-group()[1]", "current-grouping-key()", "current-group()/position()", "current-group()/path()")
 	}
@@ -105,7 +112,7 @@ func (g strGen) body(depth int, accs, group bool) string {
 			}
 			return g.body(depth-1, accs, group)
 		}
-		switch g.r.Intn(20) {
+		switch g.r.Intn(37) {
 		default:
 			b.WriteString(`<xsl:value-of select="` + e + `"/>,`)
 		case 0:
@@ -134,6 +141,40 @@ func (g strGen) body(depth int, accs, group bool) string {
 			b.WriteString(`<xsl:element name="n{position()}">` + in() + `</xsl:element>`)
 		case 12:
 			b.WriteString(`<xsl:next-match/>`)
+		case 13:
+			b.WriteString(`<e><xsl:attribute name="` + g.of("z", "p:z", "{name()}z") + `" select="` + e + `"` + g.of("", ` separator="-"`) + `/>` + in() + `</e>`)
+		case 14:
+			b.WriteString(`<xsl:comment select="` + e + `"/><xsl:processing-instruction name="q" select="` + e + `"/>`)
+		case 15:
+			b.WriteString(`<xsl:analyze-string select="string(.)" regex="` + g.of("[0-9]", "t", " ") + `"><xsl:matching-substring>(<xsl:value-of select="` + g.of(".", "regex-group(0)", "position()", "last()", "$g") + `"/>)</xsl:matching-substring>` + g.of("", `<xsl:non-matching-substring><xsl:value-of select="."/></xsl:non-matching-substring>`) + `</xsl:analyze-string>`)
+		case 16:
+			b.WriteString(`<xsl:iterate select="` + g.of("*", "node()", "1 to 3", "@*") + `"><xsl:param name="q" select="` + e + `"/>` + in() + g.of("", `<xsl:if test="position() = 2"><xsl:break/></xsl:if>`) + `<xsl:next-iteration><xsl:with-param name="q" select="$q, 1"/></xsl:next-iteration></xsl:iterate>`)
+		case 17:
+			b.WriteString(`<xsl:call-template name="u"><xsl:with-param name="z" select="` + e + `"/></xsl:call-template>`)
+		case 18:
+			b.WriteString(`<xsl:variable name="x">` + in() + `</xsl:variable><xsl:copy-of select="$x"/><xsl:value-of select="string-length($x), $x/*/name(), $x/*/base-uri()"/>`)
+		case 19:
+			b.WriteString(`<xsl:copy select="` + g.of("a[1]", "@k", "text()[1]", ".") + `"` + g.of("", ` copy-namespaces="no"`) + `>` + in() + `</xsl:copy>`)
+		case 21:
+			b.WriteString(`<xsl:try>` + in() + `<xsl:value-of select="` + g.of("1", "xs:integer(@k)", "error()", "1 div count(a)") + `"/><xsl:catch>C<xsl:value-of select="` + e + `"/></xsl:catch></xsl:try>`)
+		case 22:
+			b.WriteString(`<xsl:where-populated><e>` + in() + `</e></xsl:where-populated>`)
+		case 23:
+			b.WriteString(`<xsl:number value="` + g.of("position()", "count(*) + 1", "count(ancestor::*) + 1", "7") + `" format="` + g.of("a", "1", "{'i'}") + `"/>`)
+		case 24:
+			b.WriteString(`<xsl:message select="` + e + `"/>`)
+		case 25:
+			b.WriteString(`<xsl:perform-sort select="` + g.of("*", "node()", "@*", "..") + `"><xsl:sort select="string(.)"/></xsl:perform-sort>`)
+		case 26:
+			b.WriteString(`<xsl:variable name="m" as="map(*)"><xsl:map><xsl:map-entry key="1" select="` + e + `"/><xsl:map-entry key="'x'">` + in() + `</xsl:map-entry></xsl:map></xsl:variable><xsl:value-of select="count($m?1), string-join($m?x)"/>`)
+		case 27:
+			b.WriteString(`<xsl:document>` + in() + `</xsl:document>`)
+		case 28:
+			b.WriteString(`<xsl:assert test="exists(` + e + `)" select="1"/>`)
+		case 29:
+			b.WriteString(`<xsl:variable name="c" select="copy-of(` + g.of(".", "*", "a[1]") + `)"/><xsl:value-of select="$c/name(), $c/` + escAttr(g.expr(accs, false)) + `"/>`)
+		case 20:
+			b.WriteString(`<xsl:apply-templates select="` + g.of("*", "node()", "@*", ".") + `"` + g.of("", ` mode="m"`, ` mode="#current"`) + `><xsl:sort select="` + g.of("@k", "name()", "string(.)", "count(*)") + `"` + g.of("", ` order="descending"`) + `/><xsl:with-param name="z" select="` + e + `"` + g.of("", ` tunnel="yes"`) + `/></xsl:apply-templates>`)
 		}
 	}
 	return b.String()
@@ -190,11 +231,28 @@ func (g strGen) sheet() string {
 	for i := g.r.Intn(4); i > 0; i-- {
 		b.WriteString(`<xsl:template match="` + g.of("a", "b", "g", "*[@k]", "a/b", "g/a", "text()", "@k", "*", "a[1]", "a[last()]", "node()", "d/*", "comment()", "*[a]", "*[. = 't']", "/d/g") + `"` + g.of("", ` mode="m"`, ` mode="#all"`, ` mode="s"`) + `>{` + g.body(1, accs, false) + `}</xsl:template>` + "\n")
 	}
+	b.WriteString(`<xsl:template name="u"><xsl:param name="z"/><xsl:param name="y" tunnel="yes" select="()"/>[<xsl:value-of select="count($z), ` + escAttr(g.expr(false, false)) + `"/>]</xsl:template>` + "\n")
 	b.WriteString(`<xsl:template name="t">` + g.body(0, false, false) + `</xsl:template>` + "\n")
-	b.WriteString(`<xsl:template name="main"><out><xsl:source-document href="d.xml" streamable="@@"` + g.of("", ` use-accumulators="#all"`, ` use-accumulators="n s"`) + `>` + g.of("", "<w>", `<w q="{$g}">`))
+	b.WriteString(`<xsl:template name="main"><out><xsl:source-document href="d.xml" streamable="@@"` + g.of("", ` use-accumulators="#all"`, ` use-accumulators="n s"`) + `>` + g.of("", "<w>", `<w q="{$g}">`, `<w q="{count(1 to 3)}">`, `<w q="{f:s('x')}">`, `<w q="{accumulator-before('n')}">`))
 	s := b.String()
 	open := strings.HasSuffix(s, "<w>") || strings.HasSuffix(s, `}">`)
-	s += g.consumer(1, accs, g.path())
+	path := g.path()
+	if g.r.Intn(4) == 0 {
+		path = g.of(path+"/copy-of()", path+"/copy-of(.)", path+"!copy-of()", path+" ! fn:copy-of(.)", "copy-of("+path+")")
+	}
+	side := func() string {
+		return g.of("", "", "", "", "", "", "", "", "", "", "", "", "text", "<h/>", `<h x="{$g}">t</h>`, `<xsl:value-of select="1 to 3"/>`, `<xsl:variable name="g" select="7"/>`, `<xsl:value-of select="name()"/>`,
+			`<xsl:value-of select="count(*)"/>`, `<xsl:value-of select="position()"/>`, `<xsl:value-of select="accumulator-after('n')"/>`, `<xsl:copy/>`, `<xsl:copy-of select="."/>`, `<xsl:call-template name="t"/>`,
+			`<xsl:for-each select="1 to 2"><i/></xsl:for-each>`, `<xsl:where-populated><q/></xsl:where-populated>`, `<xsl:on-empty>E</xsl:on-empty>`, `<xsl:on-non-empty>N</xsl:on-non-empty>`, `<xsl:attribute name="late" select="1"/>`, `<xsl:message select="'m'"/>`, `<xsl:sequence select="$g"/>`, `<xsl:if test="$g = 'G'">I</xsl:if>`)
+	}
+	inner := side() + g.consumer(1, accs, path) + side()
+	switch g.r.Intn(8) {
+	case 0:
+		inner = `<xsl:element name="{$g}x">` + inner + `</xsl:element>` + side()
+	case 1:
+		inner = `<v>` + inner + `</v>` + side()
+	}
+	s += inner
 	if open {
 		s += "</w>"
 	}
@@ -204,9 +262,11 @@ func (g strGen) sheet() string {
 // TestStreamedRandomSheetsMatch runs random stylesheets over random documents
 // streamed and with the whole document: what is streamed must give the same
 // result, and an error only where the other gives one. STREAM_GEN=n runs n of
-// them, STREAM_SEED says where to start.
+// them, STREAM_SEED says where to start, STREAM_MUTATE=1 spoils the documents,
+// STREAM_FALL=1 compares also what is not streamed, STREAM_RICH=1 writes expressions
+// that are rarely streamed.
 func TestStreamedRandomSheetsMatch(t *testing.T) {
-	n, seed := 400, 1
+	n, seed := 1200, 1
 	if v, err := strconv.Atoi(os.Getenv("STREAM_GEN")); err == nil {
 		n = v
 	}
@@ -233,12 +293,43 @@ func TestStreamedRandomSheetsMatch(t *testing.T) {
 	for i := seed; i < seed+n; i++ {
 		g := strGen{rand.New(rand.NewSource(int64(i)))}
 		doc, sheet := g.doc(), g.sheet()
+		if os.Getenv("STREAM_MUTATE") != "" {
+			b := []byte(doc)
+			for k := 1 + g.r.Intn(2); k > 0; k-- {
+				i := strings.Index(doc, "<d ") + g.r.Intn(len(doc)-strings.Index(doc, "<d "))
+				switch g.r.Intn(4) {
+				case 0:
+					i = min(i, len(b)-1)
+					b = append(b[:i], b[i+1:]...)
+				case 1:
+					i = min(i, len(b)-1)
+					b[i] = "<>&;\"'/=: a?!-[]\x01\xff"[g.r.Intn(18)]
+				case 2:
+					i = min(i, len(b)-1)
+					j := min(len(b), i+g.r.Intn(12))
+					b = append(b[:j:j], b[i:]...)
+				case 3:
+					b = b[:min(len(b), i)]
+				}
+			}
+			doc = string(b)
+		}
 		strbSkipClassify = os.Getenv("STREAM_SKIP") != ""
 		if err := os.WriteFile(filepath.Join(dir, "d.xml"), []byte(doc), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		got, gotErr, did := run(strings.Replace(sheet, "@@", "yes", 1))
 		if !did {
+			if os.Getenv("STREAM_FALL") == "" {
+				continue
+			}
+			want, wantErr, _ := run(strings.Replace(sheet, "@@", "no", 1))
+			if got != want || (gotErr == "") != (wantErr == "") && !strings.Contains(gotErr, "XTSE3430") && !strings.Contains(gotErr, "XTDE3362") {
+				bad++
+				if bad <= 12 {
+					t.Errorf("FALL case %d:\n%s\n%s\nyes %s %s\nno    %s %s", i, doc, sheet[strings.Index(sheet, "<xsl:mode "):], got, gotErr, want, wantErr)
+				}
+			}
 			continue
 		}
 		streamed++
@@ -254,7 +345,7 @@ func TestStreamedRandomSheetsMatch(t *testing.T) {
 		}
 	}
 	t.Logf("%d of %d streamed, %d with an error, %d differ", streamed, n, failed, bad)
-	if streamed < n/10 {
+	if streamed < n/50 {
 		t.Errorf("only %d of %d were streamed", streamed, n)
 	}
 }

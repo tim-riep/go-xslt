@@ -134,7 +134,7 @@ func (g *exprGen) pred(d int) string {
 	}
 	switch g.r.Intn(16) {
 	case 0:
-		return g.pick("1", "2", "last()", "position() < 3", "position() = last() - 1", "count($c/*) + 1")
+		return g.pick("1", "2", "last()", "position() < 3", "position() = last() - 1", "position() != last()", "position() != 1", "last() ne position()", "count($c/*) + 1")
 	case 1:
 		return g.set(d - 1)
 	case 2:
@@ -274,6 +274,18 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 	}
 	trees := []*xmltree.Node{doc, lazyUnnumbered(doc),
 		typedTree(t, text(), map[string]AtomType{"k": XSinteger, "s": XSstring, "n": XSdouble, "u": XSinteger})}
+	// The value of a typed variable: elements without a parent, held by a collector.
+	held, err := xmltree.Parse(text())
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll := xmltree.NewItemCollector()
+	for _, c := range append(NodeSet(nil), held.Children[0].Children...) {
+		coll.Append(c)
+	}
+	xmltree.AssignOrder(coll)
+	coll.FinishCollector()
+	trees = append(trees, coll)
 	jp, err := Parse("array{for $x in $a return map{'k': xs:integer($x/@k), 's': string($x/@s), 'n': $x/@n}}")
 	if err != nil {
 		t.Fatal(err)
@@ -304,6 +316,9 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 		}
 		root := trees[r.Intn(len(trees))]
 		items := NodeSet(root.Children[0].Children)
+		if root == coll {
+			items = NodeSet(coll.Children)
+		}
 		stack := NewArgStack()
 		for k := 0; k < 20; k++ {
 			c, f := items[r.Intn(len(items))], items[r.Intn(len(items))]

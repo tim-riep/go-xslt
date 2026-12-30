@@ -122,12 +122,6 @@ type StreamReader struct {
 	// in parse.go: one comparison answers most runs).
 	wsByLen [maxInternedWS + 1]string
 
-	// incomplete records the nodes Drop has taken children away from. Only
-	// live ancestors accumulate here (an entry is removed when the node is
-	// itself dropped), so the map is bounded by the spine, not by the
-	// document. See Incomplete for what it is for.
-	incomplete map[*Node]bool
-
 	// primed holds events read ahead, as a stack (nPrimed deep): the first
 	// event, read during construction so that a DOCTYPE refusal reaches the
 	// caller before it has acted on anything, and the exit of an empty
@@ -880,14 +874,7 @@ func (s *StreamReader) Drop(n *Node) {
 			break
 		}
 	}
-	if s.incomplete == nil {
-		s.incomplete = map[*Node]bool{}
-	}
-	s.incomplete[p] = true
-	// A dropped node is unreachable, so its own entry (if it ever had one) is
-	// dead weight — removing it keeps the map bounded by the live spine
-	// instead of growing once per record.
-	delete(s.incomplete, n)
+	p.flags |= nodeFlagIncomplete
 }
 
 // SkipSubtree discards the element the last StreamEnter reported, and
@@ -906,8 +893,7 @@ func (s *StreamReader) SkipSubtree() error {
 	if len(s.open) < 2 {
 		return errors.New("SkipSubtree: no element is open")
 	}
-	el := s.top()
-	nested := 0
+	el, base := s.top(), len(s.open)
 	for {
 		kind, err := s.tok.next()
 		if err != nil {
@@ -919,27 +905,108 @@ func (s *StreamReader) SkipSubtree() error {
 		tz := &s.tok.tz
 		switch kind {
 		case tokStart:
-			if err := s.countAttrs(tz.attrs); err != nil {
+			if tz.entity != nil {
+				if err := s.countAttrs(tz.attrs); err != nil {
+					return err
+				}
+			}
+			if err := s.skipElement(); err != nil {
 				return err
 			}
-			nested++
 		case tokText:
-			if err := s.countText(len(s.text())); err != nil {
-				return err
+			if tz.entity != nil {
+				if err := s.countText(len(s.text())); err != nil {
+					return err
+				}
 			}
+		case tokPI:
+			if msg := checkTarget(tz.target); msg != "" {
+				return s.tok.errAtTag("<?"+tz.target, msg)
+			}
+		case tokDirective:
+			return s.tok.errAtTag("<!", lateDoctype)
 		case tokEnd:
-			if nested > 0 {
-				nested--
-				continue
-			}
 			if open := s.open[len(s.open)-1].raw; open != tz.rawName {
 				return s.tok.errAtTag("</", "element <"+open+"> closed by </"+tz.rawName+">")
 			}
 			s.pop()
-			s.Drop(el)
-			return nil
+			if len(s.open) < base {
+				s.Drop(el)
+				return nil
+			}
 		}
 	}
+}
+
+// skipElement is startElement for an element nobody will see: its names and
+// declarations are checked in the same way, but no node is made. An empty
+// element has no frame.
+func (s *StreamReader) skipElement() error {
+	tz := &s.tok.tz
+	parent := &s.open[len(s.open)-1]
+	frame, def, scope := parent.frame, parent.def, parent.scope
+	if s.hasDTD {
+		if declared := s.attlists[tz.rawName]; declared != nil {
+			declared.apply(tz)
+		}
+	}
+	if tz.attrNS {
+		if tz.twice != nil {
+			return s.tok.errAtTag("<", twiceMsg(tz.twice.raw))
+		}
+		var decls []*Node
+		for i := range tz.attrs {
+			a := &tz.attrs[i]
+			if !tz.tagAttrs[i].isNS {
+				continue
+			}
+			local := a.Name.Local
+			if a.Name.Space == "" {
+				local = ""
+			}
+			if msg := checkDecl(decls, local, a.Value, true); msg != "" {
+				return s.tok.errAtTag("<", msg)
+			}
+			if decls == nil {
+				frame = cloneNS(frame)
+				s.scopes++
+				scope = s.scopes
+			}
+			uri := strings.Clone(a.Value)
+			frame[local] = uri
+			tz.names.noteDecl(local, uri)
+			if local == "" {
+				def = uri
+			}
+			decls = append(decls, &Node{NameRef: &Name{Local: s.internName(local)}})
+		}
+	}
+	if len(s.open)-1 >= MaxDepth {
+		return errTooDeep
+	}
+	if tz.tag.elemScope != scope {
+		tz.names.element(tz.tag, frame, def, scope)
+		if tz.names.bad != "" {
+			return s.tok.errAtTag("<", tz.names.bad)
+		}
+	}
+	el := int32(s.order) // the number of the element, for the names seen twice (checkTwin)
+	s.order++
+	for _, k := range tz.tagAttrs[:len(tz.attrs)] {
+		if k.attrScope != scope && !k.isNS {
+			tz.names.attribute(k, frame, scope, el)
+			if tz.names.bad != "" {
+				return s.tok.errAtTag("<", tz.names.bad)
+			}
+		}
+	}
+	if tz.needClose {
+		tz.needClose = false
+		return nil
+	}
+	s.open = append(s.open, streamFrame{frame: frame, scope: scope, def: def, raw: tz.rawName})
+	tz.expectEnd = tz.rawName
+	return nil
 }
 
 // Incomplete reports whether Drop has taken children away from n. Every read
@@ -950,4 +1017,4 @@ func (s *StreamReader) SkipSubtree() error {
 // still attached. A caller that can reach a node from a streamed document by a
 // route it did not itself control must consult this and raise an error rather
 // than hand back a quietly wrong answer.
-func (s *StreamReader) Incomplete(n *Node) bool { return s.incomplete[n] }
+func (s *StreamReader) Incomplete(n *Node) bool { return n.flags&nodeFlagIncomplete != 0 }

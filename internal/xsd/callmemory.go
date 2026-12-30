@@ -2,6 +2,7 @@ package xsd
 
 import (
 	"github.com/tim-riep/go-xslt/internal/xmltree"
+	"github.com/tim-riep/go-xslt/internal/xpath"
 )
 
 // callMemory is what a validation needs besides the instance: the copy of the
@@ -19,6 +20,17 @@ type callMemory struct {
 	defaults   map[*xmltree.Node][]defaultAttr
 	decls      []*ElementDecl
 	kids       []*xmltree.Node
+	// for assertions and keys, see validateScratch
+	tree           xmltree.TreeAlloc
+	annos, list    []assertAnno
+	tuple          []byte
+	field, targets xpath.NodeSet
+	// Of ValidateNode: the copy it validates, and what it finds out about its nodes.
+	copied     xmltree.TreeAlloc
+	back       map[*xmltree.Node]*xmltree.Node
+	nodeTypes  map[*xmltree.Node]Type
+	nodeNilled map[*xmltree.Node]bool
+	names      map[Type]*xmltree.SchemaTypeName // of the Schema, not of the call
 }
 
 // maxKeptEntries bounds the maps and stacks a callMemory keeps: emptying one costs
@@ -55,6 +67,8 @@ func (s *Schema) takeMemory() *callMemory {
 	l.childModels, l.typeCache, l.unassessed, l.nodeDefaults = m.models, m.typeCache, m.unassessed, m.defaults
 	l.ids = &m.ids
 	l.scratchBuf.effAttrs, l.scratchBuf.declStack, l.scratchBuf.kids = m.attrs, m.decls, m.kids
+	l.scratchBuf.tree, l.scratchBuf.annos, l.assertList = m.tree, m.annos, m.list
+	l.scratchBuf.tuple, l.scratchBuf.field, l.scratchBuf.targets = m.tuple, m.field, m.targets
 	return m
 }
 
@@ -65,6 +79,13 @@ func (s *Schema) giveMemory(m *callMemory) {
 	}
 	sc := &m.schema.scratchBuf
 	m.decls, m.kids = keptStack(sc.declStack), keptStack(sc.kids)
+	m.tree = xmltree.TreeAlloc{}
+	if sc.tree.Size() <= maxKeptEntries {
+		m.tree = sc.tree
+		m.tree.Reset(0, 0, 0)
+	}
+	m.annos, m.list, m.tuple = keptStack(sc.annos), keptStack(m.schema.assertList), keptStack(sc.tuple)
+	m.field, m.targets = keptStack(sc.field), keptStack(sc.targets)
 	m.schema = Schema{}
 	if len(m.models) > maxKeptModels || len(m.attrs) > maxKeptModels {
 		m.models, m.attrs = map[*ComplexType]*childModel{}, map[*ComplexType]effAttrSet{}
@@ -72,6 +93,8 @@ func (s *Schema) giveMemory(m *callMemory) {
 	m.typeCache = keptMap(m.typeCache)
 	m.unassessed = keptMap(m.unassessed)
 	m.defaults = keptMap(m.defaults)
+	m.back, m.nodeTypes, m.nodeNilled = keptMap(m.back), keptMap(m.nodeTypes), keptMap(m.nodeNilled)
+	m.copied.Reset(0, 0, 0)
 	m.ids = idTable{bound: keptMap(m.ids.bound)}
 	s.memory.Put(m)
 }

@@ -130,6 +130,9 @@ func (eng *engine) applyAttrSets(names []string, at *xmltree.Node, r rt, el *xml
 // replaces.
 func (eng *engine) applyAttrDecls(decls []attrSetDecl, r rt, el *xmltree.Node, active map[string]bool) error {
 	for i := range decls {
+		if err := eng.enterInstr(); err != nil {
+			return err
+		}
 		d := &decls[i]
 		if d.abstract {
 			return errAt(d.el, "err:XTDE3052: the abstract xsl:attribute-set was never overridden and cannot be evaluated")

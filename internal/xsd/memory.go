@@ -41,12 +41,41 @@ func (m *schemaMemory) newComplexType(v ComplexType) *ComplexType {
 // there. After an error, which may be about a node, it is left to the collector.
 type schemaTrees struct {
 	used []*xmltree.ParseMemory
+	uris *xmltree.URIs
 }
 
 func (t *schemaTrees) parse(text string) (*xmltree.Node, error) {
 	m := xmltree.NewParseMemory()
+	m.SetURIs(t.uris)
 	t.used = append(t.used, m)
-	return xmltree.ParseLenient11In(m, text)
+	doc, err := xmltree.ParseLenient11In(m, text)
+	if err == nil {
+		collapseAttrs(doc)
+	}
+	return doc, err
+}
+
+// collapseAttrs normalizes the attributes of the elements of XSD whose type in the
+// schema for schema documents collapses white space, which are all but the ones
+// that hold a value of the schema's own or an expression.
+func collapseAttrs(n *xmltree.Node) {
+	if n.Kind == xmltree.KindElement && n.Space() == xsNS {
+		for _, a := range n.Attrs {
+			if v := a.Value; v == "" || v[0] > ' ' && v[len(v)-1] > ' ' && a.Local() != "memberTypes" {
+				continue
+			}
+			if a.Space() == "" {
+				switch a.Local() {
+				case "value", "default", "fixed", "test", "xpath":
+				default:
+					a.Value = applyWhiteSpace("collapse", a.Value)
+				}
+			}
+		}
+	}
+	for _, ch := range n.Children {
+		collapseAttrs(ch)
+	}
 }
 
 func (t *schemaTrees) release() {

@@ -230,11 +230,13 @@ func TestSchemaTypeNameFailsClosed(t *testing.T) {
   <xsl:template match="/r">
     <xsl:value-of select="e instance of element(e, t:Code)"/>
     <xsl:text>|</xsl:text>
-    <xsl:value-of select="e instance of element(e, t:NoSuchType)"/>
-    <xsl:text>|</xsl:text>
     <xsl:value-of select="count(e[. instance of element(*, t:Code)])"/>
   </xsl:template>
 </xsl:stylesheet>`
+	// A name nothing declares is a static error (XPath 3.1 §2.5.5.2).
+	if _, err := Compile(strings.Replace(sheet, "element(e, t:Code)", "element(e, t:NoSuchType)", 1)); err == nil || !strings.Contains(err.Error(), "XPST0008") {
+		t.Errorf("an undeclared type name: %v, want XPST0008", err)
+	}
 	ss, err := Compile(sheet)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
@@ -243,8 +245,8 @@ func TestSchemaTypeNameFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("transform: %v", err)
 	}
-	if out != "false|false|0" {
-		t.Errorf("got %q, want %q — an unannotated node must satisfy no named type", out, "false|false|0")
+	if out != "false|0" {
+		t.Errorf("got %q, want %q — an unannotated node must satisfy no named type", out, "false|0")
 	}
 }
 

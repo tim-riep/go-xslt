@@ -73,6 +73,42 @@ func (m *MatchMemo) Added(st *SeqType, v Object) Object {
 	return nil
 }
 
+// Grown is v converted to st where v is the value known to match st with something
+// added that has to be converted: ($seen, @id) for a list of strings. Only what was added is
+// converted. It is nil where v is no such value, or does not convert.
+func (m *MatchMemo) Grown(st *SeqType, v Object, ctx *Context, stack *ArgStack) Object {
+	x, isSeq := v.(Sequence)
+	if !isSeq || stack == nil {
+		return nil
+	}
+	rest, _ := m.Added(st, v).(Sequence)
+	if rest == nil {
+		return nil // (x[:len(x)-len(rest)] or what follows rest is known)
+	}
+	cv, _, ok := CoerceToSeqTypeSame(st, FromItems(rest), ctx)
+	if !ok {
+		return nil
+	}
+	conv := Items(cv)
+	var out Sequence
+	if &rest[0] == &x[0] {
+		out = stack.withRoom(conv, x[len(rest):], nil)
+	} else {
+		out = stack.withRoom(nil, x[:len(x)-len(rest)], conv)
+	}
+	m.seq = out
+	return out
+}
+
+// Converted remembers out, what a value was converted to, and gives it with room to grow.
+func (m *MatchMemo) Converted(out Object, stack *ArgStack) Object {
+	if x, isSeq := out.(Sequence); isSeq && len(x) >= matchMemoMin && stack != nil && !disableLazy {
+		out = stack.withRoom(nil, x, nil)
+	}
+	m.Record(out)
+	return out
+}
+
 // Record remembers v, which matched as it is.
 func (m *MatchMemo) Record(v Object) {
 	switch x := v.(type) {
@@ -100,7 +136,14 @@ func (m *MatchMemo) Record(v Object) {
 func addedTo[T any, S ~[]T](known, whole S) S {
 	n := len(whole) - len(known)
 	switch {
-	case len(known) == 0 || n <= 0 || disableLazy:
+	case len(known) == 0 || len(whole) == 0 || disableLazy:
+	case len(whole) >= matchMemoMin && partOf(known, whole[:1]) && &whole[0] != &known[0]:
+		// A queue: what is left of known, and more behind it.
+		off := int((uintptr(unsafe.Pointer(&whole[0])) - uintptr(unsafe.Pointer(&known[0]))) / unsafe.Sizeof(known[0]))
+		if left := len(known) - off; left < len(whole) && &whole[left-1] == &known[len(known)-1] {
+			return whole[left:]
+		}
+	case n <= 0:
 	case &whole[0] == &known[0]:
 		return whole[len(known):]
 	case &whole[n] == &known[0]:

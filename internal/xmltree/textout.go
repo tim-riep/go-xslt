@@ -17,6 +17,7 @@ type textOut struct {
 	buf                []byte // serializer.out
 	declared, prefixes map[string]string
 	qnames             QNames
+	ser                serializer // the zero value while t is free
 }
 
 const (
@@ -104,7 +105,9 @@ func (t *textOut) lend(s *serializer) {
 // takeBack takes them back when s is done.
 func (t *textOut) takeBack(s *serializer) {
 	t.qnames = QNames{} // (their names may be those of a ParseMemory)
-	if t.buf = s.out[:0]; cap(t.buf) > maxKeptBuf {
+	t.buf = s.out[:0]
+	*s = serializer{}
+	if cap(t.buf) > maxKeptBuf {
 		t.buf = nil // (and the maps with it)
 		return
 	}

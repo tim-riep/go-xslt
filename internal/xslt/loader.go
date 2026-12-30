@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
+	"github.com/tim-riep/go-xslt/internal/lazyre"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -95,6 +95,9 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 				hrefBase = embeddedBaseDir(child, hrefBase, c.files.Network() != nil) // (include-0103)
 			}
 			subRoot, subBase, abs, err := c.loadFile(href, hrefBase, seen)
+			if ce, ok := err.(*CompileError); ok && ce.module != "" {
+				return nil, err
+			}
 			if err != nil {
 				return nil, errAt(child, "err:%s: %s", moduleErrCode(child, err), strings.TrimPrefix(err.Error(), "err:XTSE0165: "))
 			}
@@ -216,12 +219,15 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool) ([]
 	}
 	seen[abs] = true
 	defer delete(seen, abs)
-	root, err := c.loadPackageRoot(abs)
-	if err != nil {
-		return nil, nil, errAt(el, "%v", err)
-	}
-	sub, err := c.gatherModules(root, filepath.Dir(abs), seen)
-	if err != nil {
+	var root *xmltree.Node
+	var sub []modChildren
+	if err := c.ownStatics(func() (err error) {
+		if root, err = c.loadPackageRoot(abs); err != nil {
+			return errAt(el, "%v", err)
+		}
+		sub, err = c.gatherModules(root, filepath.Dir(abs), seen)
+		return err
+	}); err != nil {
 		return nil, nil, err
 	}
 	child, err := c.newPackage(abs, root, sub)
@@ -276,6 +282,11 @@ func (c *compiler) loadPackageRoot(abs string) (*xmltree.Node, error) {
 	}
 	if root.Space() != NS || root.Local() != "package" {
 		return nil, errAt(root, "err:XTSE0165: %q is not an xsl:package module", abs)
+	}
+	if hasSecondaryModules(root) {
+		if err := c.collectStaticsTreeOrder(root, filepath.Dir(abs)); err != nil {
+			return nil, err
+		}
 	}
 	if err := c.applyStatic(root, false); err != nil {
 		return nil, err
@@ -382,14 +393,14 @@ func embeddedBaseDir(el *xmltree.Node, dir string, remote bool) string {
 // errModuleCycle is loadFile's error for a module that is being loaded already.
 var errModuleCycle = errors.New("import/include cycle")
 
-var staticErrCode = regexp.MustCompile(`err:((?:XPST|XPTY|XPDY|XTSE|XTTE|XTDE|FO[A-Z]{2})\d{4})`)
+var staticErrCode = lazyre.New(`err:((?:XPST|XPTY|XPDY|XTSE|XTTE|XTDE|FO[A-Z]{2})\d{4})`)
 
 // moduleErrCode is the code of the error err of loading the module the
 // xsl:include or xsl:import child names (XSLT 3.0 §3.11).
 func moduleErrCode(child *xmltree.Node, err error) string {
 	switch {
 	case !errors.Is(err, errModuleCycle):
-		if m := staticErrCode.FindStringSubmatch(err.Error()); m != nil {
+		if m := staticErrCode().FindStringSubmatch(err.Error()); m != nil {
 			return m[1] // an error in the module's own static expressions
 		}
 		return "XTSE0165"
@@ -397,6 +408,17 @@ func moduleErrCode(child *xmltree.Node, err error) string {
 		return "XTSE0210"
 	}
 	return "XTSE0180"
+}
+
+// moduleError is the error err of a module that is no well-formed document: its place is
+// in that file, not at the xsl:include that names it.
+func moduleError(err error, path string) error {
+	pe, ok := err.(*xmltree.ParseError)
+	if !ok {
+		return err
+	}
+	return &CompileError{Line: pe.Line, Col: pe.Col, module: path,
+		Msg: "err:XTSE0165: the module is not well-formed: " + pe.Msg}
 }
 
 // parseModule parses the module at path. One from the network reads no DTD or entity
@@ -448,7 +470,7 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 		}
 		doc, err = c.parseModule(data, abs)
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", "", moduleError(err, abs)
 		}
 	}
 	registerModule(doc, c.feat, abs)

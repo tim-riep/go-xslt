@@ -10,7 +10,7 @@ type Diagnostic struct {
 	Col      int    // 1-based; 0 means unknown
 	Code     string // W3C error code where known, e.g. "XPST0003"
 	Message  string
-	Phase    string // "parse", "compile" or "run"
+	Phase    string // "parse", "compile", "run", "validate" or "read" (the reader failed)
 
 	// Only set by XSD validation:
 	Rule     string // msg:message/@rule of a failed assertion

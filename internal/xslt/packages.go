@@ -148,8 +148,12 @@ func parsePkgRanges(s string) ([]pkgRange, error) {
 		return nil, fmt.Errorf("err:XTSE0020: package-version is empty")
 	}
 	var out []pkgRange
-	for _, tok := range strings.Split(s, ",") {
+	toks := strings.Split(s, ",")
+	for _, tok := range toks {
 		tok = xmltree.TrimSpace(tok)
+		if tok == "*" && len(toks) > 1 {
+			return nil, fmt.Errorf("err:XTSE0020: %q is not a valid package-version range: * stands alone", s)
+		}
 		r, err := parsePkgRange(tok)
 		if err != nil {
 			return nil, err
@@ -192,14 +196,13 @@ func parsePkgRange(tok string) (pkgRange, error) {
 		}
 		hi := fields[i+1]
 		// XSLT 3.0 §3.5.1: VersionTo ::= "to" S (PackageVersion |
-		// VersionPrefix), and the same for VersionFromTo. A prefix with an
-		// NCName part is refused here as it is on its own (below).
+		// VersionPrefix), and the same for VersionFromTo.
 		if strings.HasSuffix(hi, ".*") {
 			v, ok := parsePkgVersion(strings.TrimSuffix(hi, ".*"))
-			if !ok || v.suffix != "" {
+			if !ok {
 				return bad()
 			}
-			r.hi, r.hiPrefix = &v, true
+			r.hi, r.hiPrefix = &v, v.suffix == ""
 		} else {
 			v, ok := parsePkgVersion(hi)
 			if !ok {
@@ -226,8 +229,13 @@ func parsePkgRange(tok string) (pkgRange, error) {
 	if strings.HasSuffix(tok, ".*") {
 		head := strings.TrimSuffix(tok, ".*")
 		v, ok := parsePkgVersion(head)
-		if !ok || v.suffix != "" {
+		if !ok {
 			return bad()
+		}
+		if v.suffix != "" {
+			// Nothing can follow a name: 3.3-beta.* matches 3.3-beta alone (§3.5.1, note).
+			r.exact = &v
+			return r, nil
 		}
 		r.prefix = v.parts
 		return r, nil

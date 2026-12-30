@@ -95,11 +95,11 @@ func TestDidYouMean(t *testing.T) {
 		}
 	}
 	for _, c := range [][2]string{{"ab", "ba"}, {"abc", "ab"}, {"", "a"}, {"kitten", "sitten"}} {
-		if d := editDistance(c[0], c[1]); d != 1 {
+		if d := editDistance(c[0], c[1], 9); d != 1 {
 			t.Errorf("%q to %q: %d", c[0], c[1], d)
 		}
 	}
-	if d := editDistance("kitten", "sitting"); d != 3 {
+	if d := editDistance("kitten", "sitting", 9); d != 3 {
 		t.Error(d)
 	}
 }
@@ -116,7 +116,7 @@ func TestNoSuchFunction(t *testing.T) {
 	}{
 		{NameUse{Local: "cuont", Arity: 1}, nsFn, `there is no function cuont() (did you mean "count"?)`},
 		{NameUse{Local: "curent-group"}, nsFn, `there is no function curent-group() (did you mean "current-group"?)`},
-		{NameUse{Local: "current-group", Arity: 1}, nsFn, `does not accept 1 arguments, it takes 0`},
+		{NameUse{Local: "current-group", Arity: 1}, nsFn, `does not accept 1 argument, it takes 0`},
 		{NameUse{Prefix: "xs", Local: "integr", Arity: 1}, nsXS, `there is no function xs:integr() (did you mean "integer"?)`},
 		{NameUse{Prefix: "xs", Local: "integer", Arity: 2}, nsXS, `it takes 1`},
 		{NameUse{Local: "substring", Arity: 1}, nsFn, `it takes 2 or 3`},

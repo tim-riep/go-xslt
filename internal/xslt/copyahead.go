@@ -301,7 +301,7 @@ func (eng *engine) copyWhole(el, out *xmltree.Node) error {
 		before := b.steps
 		b.steps += 2 * n
 		if b.ctx != nil && before>>10 != b.steps>>10 && b.ctx.Err() != nil {
-			return stopped(b.ctx)
+			return b.stop()
 		}
 		if stepProbe != nil && stepProbeEvery > 0 && before/stepProbeEvery != b.steps/stepProbeEvery {
 			stepProbe()

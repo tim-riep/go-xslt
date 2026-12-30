@@ -30,6 +30,9 @@ type Parsed struct {
 	// are written before the state, which is read first.
 	unionL, unionR *Step
 	unionState     atomic.Int32
+	// nesting is how deep the tree is at most (parser.nesting): what an evaluation
+	// adds to CallDepth.Nesting.
+	nesting int32
 }
 
 // Text returns the original expression source.
@@ -88,7 +91,7 @@ func parseCommon(src string, staticTyping bool) (*Parsed, error) {
 			return nil, syntaxError(src, err)
 		}
 	}
-	return &Parsed{root: e, text: src}, nil
+	return &Parsed{root: e, text: src, nesting: p.nesting()}, nil
 }
 
 // parseWithSchema is Parse with schema component names resolved through sn —
@@ -119,7 +122,7 @@ func parseWithNames(src string, sn SchemaNameLookup, names *NameUses) (*Parsed, 
 	} else {
 		out = new(Parsed)
 	}
-	out.root, out.text = e, src
+	out.root, out.text, out.nesting = e, src, p.nesting()
 	return out, nil
 }
 
@@ -144,11 +147,29 @@ type parser struct {
 	schemaWithheld bool
 	// names collects the names the host resolves, for one that asks (names.go).
 	names *NameUses
+	// chain counts the operators applied one after the other to what is on their left
+	// ("1+1+…", "$m?a?b", "$f(1)(2)"): each makes the tree one level deeper, without a
+	// recursion of the parser. deepest and longest are the largest depth and chain met.
+	chain, deepest, longest int
 }
 
-func (p *parser) cur() token        { return p.toks[p.pos] }
-func (p *parser) next() token       { t := p.toks[p.pos]; p.pos++; return t }
-func (p *parser) is(k tokKind) bool { return p.cur().kind == k }
+// maxChain bounds chain: every walk over the tree recurses once per level.
+const maxChain = 50000
+
+// link counts one more operator of a chain.
+func (p *parser) link() error {
+	if p.chain++; p.chain > maxChain {
+		return fmt.Errorf("err:XPDY0130: an expression with more than %d operators in a row", maxChain)
+	}
+	p.longest = max(p.longest, p.chain)
+	return nil
+}
+
+// nesting is how deep the tree of what was parsed is at most.
+func (p *parser) nesting() int32 { return int32(p.deepest + p.longest) }
+
+func (p *parser) cur() token  { return p.toks[p.pos] }
+func (p *parser) next() token { t := p.toks[p.pos]; p.pos++; return t }
 
 // tokenText is a kind of token as a message names it.
 func tokenText(k tokKind) string {
@@ -211,13 +232,18 @@ func (p *parser) parseExpr() (Expr, error) {
 // stack, a fatal error no recover() catches. No real expression comes near.
 const maxParseDepth = 5000
 
+func errParseDepth() error {
+	return fmt.Errorf("err:XPDY0130: expression nested more than %d levels deep", maxParseDepth)
+}
+
 // ExprSingle := ForExpr | LetExpr | QuantifiedExpr | IfExpr | OrExpr
 func (p *parser) parseExprSingle() (Expr, error) {
 	p.depth++
 	if p.depth > maxParseDepth {
 		p.depth--
-		return nil, fmt.Errorf("err:XPDY0130: expression nested more than %d levels deep", maxParseDepth)
+		return nil, errParseDepth()
 	}
+	p.deepest = max(p.deepest, p.depth)
 	e, err := p.parseExprSingleKind()
 	p.depth--
 	return e, err
@@ -379,6 +405,7 @@ func (p *parser) parseIf() (Expr, error) {
 }
 
 func (p *parser) parseOr() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseAnd()
 	if err != nil {
 		return nil, err
@@ -390,11 +417,16 @@ func (p *parser) parseOr() (Expr, error) {
 			return nil, err
 		}
 		left = p.newBinary("or", left, right)
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
 func (p *parser) parseAnd() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseComparison()
 	if err != nil {
 		return nil, err
@@ -406,7 +438,11 @@ func (p *parser) parseAnd() (Expr, error) {
 			return nil, err
 		}
 		left = p.newBinary("and", left, right)
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
@@ -513,6 +549,7 @@ func (p *parser) parseRange() (Expr, error) {
 }
 
 func (p *parser) parseAdditive() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseMultiplicative()
 	if err != nil {
 		return nil, err
@@ -524,7 +561,11 @@ func (p *parser) parseAdditive() (Expr, error) {
 			return nil, err
 		}
 		left = p.newBinary(op, left, right)
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
@@ -541,6 +582,7 @@ func (p *parser) kwOp(text string) bool {
 }
 
 func (p *parser) parseMultiplicative() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseUnion()
 	if err != nil {
 		return nil, err
@@ -556,11 +598,16 @@ func (p *parser) parseMultiplicative() (Expr, error) {
 			return nil, err
 		}
 		left = p.newBinary(op, left, right)
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
 func (p *parser) parseUnion() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseIntersectExcept()
 	if err != nil {
 		return nil, err
@@ -572,11 +619,16 @@ func (p *parser) parseUnion() (Expr, error) {
 			return nil, err
 		}
 		left = p.newUnion(left, right)
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
 func (p *parser) parseIntersectExcept() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseInstanceof()
 	if err != nil {
 		return nil, err
@@ -588,7 +640,11 @@ func (p *parser) parseIntersectExcept() (Expr, error) {
 			return nil, err
 		}
 		left = &IntersectExceptExpr{Op: op, L: left, R: right}
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
@@ -830,7 +886,7 @@ func (p *parser) parseLocationPath() (Expr, error) {
 	case tSlashSlash:
 		p.next()
 		path.Absolute = true
-		dos := descendantOrSelfStep()
+		dos := p.newNodeStep("descendant-or-self")
 		path.Steps = append(path.Steps, dos)
 		if err := p.parseSteps(path); err != nil {
 			return nil, err
@@ -859,7 +915,7 @@ func (p *parser) parseRelativeInto(path *PathExpr) error {
 			steps = append(steps, step)
 		case tSlashSlash:
 			p.next()
-			dos := descendantOrSelfStep()
+			dos := p.newNodeStep("descendant-or-self")
 			steps = append(steps, dos)
 			step, err := p.parseStep()
 			if err != nil {
@@ -919,7 +975,8 @@ func (p *parser) fuseSlashSlash(dos, next *Step) {
 			return
 		}
 	}
-	dos.Fuse = &Step{Axis: "descendant", Test: next.Test, Preds: next.Preds}
+	dos.Fuse = p.newStep("descendant")
+	dos.Fuse.Test, dos.Fuse.Preds = next.Test, next.Preds
 	if p.names != nil && next.Test.Prefix != "" {
 		p.names.List = append(p.names.List, NameUse{Kind: UsePrefix, Prefix: next.Test.Prefix, test: &dos.Fuse.Test})
 	}
@@ -963,8 +1020,11 @@ func booleanOrNodes(e Expr) bool {
 	return false
 }
 
-func descendantOrSelfStep() *Step {
-	return &Step{Axis: "descendant-or-self", Test: NodeTest{Kind: testNode}}
+// newNodeStep returns the step axis::node() of an abbreviation.
+func (p *parser) newNodeStep(axis string) *Step {
+	st := p.newStep(axis)
+	st.Test.Kind = testNode
+	return st
 }
 
 func (p *parser) parseStep() (*Step, error) {
@@ -977,10 +1037,10 @@ func (p *parser) parseStep() (*Step, error) {
 	switch p.cur().kind {
 	case tDot:
 		p.next()
-		abbrev = &Step{Axis: "self", Test: NodeTest{Kind: testNode}}
+		abbrev = p.newNodeStep("self")
 	case tDotDot:
 		p.next()
-		abbrev = &Step{Axis: "parent", Test: NodeTest{Kind: testNode}}
+		abbrev = p.newNodeStep("parent")
 	}
 	if abbrev != nil {
 		for p.cur().kind == tLBracket {
@@ -1141,6 +1201,13 @@ func (p *parser) parseKindTest() (NodeTest, error) {
 			// (error-0340c).
 			if isName && strings.Contains(nt.PITarget, ":") {
 				return NodeTest{}, fmt.Errorf("err:XPST0003: %q is not a valid processing-instruction target", nt.PITarget)
+			}
+			// The literal form is normalized first (XPath 3.1 §3.3.2.2).
+			if !isName {
+				nt.PITarget = strings.Join(xmltree.Fields(nt.PITarget), " ")
+				if !xmltree.IsNCName(nt.PITarget) {
+					return NodeTest{}, fmt.Errorf("err:XPTY0004: %q is not the name of a processing instruction", nt.PITarget)
+				}
 			}
 		}
 	case "element":
@@ -1351,6 +1418,7 @@ func (p *parser) parsePredicate() (Expr, error) {
 
 // parseFilter := PrimaryExpr (Predicate | Lookup | ArgumentList)*
 func (p *parser) parseFilter() (Expr, error) {
+	chain := p.chain
 	var prim Expr
 	if p.cur().kind == tQuestion {
 		// UnaryLookup "?key" — operates on the context item (".?key").
@@ -1407,6 +1475,9 @@ func (p *parser) parseFilter() (Expr, error) {
 				if p.cur().kind == tRParen {
 					p.next()
 					lk.Key = &SequenceExpr{}
+					if err := p.link(); err != nil {
+						return nil, err
+					}
 					prim = lk
 					continue
 				}
@@ -1421,14 +1492,21 @@ func (p *parser) parseFilter() (Expr, error) {
 			default:
 				return nil, fmt.Errorf("expected lookup key after '?', got %s", p.found())
 			}
+			if err := p.link(); err != nil {
+				return nil, err
+			}
 			prim = lk
 		case tLParen:
 			args, err := p.parseArgList()
 			if err != nil {
 				return nil, err
 			}
+			if err := p.link(); err != nil {
+				return nil, err
+			}
 			prim = &DynCall{Base: prim, Args: args}
 		default:
+			p.chain = chain
 			return prim, nil
 		}
 	}
@@ -1612,6 +1690,8 @@ func (p *parser) parseInlineFunction() (Expr, error) {
 		fn.Body = &SequenceExpr{}
 		return fn, nil
 	}
+	deepest, longest := p.deepest, p.longest
+	p.deepest, p.longest = p.depth, p.chain
 	body, err := p.parseExpr()
 	if err != nil {
 		return nil, err
@@ -1620,7 +1700,8 @@ func (p *parser) parseInlineFunction() (Expr, error) {
 		return nil, err
 	}
 	p.unbind(outer)
-	fn.Body = body
+	fn.Body, fn.nesting = body, p.nesting()-int32(p.depth+p.chain)
+	p.deepest, p.longest = max(p.deepest, deepest), max(p.longest, longest)
 	return fn, nil
 }
 
@@ -1844,8 +1925,12 @@ var reservedFunctionNames = map[string]bool{
 }
 
 // bracedPrefixForURI maps a Q{uri}local function namespace to the prefix token
-// dispatchFunc keys on (fn/math/map/array/xs); unknown URIs pass through.
+// dispatchFunc keys on (fn/math/map/array/xs); unknown URIs pass through. Q{}name is in
+// no namespace, where the only functions are the constructors of imported types.
 func bracedPrefixForURI(uri string) string {
+	if uri == "" {
+		return "Q{}"
+	}
 	if tok, ok := dispatchTokenForNS(uri); ok {
 		return tok
 	}

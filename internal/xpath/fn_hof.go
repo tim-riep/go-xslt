@@ -105,6 +105,19 @@ func registryHas(ns, local string) bool {
 // name is not a known built-in. Arity is recorded on the item; we do not (yet)
 // reject a known name with an out-of-range arity.
 func lookupFunction(ctx *Context, ns, local string, arity int) (*Function, bool) {
+	if arity == 1 && ns != nsXS && ns != nsFn {
+		// The constructor function of an imported simple type (§3.18.5, in no namespace too).
+		if sn := schemaLookupOf(ctx); sn != nil {
+			if t, ok := sn.LookupSchemaType("Q{" + ns + "}" + local); ok && !t.Complex {
+				ctx.capture()
+				captured := ctx.forItem(local)
+				return &Function{Arity: 1, NS: ns, Name: local, Call: func(args []Object) (Object, error) {
+					v, _, err := schemaTypeConstructor("", "Q{"+ns+"}"+local, args, captured)
+					return v, err
+				}}, true
+			}
+		}
+	}
 	// A QName in no namespace names no built-in function. Callers that mean the
 	// default function namespace pass nsFn explicitly.
 	if ns == "" {

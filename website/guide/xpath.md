@@ -20,6 +20,7 @@ fmt.Println(res.Value) // 21.50
 |---|---|
 | `Expression` | The XPath 3.1 expression. |
 | `Source` | An optional XML document. When set, its document node is the context item, so `/order/item` works. When empty, there is no context item; expressions like `1 + 2` or `current-date()` still work. |
+| `SourceURI` | Where `Source` was read from, a path or URI: its `base-uri()` and `document-uri()`. |
 | `BaseDir` | The directory for relative URIs in `fn:doc`, `fn:unparsed-text` and `fn:collection`. Empty means these resources are unavailable. |
 | `Security` | Which files and network resources the expression may read. See [Security](/guide/security). |
 | `Namespaces` | Prefix bindings for the expression, prefix → namespace URI. |

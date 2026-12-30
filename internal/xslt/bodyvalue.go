@@ -194,10 +194,12 @@ func (eng *engine) textOfBody(body []instruction, r rt) (string, error) {
 		}
 		switch {
 		case b != nil:
+			xmltree.CheckString(len(b) + len(s))
 			b = append(b, s...)
 		case whole == "":
 			whole = s
 		case s != "":
+			xmltree.CheckString(2 * (len(whole) + len(s)))
 			b = append(append(make([]byte, 0, 2*(len(whole)+len(s))), whole...), s...)
 		}
 	}

@@ -316,6 +316,7 @@ func (c *compiler) collect(el *xmltree.Node, baseDir, selfPath string, out *[]*s
 	}
 	var hasTns bool
 	sd.tns, hasTns = el.AttrLocal("targetNamespace")
+	sd.tns = c.trees.uris.Intern(sd.tns)
 	if hasTns && sd.tns == "" {
 		// A no-namespace schema omits @targetNamespace; the empty string is not a
 		// namespace name.

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -294,6 +295,11 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 		v, err := eng.eval(n.value, n.el, r)
 		if err != nil {
 			return nil, false, err
+		}
+		if a, ok := v.(*xpath.Atomic); ok {
+			if i, ok := a.Int64(); ok && i >= 0 {
+				return append(buf, num2Val{small: i}), false, nil
+			}
 		}
 		items := xpath.Flatten(xpath.Items(v)) // (an array counts by its members)
 		if eng.bc10At(n.el) {
@@ -1131,8 +1137,8 @@ func num2isAlnum(r rune) bool {
 // the format has no prefix/suffix to begin with (the common case).
 func num2Format(nums []num2Val, f *num2fmt, groupSep string, groupSize int, lang, ordinal string) string {
 	m := len(f.tokens)
-	var b strings.Builder
-	b.WriteString(f.prefix)
+	var room [64]byte
+	b := append(room[:0], f.prefix...)
 	for i, num := range nums {
 		if i > 0 {
 			// Format token used by number i (0-based) is tokens[min(i, m-1)];
@@ -1143,19 +1149,31 @@ func num2Format(nums []num2Val, f *num2fmt, groupSep string, groupSize int, lang
 				k = m - 1
 			}
 			if k >= 1 && k-1 < len(f.seps) {
-				b.WriteString(f.seps[k-1])
+				b = append(b, f.seps[k-1]...)
 			} else {
-				b.WriteString(".")
+				b = append(b, '.')
 			}
 		}
 		tokIdx := i
 		if tokIdx > m-1 {
 			tokIdx = m - 1
 		}
-		b.WriteString(num2FormatOne(num, f.tokens[tokIdx], groupSep, groupSize, lang, ordinal))
+		tok := f.tokens[tokIdx]
+		if num.big == nil {
+			// The common tokens, written in place; what they give is
+			// num2FormatOne's.
+			switch n := num.small; {
+			case (tok == "1" || tok == "") && n >= 0 && ordinal == "" && (groupSep == "" || groupSize <= 0):
+				b = strconv.AppendInt(b, n, 10)
+				continue
+			case tok == "i" || tok == "I":
+				b = num2AppendRoman(b, n, tok == "I")
+				continue
+			}
+		}
+		b = append(b, num2FormatOne(num, tok, groupSep, groupSize, lang, ordinal)...)
 	}
-	b.WriteString(f.suffix)
-	return b.String()
+	return string(append(b, f.suffix...))
 }
 
 // num2FormatOne formats a single number per a token body. A non-empty
@@ -1391,7 +1409,7 @@ var num2Alphabets = [][]rune{
 }
 
 // num2alphabetIndex maps each letter to its owning alphabet.
-var num2alphabetIndex = func() map[rune][]rune {
+var num2alphabetIndex = sync.OnceValue(func() map[rune][]rune {
 	idx := make(map[rune][]rune)
 	for _, alpha := range num2Alphabets {
 		for _, r := range alpha {
@@ -1399,11 +1417,11 @@ var num2alphabetIndex = func() map[rune][]rune {
 		}
 	}
 	return idx
-}()
+})
 
 // num2AlphabetOf returns the alphabet containing r, or nil.
 func num2AlphabetOf(r rune) []rune {
-	return num2alphabetIndex[r]
+	return num2alphabetIndex()[r]
 }
 
 // num2AlphaIn renders n as a bijective base-len(alphabet) sequence over
@@ -1425,23 +1443,31 @@ func num2AlphaIn(n int64, alphabet []rune) string {
 // num2Roman renders n as a Roman numeral (1..3999 reliably). Values outside the
 // classic range fall back to decimal.
 func num2Roman(n int64, upper bool) string {
+	var room [24]byte
+	return string(num2AppendRoman(room[:0], n, upper))
+}
+
+var (
+	romanValues  = [...]int64{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
+	romanSymbols = [...]string{"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"}
+	romanUpper   = [...]string{"M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"}
+)
+
+func num2AppendRoman(b []byte, n int64, upper bool) []byte {
 	if n <= 0 || n >= 4000 {
-		return strconv.FormatInt(n, 10)
+		return strconv.AppendInt(b, n, 10)
 	}
-	vals := []int64{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
-	syms := []string{"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"}
-	var b strings.Builder
-	for i, v := range vals {
+	syms := &romanSymbols
+	if upper {
+		syms = &romanUpper
+	}
+	for i, v := range romanValues {
 		for n >= v {
-			b.WriteString(syms[i])
+			b = append(b, syms[i]...)
 			n -= v
 		}
 	}
-	s := b.String()
-	if upper {
-		s = strings.ToUpper(s)
-	}
-	return s
+	return b
 }
 
 // --- Unicode numbering-sequence families ------------------------------------
@@ -1483,7 +1509,7 @@ var num2Families = []num2Family{
 // num2familyIndex maps every code point that appears in any num2Families entry
 // to its owning family, so a token consisting of any single glyph from a
 // family (not just its "one" or "zero" member) resolves correctly.
-var num2familyIndex = func() map[rune]*num2Family {
+var num2familyIndex = sync.OnceValue(func() map[rune]*num2Family {
 	idx := make(map[rune]*num2Family)
 	for i := range num2Families {
 		f := &num2Families[i]
@@ -1492,11 +1518,11 @@ var num2familyIndex = func() map[rune]*num2Family {
 		}
 	}
 	return idx
-}()
+})
 
 // num2FamilyOf returns the numbering-sequence family containing r, or nil.
 func num2FamilyOf(r rune) *num2Family {
-	return num2familyIndex[r]
+	return num2familyIndex()[r]
 }
 
 // --- word-spelling (@format "w"/"W"/"Ww") ------------------------------------

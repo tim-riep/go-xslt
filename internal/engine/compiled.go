@@ -83,18 +83,23 @@ type TransformRequest struct {
 // but the values for static parameters. On failure the returned
 // Stylesheet is nil and the diagnostics carry the error with its line and
 // column in the stylesheet. It never panics.
-func Compile(req Request) (sheet *Stylesheet, diags []Diagnostic) {
+func Compile(req Request) (*Stylesheet, []Diagnostic) {
+	return CompileContext(context.Background(), req)
+}
+
+// CompileContext is Compile that stops when ctx is done: a static variable, a
+// use-when condition or a shadow attribute can take as long as any expression.
+func CompileContext(ctx context.Context, req Request) (sheet *Stylesheet, diags []Diagnostic) {
 	defer func() {
 		if r := recover(); r != nil {
 			sheet = nil
-			diags = []Diagnostic{{Severity: SeverityError, Code: "INTERNAL", Phase: "compile",
-				Message: "internal engine error: " + toString(r)}}
+			diags = []Diagnostic{panicDiag(r, "compile", "internal engine error: ")}
 		}
 	}()
 	if req.Stylesheet == "" {
 		return nil, []Diagnostic{{Severity: SeverityError, Code: "XTSE0010", Phase: "parse", Message: "empty stylesheet"}}
 	}
-	ss, err := xslt.CompileWith(req.Stylesheet, req.BaseDir, compileOptions(req))
+	ss, err := xslt.CompileWith(req.Stylesheet, req.BaseDir, compileOptions(ctx, req))
 	if err != nil {
 		return nil, compileDiags(err)
 	}
@@ -113,18 +118,21 @@ func (s *Stylesheet) Transform(tr TransformRequest) Result {
 func (s *Stylesheet) TransformContext(ctx context.Context, tr TransformRequest) (res Result) {
 	start := time.Now()
 	defer s.finish(&res, start)
-	if d := checkParamExprs(tr.ParamExprs); len(d) > 0 {
+	values, d := checkParamExprs(ctx, tr.ParamExprs)
+	if len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	files := FileGuard(tr.Security, s.baseDir)
-	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: files.Network(), Files: files, Limits: tr.Limits.internal(), Context: ctx, ResultDocument: tr.ResultDocument, OutputAndDocument: tr.OutputAndDocument}
+	files := guardUntil(ctx, tr.Security, s.baseDir)
+	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, ParamResults: values, Fetcher: files.Network(), Files: files, Limits: tr.Limits.internal(), Context: ctx, ResultDocument: tr.ResultDocument, OutputAndDocument: tr.OutputAndDocument}
 	tr.documents(&entry)
+	var msgs []string
+	entry.Messages = &msgs
 	if !tr.ResultDocument && !tr.OutputAndDocument { // a document shares names with the source
 		entry.SourceMemory = xmltree.NewParseMemory()
 	}
 	rr, err := s.ss.TransformEntry(tr.Source, entry, s.baseDir)
 	if err != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
+		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
 	res = Result{Output: rr.Output, Encoding: rr.Encoding, Method: rr.Method, Messages: rr.Messages}
 	if rr.Document != nil {
@@ -137,7 +145,7 @@ func (s *Stylesheet) TransformContext(ctx context.Context, tr TransformRequest) 
 		entry.SourceMemory.Release() // the result holds texts only
 	}
 	if err := tr.Limits.checkOutputSize(0, res); err != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
+		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
 	return res
 }
@@ -152,12 +160,15 @@ func (s *Stylesheet) TransformTo(w io.Writer, tr TransformRequest) Result {
 func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr TransformRequest) (res Result) {
 	start := time.Now()
 	defer s.finish(&res, start)
-	if d := checkParamExprs(tr.ParamExprs); len(d) > 0 {
+	values, d := checkParamExprs(ctx, tr.ParamExprs)
+	if len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	files := FileGuard(tr.Security, s.baseDir)
-	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, Fetcher: files.Network(), Files: files, Limits: tr.Limits.internal(), Context: ctx, EncodeOutput: tr.EncodeOutput}
+	files := guardUntil(ctx, tr.Security, s.baseDir)
+	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, ParamResults: values, Fetcher: files.Network(), Files: files, Limits: tr.Limits.internal(), Context: ctx, EncodeOutput: tr.EncodeOutput}
 	tr.documents(&entry)
+	var msgs []string
+	entry.Messages = &msgs
 	lw := &limitWriter{w: w, max: math.MaxInt64}
 	if tr.Limits.MaxOutputBytes > 0 {
 		lw.max = tr.Limits.MaxOutputBytes
@@ -165,7 +176,7 @@ func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr Tra
 	entry.SourceMemory = xmltree.NewParseMemory()
 	rr, err := s.ss.TransformEntryTo(lw, tr.Source, entry, s.baseDir, chunkableStylesheet(s.src))
 	if err != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
+		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
 	res = Result{Encoding: rr.Encoding, Method: rr.Method, Messages: rr.Messages}
 	for _, sec := range rr.Secondary {
@@ -173,7 +184,7 @@ func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr Tra
 	}
 	entry.SourceMemory.Release()
 	if err := tr.Limits.checkOutputSize(lw.n, res); err != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
+		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
 	return res
 }
@@ -192,8 +203,7 @@ func (s *Stylesheet) TransformFromReader(src io.Reader, tr TransformRequest) (re
 
 func (s *Stylesheet) finish(res *Result, start time.Time) {
 	if r := recover(); r != nil {
-		res.Diagnostics = append(res.Diagnostics, Diagnostic{Severity: SeverityError, Code: "INTERNAL", Phase: "run",
-			Message: "internal engine error: " + toString(r)})
+		res.Diagnostics = append(res.Diagnostics, panicDiag(r, "run", "internal engine error: "))
 	}
 	res.DurationMs = time.Since(start).Milliseconds()
 }

@@ -47,7 +47,8 @@ type ValidateRequest struct {
 	MaxErrors int `json:"maxErrors"`
 	// Security limits which schema files (xs:import/xs:include/xs:redefine/
 	// xs:override, xsi:schemaLocation) may be read; the zero value allows
-	// files under BaseDir only. Network access does not apply here.
+	// files under BaseDir only. AllowNetwork adds the http(s) URIs that
+	// includes, imports and xsi:schemaLocation name.
 	Security Security `json:"security"`
 }
 
@@ -72,7 +73,10 @@ func Validate(req ValidateRequest) ValidateResult {
 func ValidateContext(ctx context.Context, req ValidateRequest) (res ValidateResult) {
 	start := time.Now()
 	defer finishValidate(&res, start)
-	s, err := compileSchema(req)
+	s, err := compileSchema(ctx, req)
+	if ctx.Err() != nil { // (a document that is not retrieved may count for nothing)
+		return failedValidate(fmt.Errorf("validation stopped: %w", ctx.Err()))
+	}
 	if err != nil {
 		var diags []Diagnostic
 		for _, e := range moreSchemaErrors(err, req.Schemas, req.BaseDir, req.Version == XSD11, req.Security) {
@@ -87,12 +91,7 @@ func ValidateContext(ctx context.Context, req ValidateRequest) (res ValidateResu
 func finishValidate(res *ValidateResult, start time.Time) {
 	if r := recover(); r != nil {
 		res.Valid = false
-		res.Diagnostics = append(res.Diagnostics, Diagnostic{
-			Severity: SeverityError,
-			Code:     "INTERNAL",
-			Phase:    "validate",
-			Message:  "internal validator error: " + toString(r),
-		})
+		res.Diagnostics = append(res.Diagnostics, panicDiag(r, "validate", "internal validator error: "))
 	}
 	res.DurationMs = time.Since(start).Milliseconds()
 }
@@ -153,14 +152,22 @@ type InstanceRequest struct {
 // the diagnostic carries the error with its line and column in the schema
 // document, where known. It never panics.
 func CompileSchema(req ValidateRequest) (schema *Schema, diags []Diagnostic) {
+	return CompileSchemaContext(context.Background(), req)
+}
+
+// CompileSchemaContext is CompileSchema that stops reading schema documents from the
+// network when ctx is done.
+func CompileSchemaContext(ctx context.Context, req ValidateRequest) (schema *Schema, diags []Diagnostic) {
 	defer func() {
 		if r := recover(); r != nil {
 			schema = nil
-			diags = []Diagnostic{{Severity: SeverityError, Code: "INTERNAL", Phase: "compile",
-				Message: "internal schema compiler error: " + toString(r)}}
+			diags = []Diagnostic{panicDiag(r, "compile", "internal schema compiler error: ")}
 		}
 	}()
-	s, err := compileSchema(req)
+	s, err := compileSchema(ctx, req)
+	if ctx.Err() != nil { // (a document that is not retrieved may count for nothing)
+		return nil, []Diagnostic{{Severity: SeverityError, Phase: "compile", Message: "compiling the schema stopped: " + ctx.Err().Error()}}
+	}
 	if err != nil {
 		return nil, SchemaDiagnostics(err, req.Schemas, req.BaseDir, req.Version == XSD11, req.Security)
 	}
@@ -199,12 +206,16 @@ func SchemaDiagnostic(err error) Diagnostic {
 	return d
 }
 
-func compileSchema(req ValidateRequest) (*Schema, error) {
+func compileSchema(ctx context.Context, req ValidateRequest) (*Schema, error) {
 	v := xsd.Version10
-	if req.Version == XSD11 {
+	switch req.Version {
+	case "", XSD10:
+	case XSD11:
 		v = xsd.Version11
+	default:
+		return nil, fmt.Errorf("unknown XSD version %q: \"1.0\" or \"1.1\"", req.Version)
 	}
-	s, err := xsd.CompileFS(req.Schemas, req.BaseDir, v, FileGuard(req.Security, req.BaseDir))
+	s, err := xsd.CompileFS(req.Schemas, req.BaseDir, v, guardUntil(ctx, req.Security, req.BaseDir))
 	if err != nil {
 		return nil, err
 	}

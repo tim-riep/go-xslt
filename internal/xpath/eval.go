@@ -79,7 +79,7 @@ type Context struct {
 	// calls counts the inline-function invocations in progress along this
 	// evaluation, shared by every context derived from it (see
 	// evalInlineFunc); nil until the first inline function is created.
-	calls   *callDepth
+	calls   *CallDepth
 	Node    *xmltree.Node // context node
 	Pos     int           // context position (1-based)
 	Size    int           // context size
@@ -218,7 +218,10 @@ type Context struct {
 // functions in argStackSafe, which never keep their argument slice, are
 // called with one; any other call allocates its slice as before.
 type ArgStack struct {
-	buf []Object
+	regs  *regexMemo
+	grow  growAs     // growas.go
+	depth *CallDepth // of the run, for the calls within it
+	buf   []Object
 	// out is the slot the string function being called may leave its result
 	// in, texts are the slots (textslot.go).
 	out   *Atomic
@@ -265,6 +268,11 @@ type ArgStack struct {
 	// eqs holds the index of the long operand each comparison saw last.
 	eqs      map[*CompareExpr]*eqCache
 	qnames   *xmltree.QNames // of fn:name
+	nameVals [16]struct {    // the last results of fn:name and fn:local-name (nameResult)
+		name *xmltree.Name
+		text string
+		v    Object
+	}
 	lastText textMemo
 	// loopNode is the focus of the last long loop (for, some, every), at
 	// which the loop's body evaluates every relative path again (memoFocus).
@@ -311,12 +319,14 @@ type ArgStack struct {
 	pathSibs pathSiblings
 	// treesReused: see TreesReused.
 	treesReused bool
-	nodeCut     nodeCut       // axisruns.go
-	rising      [2]NodeSet    // sets known to be in document order, the last one first
-	counting    *lookupPlan   // the reader wants to know only how many it picks
-	cut         cutMemo       // runvalues.go
-	holders     [2]holderMemo // pathmemo.go: with children, with element children
-	names       nameIndex     // nameindex.go
+	// colls are the collations named by an argument last (namedCollation).
+	colls    *collMemo
+	nodeCut  nodeCut       // axisruns.go
+	rising   [2]NodeSet    // sets known to be in document order, the last one first
+	counting *lookupPlan   // the reader wants to know only how many it picks
+	cut      cutMemo       // runvalues.go
+	holders  [2]holderMemo // pathmemo.go: with children, with element children
+	names    nameIndex     // nameindex.go
 }
 
 // TreesReused tells s that its host builds one tree after another from the
@@ -732,6 +742,12 @@ func (p *Parsed) EvalNodesInto(ctx *Context, buf NodeSet, text bool) (ns NodeSet
 		}
 		v, err = f.evalToSlot(ctx, ctx.ArgStack.textSlot(len(ctx.ArgStack.buf)))
 		return nil, v, false, false, err
+	} else if c, ok := p.root.(*StringConcatExpr); ok && text && ctx != nil && ctx.ArgStack != nil {
+		if err := p.checkPrefixedVarRefs(ctx); err != nil {
+			return nil, nil, false, false, err
+		}
+		v, err = evalStringConcatInto(c, ctx, ctx.ArgStack.textSlot(len(ctx.ArgStack.buf)))
+		return nil, v, false, false, err
 	}
 	ns, v, isNodes, err = p.EvalNodes(ctx)
 	return ns, v, isNodes, false, err
@@ -969,6 +985,9 @@ func evalUnionNodes(n *UnionExpr, ctx *Context) (NodeSet, error) {
 	if len(ls) == 0 && alreadyNormalized(rs) {
 		return rs[:len(rs):len(rs)], nil
 	}
+	if u, ok := argStackOf(ctx).widerPart(ls, rs, ctx); ok {
+		return u, nil
+	}
 	if u, ok := argStackOf(ctx).joinOrdered(ls, rs); ok {
 		return u, nil
 	}
@@ -999,7 +1018,7 @@ func unionOperand(e Expr, ctx *Context) (NodeSet, error) {
 }
 
 func evalNodePathExpr(n *PathExpr, ctx *Context) (Object, error) {
-	ns, v, err := evalPathNodes(n, ctx)
+	ns, v, _, err := evalPathInto(n, ctx, asObject, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -1027,7 +1046,7 @@ func evalNodeContextItemExpr(n *ContextItemExpr, ctx *Context) (Object, error) {
 				return singleItem(a), nil
 			}
 		}
-		return NodeSet{ctx.Node}, nil
+		return setOf(ctx.Node), nil
 	}
 	if ctx.NoFocus {
 		return nil, fmt.Errorf("err:XPDY0002: the context item is absent")
@@ -1586,8 +1605,13 @@ func fixedRange(r *RangeExpr) Object {
 	if !literal(r.From) || !literal(r.To) {
 		return nil
 	}
+	var from, to number
+	if evalNumber(r.From, &Context{}, &from) != nil || evalNumber(r.To, &Context{}, &to) != nil ||
+		from.kind != numInt || to.kind != numInt || from.n <= to.n && uint64(to.n)-uint64(from.n) >= rangeMemoMin {
+		return nil // (a long one is made when it is evaluated, not when it is read)
+	}
 	v, err := evalRange(r, &Context{})
-	if err != nil || itemCount(v) > rangeMemoMin {
+	if err != nil {
 		return nil
 	}
 	return v
@@ -1637,7 +1661,7 @@ func appendIntegers(items []Item, lo int64, n int) []Item {
 // one-node NodeSet, anything else is the item itself.
 func singleItem(it Item) Object {
 	if n, ok := it.(*xmltree.Node); ok {
-		return NodeSet{n}
+		return setOf(n)
 	}
 	return it
 }
@@ -1849,8 +1873,66 @@ func (c *Context) poll() error {
 // XSLT engine bounds its own templates and functions the same way.
 const maxCallDepth = 10000
 
-// callDepth is the number of inline-function calls in progress.
-type callDepth struct{ n int }
+// maxNesting bounds the levels of all the expressions being evaluated, one within the
+// other through calls: many calls of a function whose expression nests deeply need as
+// much of the stack as endless recursion does.
+const maxNesting = 100000 << (^uint(0) >> 63) // (half as many on 32 bits, where the stack ends at 250 MB)
+
+// CallDepth counts the inline-function calls in progress, and how deeply the
+// expressions being evaluated nest. It belongs to a run.
+type CallDepth struct {
+	n, nesting int
+	wrapped    int // calls of function items that only call another one (counted)
+}
+
+// ShareCallDepth makes s count on d.
+func (s *ArgStack) ShareCallDepth(d *CallDepth) { s.depth = d }
+
+func (s *ArgStack) callDepth() *CallDepth {
+	if s.depth == nil {
+		s.depth = &CallDepth{}
+	}
+	return s.depth
+}
+
+// Enter counts an evaluation of p that begins within others; false: they nest too
+// deeply. Leave ends it in either case.
+func (s *ArgStack) Enter(p *Parsed) bool {
+	d := s.callDepth()
+	d.nesting += int(p.nesting)
+	return d.nesting <= maxNesting
+}
+
+func (s *ArgStack) Leave(p *Parsed) { s.depth.nesting -= int(p.nesting) }
+
+func errTooManyCalls() error {
+	return fmt.Errorf("err:XPDY0130: function calls nested more than %d levels deep, or with expressions of more than %d levels (possible endless recursion)", maxCallDepth, maxNesting)
+}
+
+// counted is call, a function item that calls another one (a coerced function, a partial
+// application), counted apart from the calls of what is behind it: a recursion through a
+// typed parameter is as deep as one without.
+func counted(ctx *Context, call func([]Object) (Object, error)) func([]Object) (Object, error) {
+	var d *CallDepth
+	if ctx != nil {
+		d = ctx.calls
+	}
+	if d == nil && ctx != nil && ctx.ArgStack != nil {
+		d = ctx.ArgStack.callDepth()
+	}
+	if d == nil {
+		d = &CallDepth{}
+	}
+	return func(args []Object) (Object, error) {
+		if d.wrapped++; d.wrapped > maxCallDepth {
+			d.wrapped--
+			return nil, errTooManyCalls()
+		}
+		v, err := call(args)
+		d.wrapped--
+		return v, err
+	}
+}
 
 func evalInlineFunc(n *InlineFunc, ctx *Context) *Function {
 	captured := ctx
@@ -1861,8 +1943,11 @@ func evalInlineFunc(n *InlineFunc, ctx *Context) *Function {
 	// body runs in, so a recursion through it — or through the inline
 	// functions created inside it — is counted on one counter.
 	calls := ctx.calls
+	if calls == nil && ctx.ArgStack != nil {
+		calls = ctx.ArgStack.callDepth()
+	}
 	if calls == nil {
-		calls = &callDepth{}
+		calls = &CallDepth{}
 	}
 	made := &struct { // one allocation
 		Function
@@ -1886,7 +1971,7 @@ func evalInlineFunc(n *InlineFunc, ctx *Context) *Function {
 type inlineFunc struct {
 	def   *InlineFunc
 	ctx   *Context
-	calls *callDepth
+	calls *CallDepth
 	spare *inlineFrame // of the last call, for the next one
 }
 
@@ -1909,8 +1994,11 @@ func (f *inlineFunc) call(args []Object) (Object, error) {
 	if err := captured.poll(); err != nil {
 		return nil, err
 	}
-	if f.calls.n++; f.calls.n > maxCallDepth {
+	f.calls.n++
+	f.calls.nesting += int(f.def.nesting)
+	if f.calls.n > maxCallDepth || f.calls.nesting > maxNesting {
 		f.calls.n--
+		f.calls.nesting -= int(f.def.nesting)
 		return nil, fmt.Errorf("err:XPDY0130: inline function calls nested more than %d levels deep (possible endless recursion)", maxCallDepth)
 	}
 	fr := f.spare
@@ -1925,6 +2013,7 @@ func (f *inlineFunc) call(args []Object) (Object, error) {
 	}
 	r, err := f.eval(fr, args)
 	f.calls.n--
+	f.calls.nesting -= int(f.def.nesting)
 	if err == nil && stack != nil && stack.captures == gen {
 		// The arguments are let go; an evaluation leaves nothing else.
 		fr.params[0].val, fr.params[1].val = nil, nil
@@ -2033,7 +2122,7 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 		}
 		_, lit := n.Key.(*LiteralExpr)
 		if _, num := kv.(float64); lit || !num { // (a computed double is no position)
-			if v, ok := lookupOne(baseV, kv); ok {
+			if v, ok := lookupOne(ctx, baseV, kv); ok {
 				return v, nil
 			}
 		}
@@ -2119,7 +2208,7 @@ func evalLookup(n *LookupExpr, ctx *Context) (Object, error) {
 
 // lookupOne is the value of one map or array for one key, as it is stored: what is in a
 // map never changes. ok is false for everything that is not that simple, errors included.
-func lookupOne(base, key Object) (_ Object, ok bool) {
+func lookupOne(ctx *Context, base, key Object) (_ Object, ok bool) {
 	switch key.(type) {
 	case *Atomic, string, float64:
 	default:
@@ -2155,9 +2244,15 @@ func lookupOne(base, key Object) (_ Object, ok bool) {
 		}
 		return s[:len(s):len(s)], true
 	case NodeSet:
-		for _, n := range s {
-			if n == nil || n.RealItem() != nil {
+		if len(s) >= growMin && ctx != nil && s[0] != nil {
+			if !ctx.ArgStack.noCarriers(s) {
 				return nil, false
+			}
+		} else {
+			for _, n := range s {
+				if n == nil || n.RealItem() != nil {
+					return nil, false
+				}
 			}
 		}
 		switch {
@@ -2524,6 +2619,10 @@ func evalPathNodes(n *PathExpr, ctx *Context) (ns NodeSet, v Object, err error) 
 // n nodes in document order (more may be returned). The last step then ends
 // its walk early where it can (lazyStep).
 func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet, v Object, inBuf bool, err error) {
+	boxed := dst == asObject
+	if boxed {
+		dst = nil
+	}
 	// XPST0081 is STATIC: a name-test prefix with no binding is an error
 	// regardless of whether any node is selected (K2-NameTest-11/41/42, an
 	// empty input must still raise it). "xmlns" is never a legal name-test
@@ -2699,6 +2798,11 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 				set := s.picked
 				if done, err := set.restOf(n.Steps, ctx); done || err != nil {
 					return set.rest, set.restV, false, err
+				}
+			}
+			if s := ctx.ArgStack; s != nil && s.runs != nil && len(n.Steps) == 1 && n.Steps[0].Postfix != nil && len(current) >= callMemoMin && exprPosUse(n.Steps[0].Postfix)&(posReads|posLast) == 0 {
+				if v, ok := s.valuesOnRun(n.Steps[0], current, ctx); ok {
+					return nil, v, false, nil
 				}
 			}
 			if s := ctx.ArgStack; s != nil && s.nodeCut.n >= cutMin && len(current) > 1 && within(s.nodeCut.set, current) {
@@ -2966,6 +3070,13 @@ func evalPathInto(n *PathExpr, ctx *Context, dst *NodeSet, lim int) (ns NodeSet,
 			inScratch = true
 		}
 	}
+	if boxed && (one != nil || inScratch && len(current) == 1) {
+		if one == nil {
+			one = current[0]
+		}
+		bufs.giveNodes(cur, nxt)
+		return nil, setOf(one), false, nil
+	}
 	if one != nil {
 		current = NodeSet{one} // a path without steps: its starting node
 	}
@@ -3036,6 +3147,20 @@ func appendStep(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *pre
 				return nil, err
 			}
 			return dst, nil
+		case "parent":
+			p := baseURIParent(cn)
+			if p == nil {
+				return dst, nil
+			}
+			one := [1]*xmltree.Node{p}
+			return appendMatches(dst, one[:], step, ctx, pc)
+		case "preceding-sibling":
+			// In document order at once.
+			sibs, idx := siblingsOf(cn)
+			if idx <= 0 {
+				return dst, nil
+			}
+			return appendMatches(dst, sibs[:idx], step, ctx, pc)
 		default:
 			if step.Axis == "self" {
 				one := [1]*xmltree.Node{cn}
@@ -3056,16 +3181,16 @@ func appendStep(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *pre
 
 // directStep reports whether step's nodes can be appended to a set as they
 // are matched (appendStep): no predicates, a forward axis other than
-// namespace, and no pattern top (evalStep's special cases).
+// namespace, or parent or preceding-sibling, and no pattern top (evalStep's special cases).
 func directStep(step *Step, ctx *Context) bool {
 	if len(step.Preds) != 0 || (ctx != nil && ctx.PatternTop != nil) {
 		return false
 	}
 	switch step.Axis {
-	case "child", "attribute", "self", "following-sibling", "following", "descendant", "descendant-or-self":
-		return true
+	case "ancestor", "ancestor-or-self", "preceding", "namespace", "": // ("": a postfix step)
+		return false
 	}
-	return false
+	return true
 }
 
 // nthStep is the position a step selects one node by, "item[1]", which appendStep
@@ -3313,16 +3438,21 @@ func (p *Parsed) EvalStaticStepUnionInto(n *xmltree.Node, scratch *Context, buf 
 // expanded name's parts are compared with what. A candidate matches when
 // its kind is kind and each part that is compared equals the test's.
 type plainNameTest struct {
-	uri, local       string
+	uri, local string
+	plainNameTests
+	// hit is the name that matched last in one walk of
+	// collectDescendantsPlain: nodes of one name share it.
+	hit *xmltree.Name
+}
+
+// plainNameTests says what a plainNameTest compares.
+type plainNameTests struct {
 	kind             xmltree.Kind
 	cmpURI, cmpLocal bool
 	// noNS: the namespace compared with is the empty one, so a candidate
 	// matches it by the length of its namespace alone (no memequal call
 	// for the usual document in no namespace); cmpURI is then false.
 	noNS bool
-	// hit is the name that matched last in one walk of
-	// collectDescendantsPlain: nodes of one name share it.
-	hit *xmltree.Name
 }
 
 // decidePlainName decides a plain name test for the step's axis, in the
@@ -3371,19 +3501,27 @@ func decidePlainName(t *NodeTest, axis string, ctx *Context, pc *prefixCache) (p
 }
 
 // stepPlainName is decidePlainName for a step, answered from the step's
-// cache (Step.pnTest) when it holds the decision for ctx's default element
+// cache (Step.pnDNS) when it holds the decision for ctx's default element
 // namespace, and filling it, once, for an unprefixed test — the only kind
 // whose decision reads nothing of the context but that namespace
 // (resolvePrefix of "" is ""). A prefixed test is decided per evaluation,
 // since its prefix resolves through the context's resolver.
-func stepPlainName(step *Step, ctx *Context, pc *prefixCache) (plainNameTest, error) {
+//
+// The step keeps what was decided in four bytes and not the whole test, whose
+// strings it has: a compiled stylesheet consists of steps more than of
+// anything else but its tree.
+func stepPlainName(step *Step, ctx *Context, pc *prefixCache) (pn plainNameTest, err error) {
 	t := &step.Test
 	if ctx != nil && step.pnState.Load() == 1 && step.pnDNS == ctx.DefaultElemNS {
-		return step.pnTest, nil
+		if pn.uri = step.pnDNS; t.Braced { // (read only with cmpURI)
+			pn.uri = t.URI
+		}
+		pn.local, pn.plainNameTests = t.Local, step.pnTests
+		return pn, nil
 	}
-	pn, err := decidePlainName(t, step.Axis, ctx, pc)
+	pn, err = decidePlainName(t, step.Axis, ctx, pc)
 	if err == nil && ctx != nil && t.Prefix == "" && step.pnState.CompareAndSwap(0, 2) {
-		step.pnDNS, step.pnTest = ctx.DefaultElemNS, pn
+		step.pnDNS, step.pnTests = ctx.DefaultElemNS, pn.plainNameTests
 		step.pnState.Store(1)
 	}
 	return pn, err
@@ -3557,18 +3695,33 @@ func evalStep(step *Step, cn *xmltree.Node, ctx *Context, pc *prefixCache) (Node
 			return nil, err
 		}
 	default:
-		var candidates NodeSet
+		var candidates, lent NodeSet
 		if step.Axis == "namespace" {
 			candidates = namespaceNodes(cn)
+		} else if step.Axis == "preceding-sibling" && ctx != nil && ctx.ArgStack != nil {
+			// The list, which is in the other direction, in a lent array.
+			sibs, idx := siblingsOf(cn)
+			candidates = ctx.ArgStack.takeNodes()
+			for i := idx - 1; i >= 0; i-- {
+				candidates = append(candidates, sibs[i])
+			}
+			lent = candidates
 		} else {
 			candidates = axisNodes(step.Axis, cn)
 		}
 		if len(preds) == 1 && ctx != nil && ctx.ArgStack != nil && step.firstShape(ctx) == predOther {
-			return filterCandidates(step, candidates, ctx, pc)
+			ns, err := filterCandidates(step, candidates, ctx, pc)
+			if lent != nil {
+				ctx.ArgStack.giveNodes(lent, nil)
+			}
+			return ns, err
 		}
 		var err error
 		if matched, err = appendMatches(nil, candidates, step, ctx, pc); err != nil {
 			return nil, err
+		}
+		if lent != nil {
+			ctx.ArgStack.giveNodes(lent, nil)
 		}
 	}
 	return finishStep(step, matched, preds, ctx, len(preds) > 0 && step.firstShape(ctx) == predOther)
@@ -3943,10 +4096,14 @@ func evalIntersectExcept(n *IntersectExceptExpr, ctx *Context) (Object, error) {
 }
 
 func evalCast(n *CastExpr, ctx *Context) (Object, error) {
-	v, err := evalExpr(n.X, ctx)
+	o, err := evalOperand(n.X, ctx)
 	if err != nil {
 		return nil, err
 	}
+	if v, known, err := evalCastPlain(n, &o, ctx); known {
+		return v, err
+	}
+	v := o.object()
 	items, err := Atomize(v)
 	if err != nil {
 		return nil, err
@@ -4074,10 +4231,10 @@ func castInContext(it Item, target AtomType, ctx *Context) (Object, error) {
 			lex := xmltree.TrimSpace(a.Lexical())
 			var yr string
 			if target == XSgYear {
-				if m := reGYear.FindStringSubmatch(lex); m != nil {
+				if m := reGYear().FindStringSubmatch(lex); m != nil {
 					yr = m[1]
 				}
-			} else if m := reGYearMo.FindStringSubmatch(lex); m != nil {
+			} else if m := reGYearMo().FindStringSubmatch(lex); m != nil {
 				yr = m[1]
 			}
 			if yr != "" && strings.Trim(yr, "-0") == "" {
@@ -4181,6 +4338,11 @@ func (sub *Context) mapFocus(ctx *Context, it Item, pos, size int, fresh bool) {
 // evalSimpleMapOver is evalSimpleMap with the value of the first step.
 func evalSimpleMapOver(n *SimpleMapExpr, cur Object, ctx *Context) (Object, error) {
 	var m *callMemo
+	if ns, isNodes := cur.(NodeSet); isNodes && len(ns) >= callMemoMin {
+		if v, ok := n.ofRun(ns, ctx); ok {
+			return v, nil
+		}
+	}
 	if longID(cur).at != nil && remembers(ctx) {
 		if d := n.depsOf(ctx, nil, nil, n.Steps); d.closed {
 			var v Object
@@ -4274,6 +4436,13 @@ func pathStepResult(items []Item) (Object, error) {
 
 // evalSequence evaluates (a, b, …).
 func evalSequence(n *SequenceExpr, ctx *Context) (Object, error) {
+	if ctx != nil && ctx.ArgStack != nil && ctx.ArgStack.grow.seq == n {
+		g := ctx.ArgStack.grow
+		ctx.ArgStack.grow = growAs{}
+		if v, ok, err := evalGrown(n, g, ctx); ok {
+			return v, err
+		}
+	}
 	// The nodes in front are gathered as nodes: a sequence of paths is one
 	// node set, and each path's own set is only read (evalPart).
 	var nodes NodeSet
@@ -4440,11 +4609,14 @@ func nodesOf(items []Item) NodeSet {
 // a copy of it (joinSequence).
 func evalLongSequence(n *SequenceExpr, i int, front []Item, long Object, ctx *Context) (Object, error) {
 	var items []Item // what follows long
+	total := len(front) + itemCount(long)
 	for _, it := range n.Items[i+1:] {
 		v, err := evalExpr(it, ctx)
 		if err != nil {
 			return nil, err
 		}
+		total += itemCount(v)
+		checkJoined(total)
 		if itemCount(v) > itemCount(long) {
 			front = append(appendItems(front, long), items...)
 			long, items = v, nil
@@ -4462,6 +4634,12 @@ func evalLongSequence(n *SequenceExpr, i int, front []Item, long Object, ctx *Co
 
 // evalStringConcat evaluates a || b || ….
 func evalStringConcat(n *StringConcatExpr, ctx *Context) (Object, error) {
+	return evalStringConcatInto(n, ctx, nil)
+}
+
+// evalStringConcatInto is evalStringConcat, whose string goes into slot, if there
+// is one and the string is short (strResult).
+func evalStringConcatInto(n *StringConcatExpr, ctx *Context, slot *Atomic) (Object, error) {
 	// The parts' strings are kept and joined once: they are substrings of
 	// the document or literals nearly always.
 	var room [8]string
@@ -4492,10 +4670,16 @@ func evalStringConcat(n *StringConcatExpr, ctx *Context) (Object, error) {
 		}
 		return NewString(first + rest), nil
 	}
-	return NewString(concatStrings(strs, size)), nil
+	s := concatStrings(strs, size)
+	if slot != nil && size < textSlotMax {
+		slot.s = s
+		return slot, nil
+	}
+	return NewString(s), nil
 }
 
 func concatStrings(strs []string, size int) string {
+	checkString(size)
 	var b strings.Builder
 	b.Grow(size)
 	for _, s := range strs {

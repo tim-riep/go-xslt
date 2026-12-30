@@ -151,7 +151,7 @@ func TestInsStreamRecords(t *testing.T) {
 		{name: "a predicate that looks up", want: "11,23,", body: each("f:data/f:rec[../other]")},
 		{name: "an attribute", want: "1,2,", body: `<xsl:for-each select="f:data/f:rec/@k"><xsl:value-of select="position()"/>,</xsl:for-each>`},
 		{name: "a namespace by its wildcard", want: "11,23,", body: each("f:data/f:*")},
-		{name: "a predicate of two values", streams: true, code: "FORG0006", body: each("f:data/f:rec[(true(), false())]")},
+		{name: "a predicate of two values", code: "FORG0006", body: each("f:data/f:rec[(true(), false())]")},
 		{name: "a predicate that fails", streams: true, code: "FORG0001", body: each("f:data/f:rec[xs:date(v) = xs:date('2020-01-01')]")},
 	})
 }
@@ -193,7 +193,7 @@ func TestInsStreamConsumers(t *testing.T) {
 		{name: "a pattern that looks up", want: "<g>3</g>", body: group(`group-starting-with="rec[../w]"`, members)},
 		{name: "a circularity in a pattern", code: "XTDE0640", decls: `<xsl:variable name="c" select="$d"/><xsl:variable name="d" select="$c"/>`, body: group(`group-starting-with="rec[$c]"`, members)},
 		{name: "an error in a group", streams: true, code: "FOAR0001", body: group(`group-starting-with="rec"`, `<xsl:value-of select="1 div 0"/>`)},
-		{name: "groups by key", want: "<g>3</g>", body: group(`group-adjacent="name()"`, members)},
+		{name: "groups by key", streams: true, want: "<g>3</g>", body: group(`group-adjacent="name()"`, members)},
 		{name: "sorted groups", want: "<g>1</g><g>2</g>", body: group(`group-starting-with="rec[v = 2]"`, `<xsl:sort select="count(current-group())"/>`+members)},
 
 		{name: "a fork", streams: true, want: "r1r2r3<v>1</v><v>2</v><v>3</v>", body: fork(insEach(at), insEach(`<xsl:copy-of select="v"/>`))},

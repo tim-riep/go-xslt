@@ -1,5 +1,11 @@
 package xpath
 
+import (
+	"unsafe"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
+)
+
 // A string function called as a string argument of another function —
 // concat(substring($a, 1, 4), upper-case(@b)) — or as the whole select of an
 // xsl:value-of or an attribute value template gives a string that is read once
@@ -40,6 +46,23 @@ func strResult(c *Context, s string) Object {
 		return &asciiStrings[s[0]]
 	}
 	return s
+}
+
+// StringResult is strResult for a function of the host's that is given a slot.
+func StringResult(c *Context, s string) Object { return strResult(c, s) }
+
+// nameResult is strResult for a string made of the name n: a walk over a document
+// asks for the same few names again and again, and the value of the last ones is kept.
+// (A Name never changes, and this lives as long as ArgStack.qnames.)
+func nameResult(c *Context, n *xmltree.Name, s string) Object {
+	if c == nil || n == nil || c.ArgStack == nil || c.ArgStack.out != nil || len(s) < 2 {
+		return strResult(c, s)
+	}
+	e := &c.ArgStack.nameVals[(uintptr(unsafe.Pointer(n))>>4^uintptr(len(s)))%16]
+	if e.name != n || len(e.text) != len(s) { // (prefix:local is longer than local)
+		e.name, e.text, e.v = n, s, s
+	}
+	return e.v
 }
 
 // textSlot is the slot of the argument at index i of the stack.
@@ -102,7 +125,7 @@ func evalNodeArg(a *PathExpr, ctx *Context) (Object, error) {
 	case len(ns) == 1 && plainNode(ns[0]) && ns[0].RealItem() == nil:
 		return ns[0], nil
 	case inBuf:
-		return detachNodes(ns), nil
+		return detached(ns), nil
 	}
 	return ns, nil
 }

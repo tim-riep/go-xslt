@@ -21,9 +21,11 @@ import (
 // the run's base directory. Parsed documents are cached so repeated doc() calls
 // share node identity (as fn:doc requires for stable document order).
 type fileResolver struct {
-	baseDir string
-	docs    map[string]*xmltree.Node
-	ss      *Stylesheet
+	baseAbs  bool // baseDir is absolute
+	baseDir  string
+	streamed map[string]bool // the documents read as a stream, by docKey
+	docs     map[string]*xmltree.Node
+	ss       *Stylesheet
 	// space are the xsl:strip-space rules applied to every resolved document
 	// too (document-1502): the principal package's, but for the resolvers
 	// withSpace makes for packages with other rules. Those are in views, each
@@ -54,7 +56,7 @@ func (r *fileResolver) LastResourceError() error { return r.why }
 var errNoRoot = errors.New("not a well-formed document: it needs one element at the top and no text beside it")
 
 func newFileResolver(baseDir string, ss *Stylesheet) *fileResolver {
-	// Normalized to an absolute path up front so it always agrees with the
+	// Normalized to an absolute path (path) so it always agrees with the
 	// module Base CompileFrom computes (also via filepath.Abs) from the SAME
 	// baseDir string: a relative href reaching path() via two different
 	// routes — already resolved against ctx.BaseURI (module Base, absolute)
@@ -65,9 +67,8 @@ func newFileResolver(baseDir string, ss *Stylesheet) *fileResolver {
 	// identity fn:doc/document() guarantees (match-052/070/071: a pattern
 	// like match="doc('x.xml')" compares the pattern's own doc() call by
 	// pointer against the candidate node).
-	if abs, err := filepath.Abs(baseDir); err == nil {
-		baseDir = abs
-	}
+	// (When the first reference is resolved: asking for the working directory takes
+	// system calls, and most runs read no file.)
 	r := &fileResolver{baseDir: baseDir, docs: map[string]*xmltree.Node{}, ss: ss, space: keepAllSpace}
 	if ss != nil {
 		r.files, r.net = ss.files, ss.files.Network()
@@ -123,6 +124,12 @@ func (r *fileResolver) path(uri string) string {
 	if i := strings.IndexByte(u, '#'); i >= 0 {
 		u = u[:i]
 	}
+	if !r.baseAbs {
+		r.baseAbs = true
+		if abs, err := filepath.Abs(r.baseDir); err == nil {
+			r.baseDir = abs
+		}
+	}
 	return fileuri.Join(r.baseDir, r.files.Locate(u))
 }
 
@@ -142,14 +149,20 @@ func (r *fileResolver) missing(uri string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-func (r *fileResolver) ResolveText(uri string) (string, bool) {
+func (r *fileResolver) ResolveText(uri string) (string, bool) { return r.ResolveTextIn(uri, "") }
+
+// ResolveTextIn is ResolveText with the encoding a caller names.
+func (r *fileResolver) ResolveTextIn(uri, encoding string) (string, bool) {
 	if r.network(uri) {
 		resp, err := r.net.Fetch(uri)
 		if err != nil {
 			r.why = err
 			return "", false
 		}
-		return xmltree.DecodeRetrievedTextAs(resp.Body, resp.Charset), true
+		if encoding == "" || resp.Charset != "" { // ("external encoding information" comes first)
+			return xmltree.DecodeRetrievedTextAs(resp.Body, resp.Charset), true
+		}
+		return r.decodeIn(resp.Body, encoding)
 	}
 	b, err := r.files.ReadFile(r.path(uri))
 	if err != nil {
@@ -159,7 +172,19 @@ func (r *fileResolver) ResolveText(uri string) (string, bool) {
 	// A byte-order mark identifies the resource's encoding and is not part of
 	// its text (unparsed-text-2001: UTF-16 files written with byte-order-mark
 	// ="yes" must read back as the same characters as their UTF-8 twins).
+	if encoding != "" {
+		return r.decodeIn(b, encoding)
+	}
 	return xmltree.DecodeRetrievedText(b), true
+}
+
+// decodeIn is the text b in the encoding a caller names.
+func (r *fileResolver) decodeIn(b []byte, encoding string) (string, bool) {
+	s, err := xmltree.DecodeTextIn(b, encoding)
+	if err != nil {
+		r.why = err
+	}
+	return s, err == nil
 }
 
 // WasRead reports whether uri (resolved the same way fn:doc/document() would)
@@ -170,7 +195,7 @@ func (r *fileResolver) WasRead(uri string) bool {
 		r = r.main
 	}
 	key := r.docKey(uri)
-	if _, ok := r.docs[key]; ok {
+	if _, ok := r.docs[key]; ok || r.streamed[key] {
 		return true
 	}
 	for _, v := range r.views {
@@ -330,6 +355,13 @@ type streamResolver interface {
 // a hollow tree with the identity of a real one. A stylesheet that wants both
 // must read the document twice, which is exactly what it is asking for.
 func (r *fileResolver) ResolveStream(uri string) (io.ReadCloser, bool) {
+	if r.main != nil {
+		r = r.main
+	}
+	if r.streamed == nil {
+		r.streamed = map[string]bool{}
+	}
+	r.streamed[r.docKey(uri)] = true // (read here or, if this fails, by ResolveDoc)
 	if r.network(uri) {
 		resp, err := r.net.Fetch(uri)
 		if err != nil {

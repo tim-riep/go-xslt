@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -89,13 +90,105 @@ func (m *SimpleType) accepts(v string, at *xmltree.Node) bool {
 	if m.cacheOK && m.variety == vAtomic && m.wsKind == wsCollapse && lexicallyOut(m.primCache, collapseWhiteSpace(v)) {
 		return false
 	}
+	if m.cacheOK && m.variety == vAtomic && m.facets.hasEnum && m.enumerationOut(v) {
+		return false
+	}
 	return m.validateIn(v, at) == nil
+}
+
+// enumerationOut reports whether the enumeration of m, a type of strings, refuses v:
+// what checkPatternEnumIn would find out, without an error for it.
+func (m *SimpleType) enumerationOut(v string) bool {
+	switch m.primCache {
+	case xpath.XSstring, xpath.XSnormalizedString, xpath.XStoken:
+	default:
+		return false
+	}
+	v = applyWhiteSpace(m.wsCache, v)
+	if x := m.facets.enum; x != nil {
+		_, in := x.set[v]
+		return x.prim == m.primCache && !in
+	}
+	return !slices.Contains(m.facets.enumeration, v)
+}
+
+// scan returns the types to try for a value of a union: its members, and in place of a
+// member that is itself no more than a union, those of that one, each type once. A
+// chain of unions that name the next one twice would else be tried 2^n times.
+func (st *SimpleType) scan() []*SimpleType {
+	if st.tries != nil {
+		return st.tries
+	}
+	return st.members
+}
+
+// anyBasic reports whether f holds for an atomic or list type among the members of the
+// union st, at any depth, or for st itself if it is no union. Each type is asked once.
+func (st *SimpleType) anyBasic(f func(*SimpleType) bool) bool {
+	if st.variety != vUnion {
+		return f(st)
+	}
+	var seen map[*SimpleType]bool // of the unions
+	var walk func(u *SimpleType) bool
+	walk = func(u *SimpleType) bool {
+		for _, m := range u.members {
+			if m == nil {
+				continue
+			}
+			if m.variety != vUnion {
+				if f(m) {
+					return true
+				}
+				continue
+			}
+			if seen == nil {
+				seen = map[*SimpleType]bool{}
+			}
+			if !seen[m] {
+				seen[m] = true
+				if walk(m) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(st)
+}
+
+// noteTries makes the list for scan, for a union with unions among its members, whose
+// own lists are there.
+func (st *SimpleType) noteTries() {
+	plain := func(m *SimpleType) bool {
+		return m != nil && m.variety == vUnion && m.base == nil && !unionFacets(m) && len(m.assertions) == 0 && len(m.members) > 0
+	}
+	if st.variety != vUnion || !slices.ContainsFunc(st.members, plain) {
+		return
+	}
+	seen := map[*SimpleType]bool{}
+	var tries []*SimpleType
+	add := func(m *SimpleType) {
+		if !seen[m] {
+			seen[m] = true
+			tries = append(tries, m)
+		}
+	}
+	for _, m := range st.members {
+		if !plain(m) {
+			add(m)
+			continue
+		}
+		for _, k := range m.scan() {
+			add(k)
+		}
+	}
+	st.tries = tries
 }
 
 // firstMemberRaw returns the first union member whose whiteSpace-normalized
 // reading of the raw lexical validates.
 func (st *SimpleType) firstMemberRaw(v string, at *xmltree.Node) *SimpleType {
-	for _, m := range st.members {
+	for _, m := range st.scan() {
 		if m.accepts(v, at) {
 			return m
 		}
@@ -269,50 +362,8 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 		}
 		return nil
 	case vUnion:
-		var acc *SimpleType
-		for _, m := range st.members {
-			if m.accepts(v, at) {
-				acc = m
-				break
-			}
-		}
-		if acc == nil {
-			return invalidf("cvc-datatype-valid", "value %q is not valid for any union member", v)
-		}
-		// Facets on the union restriction (pattern/enumeration) constrain the
-		// whole lexical in addition to member validity. They also hold if they
-		// match the value as normalized by the ACCEPTING member's whiteSpace
-		// (simple085: the pattern applies to the member-normalized value).
-		// EVERY restriction step's facets apply, as for a list.
-		for s := st; s != nil && s.variety == vUnion; s = s.base {
-			err := s.facets.checkPatternEnumIn(v, xpath.XSstring, at)
-			if err != nil {
-				mv := applyWhiteSpace(acc.effectiveWhiteSpace(), v)
-				if mv != v {
-					if e := s.facets.checkPatternEnumIn(mv, xpath.XSstring, at); e == nil || errCode(e) == "cvc-enumeration-valid" {
-						err = e
-					}
-				}
-				// The patterns passed (they are checked first); an
-				// enumeration compares values.
-				if errCode(err) == "cvc-enumeration-valid" && s.unionEnumMatch(v, acc, at) {
-					err = nil
-				}
-			} else if s.facets.enumScope != nil && at != nil && !s.unionEnumMatch(v, acc, at) {
-				err = errEnumeration(&s.facets, v)
-			}
-			if err != nil {
-				return err
-			}
-			if len(s.assertions) > 0 {
-				// $value carries the ACCEPTING member's type (assert-simple006:
-				// string($value) of a date/dateTime member).
-				if err := evalSimpleAssertions(s.assertions, typedValueOf(acc, v)); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		_, err := st.checkUnion(v, at)
+		return err
 	default: // atomic
 		prim := st.resolvePrim()
 		if st.base != nil {
@@ -353,12 +404,16 @@ func (st *SimpleType) checkIn(v string, at *xmltree.Node) error {
 	}
 }
 
+// maxDerivation bounds the walks up a chain of derivations. A compiled schema has no
+// circular one (checkTypeCycles, visitST); some walks run before that is known.
+const maxDerivation = 100_000
+
 // resolvePrim walks the base chain to the built-in primitive (cycle-guarded).
 func (st *SimpleType) resolvePrim() xpath.AtomType {
 	if st.cacheOK {
 		return st.primCache
 	}
-	for s, n := st, 0; s != nil && n < 64; n++ {
+	for s, n := st, 0; s != nil && n < maxDerivation; n++ {
 		if s.baseBuiltin {
 			return s.prim
 		}
@@ -380,7 +435,7 @@ func (st *SimpleType) effectiveWhiteSpace() string {
 		return st.wsCache
 	}
 	best := primitiveWhiteSpace(st.resolvePrim(), st.variety)
-	for s, n := st, 0; s != nil && n < 64; n++ {
+	for s, n := st, 0; s != nil && n < maxDerivation; n++ {
 		if s.facets.whiteSpace != "" {
 			best = strongerWS(best, s.facets.whiteSpace)
 		}
@@ -1089,30 +1144,7 @@ func (sch *Schema) cacheSimpleTypes() {
 			for _, m := range tt.members {
 				visit(m)
 			}
-			prim, ws := tt.resolvePrim(), tt.effectiveWhiteSpace()
-			tt.noFacets, tt.yearZero = tt.facets.none(), yearZeroPrim(prim)
-			tt.idLike = prim == xpath.XSid || prim == xpath.XSidref || prim == xpath.XSentity
-			if tt.variety != vAtomic { // its item and members were visited before it
-				tt.idLike = tt.item != nil && (!tt.item.cacheOK || tt.item.idLike) ||
-					slices.ContainsFunc(tt.members, func(m *SimpleType) bool { return !m.cacheOK || m.idLike })
-				tt.yearZero = tt.item != nil && (!tt.item.cacheOK || tt.item.yearZero) ||
-					slices.ContainsFunc(tt.members, func(m *SimpleType) bool { return !m.cacheOK || m.yearZero })
-			}
-			tt.primCache, tt.wsCache, tt.wsKind, tt.cacheOK = prim, ws, wsKindOf(ws), true
-			if tt.variety == vAtomic {
-				tt.facets.indexEnum(prim)
-			} else {
-				tt.facets.indexEnum(xpath.XSstring)
-			}
-			// allValid: checkIn can reject no value of this chain — an
-			// atomic type whose primitive's lexical space is every string
-			// (checkPrimitiveLexical's string family), with no constraining
-			// facet and no assertion at this step, over a base that is the
-			// same (the base was visited first). An absentType and xsErrorType
-			// are rejections of their own.
-			tt.allValid = tt.variety == vAtomic && !tt.absent() && tt != xsErrorType &&
-				tt.noFacets && len(tt.assertions) == 0 && stringFamilyPrim(prim) &&
-				(tt.base == nil || tt.base.allValid)
+			tt.cache()
 		case *ComplexType:
 			visit(tt.baseType)
 			if tt.simpleType != nil {
@@ -1140,4 +1172,100 @@ func (sch *Schema) cacheSimpleTypes() {
 			visit(a.typ)
 		}
 	}
+}
+
+// cache records what is asked of the type for every value, once its base, item and
+// members have been done.
+func (tt *SimpleType) cache() {
+	prim, ws := tt.resolvePrim(), tt.effectiveWhiteSpace()
+	tt.noFacets, tt.yearZero = tt.facets.none(), yearZeroPrim(prim)
+	tt.idLike = prim == xpath.XSid || prim == xpath.XSidref || prim == xpath.XSentity
+	if tt.variety != vAtomic { // its item and members were visited before it
+		tt.idLike = tt.item != nil && (!tt.item.cacheOK || tt.item.idLike) ||
+			slices.ContainsFunc(tt.members, func(m *SimpleType) bool { return !m.cacheOK || m.idLike })
+		tt.yearZero = tt.item != nil && (!tt.item.cacheOK || tt.item.yearZero) ||
+			slices.ContainsFunc(tt.members, func(m *SimpleType) bool { return !m.cacheOK || m.yearZero })
+	}
+	tt.noteTries()
+	tt.primCache, tt.wsCache, tt.wsKind, tt.cacheOK = prim, ws, wsKindOf(ws), true
+	if tt.variety == vAtomic {
+		tt.facets.indexEnum(prim)
+	} else {
+		tt.facets.indexEnum(xpath.XSstring)
+	}
+	// allValid: checkIn can reject no value of this chain — an
+	// atomic type whose primitive's lexical space is every string
+	// (checkPrimitiveLexical's string family), with no constraining
+	// facet and no assertion at this step, over a base that is the
+	// same (the base was visited first). An absentType and xsErrorType
+	// are rejections of their own.
+	tt.allValid = tt.variety == vAtomic && !tt.absent() && tt != xsErrorType &&
+		tt.noFacets && len(tt.assertions) == 0 && stringFamilyPrim(prim) &&
+		(tt.base == nil || tt.base.allValid)
+}
+
+// builtinTypes holds a reference to each built-in atomic type an xsi:type has named.
+var builtinTypes sync.Map
+
+// builtinType is a reference to a built-in atomic type, never changed.
+func builtinType(at xpath.AtomType) *SimpleType {
+	if t, ok := builtinTypes.Load(at); ok {
+		return t.(*SimpleType)
+	}
+	st := &SimpleType{variety: vAtomic, baseBuiltin: true, prim: at}
+	st.cache()
+	t, _ := builtinTypes.LoadOrStore(at, st)
+	return t.(*SimpleType)
+}
+
+// checkUnion is checkIn for a union, and gives the basic member that takes v.
+func (st *SimpleType) checkUnion(v string, at *xmltree.Node) (*SimpleType, error) {
+	var acc, basic *SimpleType
+	for _, m := range st.scan() {
+		if m.variety != vUnion {
+			if m.accepts(v, at) {
+				acc, basic = m, m
+			}
+		} else if b, err := m.checkUnion(v, at); err == nil {
+			acc, basic = m, b
+		}
+		if acc != nil {
+			break
+		}
+	}
+	if acc == nil {
+		return nil, invalidf("cvc-datatype-valid", "value %q is not valid for any union member", v)
+	}
+	// Facets on the union restriction (pattern/enumeration) constrain the
+	// whole lexical in addition to member validity: the value as the
+	// whiteSpace of the basic member that takes it normalizes it, never
+	// as it is written (Datatypes 1.1 §4.1.4, note on Datatype Valid;
+	// 1.0 §4.3.6). EVERY restriction step's facets apply, as for a list.
+	var mv string
+	if unionFacets(st) {
+		mv = applyWhiteSpace(basic.effectiveWhiteSpace(), v)
+	}
+	for s := st; s != nil && s.variety == vUnion; s = s.base {
+		err := s.facets.checkPatternEnumIn(mv, xpath.XSstring, at)
+		if err != nil {
+			// The patterns passed (they are checked first); an
+			// enumeration compares values.
+			if errCode(err) == "cvc-enumeration-valid" && s.unionEnumMatch(v, acc, at) {
+				err = nil
+			}
+		} else if s.facets.enumScope != nil && at != nil && !s.unionEnumMatch(v, acc, at) {
+			err = errEnumeration(&s.facets, v)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(s.assertions) > 0 {
+			// $value carries the ACCEPTING member's type (assert-simple006:
+			// string($value) of a date/dateTime member).
+			if err := evalSimpleAssertions(s.assertions, typedValueOf(acc, v)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return basic, nil
 }

@@ -1,6 +1,7 @@
 package xslt
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -317,8 +318,12 @@ func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xp
 	if set, restricted := eng.accApplicable[root]; restricted && !set[def.clarkN] {
 		return nil, true, errAt(nil, "err:XTDE3362: accumulator %q is not applicable to this document: it is not in the use-accumulators list of the instruction that read it, or of the initial mode", nameStr)
 	}
-	t := eng.accTreeOf(accKey{def, root})
-	if !t.done {
+	var t *accTree
+	if ca, ok := root.Carried().(carriedAccs); ok {
+		if t = ca[def]; t == nil {
+			return nil, true, errAt(nil, "err:XTDE3362: accumulator %q is not applicable to the document this node was copied from", nameStr)
+		}
+	} else if t = eng.accTreeOf(accKey{def, root}); !t.done {
 		if err := eng.acc2ensure(def, root, t); err != nil {
 			return nil, false, err
 		}
@@ -445,8 +450,33 @@ func checkAccumulatorConflicts(ss *Stylesheet) error {
 // behaves exactly as before — the accumulator is evaluated over the node's own
 // tree — so nothing that does not consult it can be affected.
 func (eng *engine) recordAccOrigin(copyNode, orig *xmltree.Node) {
-	if copyNode == nil || orig == nil {
+	if copyNode == nil || orig == nil || eng.sheet == nil || len(eng.sheet.accumulators) == 0 {
 		return
+	}
+	switch root := rootOfNode(orig); {
+	case strbStreaming(eng, root):
+		// The original is gone soon: the copy gets the values themselves.
+		if run := strbActiveRun(eng); run != nil && run.rd.Doc() == root && run.acc != nil {
+			for i, def := range run.acc.defs {
+				if set, limited := eng.accApplicable[root]; !limited || set[def.clarkN] {
+					carryAccs(copyNode, orig, def, run.acc.trees[i])
+				}
+			}
+		}
+		if rc := rootOfNode(copyNode); rc.Carried() == nil {
+			rc.SetCarried(carriedAccs{})
+		}
+		return
+	default:
+		if ca, ok := root.Carried().(carriedAccs); ok {
+			for def, t := range ca {
+				carryAccs(copyNode, orig, def, t)
+			}
+			if rc := rootOfNode(copyNode); rc.Carried() == nil {
+				rc.SetCarried(carriedAccs{})
+			}
+			return
+		}
 	}
 	if eng.accOrigin == nil {
 		eng.accOrigin = map[*xmltree.Node]*xmltree.Node{}
@@ -460,6 +490,39 @@ func (eng *engine) recordAccOrigin(copyNode, orig *xmltree.Node) {
 	for i, a := range copyNode.Attrs {
 		if i < len(orig.Attrs) {
 			eng.accOrigin[a] = orig.Attrs[i]
+		}
+	}
+}
+
+// carriedAccs are the accumulators applicable to a tree of copies whose originals
+// are gone, on the root of the copy: they live as long as it does.
+type carriedAccs map[*acc2Def]*accTree
+
+// carryAccs gives the copy the values its original has.
+func carryAccs(copyNode, orig *xmltree.Node, def *acc2Def, from *accTree) {
+	root := rootOfNode(copyNode)
+	ca, _ := root.Carried().(carriedAccs)
+	if ca == nil {
+		ca = carriedAccs{}
+		root.SetCarried(ca)
+	}
+	t := ca[def]
+	if t == nil {
+		t = &accTree{byNode: map[*xmltree.Node]accPair{}, done: true}
+		ca[def] = t
+	}
+	handOnValues(t.byNode, from, copyNode, orig)
+}
+
+func handOnValues(to map[*xmltree.Node]accPair, from *accTree, copyNode, orig *xmltree.Node) {
+	if v, ok := from.at(orig, false); ok {
+		p := accPair{before: v}
+		p.after, p.left = from.at(orig, true)
+		to[copyNode] = p
+	}
+	for i, c := range copyNode.Children {
+		if i < len(orig.Children) {
+			handOnValues(to, from, c, orig.Children[i])
 		}
 	}
 }
@@ -736,7 +799,7 @@ func (eng *engine) acc2eval(def *acc2Def, rule *acc2Rule, node *xmltree.Node, va
 	// hold is not used again (recycleFrame).
 	eng.scopes, eng.accs.scopes = eng.accs.scopes, nil
 	gen := eng.captureGen
-	v, err := eng.acc2evalIn(rule, node, value)
+	v, err := eng.acc2evalIn(def, rule, node, value)
 	if err == nil {
 		eng.recycleFrame(eng.scopes[0], gen)
 		clear(eng.scopes)
@@ -746,12 +809,15 @@ func (eng *engine) acc2eval(def *acc2Def, rule *acc2Rule, node *xmltree.Node, va
 	return v, err
 }
 
-func (eng *engine) acc2evalIn(rule *acc2Rule, node *xmltree.Node, value xpath.Object) (xpath.Object, error) {
+func (eng *engine) acc2evalIn(def *acc2Def, rule *acc2Rule, node *xmltree.Node, value xpath.Object) (xpath.Object, error) {
 	eng.pushScope()
 	eng.bindVar(acc2valueVar, value)
 
 	r := rt{node: node, pos: 1, size: 1}
 	if rule.sel != nil {
+		if def.as != "" && eng.growInto(rule.sel, def.as, def.el) {
+			defer eng.argStack.GrowAs(nil, nil, nil, nil)
+		}
 		return eng.eval(rule.sel, rule.el, r)
 	}
 	// A body that is a pure VALUE (an xsl:sequence/@select, possibly wrapped in
@@ -782,4 +848,45 @@ func (eng *engine) acc2evalIn(rule *acc2Rule, node *xmltree.Node, value xpath.Ob
 func constructedValue(frag *xmltree.Node) xpath.Object {
 	numberValue(frag)
 	return xpath.FromItems(xpath.RawResultItems(xpath.Items(fragAsSequence(frag))))
+}
+
+// checkUseAccumulators checks the use-accumulators attributes (XSLT 3.0 §18.2.2): the
+// names of accumulators the package has, each once, or #all alone (XTSE3300). That each
+// must be declared streamable is not asked: dozens of cases of the W3C suite, for a
+// streaming processor too, name others for documents that are not streamed
+// (accumulator-001, mode-1106a), and other processors take them.
+func (c *compiler) checkUseAccumulators(ss *Stylesheet) error {
+	for _, el := range c.accUsers {
+		if err := checkAccumulatorList(ss, el); err != nil && !c.found.add(el, err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkAccumulatorList(ss *Stylesheet, el *xmltree.Node) error {
+	v, _ := el.AttrLocal("use-accumulators")
+	toks := xmltree.Fields(v)
+	seen := make([]string, 0, len(toks))
+	for _, tok := range toks {
+		if tok == "#all" {
+			if len(toks) > 1 {
+				return errAt(el, "err:XTSE3300: use-accumulators=%q: #all must stand alone", v)
+			}
+			return nil
+		}
+		if !strings.HasPrefix(tok, "Q{") && !isLexicalQName(tok) {
+			return errAt(el, "err:XTSE3300: use-accumulators=%q: %q is not a name", v, tok)
+		}
+		qn := resolveQName(el, tok)
+		key := scopedName(ss.pkgKey(el), clark(qn.Space, qn.Local))
+		if slices.Contains(seen, key) {
+			return errAt(el, "err:XTSE3300: use-accumulators=%q names %s twice", v, tok)
+		}
+		seen = append(seen, key)
+		if !slices.ContainsFunc(ss.accumulators, func(d *acc2Def) bool { return d.clarkN == key }) {
+			return errAt(el, "err:XTSE3300: use-accumulators=%q: there is no accumulator %s", v, tok)
+		}
+	}
+	return nil
 }

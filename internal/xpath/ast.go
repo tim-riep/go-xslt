@@ -186,6 +186,7 @@ type Step struct {
 	// axis is evaluated on the self axis, while "child::document-node()"
 	// keeps the child axis and therefore matches nothing.
 	AxisExplicit bool
+	pnTests      plainNameTests // see pnDNS
 	Test         NodeTest
 	Preds        []Expr
 	// Postfix is a non-axis step: a PostfixExpr (e.g. a function call like
@@ -201,7 +202,7 @@ type Step struct {
 	// expression evaluation reads it; pattern matching, streamability and
 	// static analysis keep seeing the two literal steps.
 	Fuse *Step
-	// pnDNS and pnTest are the plain name test decided for this step under
+	// pnDNS and pnTests say what the plain name test decided for this step is under
 	// the default element namespace pnDNS (stepPlainName): for an unprefixed
 	// test the decision is a function of the test, the axis and that
 	// namespace alone, and was made again on every evaluation of the step.
@@ -209,7 +210,6 @@ type Step struct {
 	// evaluation that claimed it); a step evaluated under another default
 	// namespace decides afresh, without caching.
 	pnDNS   string
-	pnTest  plainNameTest
 	pnState atomic.Uint32
 	// predUse remembers what the predicates read of their position when the
 	// step is a pattern's (predPosUse); 0 until asked.
@@ -314,6 +314,7 @@ type InlineFunc struct {
 	// action: the expression is written as the function argument of one of
 	// actionArgs, called as actionPrefix says (isAction).
 	action       bool
+	nesting      int32 // of the body (parser.nesting)
 	actionPrefix string
 }
 
@@ -423,6 +424,7 @@ type ArrowExpr struct {
 // SimpleMapExpr is "e1 ! e2 ! ...".
 type SimpleMapExpr struct {
 	loopSlot
+	each  atomic.Pointer[Step] // the second of two steps, for runValues; noStep: not one of its kind
 	Steps []Expr
 }
 

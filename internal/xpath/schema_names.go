@@ -545,7 +545,7 @@ func ParseWithheldSchema(src string, u *NameUses) (*Parsed, error) {
 	if p.cur().kind != tEOF {
 		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected %s behind the expression", src, p.found())
 	}
-	return &Parsed{root: e, text: src}, nil
+	return &Parsed{root: e, text: src, nesting: p.nesting()}, nil
 }
 
 // ParseSchemaAware compiles an XPath expression with schema component names

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -110,14 +111,18 @@ func compileWith(docs []sourceDoc, baseDir string, v Version, keepDocs bool, fil
 		}
 		return sch, err
 	}
-	var trees schemaTrees
+	schemaTables.Do(makeSchemaTables)
+	trees := schemaTrees{uris: new(xmltree.URIs)}
 	root, err := trees.parse(docs[0].text)
 	if err != nil {
 		return nil, badDocument("", rootRule, "schema not well-formed: %v", err)
 	}
 	primary := xmltree.RootElement(root)
-	if primary == nil || primary.Space() != xsNS || primary.Local() != "schema" {
-		return nil, invalidAt(primary, rootRule, "document element is not xs:schema")
+	if primary == nil {
+		return nil, invalidf(rootRule, "the document has no element")
+	}
+	if primary.Space() != xsNS || primary.Local() != "schema" {
+		return nil, invalidAt(primary, rootRule, "the document element is {%s}%s, not {%s}schema", primary.Space(), primary.Local(), xsNS)
 	}
 
 	sch := &Schema{
@@ -684,6 +689,9 @@ func compileWith(docs []sourceDoc, baseDir string, v Version, keepDocs bool, fil
 	if err := c.checkTypeCycles(); err != nil {
 		return nil, err
 	}
+	if err := c.checkModelSizes(); err != nil {
+		return nil, err
+	}
 	for _, check := range []func() error{
 		c.checkElementValues,
 		c.checkIDAttributeUses,
@@ -720,22 +728,26 @@ func compileWith(docs []sourceDoc, baseDir string, v Version, keepDocs bool, fil
 	if found != nil {
 		return nil, errStopSchema
 	}
+	trees.uris.Freeze()
+	sch.uris = trees.uris
 	sch.cacheSimpleTypes()
 	sch.memory = new(sync.Pool)
+	sch.hinted = new(atomic.Pointer[hintedSchema])
 	sch.files = files.Fresh()
 	trees.release()
 	return sch, nil
 }
 
 type compiler struct {
-	found    *schemaErrors // the errors of a compile that goes on after one; else nil
-	trees    *schemaTrees
-	mem      schemaMemory
-	texts    map[string]string               // see textID
-	builtins [256]*SimpleType                // see builtinType
-	scopes   map[*xmltree.Node]*xmltree.Node // see nsScope
-	siblings bool                            // a wildcard has ##definedSibling
-	edc      edcCheck                        // see checkElementConsistency
+	found     *schemaErrors // the errors of a compile that goes on after one; else nil
+	trees     *schemaTrees
+	blockSets map[string]map[string]bool // see blockSet
+	mem       schemaMemory
+	texts     map[string]string               // see textID
+	builtins  [256]*SimpleType                // see builtinType
+	scopes    map[*xmltree.Node]*xmltree.Node // see nsScope
+	siblings  bool                            // a wildcard has ##definedSibling
+	edc       edcCheck                        // see checkElementConsistency
 	// madeBy is the element each complex type and global element declaration was
 	// made of, for the position of an error found once all of them are complete.
 	madeBy map[any]*xmltree.Node
@@ -1022,7 +1034,7 @@ func (c *compiler) selfReferences(node *xmltree.Node, kind string, self xname) (
 // the redefined attributeGroup may drop nothing required, add nothing new, and
 // must preserve fixed values as fixed.
 func (s *Schema) attrGroupRestrictsOK(nu, orig *attrGroupDef, k xname) error {
-	if nu.wildcard != nil && (orig.wildcard == nil || !s.attrWildcardRestricts(nu.wildcard, orig.wildcard)) {
+	if nu.wildcard != nil && (orig.wildcard == nil || !s.attrWildcardRestricts(nu.wildcard, orig.wildcard, false)) {
 		return invalidf("src-redefine.7.2.2", "the wildcard of the redefined attributeGroup %s is not a restriction of the original's", k)
 	}
 	byName := map[xname]*attrUse{}
@@ -1125,22 +1137,27 @@ type attrGroupDef struct {
 // on itself (element A substitutes B substitutes … A). Walks the affiliation chain
 // by name, so there is no typed-nil pointer risk.
 func (c *compiler) checkSubstGroupCycles() error {
-	for _, e := range c.globals {
-		onPath := map[xname]bool{}
-		var walk func(d *ElementDecl) bool
-		walk = func(d *ElementDecl) bool {
-			if onPath[d.name] {
-				return true
-			}
-			onPath[d.name] = true
-			for _, h := range d.substGroups {
-				if hd := c.sch.elements[h]; hd != nil && walk(hd) {
-					return true
-				}
-			}
-			delete(onPath, d.name)
+	// open is the path being walked, done what no cycle can be reached from.
+	const open, done = 1, 2
+	state := make(map[*ElementDecl]int8, len(c.globals))
+	var walk func(d *ElementDecl) bool
+	walk = func(d *ElementDecl) bool {
+		if len(d.substGroups) == 0 || state[d] == done {
 			return false
 		}
+		if state[d] == open {
+			return true
+		}
+		state[d] = open
+		for _, h := range d.substGroups {
+			if hd := c.sch.elements[h]; hd != nil && walk(hd) {
+				return true
+			}
+		}
+		state[d] = done
+		return false
+	}
+	for _, e := range c.globals {
 		if walk(e) {
 			return invalidAt(c.madeBy[e], c.sch.version.rule("e-props-correct.6", "e-props-correct.5"), "cyclic substitution group")
 		}
@@ -1153,25 +1170,21 @@ func (c *compiler) checkSubstGroupCycles() error {
 // inline type the {type definition} of its substitution-group head (walking up
 // through heads that are themselves defaulted), per XSD §3.3.2.
 func (c *compiler) inheritSubstGroupTypes() {
+	given := make(map[*ElementDecl]bool, len(c.globals)) // those that have their type
+	var chain []*ElementDecl
 	for _, e := range c.globals {
-		if !e.typeDefaulted || len(e.substGroups) == 0 {
-			continue
+		chain = chain[:0]
+		// A defaulted type comes from the FIRST affiliation (§3.3.2). There is no
+		// cycle (checkSubstGroupCycles).
+		for cur := e; cur != nil && cur.typeDefaulted && len(cur.substGroups) > 0 && !given[cur]; {
+			given[cur] = true
+			chain = append(chain, cur)
+			cur = c.sch.elements[cur.substGroups[0]]
 		}
-		// A defaulted type comes from the FIRST affiliation (§3.3.2).
-		seen := map[xname]bool{}
-		for cur := e; len(cur.substGroups) > 0 && !seen[cur.name]; {
-			seen[cur.name] = true
-			h := c.sch.elements[cur.substGroups[0]]
-			if h == nil {
-				break
+		for i := len(chain) - 1; i >= 0; i-- {
+			if h := c.sch.elements[chain[i].substGroups[0]]; h != nil && h.typ != nil {
+				chain[i].typ = h.typ
 			}
-			if !h.typeDefaulted || len(h.substGroups) == 0 {
-				if h.typ != nil {
-					e.typ = h.typ
-				}
-				break
-			}
-			cur = h
 		}
 	}
 }
@@ -1182,26 +1195,19 @@ func (c *compiler) inheritSubstGroupTypes() {
 func (c *compiler) checkTypeCycles() error {
 	// A cycle has a complex type in it: one of simple types alone was found
 	// when they were put in order.
+	done := make(map[*ComplexType]bool, len(c.allCTs))
+	onPath := map[*ComplexType]bool{}
 	for _, ct := range c.allCTs {
-		seen := map[Type]bool{}
-		cur := Type(ct)
-		for n := 0; cur != nil && n < 256; n++ {
-			if seen[cur] {
+		clear(onPath)
+		for cur := ct; cur != nil && !done[cur]; {
+			if onPath[cur] {
 				return invalidAt(c.madeBy[ct], "ct-props-correct.3", "circular type derivation involving %s", ct.name)
 			}
-			seen[cur] = true
-			switch x := cur.(type) {
-			case *ComplexType:
-				cur = x.baseType
-			case *SimpleType:
-				if x.base != nil {
-					cur = x.base
-				} else {
-					cur = nil
-				}
-			default:
-				cur = nil
-			}
+			onPath[cur] = true
+			cur, _ = cur.baseType.(*ComplexType)
+		}
+		for t := range onPath {
+			done[t] = true
 		}
 	}
 	return nil
@@ -1297,14 +1303,14 @@ func (c *compiler) fillElementCommon(decl *ElementDecl, node *xmltree.Node) (err
 	decl.msgs = assertMessages(node)
 	decl.nillable = attrIs(node, "nillable", "true")
 	if b, ok := node.AttrLocal("block"); ok {
-		decl.blocked = parseBlockSet(b)
+		decl.blocked = c.blockSet(b)
 	} else if c.blockDefault != "" {
-		decl.blocked = parseBlockSet(c.blockDefault)
+		decl.blocked = c.blockSet(c.blockDefault)
 	}
 	if f, ok := node.AttrLocal("final"); ok {
-		decl.final = parseBlockSet(f)
+		decl.final = c.blockSet(f)
 	} else if c.finalDefault != "" {
-		decl.final = parseBlockSet(c.finalDefault)
+		decl.final = c.blockSet(c.finalDefault)
 	}
 	if d, ok := node.AttrLocal("default"); ok {
 		decl.def, decl.hasDefault = d, true
@@ -1588,7 +1594,7 @@ func (c *compiler) resolveType(node *xmltree.Node, qname string) (Type, error) {
 		// namespace is a reference error, not a missing feature (stK002's
 		// xsd:timeDuration, xsd003b.e's xsd:undefined, ctD024's
 		// xs:timeInstant — all 1999-CR relics the suite expects rejected).
-		return nil, invalidf("src-resolve", "unknown built-in type xs:%s", n.Local)
+		return nil, invalidf("src-resolve", "unknown built-in type xs:%s%s", n.Local, builtinHint(n.Local))
 	}
 	if comp := redefinedAround(node); comp != nil && (comp.Local() == "simpleType" || comp.Local() == "complexType") && c.isRedefinition(comp, n) {
 		// The base a redefined type gives is what it was; every other reference
@@ -1731,9 +1737,9 @@ func (c *compiler) parseSimpleTypeInto(st *SimpleType, node *xmltree.Node) (err 
 	st.declared = true
 	st.docs = c.docsOf(node)
 	if f, ok := node.AttrLocal("final"); ok {
-		st.final = parseBlockSet(f)
+		st.final = parseSimpleFinal(f)
 	} else if c.finalDefault != "" {
-		st.final = parseBlockSet(c.finalDefault)
+		st.final = parseSimpleFinal(c.finalDefault)
 	}
 	if c.open == nil {
 		c.open = map[*SimpleType]string{}
@@ -1932,12 +1938,12 @@ func (c *compiler) checkNotationUsable(st *SimpleType) error {
 	// particlesZ007 declares union(xsd:NOTATION) but only ever uses it inside
 	// another union, and the suite holds that valid.
 	if st.variety == vUnion {
-		for _, m := range st.members {
-			if err := c.checkNotationUsable(m); err != nil {
-				return err
-			}
-		}
-		return nil
+		var err error
+		st.anyBasic(func(m *SimpleType) bool {
+			err = c.checkNotationUsable(m)
+			return err != nil
+		})
+		return err
 	}
 	if st.variety != vAtomic || st.resolvePrim() != xpath.XSnotation {
 		return nil
@@ -1965,7 +1971,7 @@ func checkFacetConsistency(st *SimpleType, ver Version) error {
 	}
 	f := &st.facets
 	baseMaxLen, baseMinLen, baseTotal, baseFrac := -1, -1, -1, -1
-	for b, n := st.base, 0; b != nil && n < 64; b, n = b.base, n+1 {
+	for b, n := st.base, 0; b != nil && n < maxDerivation; b, n = b.base, n+1 {
 		bf := &b.facets
 		if bf.hasMaxLength && (baseMaxLen < 0 || bf.maxLength < baseMaxLen) {
 			baseMaxLen = bf.maxLength
@@ -2031,7 +2037,7 @@ func checkFacetConsistency(st *SimpleType, ver Version) error {
 	// prior step already narrowed). Compared in the resolved builtin's value space.
 	var bHi, bLo string
 	var bHiExcl, bLoExcl bool
-	for b, n := st.base, 0; b != nil && n < 64; b, n = b.base, n+1 {
+	for b, n := st.base, 0; b != nil && n < maxDerivation; b, n = b.base, n+1 {
 		bf := &b.facets
 		if bHi == "" {
 			if bf.hasMaxIncl {
@@ -2136,7 +2142,7 @@ func checkFacetConsistency(st *SimpleType, ver Version) error {
 	// d4_3_16si03s; xs:dateTimeStamp's synthetic {required, fixed} covers
 	// zone101/102 and d3_4_28si11s).
 	if f.explicitTZ != "" {
-		for b, n := st.base, 0; b != nil && n < 64; b, n = b.base, n+1 {
+		for b, n := st.base, 0; b != nil && n < maxDerivation; b, n = b.base, n+1 {
 			if bz := b.facets.explicitTZ; bz != "" {
 				if (bz == "required" || bz == "prohibited") && f.explicitTZ != bz {
 					return invalidf("timezone-valid-restriction", "explicitTimezone %q cannot loosen the base's %q", f.explicitTZ, bz)
@@ -2148,7 +2154,7 @@ func checkFacetConsistency(st *SimpleType, ver Version) error {
 	// Fixed-facet preservation: a facet declared fixed="true" anywhere in the
 	// base chain may not take a DIFFERENT value in a restriction step
 	// (d4_3_16si04s, d3_4_26si11s).
-	for b, n := st.base, 0; b != nil && n < 64; b, n = b.base, n+1 {
+	for b, n := st.base, 0; b != nil && n < maxDerivation; b, n = b.base, n+1 {
 		for name := range b.facets.fixed {
 			bv, bok := scalarFacet(&b.facets, name)
 			dv, dok := scalarFacet(f, name)
@@ -2168,26 +2174,19 @@ func checkFacetConsistency(st *SimpleType, ver Version) error {
 // holdsList reports whether st is a list or a union with a list among its
 // members, at any depth: no item type for a list (Datatypes §2.5.1.2).
 func holdsList(st *SimpleType) bool {
-	switch st.variety {
-	case vList:
-		return true
-	case vUnion:
-		return slices.ContainsFunc(st.members, holdsList)
-	}
-	return false
+	return st.anyBasic(func(m *SimpleType) bool { return m.variety == vList })
 }
 
 // holdsQName reports whether a value of st can be or hold an xs:QName or
 // xs:NOTATION.
 func holdsQName(st *SimpleType) bool {
-	switch st.variety {
-	case vList:
-		return st.item != nil && holdsQName(st.item)
-	case vUnion:
-		return slices.ContainsFunc(st.members, holdsQName)
-	}
-	p := st.resolvePrim()
-	return p == xpath.XSqname || p == xpath.XSnotation
+	return st.anyBasic(func(m *SimpleType) bool {
+		if m.variety == vList {
+			return m.item != nil && holdsQName(m.item)
+		}
+		p := m.resolvePrim()
+		return p == xpath.XSqname || p == xpath.XSnotation
+	})
 }
 
 // lengthFacets are the facets length, minLength and maxLength of a type, its
@@ -2196,7 +2195,7 @@ type lengthFacets struct{ length, min, max int }
 
 func lengthFacetsOf(st *SimpleType) lengthFacets {
 	l := lengthFacets{-1, -1, -1}
-	for b, n := st, 0; b != nil && n < 64; b, n = b.base, n+1 {
+	for b, n := st, 0; b != nil && n < maxDerivation; b, n = b.base, n+1 {
 		f := &b.facets
 		if f.hasLength && l.length < 0 {
 			l.length = f.length
@@ -2227,7 +2226,7 @@ func checkLengthFacets(st *SimpleType) error {
 		return nil
 	}
 	if st.facets.hasLength {
-		for b, n := st.base, 0; b != nil && n < 64; b, n = b.base, n+1 {
+		for b, n := st.base, 0; b != nil && n < maxDerivation; b, n = b.base, n+1 {
 			if b.facets.hasLength && b.facets.length != l.length { // length valid restriction
 				return invalidf("length-valid-restriction", "length %d is not the length %d of the base type", l.length, b.facets.length)
 			}
@@ -2278,6 +2277,8 @@ func (c *compiler) checkFacetLiterals(st *SimpleType, r *xmltree.Node) error {
 					err = nil // the bounds are compared in checkFacetConsistency
 				}
 			}
+		} else if prim := st.resolvePrim(); enum && (prim == xpath.XSqname || prim == xpath.XSnotation) {
+			err = checkQNamePrefixBound(xmltree.TrimSpace(val), prim, f)
 		}
 		if err == nil {
 			err = c.sch.yearZeroOKSimple(st, val)

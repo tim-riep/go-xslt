@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -23,6 +24,7 @@ type vSpec struct {
 	noText   bool   // non-whitespace text content is not allowed
 	sheet    bool   // the element a module begins with
 
+	once         sync.Once
 	id           uint8    // its place in an elemSet
 	attrList     []string // attrs taken apart, and children
 	kidSet       elemSet
@@ -107,6 +109,8 @@ func (c *specCache) of(el *xmltree.Node) *vSpec {
 		if n.Space == NS {
 			if e.spec = xsltElemSpecs[n.Local]; e.spec == nil {
 				e.spec = unknownXSLT
+			} else {
+				e.spec.prepare(n.Local)
 			}
 		}
 	}
@@ -138,13 +142,24 @@ var vStdAttrs = map[string]bool{
 	"use-when": true, "default-validation": true, "default-mode": true,
 }
 
-// The lists of the table are taken apart once, not for every element checked.
-func init() {
+// elemTables is done by the first validation of a program.
+var elemTables sync.Once
+
+// makeElemTables gives every element its id. What the tables say of one is taken
+// apart when the first of its name is met (vSpec.prepare).
+func makeElemTables() {
 	for i, name := range slices.Sorted(maps.Keys(xsltElemSpecs)) {
 		xsltElemSpecs[name].id = uint8(i) + 2
 	}
-	bodySteps[0].set = sequenceSet()
-	for name, spec := range xsltElemSpecs {
+	sequence := elemSetOf(sequenceInstructions)
+	sequence.add(notXSLT.id)
+	sequence.add(unknownXSLT.id)
+	bodySteps[0].set = sequence
+}
+
+// prepare takes the lists of the tables apart for the element called name.
+func (spec *vSpec) prepare(name string) {
+	spec.once.Do(func() {
 		spec.attrList, spec.kidSet = xmltree.Fields(spec.attrs), elemSetOf(fieldSet(spec.children))
 		spec.requiredList = xmltree.Fields(spec.required)
 		if parents := vAllowedParents[name]; parents != nil {
@@ -171,7 +186,7 @@ func init() {
 		} else if spec.children == "" && name != "stylesheet" && name != "transform" && name != "package" {
 			spec.steps = bodySteps
 		}
-	}
+	})
 }
 
 var xsltElemSpecs = map[string]*vSpec{
@@ -287,6 +302,7 @@ var xsltElemSpecs = map[string]*vSpec{
 		"schema-aware", required: "xpath"},
 	"global-context-item": {attrs: "as use", children: "empty", noText: true},
 	"context-item":        {attrs: "as use", children: "empty", noText: true},
+	"import-schema":       {attrs: "namespace schema-location"},
 }
 
 // specialElems are the elements for which validateXSLTElement has checks of their
@@ -393,6 +409,8 @@ var vTokenAttrs = func() map[string][]vTokenAttr {
 		"merge-key":       {order, caseOrder},
 		"number":          {{"letter-value", []string{"alphabetic", "traditional"}, true}},
 		"template":        {visibility},
+		"accept":          {{"visibility", []string{"public", "private", "final", "abstract", "hidden"}, false}},
+		"expose":          {visibility},
 		"function":        {visibility},
 		"attribute-set":   {visibility},
 		"variable":        {visibility},
@@ -521,12 +539,14 @@ func validateTree(root *xmltree.Node) error {
 	if root.Kind != xmltree.KindElement {
 		return nil
 	}
+	elemTables.Do(makeElemTables)
 	var specs specCache
 	return validateElement(root, specs.of(root), specs.parentOf(root), &specs)
 }
 
 // validateAlone validates an XSLT element, not what it holds.
 func validateAlone(el *xmltree.Node) error {
+	elemTables.Do(makeElemTables)
 	var specs specCache
 	return validateXSLTElement(el, specs.of(el), specs.parentOf(el), &specs)
 }
@@ -612,6 +632,11 @@ func validateLREAttrs(el *xmltree.Node) error {
 	// as validateXSLTElement's unprefixed one and must agree with it.
 	if v, ok := el.Attr(NS, "validation"); ok && !validationValueOK(v, featuresAt(el)) {
 		return errAt(el, "err:XTSE1660: xsl:validation=%q requires a schema-aware processor", v)
+	}
+	if v, ok := el.Attr(NS, "default-collation"); ok {
+		if err := checkDefaultCollation(el, v); err != nil {
+			return err
+		}
 	}
 	if v, ok := el.Attr(NS, "default-validation"); ok {
 		if !validationValueOK(v, featuresAt(el)) {
@@ -946,15 +971,8 @@ func validateXSLTElement(el *xmltree.Node, spec, parent *vSpec, specs *specCache
 			return errAt(el, "err:XTSE1660: validation=%q requires a schema-aware processor", v)
 		}
 		if v, ok := attrIf(el, has&hasColl != 0, "default-collation"); ok {
-			recognized := false
-			for _, tok := range xmltree.Fields(v) {
-				if _, err := xpath.ResolveCollator(tok); err == nil {
-					recognized = true
-					break
-				}
-			}
-			if !recognized {
-				return errAt(el, "err:XTSE0125: default-collation=%q names no collation recognized by this processor", v)
+			if err := checkDefaultCollation(el, v); err != nil {
+				return err
 			}
 		}
 	}
@@ -1081,8 +1099,14 @@ func validateXSLTElement(el *xmltree.Node, spec, parent *vSpec, specs *specCache
 	}
 	for i := 0; have&spec.tokens64 != 0 && i < len(spec.tokens); i++ {
 		ta := &spec.tokens[i]
-		if v, ok := el.AttrLocal(ta.name); ok && !(ta.avt && strings.ContainsAny(v, "{}")) && !slices.Contains(ta.values, xmltree.TrimSpace(v)) {
+		v, ok := el.AttrLocal(ta.name)
+		if ok && !(ta.avt && strings.ContainsAny(v, "{}")) && !slices.Contains(ta.values, xmltree.TrimSpace(v)) {
 			return errAt(el, "err:XTSE0020: %s=%q is not one of the values allowed on xsl:%s: %s", ta.name, v, local, strings.Join(ta.values, ", "))
+		}
+		if ok && ta.name == "visibility" && xmltree.TrimSpace(v) == "abstract" {
+			if err := checkAbstract(el, local); err != nil {
+				return err
+			}
 		}
 	}
 	if spec.special&specialDecl != 0 {
@@ -1117,10 +1141,11 @@ func validateXSLTElement(el *xmltree.Node, spec, parent *vSpec, specs *specCache
 		}
 	}
 	if spec.children != "" && !kids.within(&spec.kidSet) {
-		if spec.empty {
-			return errAt(el, "err:XTSE0260: xsl:%s must be empty", local)
+		ch := specs.strange(el, &spec.kidSet)
+		if spec.empty && spec.noText { // (xsl:text has a content, of text alone)
+			return errAt(ch, "err:XTSE0260: xsl:%s must be empty, but holds <%s>", local, tagName(ch))
 		}
-		return errAt(el, "err:XTSE0010: element <%s> is not allowed inside xsl:%s", specs.strange(el, &spec.kidSet).Local(), local)
+		return errAt(ch, "err:XTSE0010: element <%s> is not allowed inside xsl:%s", tagName(ch), local)
 	}
 	if spec.noText && text {
 		code := "XTSE0010"
@@ -1274,7 +1299,11 @@ func validateDeclAttrs(el *xmltree.Node) error {
 				return errAt(el, "err:XTSE0020: use=%q is not allowed on xsl:global-context-item", use)
 			}
 		}
-		if _, hasAs := el.AttrLocal("as"); hasAs && use == "absent" {
+		as, hasAs := el.AttrLocal("as")
+		if as = xmltree.TrimSpace(as); as != "" && strings.ContainsRune("?*+", rune(as[len(as)-1])) && !strings.Contains(as, " as ") {
+			return errAt(el, "err:XTSE0020: as=%q on xsl:global-context-item must be an item type, without an occurrence indicator", as)
+		}
+		if hasAs && use == "absent" {
 			return errAt(el, "err:XTSE3089: xsl:global-context-item cannot combine use=\"absent\" with an as attribute")
 		}
 	}
@@ -1331,6 +1360,12 @@ func validateDeclAttrs(el *xmltree.Node) error {
 		}
 		if err := vocab("typed", "yes", "no", "true", "false", "1", "0", "lax", "strict", "unspecified"); err != nil {
 			return err
+		}
+		if v, ok := el.AttrLocal("typed"); ok && !featuresAt(el).SchemaAware {
+			switch xmltree.TrimSpace(v) {
+			case "yes", "true", "1", "strict":
+				return errAt(el, "err:XTSE1660: typed=%q requires a schema-aware processor", v)
+			}
 		}
 		if err := vocab("visibility", "public", "private", "final"); err != nil {
 			return err
@@ -1406,10 +1441,13 @@ func validateParamAttrs(el *xmltree.Node) error {
 		// differently-cased boolean like "Yes", is XTSE0020 (function-0118).
 		if v, ok := el.AttrLocal("new-each-time"); ok {
 			switch v {
-			case "yes", "no", "maybe":
+			case "yes", "no", "maybe", "true", "false", "1", "0":
 			default:
 				return errAt(el, "err:XTSE0020: new-each-time=%q is not yes, no or maybe on xsl:function", v)
 			}
+		}
+		if v, ok := el.AttrLocal("streamability"); ok && !isLexicalQName(v) {
+			return errAt(el, "err:XTSE0020: streamability=%q is not a name on xsl:function", v)
 		}
 		// override-extension-function is the current name for the deprecated
 		// override attribute; both may be given together as long as they
@@ -1419,6 +1457,29 @@ func validateParamAttrs(el *xmltree.Node) error {
 		ovExt, hasOverrideExt := el.AttrLocal("override-extension-function")
 		if hasOverride && hasOverrideExt && xsltBool(ov) != xsltBool(ovExt) {
 			return errAt(el, "err:XTSE0020: xsl:function override=%q conflicts with override-extension-function=%q", ov, ovExt)
+		}
+	}
+	return nil
+}
+
+// checkAbstract refuses content in the declaration of an abstract component: it has no
+// body (XSLT 3.0 §9.2, §10.1.1, §10.2.2, §10.3.1), parameters and a context item apart.
+func checkAbstract(el *xmltree.Node, local string) error {
+	switch local {
+	case "template", "function", "variable", "attribute-set":
+	default:
+		return nil
+	}
+	for _, a := range []string{"select", "use-attribute-sets"} {
+		if _, ok := el.AttrLocal(a); ok {
+			return errAt(el, "err:XTSE0020: an xsl:%s with visibility=\"abstract\" must not have the attribute %s", local, a)
+		}
+	}
+	for _, ch := range childNodesForBody(el) {
+		switch {
+		case ch.Kind == xmltree.KindElement && ch.Space() == NS && (ch.Local() == "param" || ch.Local() == "context-item"):
+		case ch.Kind == xmltree.KindElement, ch.Kind == xmltree.KindText && xmltree.TrimSpace(ch.Value) != "":
+			return errAt(ch, "err:XTSE0010: an xsl:%s with visibility=\"abstract\" must be empty", local)
 		}
 	}
 	return nil

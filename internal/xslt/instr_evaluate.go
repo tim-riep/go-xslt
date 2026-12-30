@@ -260,6 +260,29 @@ func evStaticError(el *xmltree.Node, err error) error {
 // maxEvParsed bounds the expressions kept for one instruction.
 const maxEvParsed = 256
 
+// evText is the text of a target expression with the element of
+// @namespace-context whose namespaces it is read with (nil: those of the
+// instruction): what an expression remembers of itself depends on them.
+type evText struct {
+	text  string
+	scope *xmltree.Node
+	dns   string // the default namespace, which an element without one ends
+}
+
+// evScope returns the element el has its namespaces from: the nearest one that
+// declares any, or el itself where that does not say it all (NSBarrier).
+func evScope(el *xmltree.Node) *xmltree.Node {
+	for n := el; n != nil && n.Kind == xmltree.KindElement; n = n.Parent {
+		switch {
+		case n.NSBarrier():
+			return el
+		case len(n.NSDecls()) > 0:
+			return n
+		}
+	}
+	return el
+}
+
 // evParsed is a target expression an instruction has parsed.
 type evParsed struct {
 	p       *xpath.Parsed
@@ -273,9 +296,14 @@ type evParsed struct {
 // those of the xsl:with-param children.
 func (eng *engine) evParse(n *evEvaluate, text string, nsEl *xmltree.Node, dyn []xmltree.Name, schemaAware bool) (*xpath.Parsed, error) {
 	const key = "evaluate-parsed"
-	all, _ := eng.scratch[key].(map[*evEvaluate]map[string]*evParsed)
+	all, _ := eng.scratch[key].(map[*evEvaluate]map[evText]*evParsed)
 	own := nsEl == n.el
-	if e := all[n][text]; e != nil && own && !schemaAware {
+	at := evText{text: text}
+	if !own {
+		at.scope = evScope(nsEl)
+		at.dns, _ = nsEl.LookupPrefix("")
+	}
+	if e := all[n][at]; e != nil && !schemaAware {
 		if !e.checked || dyn != nil {
 			return e.p, eng.evCheckNames(n, e.uses, nsEl, dyn, false)
 		}
@@ -293,22 +321,20 @@ func (eng *engine) evParse(n *evEvaluate, text string, nsEl *xmltree.Node, dyn [
 		return nil, err
 	}
 	err = eng.evCheckNames(n, u.List, nsEl, dyn, schemaAware)
-	if !own || schemaAware {
-		// What an expression remembers of itself depends on the namespaces it
-		// was evaluated with first.
-		return p, err
+	if schemaAware || !own && nsEl.Root().Streamed() {
+		return p, err // (the memo would keep a streamed record)
 	}
 	if all == nil {
-		all = map[*evEvaluate]map[string]*evParsed{}
+		all = map[*evEvaluate]map[evText]*evParsed{}
 		if eng.scratch == nil {
 			eng.scratch = map[string]any{}
 		}
 		eng.scratch[key] = all
 	}
 	if len(all[n]) >= maxEvParsed || all[n] == nil {
-		all[n] = map[string]*evParsed{}
+		all[n] = map[evText]*evParsed{}
 	}
-	all[n][text] = &evParsed{p: p, uses: u.List, checked: err == nil && dyn == nil}
+	all[n][at] = &evParsed{p: p, uses: u.List, checked: err == nil && dyn == nil}
 	return p, err
 }
 
@@ -367,7 +393,12 @@ func (eng *engine) evCheckNames(n *evEvaluate, uses []xpath.NameUse, nsEl *xmltr
 			if !ok && schemaAware {
 				continue // perhaps the constructor function of an imported type
 			}
-			if !ok || !funcPubliclyVisible(fd) {
+			visible := ok && funcPubliclyVisible(fd)
+			if p := eng.sheet.pkgAt(n.el); ok && p != nil {
+				// An accepted function has the visibility the package gave it.
+				visible = p.shows("function#" + clark(uri, u.Local) + "#" + itoa(u.Arity))
+			}
+			if !visible {
 				return errAt(n.el, "err:XPST0017: there is no public function %s#%d", u, u.Arity)
 			}
 		}

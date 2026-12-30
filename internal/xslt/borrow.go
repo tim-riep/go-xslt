@@ -66,3 +66,15 @@ func (eng *engine) borrowed(nd *xmltree.Node) *xmltree.Node {
 	el.Borrow(nd)
 	return el
 }
+
+// execOwn is execSequence for content an expression will see although the output
+// state is final (what xsl:perform-sort sorts, $err:value of a message): its nodes
+// are its own, never borrowed ones.
+func (eng *engine) execOwn(body []instruction, r rt, out *xmltree.Node) error {
+	p := eng.patState()
+	lent := p.lent
+	p.lent = 0
+	err := eng.execSequence(body, r, out)
+	p.lent = lent
+	return err
+}

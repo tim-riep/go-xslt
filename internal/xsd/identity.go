@@ -73,6 +73,7 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) (_ []*identityCo
 		}
 		ic.selector = sp
 		ic.selNS = c.resolveXPathDefaultNS(sel)
+		ic.path = childPathOf(sx, sel, ic.selNS)
 		for _, fch := range ch.Children {
 			if !isXS(fch, "field") {
 				continue
@@ -88,6 +89,7 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) (_ []*identityCo
 			ic.fields = append(ic.fields, fp)
 			ic.attrs = append(ic.attrs, fieldAttrsOf(fx, fch))
 			ic.fieldNS = append(ic.fieldNS, c.resolveXPathDefaultNS(fch))
+			ic.steps = append(ic.steps, fieldStepOf(fx, fch, ic.fieldNS[len(ic.fieldNS)-1]))
 		}
 		out = append(out, ic)
 		c.allICs = append(c.allICs, ic)
@@ -335,6 +337,7 @@ func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltre
 		NS:            xsdNS(ic.ns),
 		DefaultElemNS: defNS,
 		ArgStack:      s.argStack(),
+		Interrupt:     s.xpathInterrupt,
 	}
 	// A path's node set is taken unboxed (EvalNodes): Eval would box it
 	// into an interface value, one allocation per field of every target.
@@ -405,11 +408,11 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 	}
 	state := tupleComplete
 	var nillable *xmltree.Node // a key's first field on a nillable element
-	for fi, f := range ic.fields {
+	for fi := range ic.fields {
 		if fi > 0 {
 			buf = append(buf, tupleSep...)
 		}
-		nodes, err := s.evalNodes(ic, f, target, ic.fieldNS[fi], true)
+		nodes, err := s.fieldNodes(ic, fi, target)
 		if err != nil {
 			return nil, tupleMissing, ErrUnsupported
 		}
@@ -473,7 +476,7 @@ func (s *Schema) checkFieldNodes(ic *identityConstraint, target *xmltree.Node, f
 		if ic.attrs[fi].one {
 			continue
 		}
-		nodes, err := s.evalNodes(ic, ic.fields[fi], target, ic.fieldNS[fi], true)
+		nodes, err := s.fieldNodes(ic, fi, target)
 		if err != nil {
 			return ErrUnsupported
 		}
@@ -732,7 +735,7 @@ func appendCanonLexical(dst []byte, prim xpath.AtomType, node *xmltree.Node, raw
 // uniqueness (and, for key, that every selected target has all fields, none of
 // them an element declared nillable: tupleFor).
 func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTable, error) {
-	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS, false)
+	targets, err := s.selected(ic, el)
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -781,10 +784,10 @@ func (s *Schema) tupleText(ic *identityConstraint, target *xmltree.Node) string 
 
 // checkKeyref verifies that each complete keyref tuple exists in a node table
 // of the referenced key/unique: the one of el itself (own), or those that the
-// elements below it hand up (below, see handedUp).
-func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own map[xname]*keyTable, below []icTable) error {
-	ref := own[ic.refer]
-	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS, false)
+// elements below it hand up (see handedUp).
+func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own *icScope) error {
+	ref := own.table(ic.refer)
+	targets, err := s.selected(ic, el)
 	if err != nil {
 		return ErrUnsupported
 	}
@@ -806,7 +809,7 @@ func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own map[x
 				continue
 			}
 			if up == nil {
-				up = newHandedUp(ic.refer, el, below)
+				up = s.newHandedUp(ic.refer, el, own.mark)
 			}
 			if up.has(tuple) {
 				continue

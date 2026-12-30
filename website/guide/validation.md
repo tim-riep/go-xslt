@@ -63,7 +63,7 @@ validation.
 | Belongs to | Fields |
 |---|---|
 | the compiled schema (`CompileSchema`) | `Schemas`, `Version`, `BaseDir`, `Security` |
-| each validation (`InstanceRequest`) | `Instance`, `Language`, `MaxErrors` |
+| each validation (`InstanceRequest`) | `Instance` or `Document`, `Language`, `MaxErrors` |
 
 `CompileSchema` ignores the fields of the second row. When compilation fails,
 the schema is `nil` and `Line` and `Col` of the diagnostic are a place in the

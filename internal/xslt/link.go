@@ -37,6 +37,7 @@ type pkgInst struct {
 	via    *usedPkg        // the xsl:use-package of parent that made it
 	uses   []*usedPkg      // its own, in document order
 	decls  []*xmltree.Node // the declarations of its modules, by ascending precedence, with those of xsl:override
+	comps  []pkgComponent  // the components decls declare, one for one (el nil: none)
 	// own holds the symbolic names of the components it declares, those in an
 	// xsl:override included.
 	own map[string]bool
@@ -54,8 +55,9 @@ type pkgInst struct {
 
 // usedPkg is one xsl:use-package: what it takes from the package it names.
 type usedPkg struct {
-	use   *xmltree.Node
-	child *pkgInst
+	accept *acceptRules
+	use    *xmltree.Node
+	child  *pkgInst
 	// visible holds the components the used package exports and no xsl:accept
 	// hides, abstract those accepted as abstract.
 	visible, abstract map[string]bool
@@ -67,10 +69,11 @@ type usedPkg struct {
 // newUsedPkg records the xsl:use-package element use, for which the copy child
 // was made.
 func (c *compiler) newUsedPkg(use *xmltree.Node, child *pkgInst) {
-	u := &usedPkg{use: use, child: child, visible: map[string]bool{}, abstract: map[string]bool{}, over: map[string]bool{}}
+	u := &usedPkg{use: use, child: child, visible: make(map[string]bool, len(child.exports)), abstract: map[string]bool{}, over: map[string]bool{}}
+	u.accept = acceptRulesOf(use)
 	for _, comp := range child.exports {
 		sym := comp.symbolic()
-		final, _ := acceptFinal(use, comp)
+		final, _ := acceptFinal(u.accept, comp)
 		if final == "abstract" {
 			u.abstract[sym] = true
 		}
@@ -149,9 +152,11 @@ func (c *compiler) newPackage(path string, root *xmltree.Node, mods []modChildre
 	for _, u := range p.uses {
 		u.child.parent, u.child.via = p, u
 	}
-	for _, d := range p.decls {
+	p.comps, p.own = make([]pkgComponent, len(p.decls)), make(map[string]bool, len(p.decls))
+	for i, d := range p.decls {
 		if comp, ok := componentOf(d); ok {
-			p.own[comp.symbolic()] = true
+			p.comps[i] = comp
+			p.own[comp.sym] = true
 		}
 	}
 	if err := c.checkPackage(p); err != nil {
@@ -177,19 +182,19 @@ func (c *compiler) findExports(p *pkgInst) error {
 	if err != nil {
 		return err
 	}
-	at := map[string]int{}
-	var all []pkgComponent
-	for _, d := range p.decls {
-		comp, ok := componentOf(d)
-		if !ok {
+	at := make(map[string]int, len(p.decls))
+	all := make([]pkgComponent, 0, len(p.decls))
+	for i, d := range p.decls {
+		comp := p.comps[i]
+		if comp.el == nil {
 			continue
 		}
 		if v, has := exposure[d]; has {
 			comp.visibility = v
 		}
 		sym := comp.symbolic()
-		if i, dup := at[sym]; dup {
-			all[i] = comp // of higher import precedence
+		if k, dup := at[sym]; dup {
+			all[k] = comp // of higher import precedence
 			continue
 		}
 		at[sym] = len(all)
@@ -212,7 +217,7 @@ func (c *compiler) findExports(p *pkgInst) error {
 			if p.own[sym] || !u.visible[sym] {
 				continue
 			}
-			vis, _ := acceptFinal(u.use, comp)
+			vis, _ := acceptFinal(u.accept, comp)
 			if vis == "" && comp.isParam() {
 				vis = "public"
 			}
@@ -246,8 +251,8 @@ func (c *compiler) checkPackage(p *pkgInst) error {
 	// declaration in the package, whatever its import precedence, another
 	// override included.
 	overriding := map[string]bool{}
-	for _, d := range p.decls {
-		if comp, ok := componentOf(d); ok && c.overrideNodes[d] {
+	for i, d := range p.decls {
+		if comp := &p.comps[i]; comp.el != nil && c.overrideNodes[d] {
 			sym := comp.symbolic()
 			if overriding[sym] {
 				return errAt(d, "err:XTSE3055: %s %q is overridden twice", comp.kind, comp.name)
@@ -257,8 +262,11 @@ func (c *compiler) checkPackage(p *pkgInst) error {
 	}
 	// Nor may two xsl:use-package elements give it components of one name, not
 	// even those of the same package.
-	visible := map[string]bool{}
-	from := map[string]*usedPkg{}
+	n := 0
+	for _, u := range p.uses {
+		n += len(u.child.exports)
+	}
+	visible, from := make(map[string]bool, n), make(map[string]*usedPkg, n)
 	for _, u := range p.uses {
 		for _, comp := range u.child.exports {
 			sym := comp.symbolic()
@@ -274,16 +282,16 @@ func (c *compiler) checkPackage(p *pkgInst) error {
 	}
 	// Overriding is only done with xsl:override. A template rule joins a mode
 	// the same way.
-	for _, d := range p.decls {
+	for i, d := range p.decls {
 		if c.overrideNodes[d] {
 			continue
 		}
-		if comp, ok := componentOf(d); ok {
+		if comp := &p.comps[i]; comp.el != nil {
 			sym := comp.symbolic()
 			if overriding[sym] {
 				return errAt(d, "err:XTSE3055: %s %q is also declared in an xsl:override", comp.kind, comp.name)
 			}
-			if visible[sym] && !comp.isParam() {
+			if visible[sym] {
 				return errAt(d, "err:XTSE3050: %s %q is accepted from a used package and cannot be redeclared outside xsl:override", comp.kind, comp.name)
 			}
 		}
@@ -311,7 +319,11 @@ func (c *compiler) linkPackages(ss *Stylesheet) {
 	}
 	c.pkgs = ss.pkgs
 	for _, p := range c.pkgOrder {
-		p.refs, p.lookup = map[string]string{}, map[string]string{}
+		n := len(p.own)
+		for _, u := range p.uses {
+			n += len(u.visible)
+		}
+		p.refs, p.lookup = make(map[string]string, n), make(map[string]string, n)
 		link := func(sym string) {
 			if _, done := p.refs[sym]; done {
 				return
@@ -405,9 +417,23 @@ func (ss *Stylesheet) finishLinks() {
 // shows reports whether the component sym of a used package is one that the
 // top-level package makes available, and so an entry point of the stylesheet
 // (§2.3): only if an xsl:accept said so.
-func (ss *Stylesheet) shows(sym string) bool {
-	p := ss.pkgAt(ss.principalRoot)
+func (ss *Stylesheet) shows(sym string) bool { return ss.pkgAt(ss.principalRoot).shows(sym) }
+
+// shows reports whether p has a component sym that is neither hidden nor private.
+func (p *pkgInst) shows(sym string) bool {
 	return p != nil && slices.ContainsFunc(p.exports, func(comp pkgComponent) bool { return comp.symbolic() == sym })
+}
+
+// initialTemplate is the template xsl:initial-template, of a used package if the
+// principal one accepts it so that it may be named from outside.
+func (ss *Stylesheet) initialTemplate() *Template {
+	name := clark(NS, "initial-template")
+	if key, ok := ss.refKey(ss.principalRoot, "template", name); ok {
+		if t := ss.named[key]; t != nil && (t.pkg == "" || ss.shows("template#"+name)) {
+			return t
+		}
+	}
+	return ss.named[name]
 }
 
 // pkgAt is the copy the code at el is written in: the principal package for an

@@ -111,9 +111,9 @@ func TestStreamedSourceDocumentBodies(t *testing.T) {
 		{name: "group-ending-with",
 			body: `<xsl:for-each-group select="data/rec" group-ending-with="rec[@id = 'r1']"><g><xsl:value-of select="count(current-group())"/></g></xsl:for-each-group>`,
 			want: `<g>1</g><g>2</g>`, stream: true},
-		{name: "group-adjacent falls back",
+		{name: "group-adjacent",
 			body: `<xsl:for-each-group select="data/rec" group-adjacent="@id"><xsl:value-of select="current-grouping-key()"/></xsl:for-each-group>`,
-			want: "r1r2r3"},
+			want: "r1r2r3", stream: true},
 		{name: "fork: branches over one record path, results concatenated in branch order",
 			body: `<xsl:fork>
 			  <xsl:sequence><xsl:for-each select="data/rec"><xsl:value-of select="v"/></xsl:for-each></xsl:sequence>

@@ -6,6 +6,7 @@ import (
 
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -84,6 +85,7 @@ type SimpleType struct {
 
 	item    *SimpleType   // list
 	members []*SimpleType // union; never leads back to this type (closeUnion)
+	tries   []*SimpleType // see scan; nil: members
 
 	// declared marks a USER-DEFINED type (global or inline) as opposed to the
 	// sentinel a bare builtin reference materializes: an anonymous facet-less
@@ -154,8 +156,9 @@ const (
 // computed on demand via effectiveParticle/effectiveAttrs, which walk the base
 // chain (so parse order and forward references do not matter).
 type ComplexType struct {
-	saysMixed bool  // complex content: the {effective mixed} of §3.4.2, not taken over from the base
-	name      xname // zero for anonymous types
+	inlineSimple bool  // a simpleContent restriction with an xs:simpleType of its own
+	saysMixed    bool  // complex content: the {effective mixed} of §3.4.2, not taken over from the base
+	name         xname // zero for anonymous types
 
 	kind         contentKind
 	docs         []Documentation // CompileWithDocs only
@@ -305,6 +308,8 @@ type identityConstraint struct {
 	selector *xpath.Parsed     // restricted XPath, relative to the scope element
 	fields   []*xpath.Parsed   // one per <field>
 	attrs    []fieldAttrs      // the attributes each field can select (keydefaults.go)
+	path     []xname           // the selector, if it is child elements by name
+	steps    []fieldStep       // the fields that are one step (keydefaults.go)
 	ns       map[string]string // in-scope namespaces for the XPath
 	selNS    string            // resolved xpathDefaultNamespace for the selector (1.1)
 	fieldNS  []string          // resolved xpathDefaultNamespace per field (1.1)
@@ -351,6 +356,7 @@ type attrUse struct {
 
 // Schema is a compiled set of schema documents (the schema component model).
 type Schema struct {
+	uris       *xmltree.URIs // the namespaces of the schema documents, for the instances
 	version    Version
 	baseDir    string
 	files      *fsaccess.Guard // checks every schema document read from disk; nil: no check
@@ -448,6 +454,9 @@ type Schema struct {
 	// interrupt, set for one ValidateOptsCtx call, is polled for every
 	// element validated; a non-nil error cancels the validation.
 	interrupt func() error
+	// xpathInterrupt is interrupt for the XPath expressions of the schema: it
+	// leaves by a panic(canceled), for an error of a test is an answer there.
+	xpathInterrupt func() error
 	// nodeTypes records the schema type each validated node was assessed
 	// against, for ValidateNode's in-place annotation (bridge.go). nil on the
 	// Validate path, which annotates nothing — see noteNodeType.
@@ -484,10 +493,19 @@ type Schema struct {
 	// outermost one with a keyref (keytables.go).
 	icTables []icTable
 	icHost   *xmltree.Node
-	perCall  bool
+	// icIndexes are the indexes of icTables, by constraint (newHandedUp).
+	icIndexes map[xname]*icIndex
+	perCall   bool
+
+	// icVisible are two elements that no skip wildcard hides, nor what is above
+	// them (icNodeVisible): the node asked for last and its parent. Per call.
+	icVisible [2]*xmltree.Node
 
 	// memory holds callMemory of earlier validations (callmemory.go).
 	memory *sync.Pool
+	// hinted holds the Schema made last for an instance whose hints name other
+	// documents (withHints).
+	hinted *atomic.Pointer[hintedSchema]
 }
 
 // loadedDoc is one read of a schema document: its text, or why there is none.
@@ -538,6 +556,8 @@ type validateScratch struct {
 	nsNames  []xmltree.Name
 	// field is the array a field's node set is built in (fieldNodes).
 	field xpath.NodeSet
+	// targets is the array a selector's node set is built in (selected).
+	targets xpath.NodeSet
 	// declStack holds, for every element whose children are being
 	// validated (they nest), the declaration the content-model matcher
 	// matched each child by, in the children's order (see childModel.
@@ -605,6 +625,7 @@ type defaultAttr struct {
 	name  xname
 	value string
 	typ   Type
+	scope *xmltree.Node // the namespaces of the value, where it is a QName
 }
 
 // idTable records the ID/IDREF binding of one instance document: which element
@@ -619,9 +640,14 @@ type anonReg struct {
 	n      int
 }
 
+type idRef struct {
+	value string
+	at    *xmltree.Node // the attribute or element with the value
+}
+
 type idTable struct {
 	bound map[string]idBinding
-	refs  []string
+	refs  []idRef
 	// elementScope suppresses the cvc-id.2 uniqueness conflict. ID/IDREF are
 	// DOCUMENT-level constraints: XSLT 3.0 §24 gives them their own error
 	// (XTTE1555, "it is a type error if, when validating a DOCUMENT NODE,

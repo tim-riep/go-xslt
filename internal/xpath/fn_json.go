@@ -214,31 +214,71 @@ func serAdaptive(in Object, p serParams) (Object, error) {
 		if i > 0 {
 			b.WriteString(sep)
 		}
-		s, err := serAdaptiveItem(it, p)
-		if err != nil {
+		if err := serAdaptiveTo(&b, it, &p, 1); err != nil {
 			return nil, err
 		}
-		b.WriteString(s)
 	}
 	return NewString(b.String()), nil
 }
 
-// serAdaptiveSeq renders a map value or array member: a single item stands
+// serAdaptiveTo writes an item; what it holds goes straight into b.
+func serAdaptiveTo(b *strings.Builder, it Item, p *serParams, depth int) (err error) {
+	if depth > xmltree.MaxDepth {
+		return errJSNesting()
+	}
+	switch v := it.(type) {
+	case *Map:
+		b.WriteString("map{")
+		first := true
+		v.Range(func(k Item, val Object) bool {
+			if !first {
+				b.WriteByte(',')
+			}
+			first = false
+			if err = serAdaptiveTo(b, k, p, depth+1); err == nil {
+				b.WriteByte(':')
+				err = serAdaptiveSeq(b, val, p, depth)
+			}
+			return err == nil
+		})
+		b.WriteByte('}')
+		return err
+	case *Array:
+		b.WriteByte('[')
+		for i, m := range v.Members() {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			if err := serAdaptiveSeq(b, m, p, depth); err != nil {
+				return err
+			}
+		}
+		b.WriteByte(']')
+		return nil
+	}
+	s, err := serAdaptiveItem(it, *p)
+	b.WriteString(s)
+	return err
+}
+
+// serAdaptiveSeq writes a map value or array member: a single item stands
 // alone, anything else is parenthesised.
-func serAdaptiveSeq(o Object, p serParams) (string, error) {
+func serAdaptiveSeq(b *strings.Builder, o Object, p *serParams, depth int) error {
 	items := Items(o)
 	if len(items) == 1 {
-		return serAdaptiveItem(items[0], p)
+		return serAdaptiveTo(b, items[0], p, depth+1)
 	}
-	parts := make([]string, 0, len(items))
-	for _, it := range items {
-		s, err := serAdaptiveItem(it, p)
-		if err != nil {
-			return "", err
+	b.WriteByte('(')
+	for i, it := range items {
+		if i > 0 {
+			b.WriteByte(',')
 		}
-		parts = append(parts, s)
+		if err := serAdaptiveTo(b, it, p, depth+1); err != nil {
+			return err
+		}
 	}
-	return "(" + strings.Join(parts, ",") + ")", nil
+	b.WriteByte(')')
+	return nil
 }
 
 // serAdaptivePrefixes maps the well-known function namespaces to their
@@ -329,35 +369,10 @@ func serAdaptiveItem(it Item, p serParams) (string, error) {
 			}
 		}
 		return serNode(v, opts)
-	case *Map:
+	case *Map, *Array:
 		var b strings.Builder
-		b.WriteString("map{")
-		for i, k := range v.Keys() {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			ks, err := serAdaptiveItem(k, p)
-			if err != nil {
-				return "", err
-			}
-			vs, err := serAdaptiveSeq(v.Get(k), p)
-			if err != nil {
-				return "", err
-			}
-			b.WriteString(ks + ":" + vs)
-		}
-		b.WriteByte('}')
-		return b.String(), nil
-	case *Array:
-		parts := make([]string, 0, v.Size())
-		for _, m := range v.Members() {
-			s, err := serAdaptiveSeq(m, p)
-			if err != nil {
-				return "", err
-			}
-			parts = append(parts, s)
-		}
-		return "[" + strings.Join(parts, ",") + "]", nil
+		err := serAdaptiveTo(&b, it, &p, 1)
+		return b.String(), err
 	case *Function:
 		name := "(anonymous-function)"
 		if v.Name != "" {
@@ -608,7 +623,7 @@ func jsReadOptions(o Object) (jsOptions, error) {
 		return opts, err
 	} else if present {
 		switch d {
-		case "reject", "use-first", "use-last", "use-any":
+		case "reject", "use-first", "use-last":
 			opts.duplicates = d
 		default:
 			return opts, fmt.Errorf("err:FOJS0005: invalid value %q for option 'duplicates'", d)
@@ -1228,6 +1243,10 @@ func fnJSJSONDoc(ctx *Context, args []Object) (Object, error) {
 	if ctx == nil || ctx.Resolver == nil {
 		return nil, fmt.Errorf("err:FOUT1170: cannot retrieve %q (no resolver)", uri)
 	}
+	uri = resolveAgainstBase(ctx.StaticBase(), uri)
+	if strings.ContainsRune(uri, '#') {
+		return nil, fmt.Errorf("err:FOUT1170: json-doc URI %q contains a fragment identifier", uri)
+	}
 	s, ok := ctx.Resolver.ResolveText(uri)
 	if !ok {
 		return nil, fmt.Errorf("err:FOUT1170: cannot retrieve %q%s", uri, WhyMissing(ctx.Resolver))
@@ -1316,7 +1335,25 @@ func (p *serParams) conflict(xmlLike bool) error {
 // serNode writes one node, or reports what its output method cannot write. The
 // encoding is the caller's to check: it does not apply to the adaptive method
 // (Serialization 3.1 §10.1.3).
+// beginsContent reports whether an element, or text other than white space, is
+// among what n writes at the top: no DOCTYPE follows it (Serialization 3.1
+// §6.1.7, §7.4.6).
+func beginsContent(n *xmltree.Node) bool {
+	switch n.Kind {
+	case xmltree.KindElement:
+		return true
+	case xmltree.KindText:
+		return xmltree.TrimSpace(n.Value) != ""
+	case xmltree.KindDocument:
+		return slices.ContainsFunc(n.Children, beginsContent)
+	}
+	return false
+}
+
 func serNode(n *xmltree.Node, opts xmltree.SerializeOptions) (string, error) {
+	if opts.Method == "html" && !xmltree.HTMLVersion5(opts) && xmltree.HasC1Control(n) {
+		return "", fmt.Errorf("err:SERE0014: the html output method cannot represent a #x7F-#x9F character")
+	}
 	out, seen := xmltree.SerializeChecking(n, opts)
 	if seen {
 		if opts.Method == "html" {
@@ -1833,21 +1870,24 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		if n.Kind == xmltree.KindElement || n.Kind == xmltree.KindDocument {
 			opts.DoctypePublic, opts.DoctypeSystem = "", "" // before the first element
 		}
+		if beginsContent(n) {
+			opts.NoHTML5Doctype = true
+		}
 	}
 	// The atomic values and the separators are strings, which steps 3 and 4
 	// make text nodes: a "&" in them is written as a node's is.
-	text := ""
+	var text strings.Builder
 	flush := func() {
-		if text != "" {
-			write(xmltree.NewText(text))
-			text = ""
+		if text.Len() > 0 {
+			write(xmltree.NewText(text.String()))
+			text.Reset()
 		}
 	}
 	prevAtomic := false
 	for i, it := range items {
 		_, isNode := it.(*xmltree.Node)
 		if i > 0 && (p.hasItemSep || (prevAtomic && !isNode)) {
-			text += sep
+			text.WriteString(sep)
 		}
 		prevAtomic = !isNode
 		switch n := it.(type) {
@@ -1865,7 +1905,7 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		case *Map, *Function:
 			return nil, fmt.Errorf("err:SENR0001: cannot serialize a %T with method %q", it, p.method)
 		default:
-			text += itemString(it)
+			text.WriteString(itemString(it))
 		}
 	}
 	flush()
@@ -1931,7 +1971,9 @@ func jsWriteValue(b *strings.Builder, o Object, p *serParams, e jsEmitOpts) erro
 	switch v := o.(type) {
 	case *Map:
 		inner := e
-		inner.depth++
+		if inner.depth++; inner.depth > xmltree.MaxDepth {
+			return errJSNesting()
+		}
 		b.WriteByte('{')
 		// Distinct map keys whose string values coincide (an xs:QName and a
 		// string, say) would give two members of one name, which is an error
@@ -1974,7 +2016,9 @@ func jsWriteValue(b *strings.Builder, o Object, p *serParams, e jsEmitOpts) erro
 		return nil
 	case *Array:
 		inner := e
-		inner.depth++
+		if inner.depth++; inner.depth > xmltree.MaxDepth {
+			return errJSNesting()
+		}
 		b.WriteByte('[')
 		for i, m := range v.Members() {
 			if i > 0 {
@@ -2945,4 +2989,8 @@ func serCheckDocument(items []Item, p *serParams) error {
 		return fmt.Errorf("err:SEPM0004: a document with doctype-system or standalone is a single element without text beside it")
 	}
 	return nil
+}
+
+func errJSNesting() error {
+	return fmt.Errorf("err:XPDY0130: maps and arrays nested more than %d levels deep cannot be serialized", xmltree.MaxDepth)
 }

@@ -20,11 +20,13 @@ res := engine.Transform(engine.Request{
 | `Stylesheet` | The XSLT source text. A top-level `xsl:package` is accepted as well as `xsl:stylesheet`. |
 | `Source` | The source document as text. It may be empty when `InitialTemplate` is set. |
 | `Params` | Values for global `xsl:param`s, by name: `"local"` for a parameter of that name in any namespace, `"{uri}local"` for exactly one. Values for `static="yes"` parameters count when the stylesheet is compiled. Values are strings; one that cannot be converted to the declared type of its parameter is the error XTTE0590. |
-| `ParamExprs` | Values for global `xsl:param`s as XPath expressions, so they can be typed: `"5"`, `"xs:date('2026-01-31')"`, `"map{'a': 1}"`, `"parse-xml('<x/>')"`. Evaluated without a context item; an expression that does not evaluate, or whose value does not match the declared type, is reported as an error. A name here wins over `Params`. |
-| `InitialTemplate` | The name of a template to start with, instead of applying templates to the source document. |
+| `ParamExprs` | Values for global `xsl:param`s as XPath expressions, so they can be typed: `"5"`, `"xs:date('2026-01-31')"`, `"map{'a': 1}"`, `"parse-xml('<x/>')"`. Evaluated without a context item; an expression that does not evaluate, or whose value does not match the declared type, is reported as an error. No file is read for one: `doc()` finds nothing there. A name here wins over `Params`. |
+| `InitialTemplate` | The name of a template to start with, instead of applying templates to the source document: `"local"`, `"{uri}local"`, or `"xsl:initial-template"`. |
 | `BaseDir` | The directory against which relative URIs are resolved: `xsl:import`, `xsl:include`, `document()`, `fn:doc`, `fn:unparsed-text`, collections and `xsl:result-document`. Empty means no file is read. |
 | `StylesheetURI` | The file path or URI `Stylesheet` was read from. It becomes `fn:static-base-uri()`, and relative references in its expressions, such as `doc('x.xml')`, resolve against it. `BaseDir`, which should be its directory, stays the base of `xsl:import`, `xsl:include` and result documents, and what may be read. Empty means the static base URI is `BaseDir`. |
 | `SourceURI` | The file path or URI `Source` was read from. It becomes the document URI and base URI of the source document (`fn:document-uri`, `fn:base-uri`, and what relative references taken from it, such as `document(@href)`, resolve against). `BaseDir` stays the base of the stylesheet. Empty means the source is parsed against `BaseDir` and has no document URI. |
+| `Packages` | The library packages `xsl:use-package` can find. See [Library packages](#library-packages). |
+| `EncodeOutput` | `TransformTo` writes the octets of the output encoding instead of UTF-8. |
 | `Security` | Which files and network resources the run may read. See [Security](/guide/security). |
 | `Features` | Optional XSLT 3.0 features: schema awareness, XSLT 1.0 compatibility, strict streaming. See [Features](/reference/engine#features). |
 | `Limits` | How many instructions the run may execute and how deeply it may nest. See [Resource limits](/guide/security#resource-limits). |

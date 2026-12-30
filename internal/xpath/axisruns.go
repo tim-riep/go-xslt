@@ -104,6 +104,10 @@ func (n *PathExpr) isAxisRun(ctx *Context) bool {
 	return true
 }
 
+// YesNo reports whether p, as a predicate, is known to select by its effective
+// boolean value, never by position.
+func (p *Parsed) YesNo() bool { return yesNo(p.root) }
+
 // yesNo reports whether e, as a predicate, is known to select by its
 // effective boolean value: its value is never a number.
 func yesNo(e Expr) bool {
@@ -330,7 +334,7 @@ func (r *axisRun) build(ctx *Context, siblings bool) bool {
 				k++
 			}
 		}
-	case !siblings:
+	case !siblings && len(kept) > 0: // (none in the whole tree: every part is empty)
 		if !numbered || kept[0].Root() != r.anchor {
 			return false
 		}
@@ -618,4 +622,46 @@ func (s *ArgStack) runningSum(ns NodeSet) (float64, bool) {
 		return 0, false
 	}
 	return r.sums[len(ns)-1], true
+}
+
+// maxWider bounds the nodes widerPart compares.
+const maxWider = 8
+
+// widerPart is the union of a part of a run's list and the few nodes that come
+// right before or behind it there, a wider part of the list:
+// preceding-sibling::x | . and preceding-sibling::x/@n | @n, the running total
+// up to and with the focus node.
+func (s *ArgStack) widerPart(l, r NodeSet, ctx *Context) (NodeSet, bool) {
+	if s == nil || s.runs == nil || disableLazy {
+		return nil, false
+	}
+	if len(l) < len(r) {
+		l, r = r, l
+	}
+	if len(r) == 0 || len(r) > maxWider {
+		return nil, false
+	}
+	run, at := s.runOf(l)
+	if run == nil {
+		return nil, false
+	}
+	all := run.nodes
+	from, to := at, at+len(l)
+	switch {
+	case to+len(r) <= len(all) && all[to] == r[0]:
+		to += len(r)
+		l = all[to-len(r) : to]
+	case from >= len(r) && all[from-1] == r[len(r)-1]:
+		from -= len(r)
+		l = all[from : from+len(r)]
+	default:
+		return nil, false
+	}
+	for i, n := range r {
+		if l[i] != n {
+			return nil, false
+		}
+	}
+	ctx.noteNodeCut(all)
+	return all[from:to:to], true
 }

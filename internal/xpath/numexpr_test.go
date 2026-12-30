@@ -15,7 +15,7 @@ func TestNumberExpressionsMatchSteps(t *testing.T) {
 	ns := mapNS{"xs": nsXS, "map": nsMap, "array": nsArray}
 	r := rand.New(rand.NewSource(81))
 	leaves := []string{"1", "2", "0", "-1", "7", "100", "3000", "9223372036854775807", "-9223372036854775808", "(-9223372036854775807 - 1)", "4611686018427387904",
-		"2.5", "1e0", "xs:short(5)", "xs:unsignedByte(200)", "()", "'a'", "xs:untypedAtomic('4')", "xs:date('2020-01-02')", "xs:dayTimeDuration('P1D')", "$i", "$d", "(1, 2)", "9223372036854775808", "true()", "xs:float(3)", "last()", "position()",
+		"2.5", "0.1", "-1.25", "0.0", "922337203685477580.7", "0.000000000000000001", "xs:decimal('9007199254740993.5')", "(1 div 3)", "1e0", "xs:short(5)", "xs:unsignedByte(200)", "()", "'a'", "xs:untypedAtomic('4')", "xs:date('2020-01-02')", "xs:dayTimeDuration('P1D')", "$i", "$d", "(1, 2)", "9223372036854775808", "true()", "xs:float(3)", "last()", "position()",
 		"@a", "child::b", "child::c", "child::*", "@none", "$n", "$n/c", "1.5e0", "xs:double('NaN')", "-0e0", "1e308", "string(child::b)", "child::comment()"}
 	doc, err := xmltree.Parse(`<r a="12"><b>2.5</b><c>x</c><!--3--></r>`)
 	if err != nil {

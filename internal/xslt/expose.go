@@ -182,6 +182,24 @@ func packageExposure(decls []*xmltree.Node, overrides map[*xmltree.Node]bool) (m
 		return acceptTokenMatches(r.el, t.text, comp)
 	}
 
+	names := byLocal(comps)
+	// What names no wildcard, by the local part of the name; in document order.
+	type namedRule struct {
+		r rule
+		t exposeToken
+	}
+	named, wild := map[string][]namedRule{}, []namedRule(nil)
+	for _, r := range rules {
+		for _, t := range r.tokens {
+			if t.wildcard != 0 {
+				wild = append(wild, namedRule{r, t})
+			} else {
+				k := tokenLocal(t.text)
+				named[k] = append(named[k], namedRule{r, t})
+			}
+		}
+	}
+
 	// XTSE3020: every explicit token must select at least one component.
 	for _, r := range rules {
 		for _, t := range r.tokens {
@@ -189,8 +207,8 @@ func packageExposure(decls []*xmltree.Node, overrides map[*xmltree.Node]bool) (m
 				continue
 			}
 			found := false
-			for _, comp := range comps {
-				if matches(r, t, comp) {
+			for _, comp := range names[tokenLocal(t.text)] {
+				if matches(r, t, *comp) {
 					found = true
 					break
 				}
@@ -205,19 +223,19 @@ func packageExposure(decls []*xmltree.Node, overrides map[*xmltree.Node]bool) (m
 	implicitOut := map[string]string{}
 	for _, comp := range comps {
 		var explicit, partial, all string
-		for _, r := range rules { // document order: the last match wins
-			for _, t := range r.tokens {
-				if !matches(r, t, comp) {
-					continue
-				}
-				switch t.wildcard {
-				case 0:
-					explicit = r.vis
-				case 1:
-					partial = r.vis
-				default:
-					all = r.vis
-				}
+		// Document order: the last match wins.
+		for _, n := range named[comp.local()] {
+			if matches(n.r, n.t, comp) {
+				explicit = n.r.vis
+			}
+		}
+		for _, n := range wild {
+			switch {
+			case !matches(n.r, n.t, comp):
+			case n.t.wildcard == 1:
+				partial = n.r.vis
+			default:
+				all = n.r.vis
 			}
 		}
 		declared := ""
@@ -372,41 +390,23 @@ func checkOwnAbstract(roots []*xmltree.Node) error {
 // abstract — any other accepted visibility is an invalid combination that
 // counts as no match (accept-911) — and with no usable accept it becomes
 // hidden (accept-910). stated reports whether an accept applied.
-func acceptFinal(use *xmltree.Node, comp pkgComponent) (final string, stated bool) {
+func acceptFinal(rules *acceptRules, comp pkgComponent) (final string, stated bool) {
 	explicit, partial, all := "", "", ""
-	for _, ac := range elementChildren(use) {
-		if ac.Space() != NS || ac.Local() != "accept" {
+	for _, t := range rules.named[comp.local()] {
+		if acceptKindMatches(t.ac, comp) && acceptTokenMatches(t.ac, t.tok, comp) {
+			explicit = t.vis
+		}
+	}
+	for _, t := range rules.wild {
+		// (a wildcard that would give a visibility the component cannot have is
+		// taken not to match, XTSE3040)
+		if !acceptKindMatches(t.ac, comp) || !acceptTokenMatches(t.ac, t.tok, comp) || !visibilityCompatible(comp.visibility, t.vis) {
 			continue
 		}
-		vis := xmltree.TrimSpace(attrOr(ac, "visibility", ""))
-		if !acceptMatches(ac, comp) {
-			continue
-		}
-		// The most specific token of this accept that matches decides its class.
-		class := 3
-		for _, tok := range xmltree.Fields(attrOr(ac, "names", "")) {
-			if !acceptTokenMatches(ac, tok, comp) {
-				continue
-			}
-			if isWildcardToken(tok) && !visibilityCompatible(comp.visibility, vis) {
-				continue // then the wildcard is taken not to match (XTSE3040)
-			}
-			switch {
-			case tok == "*":
-				class = min(class, 2)
-			case isWildcardToken(tok):
-				class = min(class, 1)
-			default:
-				class = 0
-			}
-		}
-		switch class {
-		case 0:
-			explicit = vis
-		case 1:
-			partial = vis
-		case 2:
-			all = vis
+		if t.tok == "*" {
+			all = t.vis
+		} else {
+			partial = t.vis
 		}
 	}
 	final = explicit

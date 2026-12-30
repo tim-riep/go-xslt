@@ -209,9 +209,17 @@ func nodeTypedItems(n *xmltree.Node) ([]Item, bool) {
 	toks := xmltree.Fields(n.StringValue())
 	out := make([]Item, 0, len(toks))
 	for _, tok := range toks {
-		a, err := CastTo(tok, at)
-		if err != nil {
-			return nil, false
+		var a *Atomic
+		if at == XSqname || at == XSnotation {
+			var ok bool
+			if a, ok = qnameOfNode(n, tok, at); !ok {
+				return nil, false
+			}
+		} else {
+			var err error
+			if a, err = CastTo(tok, at); err != nil {
+				return nil, false
+			}
 		}
 		// Each item carries the list's ITEM TYPE identity, not just its
 		// primitive — the same fact SchemaType carries for a non-list node,

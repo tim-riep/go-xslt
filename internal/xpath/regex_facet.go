@@ -93,6 +93,7 @@ type patternDFA struct {
 	ascii   [utf8.RuneSelf]uint8
 	from    []rune // the first characters of the ranges from 0x80 on
 	class   []uint8
+	done    int // a state nothing leaves, 0 for none (findDone)
 }
 
 const (
@@ -123,8 +124,8 @@ func (d *patternDFA) match(v string) (ok, known bool) {
 			}
 			c = d.class[lo-1]
 		}
-		if s = int(d.next[s*d.classes+int(c)]); s == 0 {
-			return false, true
+		if s = int(d.next[s*d.classes+int(c)]); s == 0 || s == d.done {
+			return s != 0, true
 		}
 	}
 	return d.accept[s], true

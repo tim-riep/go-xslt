@@ -289,7 +289,7 @@ func (n *fegInstr) run(eng *engine, r rt, out *xmltree.Node, value *valueList) e
 		if err != nil {
 			return err
 		}
-		if coll, err = xpath.ResolveCollator(s); err != nil {
+		if coll, err = xpath.ResolveCollator(absCollation(n.el, s)); err != nil {
 			return errAt(n.el, "err:XTDE1110: unsupported collation %q", s)
 		}
 	} else {
@@ -644,6 +644,7 @@ func (n *fegInstr) fegFormAdjacent(eng *engine, pop []*xmltree.Node, coll func(a
 	var gs fegGroups
 	var curKey []*xpath.Atomic
 	var last *xpath.Atomic // the one of curKey, if there is only one
+	var one [1]*xpath.Atomic
 	size := len(pop)
 	for i, node := range pop {
 		v, err := eng.eval(n.key, n.el, rt{node: node, pos: i + 1, size: size})
@@ -660,16 +661,14 @@ func (n *fegInstr) fegFormAdjacent(eng *engine, pop []*xmltree.Node, coll func(a
 			if last == nil || !xpath.SameGroupingKey(a, last, coll) {
 				cur := gs.run(pop, i)
 				cur.key, cur.hasKey = a, true
-				last, curKey = a, nil
+				one[0] = a
+				last, curKey = a, one[:]
 			}
 			continue
 		}
 		atoms, err := atomsOf(v)
 		if err != nil {
 			return nil, err
-		}
-		if last != nil {
-			curKey, last = []*xpath.Atomic{last}, nil
 		}
 		// group-adjacent requires exactly one grouping-key item (XTTE1100) —
 		// unless composite="yes", where the whole sequence is one key.
@@ -679,7 +678,10 @@ func (n *fegInstr) fegFormAdjacent(eng *engine, pop []*xmltree.Node, coll func(a
 		if i == 0 || !sameFegKey(atoms, curKey, coll) {
 			cur := gs.run(pop, i)
 			cur.key, cur.hasKey = fegKeyObject(atoms, n.composite), true
-			curKey = atoms
+			curKey, last = atoms, nil
+			if !n.composite {
+				last = atoms[0]
+			}
 		}
 	}
 	gs.end(pop, size)

@@ -1,6 +1,8 @@
 package xslt
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -97,6 +99,7 @@ func init() {
 				continue
 			}
 			if a == "use-accumulators" {
+				c.accUsers = append(c.accUsers, el)
 				// Accumulator names are compared as EXPANDED names, so two
 				// declarations naming the same accumulators through different
 				// prefixes agree, and two naming different namespaces do not
@@ -222,10 +225,16 @@ func checkModeNames(r *xmltree.Node, known func(name string) bool) error {
 		if el.Kind == xmltree.KindElement && isDataElement(el) {
 			return nil
 		}
-		if el.Kind == xmltree.KindElement && el.Space() == NS {
+		if el.Kind == xmltree.KindElement && el.Space() != NS {
+			if m, ok := el.Attr(NS, "default-mode"); ok {
+				if err := check(el, defaultModeName(el, m)); err != nil {
+					return err
+				}
+			}
+		} else if el.Kind == xmltree.KindElement {
 			// @default-mode names a mode as well, used or not.
-			if m, ok := el.AttrLocal("default-mode"); ok && xmltree.TrimSpace(m) != "#unnamed" {
-				if err := check(el, resolveModeName(el, xmltree.TrimSpace(m))); err != nil {
+			if m, ok := el.AttrLocal("default-mode"); ok {
+				if err := check(el, defaultModeName(el, m)); err != nil {
 					return err
 				}
 			}
@@ -271,6 +280,14 @@ func checkModeNames(r *xmltree.Node, known func(name string) bool) error {
 		return nil
 	}
 	return walk(r)
+}
+
+// defaultModeName is the mode a default-mode attribute of el names, "" the unnamed one.
+func defaultModeName(el *xmltree.Node, m string) string {
+	if m = xmltree.TrimSpace(m); m == "#unnamed" {
+		return ""
+	}
+	return resolveModeName(el, m)
 }
 
 // knownModeName reports whether mode (already resolved to Clark form, or the
@@ -422,8 +439,10 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 // minimal match Context of staticMatchCtx and the memo of matchingTemplates.
 type patState struct {
 	made   *xmltree.Node        // the tree bodyValue collected its value in, nil if in none (runTemplate)
+	frag   *xmltree.Node        // a collector that has done its work, for the next (takeFrag)
 	trys   int                  // the xsl:try whose content is being evaluated
 	failed *failedVar           // the last one read within an xsl:try that does not contain its declaration
+	iter   []*VarDef            // the parameters of the xsl:iterate being carried out
 	next   *itrNext             // of an xsl:next-iteration that has been carried out, for the next one
 	colls  map[string]collation // by the value of default-collation (defaultCollation)
 	ctx    xpath.Context
@@ -441,7 +460,7 @@ type patState struct {
 	pool []*evalScratch
 	// copied is copiedScope's memo (nothing to do with patterns: the
 	// engine struct is full).
-	copied copiedNS
+	copied copiedScopes
 	// order is sortOrder's array.
 	order []int
 	// sorted is what an xsl:for-each sorted last.
@@ -459,6 +478,11 @@ type patState struct {
 	// varKeys are the keys of variables in a namespace (varKey), by a hash of the name;
 	// nil until there is one.
 	varKeys *[varKeySlots]varKeyOf
+	current struct { // the value of current() for node
+		node *xmltree.Node
+		set  xpath.Object
+	}
+	texts xmltree.TextArena // of the final result (appendLiteralText)
 }
 
 // patArgs is the run's argument stack for matching patterns: besides the
@@ -469,6 +493,7 @@ func (eng *engine) patArgs() *xpath.ArgStack {
 	if st.args == nil {
 		st.args = xpath.NewArgStack()
 		st.args.ShareTreeIDs(eng.treeIDs())
+		st.args.ShareCallDepth(&eng.budget.calls)
 	}
 	return st.args
 }
@@ -701,7 +726,8 @@ func patternAnswer(ok bool, err error) (bool, error) {
 	if err == nil {
 		return ok, nil
 	}
-	if msg := err.Error(); strings.Contains(msg, "XTDE0640") || strings.Contains(msg, "XPDY0130") {
+	if msg := err.Error(); strings.Contains(msg, "XTDE0640") || strings.Contains(msg, "XPDY0130") ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false, err
 	}
 	return false, nil

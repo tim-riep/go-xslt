@@ -68,6 +68,15 @@ type nameTable struct {
 	// the input: a stream reader's window must not be held on to.
 	intern func(string) string
 
+	// The namespace scopes made last. Many documents declare the same prefixes on
+	// one element after the other (knownScope).
+	scopes    [4]nsScope
+	nextScope uint8
+	again     bool // knownScope had an answer for this tag
+	// misses counts the elements since its last answer: where hardly one
+	// declares what another did, only one in four of them is remembered.
+	misses uint32
+
 	mem *ParseMemory // what the table is made of, if its names are not kept
 }
 
@@ -255,4 +264,84 @@ func (n *nameTable) share(k *knownName, space, prefix string) *Name {
 	s.Name = Name{Local: k.name.Local, Space: space, Prefix: prefix}
 	s.next, k.all = k.all, s
 	return &s.Name
+}
+
+// An nsScope is the scope an element with the declarations decls has below one
+// of the scope numbered parent. frame is never changed once it is here.
+type nsScope struct {
+	parent, scope uint32 // (0: none)
+	def           string
+	frame         map[string]string
+	decls         []*Node
+}
+
+// knownScope returns the scope made before for the declarations of the tag just
+// read, in this order, below the scope parent, nil if there is none.
+func (t *tokenizer) knownScope(parent uint32) *nsScope {
+	n, attrs := &t.names, t.attrs
+	n.again = false
+	n.misses++
+	if t.twice != nil || n.misses&255 >= 64 {
+		return nil
+	}
+next:
+	for i := range n.scopes {
+		s := &n.scopes[i]
+		if s.parent != parent {
+			continue
+		}
+		k := 0
+		for j := range attrs {
+			a := &attrs[j]
+			local := ""
+			if a.Name.Space == "xmlns" {
+				local = a.Name.Local
+			} else if a.Name.Space != "" || a.Name.Local != "xmlns" {
+				continue
+			}
+			if k == len(s.decls) || s.decls[k].NameRef.Local != local || s.decls[k].Value != a.Value {
+				continue next
+			}
+			k++
+		}
+		if k == len(s.decls) {
+			n.again, n.misses = true, 0
+			return s
+		}
+	}
+	return nil
+}
+
+// noteScope files the scope of an element that declares decls, or has begun to:
+// it is called for each of them.
+func (n *nameTable) noteScope(parent uint32, decls []*Node, frame map[string]string, def string, scope uint32) {
+	if n.misses&255 >= 64 {
+		return
+	}
+	s := &n.scopes[n.nextScope&3]
+	if s.scope != scope {
+		n.nextScope++
+		s = &n.scopes[n.nextScope&3]
+	}
+	s.parent, s.scope, s.def, s.frame, s.decls = parent, scope, def, frame, decls
+}
+
+// nodes makes the namespace nodes of one more element with the scope s, from the
+// slabs of the document.
+func (s *nsScope) nodes(slab *[]Node, ptrs *[]*Node) []*Node {
+	n := len(s.decls)
+	if len(*slab) < n {
+		*slab = make([]Node, max(n, nodeSlabSize))
+	}
+	if len(*ptrs) < n {
+		*ptrs = make([]*Node, max(n, ptrSlabSize))
+	}
+	nodes, out := (*slab)[:n], (*ptrs)[:n:n]
+	*slab, *ptrs = (*slab)[n:], (*ptrs)[n:]
+	for i := range nodes {
+		d := s.decls[i]
+		nodes[i].Kind, nodes[i].NameRef, nodes[i].Value = KindNamespace, d.NameRef, d.Value
+		out[i] = &nodes[i]
+	}
+	return out
 }

@@ -48,6 +48,7 @@ func (eng *engine) suppliedValue(vd *VarDef) (v xpath.Object, ok bool, err error
 // by expanded name.
 type suppliedParams struct {
 	selects map[string]string
+	results map[string]xpath.Object
 	docs    map[string]*xmltree.Document
 	values  map[string]xpath.Object
 }

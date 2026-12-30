@@ -327,7 +327,12 @@ func (l *lexer) bracedName() error {
 			break
 		}
 	}
-	l.push(tName, l.src[start:l.pos])
+	name := l.src[start:l.pos]
+	// The URI is white space normalized (XPath 3.1 §2.1).
+	if end := strings.IndexByte(name, '}'); strings.ContainsAny(name[:end], " \t\r\n") {
+		name = "Q{" + strings.Join(xmltree.Fields(name[2:end]), " ") + name[end:]
+	}
+	l.push(tName, name)
 	return nil
 }
 

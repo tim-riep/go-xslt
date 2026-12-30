@@ -163,6 +163,19 @@ func (p *parser) parseSingleType() (*SeqType, error) {
 
 // parseItemType parses ItemType[81].
 func (p *parser) parseItemType() (ItemType, error) {
+	if p.cur().kind == tName && p.peekKind(1) != tLParen {
+		return p.parseItemTypeKind() // (a name: nothing is nested in it)
+	}
+	p.depth++
+	if p.depth > maxParseDepth {
+		return ItemType{}, errParseDepth()
+	}
+	it, err := p.parseItemTypeKind()
+	p.depth--
+	return it, err
+}
+
+func (p *parser) parseItemTypeKind() (ItemType, error) {
 	if p.cur().kind == tLParen {
 		// ParenthesizedItemType
 		p.next()
@@ -1591,7 +1604,7 @@ func CheckDeclaredType(src string, ctx *Context) error {
 		return err
 	}
 	if it := &st.Item; !st.Empty && it.Kind == itAtomic && it.Atom == XSanyAtomicType && it.AtomPrefix != "" &&
-		it.AtomPrefix != "xs" && schemaLookupOf(ctx) == nil && !strings.Contains(src, "anyAtomicType") {
+		it.AtomPrefix != "xs" && it.SchemaType == nil && !strings.Contains(src, "anyAtomicType") {
 		return fmt.Errorf("err:XPST0051: %q is not a known type", src)
 	}
 	return nil
@@ -1703,7 +1716,7 @@ func coerceFunctionItem(fn *Function, want ItemType, ctx *Context) *Function {
 	return &Function{
 		Arity: fn.Arity, Name: fn.Name, NS: fn.NS,
 		Typed: true, Params: want.FuncParams, Ret: want.FuncReturn,
-		Call: func(args []Object) (Object, error) {
+		Call: counted(ctx, func(args []Object) (Object, error) {
 			conv := make([]Object, len(args))
 			for i, a := range args {
 				conv[i] = a
@@ -1727,7 +1740,7 @@ func coerceFunctionItem(fn *Function, want ItemType, ctx *Context) *Function {
 				return cv, nil
 			}
 			return res, nil
-		},
+		}),
 	}
 }
 

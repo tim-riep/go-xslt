@@ -343,7 +343,7 @@ func (t *SimpleTypeView) Documentation() []Documentation {
 // of its item type are on ItemType.
 func (t *SimpleTypeView) Facets() Facets {
 	var f Facets
-	for s, n := t.t, 0; s != nil && n < 64; s, n = s.base, n+1 {
+	for s, n := t.t, 0; s != nil && n < maxDerivation; s, n = s.base, n+1 {
 		fs := &s.facets
 		if f.Length == nil && fs.hasLength {
 			v := fs.length
@@ -486,7 +486,7 @@ func (t *SimpleTypeView) MemberTypes() []TypeDefinitionView {
 // Enumeration are the enumeration facet values declared along the restriction
 // chain (the nearest step that declares any), in document order.
 func (t *SimpleTypeView) Enumeration() []string {
-	for s, n := t.t, 0; s != nil && n < 64; s, n = s.base, n+1 {
+	for s, n := t.t, 0; s != nil && n < maxDerivation; s, n = s.base, n+1 {
 		if s.facets.hasEnum {
 			return append([]string{}, s.facets.enumeration...)
 		}
@@ -550,7 +550,7 @@ func (t *ComplexTypeView) Mixed() bool { return t.t.kind == contentMixed }
 // SimpleContent is the simple type of the character content, nil unless the
 // type has simple content (it then includes what the type inherits).
 func (t *ComplexTypeView) SimpleContent() *SimpleTypeView {
-	for c, n := t.t, 0; c != nil && n < 64; n++ {
+	for c, n := t.t, 0; c != nil && n < maxDerivation; n++ {
 		if c.kind == contentSimple && c.simpleType != nil {
 			return t.v.simple(c.simpleType)
 		}

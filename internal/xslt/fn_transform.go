@@ -30,7 +30,6 @@ import (
 // All private helpers in this file are prefixed with "xf".
 
 func init() {
-	xsltExtraArity["transform"] = [2]int{1, 1}
 	xsltFuncs["transform"] = func(eng *engine, args []xpath.Object, env *evalEnv) (xpath.Object, bool, error) {
 		opts, err := xfOptsArg(args)
 		if err != nil {
@@ -202,7 +201,7 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 		}
 		src, selfPath = text, xfFinalizeSelfPath(uri, host)
 	case xfHas(opts, form+"-text"):
-		src = xfString(opts, form+"-text")
+		src = xmltree.Decoded(xfString(opts, form+"-text"))
 		// No inherent base at all for bare stylesheet text: only an explicit
 		// stylesheet-base-uri gives it one (fn-transform-18/22); with
 		// neither, selfPath stays "" — genuinely unresolved, so a relative

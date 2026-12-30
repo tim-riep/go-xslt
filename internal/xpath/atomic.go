@@ -2,6 +2,8 @@ package xpath
 
 import (
 	"fmt"
+	"iter"
+	"maps"
 	"math"
 	"math/big"
 	"strconv"
@@ -100,6 +102,9 @@ var atomTypeByLocal = func() map[string]AtomType {
 	m["error"] = XSerror     // empty value space: constructor of () → (), else error
 	return m
 }()
+
+// AtomTypeNames yields the local names of the built-in atomic types.
+func AtomTypeNames() iter.Seq[string] { return maps.Keys(atomTypeByLocal) }
 
 // AtomTypeByName resolves an "xs:"-prefixed (or bare) local type name.
 func AtomTypeByName(name string) (AtomType, bool) {
@@ -231,7 +236,14 @@ func (a *Atomic) withSchemaType(n *xmltree.SchemaTypeName) *Atomic {
 
 // --- constructors -----------------------------------------------------------
 
-func NewString(s string) *Atomic  { return &Atomic{T: XSstring, s: s} }
+func NewString(s string) *Atomic { return &Atomic{T: XSstring, s: s} }
+
+// SetString makes a, which nobody has seen yet, the xs:string s.
+func SetString(a *Atomic, s string) *Atomic {
+	a.T, a.s = XSstring, s
+	return a
+}
+
 func NewUntyped(s string) *Atomic { return &Atomic{T: XSuntypedAtomic, s: s} }
 func NewAnyURI(s string) *Atomic  { return &Atomic{T: XSanyURI, s: s} }
 func NewDouble(f float64) *Atomic { return &Atomic{T: XSdouble, f: f} }
@@ -258,10 +270,11 @@ func NewFloat(f float64) *Atomic { return &Atomic{T: XSfloat, f: float64(float32
 // "1 to 1000" materialized inside a predicate for every item
 // (normalize-unicode-008 evaluates $lines[position()=1 to 1000] over ~18,000
 // lines: 18 million integers).
-var smallInts = func() [1040]*Atomic {
-	var t [1040]*Atomic
+// They are one array outside the heap: 1040 objects were made at every start
+// and marked by every garbage collection.
+var smallInts = func() (t [1040]Atomic) {
 	for i := range t {
-		t[i] = &Atomic{T: XSinteger, f: math.Float64frombits(uint64(int64(i) - 16))}
+		t[i].T, t[i].f = XSinteger, math.Float64frombits(uint64(int64(i)-16))
 	}
 	return t
 }()
@@ -269,8 +282,8 @@ var smallInts = func() [1040]*Atomic {
 // smallIntItems are they as items: a short range is a part of it (smallRange), like
 // every sequence handed out never written to.
 var smallIntItems = func() (items [len(smallInts)]Item) {
-	for i, a := range smallInts {
-		items[i] = a
+	for i := range smallInts {
+		items[i] = &smallInts[i]
 	}
 	return items
 }()

@@ -331,6 +331,9 @@ func weekInMonth(tm time.Time) int {
 // the presentation part ([Y9,999,*] → 2,012; format-date-030/031). Widths
 // of zero or min > max are FOFD1340 (format-date-048, millisecs-902/903/904).
 // wmin/wmax are 0 when unspecified ('*' or absent).
+// maxWidth bounds the width a picture asks for: the text is that long.
+const maxWidth = 100000
+
 func splitWidthModifier(rest string) (mod string, wmin, wmax int, err error) {
 	mod = rest
 	k := strings.LastIndexByte(rest, ',')
@@ -347,6 +350,12 @@ func splitWidthModifier(rest string) (mod string, wmin, wmax int, err error) {
 		if e != nil || p == "" {
 			// "the last comma is treated as introducing the width modifier" (F&O 3.1 §9.8.4.1)
 			return "", 0, 0, fmt.Errorf("err:FOFD1340: invalid width modifier %q", rest[k:])
+		}
+		if n > maxWidth {
+			if i == 0 {
+				return "", 0, 0, fmt.Errorf("err:XPDY0130: width modifier %q asks for more than %d characters", rest[k:], maxWidth)
+			}
+			n = maxWidth
 		}
 		if n == 0 {
 			return "", 0, 0, fmt.Errorf("err:FOFD1340: zero width modifier")

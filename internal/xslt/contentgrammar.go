@@ -57,12 +57,7 @@ var bodySteps = []contentStep{{body: true, many: true}}
 // sequenceSet is the set of what a sequence constructor may hold: any element of
 // another namespace, sequenceInstructions, and an element that XSLT does not
 // have, which is reported as such elsewhere.
-func sequenceSet() elemSet {
-	set := elemSetOf(sequenceInstructions)
-	set.add(notXSLT.id)
-	set.add(unknownXSLT.id)
-	return set
-}
+func sequenceSet() elemSet { return bodySteps[0].set }
 
 // parseContentSummary takes a summary of contentSummaries apart.
 func parseContentSummary(s string) []contentStep {

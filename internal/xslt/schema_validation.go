@@ -630,18 +630,10 @@ func (eng *engine) validateNodeAgainst(req *valRequest, n *xmltree.Node, docScop
 		return errAt(req.el, "err:XTTE1512: no matching top-level declaration for %s in the in-scope schema components",
 			clarkName(target.QName()))
 	}
-	if !strict && !declaredTopLevel(sch, target) {
-		// LAX with no matching top-level declaration: no validation episode
-		// happens at all, so the nodes keep the annotation they already had.
-		//
-		// §3.3's "if no validation is performed for a node ... the node is
-		// annotated as xs:anyType" is about a node left unassessed WITHIN an
-		// episode — "which can happen when the SCHEMA specifies lax or skip
-		// validation for that node or for a subtree", i.e. a processContents
-		// wildcard. It does not turn an episode that never found anything to
-		// assess into one that annotates everything: stream-013/non-stream-013
-		// declare validation="lax" with no schema imported at all and assert
-		// that the result is still element(*, xs:untyped)+.
+	if !strict && sch == builtinSchemaComponents() {
+		// The stylesheet has no schema: there is nothing to validate against, neither
+		// for the element nor below it, and it stays untyped (stream-013,
+		// si-result-document-024), as in a processor that is not schema-aware.
 		return nil
 	}
 	if err := sch.ValidateNode(target, xsd.NodeValidateOptions{Strict: strict, Document: docScope, LenientEntities: true}); err != nil {

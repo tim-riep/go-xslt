@@ -1,6 +1,7 @@
 package xslt
 
 import (
+	"path"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -154,6 +155,32 @@ func rdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 	return n, nil
 }
 
+// checkMethodName tests the effective value of @method: one of the methods of the
+// specification, or a name with a namespace (§25.1); anything else is XTDE0030.
+func checkMethodName(el *xmltree.Node, m string) error {
+	switch m {
+	case "xml", "html", "xhtml", "text", "json", "adaptive":
+		return nil
+	}
+	if !isLexicalQName(m) {
+		return errAt(el, "err:XTDE0030: method=%q is not a valid EQName", m)
+	}
+	if uri, local, ok := bracedEQName(m); ok {
+		if uri == "" {
+			return checkMethodName(el, local)
+		}
+		return nil
+	}
+	pfx, _, ok := strings.Cut(m, ":")
+	if !ok {
+		return errAt(el, "err:XTDE0030: method=%q must be xml, html, xhtml, text, json, or adaptive", m)
+	}
+	if _, bound := el.LookupPrefix(pfx); !bound {
+		return errAt(el, "err:XTDE0290: no namespace declaration in scope for prefix %q in method %q", pfx, m)
+	}
+	return nil
+}
+
 // rdEffectiveOutput resolves the serialization settings for this instruction:
 // the named @format output, or without one the unnamed output definition
 // (XSLT 3.0 §25.1: "The unnamed output definition is used when an
@@ -171,7 +198,11 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 		if err != nil {
 			return cfg, err
 		}
-		if fv != "" {
+		{
+			fv = xmltree.TrimSpace(fv)
+			if !isLexicalQName(fv) {
+				return cfg, errAt(n.el, "err:XTDE1460: format %q is not a valid EQName", fv)
+			}
 			// The effective value must be a valid EQName whose prefix is
 			// bound, and must name an output definition the stylesheet
 			// declares — otherwise XTDE1460 (error-0290a/1460d).
@@ -197,9 +228,11 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 		if err != nil {
 			return cfg, err
 		}
-		if m != "" {
-			cfg.Method = m
+		m = xmltree.TrimSpace(m)
+		if err := checkMethodName(n.el, m); err != nil {
+			return cfg, err
 		}
+		cfg.Method = m
 	}
 	if len(n.useCMaps) > 0 {
 		// Merges with the @format output's maps; later names win on conflicts.
@@ -448,10 +481,14 @@ func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method, e
 		written = map[string]bool{}
 		eng.scratch[rdWrittenKey] = written
 	}
-	if written[href] {
+	key := resolveOutputURI(href, eng.outURI)
+	if key == "" {
+		key = path.Clean(xmltree.TrimSpace(href)) // the names of one directory
+	}
+	if written[key] {
 		return errAt(n.el, "err:XTDE1490: two xsl:result-document instructions write to %q", href)
 	}
-	written[href] = true
+	written[key] = true
 	eng.secondary = append(eng.secondary, SecondaryDoc{
 		Href:    href,
 		Content: content,
@@ -465,7 +502,6 @@ func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method, e
 
 // resultsBefore is what undoResults goes back to.
 type resultsBefore struct {
-	secondary int // the number of secondary results
 	children  int // of the principal result
 	sealedAt  int
 	raw, keep bool // NoAtomicMerge and KeepDocItems of the principal result
@@ -473,25 +509,19 @@ type resultsBefore struct {
 }
 
 func (eng *engine) resultsBefore() resultsBefore {
-	b := resultsBefore{secondary: len(eng.secondary), sealedAt: eng.principalSealedAt, output: eng.rdOutput}
+	b := resultsBefore{sealedAt: eng.principalSealedAt, output: eng.rdOutput}
 	if p := eng.principalRoot; p != nil {
 		b.children, b.raw, b.keep = len(p.Children), p.NoAtomicMerge(), p.KeepDocItems()
 	}
 	return b
 }
 
-// undoResults takes back the result documents written since: "any output written
-// to the result tree during the execution of xsl:try until the point where the
-// error occurs must effectively be undone" (XSLT 3.0 §8.3.1).
+// undoResults takes back what has been written to the principal result since:
+// "any output written to the result tree during the execution of xsl:try until the
+// point where the error occurs must effectively be undone" (XSLT 3.0 §8.3.1). A
+// secondary result that was finished before the error is a tree of its own and
+// stays (W3C suite, try-022).
 func (eng *engine) undoResults(b resultsBefore) {
-	if len(eng.secondary) > b.secondary {
-		written, _ := eng.scratch[rdWrittenKey].(map[string]bool)
-		for _, d := range eng.secondary[b.secondary:] {
-			delete(written, d.Href)
-		}
-		clear(eng.secondary[b.secondary:])
-		eng.secondary = eng.secondary[:b.secondary]
-	}
 	// Only an xsl:result-document without an href writes to the principal result
 	// from within an xsl:try, and only to an empty one.
 	p := eng.principalRoot

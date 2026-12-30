@@ -86,7 +86,7 @@ func fnAnalyzeString(c *Context, a []Object) (Object, error) {
 	if len(a) > 2 {
 		flags = ToString(arg(a, 2))
 	}
-	re, matchesEmpty, err := compileRegexEmpty(ToString(arg(a, 1)), flags)
+	re, matchesEmpty, err := compileRegexEmpty(c, ToString(arg(a, 1)), flags)
 	if err != nil {
 		return nil, err
 	}
