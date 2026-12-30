@@ -1115,6 +1115,11 @@ func fnFilter(c *Context, a []Object) (Object, error) {
 	}
 	var out []Item
 	in, call := arg(a, 0), callArgs{fn: pred}
+	if pred.inline != nil && itemCount(in) >= callMemoMin {
+		if v, ok := pred.inline.filterOver(in); ok {
+			return v, nil
+		}
+	}
 	for i, n := 0, itemCount(in); i < n; i++ {
 		it := itemAt(in, i)
 		r, err := call.call(singleItem(it))

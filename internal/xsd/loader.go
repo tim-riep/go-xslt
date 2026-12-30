@@ -692,6 +692,7 @@ func compileWith(docs []sourceDoc, baseDir string, v Version, keepDocs bool, fil
 	if err := c.checkModelSizes(); err != nil {
 		return nil, err
 	}
+	sch.effMemo, sch.effParts = map[*ComplexType]effAttrSet{}, map[*ComplexType]*particle{}
 	for _, check := range []func() error{
 		c.checkElementValues,
 		c.checkIDAttributeUses,
@@ -728,6 +729,7 @@ func compileWith(docs []sourceDoc, baseDir string, v Version, keepDocs bool, fil
 	if found != nil {
 		return nil, errStopSchema
 	}
+	sch.effMemo, sch.effParts = nil, nil
 	trees.uris.Freeze()
 	sch.uris = trees.uris
 	sch.cacheSimpleTypes()

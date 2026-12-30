@@ -1,5 +1,7 @@
 package xsd
 
+import "slices"
+
 // Unique Particle Attribution (UPA): a content model must be deterministic — at
 // any point, an element must be attributable to a single particle without
 // lookahead. This is checked with a Glushkov position automaton: each element/
@@ -47,13 +49,17 @@ type upaCheck struct {
 	at     []int32 // scratch
 	edges  []upaEdge
 	order  []int32 // the positions something follows, in the order they were met
-	wilds  []int32 // scratch
+	wilds  []int32 // the wildcards of a set that are no lists of namespaces
+	spaces map[string]nsOwner
 	active map[*modelGroup]int32
 	shared map[*particle]int32 // the nodes, when a model is too much to unfold
 	budget int
 }
 
 type span struct{ lo, hi int32 }
+
+// An nsOwner is the wildcard that lists a namespace in a set of positions.
+type nsOwner struct{ set, pos int32 }
 
 // upaNode is a particle of the unfolded model. The nodes of one below it follow
 // it, so that the second copy of a group is the first one moved.
@@ -77,7 +83,7 @@ type upaEdge struct {
 }
 
 func newUPACheck(sch *Schema) *upaCheck {
-	return &upaCheck{sch: sch, ids: map[xname]int32{}, decls: map[*ElementDecl]span{}, active: map[*modelGroup]int32{}}
+	return &upaCheck{sch: sch, ids: map[xname]int32{}, decls: map[*ElementDecl]span{}, active: map[*modelGroup]int32{}, spaces: map[string]nsOwner{}}
 }
 
 func (c *upaCheck) check(root *particle) error {
@@ -351,6 +357,7 @@ func (c *upaCheck) matches(d *ElementDecl) span {
 func (c *upaCheck) noCollision(edge int32) error {
 	c.set++
 	c.wilds = c.wilds[:0]
+	lists := false // whether there are wildcards that list namespaces
 	for e := edge; e != 0; e = c.edges[e-1].next {
 		l := c.edges[e-1].list
 		for _, pos := range c.lists[l.lo:l.hi] {
@@ -368,16 +375,46 @@ func (c *upaCheck) noCollision(edge int32) error {
 				// Wildcard-vs-wildcard competition violates UPA in BOTH versions:
 				// XSD 1.1 §3.8.6.4 only made wildcards weak against ELEMENT
 				// declarations (wildI009/010/013/014, all243, all305).
+				if t.nsMode == "list" && len(t.parts) == 0 {
+					// Many of these are compared by namespace, not one with the other.
+					for _, ns := range t.namespaces {
+						if o := c.spaces[ns]; o.set == c.set && o.pos != pos {
+							return overlapping()
+						}
+						c.spaces[ns] = nsOwner{c.set, pos}
+					}
+					lists = true
+					continue
+				}
 				for _, other := range c.wilds {
 					if other != pos && wildcardsOverlap(c.nodes[other].term.(*wildcard), t) {
-						return invalidf("cos-nonambig", "content model is not deterministic (UPA): overlapping wildcards")
+						return overlapping()
 					}
 				}
-				c.wilds = append(c.wilds, pos)
+				if !slices.Contains(c.wilds, pos) {
+					c.wilds = append(c.wilds, pos)
+				}
 			}
 		}
 	}
-	if len(c.wilds) == 0 || c.sch.version != Version10 {
+	if len(c.wilds) == 0 && !lists {
+		return nil
+	}
+	if lists && len(c.wilds) > 0 {
+		for e := edge; e != 0; e = c.edges[e-1].next {
+			l := c.edges[e-1].list
+			for _, pos := range c.lists[l.lo:l.hi] {
+				if w, ok := c.nodes[pos].term.(*wildcard); ok && w.nsMode == "list" {
+					for _, other := range c.wilds {
+						if wildcardsOverlap(c.nodes[other].term.(*wildcard), w) {
+							return overlapping()
+						}
+					}
+				}
+			}
+		}
+	}
+	if c.sch.version != Version10 {
 		return nil
 	}
 	// Element-vs-wildcard overlap (cos-nonambig, 1.0 only — in 1.1 the
@@ -393,16 +430,30 @@ func (c *upaCheck) noCollision(edge int32) error {
 				continue
 			}
 			ids := c.matches(ed)
-			for _, w := range c.wilds {
-				for _, id := range c.match[ids.lo:ids.hi] {
+			for _, id := range c.match[ids.lo:ids.hi] {
+				for _, w := range c.wilds {
 					if wildcardMatches(c.nodes[w].term.(*wildcard), c.name[id]) {
-						return invalidf("cos-nonambig", "content model is not deterministic (UPA): element %s vs wildcard", c.name[id])
+						return elementVsWildcard(c.name[id])
 					}
+				}
+				if !lists {
+					continue
+				}
+				if o := c.spaces[c.name[id].Space]; o.set == c.set && wildcardMatches(c.nodes[o.pos].term.(*wildcard), c.name[id]) {
+					return elementVsWildcard(c.name[id])
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func overlapping() error {
+	return invalidf("cos-nonambig", "content model is not deterministic (UPA): overlapping wildcards")
+}
+
+func elementVsWildcard(n xname) error {
+	return invalidf("cos-nonambig", "content model is not deterministic (UPA): element %s vs wildcard", n)
 }
 
 // first appends the positions n can begin with to out.

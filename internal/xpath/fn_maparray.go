@@ -76,12 +76,16 @@ func maMapFind(c *Context, a []Object) (Object, error) {
 // 1-based; $start in 1..size+1; $length defaults to size-start+1.
 func maArraySubarray(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
-	m := ar.Members()
+	size := ar.Size()
 	start := sqToInt(arg(a, 1))
-	length := len(m) - start + 1
+	length := size - start + 1
 	if arg(a, 2) != nil {
 		length = sqToInt(arg(a, 2))
 	}
+	if start == 1 && size >= arrayPutMin && length <= size && 2*length >= size {
+		return ar.first(length), nil
+	}
+	m := ar.Members()
 	if start < 1 || start > len(m)+1 {
 		return nil, fmt.Errorf("err:FOAY0001: subarray start %d out of bounds", start)
 	}
@@ -108,6 +112,9 @@ const arrayShareMin = 8
 // sequence of integer positions to drop (1-based).
 func maArrayRemove(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
+	if one, ok := arg(a, 1).(*Atomic); ok && ar.Size() >= arrayPutMin && sqToInt(one) == ar.Size() {
+		return ar.first(ar.Size() - 1), nil
+	}
 	m := ar.Members()
 	drop := map[int]bool{}
 	if one, ok := arg(a, 1).(*Atomic); ok {
@@ -146,28 +153,24 @@ func maArrayRemove(c *Context, a []Object) (Object, error) {
 // which may itself be a sequence). $position out of range is FOAY0001.
 func maArrayPut(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
-	m := ar.Members()
 	p := sqToInt(firstItem(arg(a, 1)))
-	if p < 1 || p > len(m) {
-		return nil, fmt.Errorf("err:FOAY0001: put position %d out of bounds (1..%d)", p, len(m))
+	if p < 1 || p > ar.Size() {
+		return nil, fmt.Errorf("err:FOAY0001: put position %d out of bounds (1..%d)", p, ar.Size())
 	}
-	out := newArray(len(m))
-	copy(out.members, m)
-	out.members[p-1] = arg(a, 2)
-	return out, nil
+	return ar.Put(p, arg(a, 2)), nil
 }
 
 // maArrayInsertBefore implements array:insert-before($a, $position, $member).
 // $position in 1..size+1; the new member is inserted before that position.
 func maArrayInsertBefore(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
-	m := ar.Members()
 	pos := sqToInt(arg(a, 1))
-	if pos < 1 || pos > len(m)+1 {
-		return nil, fmt.Errorf("err:FOAY0001: insert position %d out of bounds", pos)
-	}
-	if pos == len(m)+1 {
+	if pos == ar.Size()+1 {
 		return ar.Append(arg(a, 2)), nil
+	}
+	m := ar.Members()
+	if pos < 1 || pos > len(m) {
+		return nil, fmt.Errorf("err:FOAY0001: insert position %d out of bounds", pos)
 	}
 	out := newArray(len(m) + 1)
 	copy(out.members, m[:pos-1])

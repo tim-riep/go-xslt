@@ -180,7 +180,7 @@ func CompositeKeyString(items []Item, canon func(string) string) string {
 // NewArray, which Append never writes into.
 type Array struct {
 	members []Object
-	claim   *mapLog
+	claim   *arrayLog // (arrayput.go: also the changes of an array:put)
 }
 
 // NewArray builds an array from members.
@@ -230,17 +230,31 @@ func (a *Array) Get(i int) Object {
 	if i < 1 || i > len(a.members) {
 		return emptySeq
 	}
+	if a.claim != nil && a.claim.over != nil {
+		return a.changed(i - 1)
+	}
 	return a.members[i-1]
 }
 
 // Members returns the underlying members slice. Its capacity is its
 // length, so appending to it never writes into a shared backing array.
-func (a *Array) Members() []Object { return a.members[:len(a.members):len(a.members)] }
+func (a *Array) Members() []Object {
+	if a.claim != nil && a.claim.over != nil {
+		return a.flat()
+	}
+	return a.members[:len(a.members):len(a.members)]
+}
 
 // Append returns a new array: a's members followed by m.
 func (a *Array) Append(m Object) *Array {
 	n := len(a.members)
-	if c := a.claim; c != nil && cap(a.members) > n {
+	members := a.members
+	if a.over() != nil {
+		if out := a.appended(m); out != nil {
+			return out
+		}
+		members = a.flat()
+	} else if c := a.claim; c != nil && cap(a.members) > n {
 		c.mu.Lock()
 		if c.n == n {
 			c.n++
@@ -252,14 +266,14 @@ func (a *Array) Append(m Object) *Array {
 	}
 	if n < 4 {
 		out := newArray(n + 1)
-		copy(out.members, a.members)
+		copy(out.members, members)
 		out.members[n] = m
 		return out
 	}
 	ms := make([]Object, n+1, n+1+n/2+4)
-	copy(ms, a.members)
+	copy(ms, members)
 	ms[n] = m
-	return &Array{members: ms, claim: &mapLog{n: n + 1}}
+	return &Array{members: ms, claim: &arrayLog{mapLog: mapLog{n: n + 1}}}
 }
 
 // membersAreAtomic reports whether every member is exactly one atomic item
@@ -274,7 +288,10 @@ func (a *Array) Append(m Object) *Array {
 func (a *Array) membersAreAtomic(at AtomType, ctx *Context) bool {
 	n := len(a.members)
 	from := 0
-	c := a.claim
+	members, c := a.members, a.claim
+	if a.over() != nil {
+		members, c = a.flat(), nil
+	}
 	if c != nil {
 		c.mu.Lock()
 		if c.typedAtom == at {
@@ -285,7 +302,7 @@ func (a *Array) membersAreAtomic(at AtomType, ctx *Context) bool {
 		c.mu.Unlock()
 	}
 	for i := from; i < n; i++ {
-		if !memberIsAtomic(a.members[i], at, ctx) {
+		if !memberIsAtomic(members[i], at, ctx) {
 			return false
 		}
 	}
@@ -358,7 +375,7 @@ func Flatten(items []Item) []Item {
 			if len(top.items) == 0 && len(top.members) == 0 {
 				stack = stack[:len(stack)-1]
 			}
-			stack = append(stack, level{members: a.members})
+			stack = append(stack, level{members: a.Members()})
 			continue
 		}
 		out = append(out, it)
@@ -383,6 +400,13 @@ type Function struct {
 	// readArgs: Call reads the argument slice during the call only, so a
 	// caller may use one slice for many calls (callArgs).
 	readArgs bool
+	inline   filterer // the *inlineFunc of a function written as an expression
+}
+
+// A filterer is an *inlineFunc (an interface, since the built-in functions are in the table
+// its evaluation looks into).
+type filterer interface {
+	filterOver(in Object) (Object, bool)
 }
 
 // callArgs gives a function called in a loop its argument slices: one for

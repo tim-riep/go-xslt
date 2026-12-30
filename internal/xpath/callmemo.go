@@ -623,6 +623,9 @@ func evalForExpr(n *ForExpr, ctx *Context) (Object, error) {
 	if !remembers(ctx) {
 		return evalFor(n.Binds, 0, ctx, n.Body)
 	}
+	if alt := n.alternative(ctx); alt != nil {
+		return n.evalJoin(alt, ctx)
+	}
 	d := n.depsOf(ctx, n.Binds, n.Body, nil)
 	if !d.closed {
 		return evalFor(n.Binds, 0, ctx, n.Body)

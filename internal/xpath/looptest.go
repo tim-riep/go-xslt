@@ -466,6 +466,7 @@ func (t *loopTest) eval(at int8, sub *Context) (bool, error) {
 				return false, err
 			}
 			n.setValue(v)
+			n.keepLong(v)
 			if sub.BC10 && itemCount(v) == 1 {
 				_, n.bool1 = bc10Boolean(&operand{v: v})
 			}
@@ -504,6 +505,21 @@ func (t *loopTest) members(n *loopNode, sub *Context) (ok bool, err error) {
 		}
 	}
 	return n.setCount >= 0, nil
+}
+
+// keepLong puts v, the long value of an operand that is more than a variable, into the
+// comparison: evaluated for every item, it would be another list each time, and the index of
+// the comparison belongs to one list (compare_index.go).
+func (n *loopNode) keepLong(v Object) {
+	c, isComp := n.e.(*CompareExpr)
+	if _, isVar := n.other.(*VarRef); isVar || !isComp || itemCount(v) < eqIndexMin {
+		return
+	}
+	kept := &CompareExpr{Kind: c.Kind, Op: c.Op, L: c.L, R: &LiteralExpr{Val: v}}
+	if !n.right {
+		kept.L, kept.R = kept.R, c.R
+	}
+	n.e = kept
 }
 
 // setValue takes the value of the operand that does not read the focus.

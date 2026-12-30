@@ -1962,6 +1962,7 @@ func evalInlineFunc(n *InlineFunc, ctx *Context) *Function {
 		Ret:      n.RetType,
 		Call:     f.call,
 		readArgs: true,
+		inline:   f,
 	}
 	return &made.Function
 }

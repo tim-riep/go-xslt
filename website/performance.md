@@ -2424,8 +2424,14 @@ libxslt's time to where it is now:
   item by item are no longer quadratic; `castable`, sorting, named collations and
   simple regular expressions take half to a tenth of the work. Everyday stylesheets
   make a tenth to a third fewer objects.
+- an eighty-sixth round looked for programs whose time grows with the square of their input.
+  Joins written as loops (`some`/`every`, `for … return if`, `xsl:for-each` with an `xsl:if`)
+  find their partners by an index, and `array:put` in a loop no longer copies the array: at
+  16,000 items several seconds to more than a minute became 20 to 170 milliseconds. The
+  same goes for `fn:filter` and for schemas with long chains of extensions or many wildcards.
+  The workloads did not change by more than half a percent.
 
-The sixth to eighty-fifth rounds were each measured on Linux (a 4-core x86-64
+The sixth to eighty-sixth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

@@ -639,7 +639,9 @@ type forEach struct {
 	// itself says that body is no more than <xsl:sequence select="."/>, and fixed that
 	// the order of the sorts depends on nothing but the nodes sorted (sortMemo).
 	itself, fixed bool
-	shape         listShape // of body
+	shape         listShape   // of body
+	join          *forEach    // the loop to run instead (loopjoin.go)
+	long          atomic.Bool // it had loopJoinMin items or more once
 }
 type ifInstr struct {
 	test  *xpath.Parsed
@@ -3191,6 +3193,7 @@ func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 		fe.body = body
 		fe.itself, fe.fixed = isContextItem(body), fixedOrder(sorts)
 		fe.shape = shapeOf(body)
+		fe.join = fe.joined()
 		return fe, nil
 	case "if":
 		test, err := c.requireExpr(el, "test")

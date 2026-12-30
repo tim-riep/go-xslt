@@ -43,6 +43,18 @@ func (s *Schema) effectiveParticle(ct *ComplexType) *particle {
 }
 
 func (s *Schema) effParticle(ct *ComplexType, seen ctSeen) *particle {
+	if s.effParts == nil || ct.derivation != "extension" {
+		return s.extendedParticle(ct, seen)
+	}
+	p, ok := s.effParts[ct]
+	if !ok {
+		p = s.extendedParticle(ct, seen)
+		s.effParts[ct] = p
+	}
+	return p
+}
+
+func (s *Schema) extendedParticle(ct *ComplexType, seen ctSeen) *particle {
 	if ct.derivation == "extension" && !seen.has(ct) {
 		seen = append(seen, ct)
 		if base, ok := ct.baseType.(*ComplexType); ok {
@@ -126,6 +138,11 @@ func (s *Schema) effAttrs(ct *ComplexType, seen ctSeen) ([]*attrUse, *wildcard) 
 	if !ok || ct.derivation == "" || seen.has(ct) {
 		return ct.attrUses, ct.attrWildcard
 	}
+	if s.effMemo != nil {
+		if e, ok := s.effMemo[ct]; ok {
+			return e.uses, e.wc
+		}
+	}
 	seen = append(seen, ct)
 	bu, bw := s.effAttrs(base, seen)
 	merged := mergeAttrs(bu, ct.attrUses)
@@ -143,6 +160,9 @@ func (s *Schema) effAttrs(ct *ComplexType, seen ctSeen) ([]*attrUse, *wildcard) 
 		// and the extension's (Schema Component Constraint: "Attribute Wildcard
 		// Union"). A restriction, by contrast, replaces with its own (narrower) one.
 		wc = &wildcard{process: wc.process, parts: []*wildcard{wc, bw}}
+	}
+	if s.effMemo != nil {
+		s.effMemo[ct] = effAttrSet{merged, wc}
 	}
 	return merged, wc
 }

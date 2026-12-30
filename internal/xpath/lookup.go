@@ -347,6 +347,26 @@ func readsNode(e Expr, ctx *Context) bool {
 	return valueOnly(e, ctx) && exprPosUse(e)&(posReads|posLast) == 0 && !focusFree(e, ctx)
 }
 
+// ownFocus reports whether predicate e, evaluated with a focus of its own, reads nothing else
+// but variables and what focusFree admits.
+func ownFocus(e Expr, ctx *Context) bool {
+	return !walkExprs(e, func(x Expr) bool {
+		switch v := x.(type) {
+		case *VarRef:
+			return false
+		case *FuncCall:
+			if v.Prefix != "" {
+				return !valueCall(v, ctx)
+			}
+			switch v.Local {
+			case "position", "last", "current", "current-group", "current-grouping-key":
+				return len(v.Args) > 0
+			}
+		}
+		return notFocusOnly(x)
+	})
+}
+
 // focusFree reports whether e has the same value whatever the focus: it is
 // made of literals, variables, current() and what is computed from them. It
 // is conservative.
@@ -361,7 +381,7 @@ func focusFree(e Expr, ctx *Context) bool {
 	}
 	own := func(preds []Expr) bool { // evaluated with a focus of their own
 		for _, p := range preds {
-			if _, lit := p.(*LiteralExpr); !lit && !valueOnly(p, ctx) {
+			if _, lit := p.(*LiteralExpr); !lit && !ownFocus(p, ctx) {
 				return false
 			}
 		}

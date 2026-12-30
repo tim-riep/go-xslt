@@ -99,8 +99,8 @@ func strmSeedCarriers(t *testing.T, v reflect.Value, path string, want map[any]s
 		for i := 0; i < v.NumField(); i++ {
 			f := strmSettable(v.Field(i))
 			name := path + "." + v.Type().Field(i).Name
-			if !f.CanSet() {
-				continue
+			if !f.CanSet() || f.Type() == reflect.PointerTo(v.Type()) {
+				continue // (forEach.join: the same loop in another form)
 			}
 			if strmIsCarrier(f.Type()) {
 				strmSeedOne(t, f, name, want)

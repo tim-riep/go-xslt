@@ -271,6 +271,7 @@ type VarBind struct {
 // ForExpr is "for $v in seq[, ...] return body".
 type ForExpr struct {
 	loopSlot
+	quantForm
 	Binds []VarBind
 	Body  Expr
 }
@@ -307,6 +308,7 @@ type ArrayExpr struct {
 
 // InlineFunc is an inline function expression: function($x) { body }.
 type InlineFunc struct {
+	quantForm             // (filterForm)
 	Params     []VarBind  // only Prefix/Local used
 	ParamTypes []*SeqType // declared param types (nil element = untyped)
 	RetType    *SeqType   // declared "as" return type (nil = none)

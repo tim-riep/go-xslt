@@ -499,7 +499,7 @@ func (p *parser) parseComparison() (Expr, error) {
 // of zero or one argument.
 func isGenerateIDCall(e Expr) bool {
 	fc, ok := e.(*FuncCall)
-	return ok && fc.Prefix == "" && fc.Local == "generate-id" && len(fc.Args) <= 1
+	return ok && fc.Prefix == "" && fc.Local == "generate-id" && (len(fc.Args) == 0 || len(fc.Args) == 1 && !callsOut(fc.Args[0]))
 }
 
 func isValueComp(s string) bool {

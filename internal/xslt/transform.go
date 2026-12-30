@@ -4219,7 +4219,20 @@ func appendBuilt(out, nd *xmltree.Node) {
 // execForEach carries out n. With value the body is evaluated as a value for each
 // item (forEach.shape), and what it gives goes there and nothing to out.
 func (eng *engine) execForEach(n *forEach, r rt, out *xmltree.Node, value *valueList) error {
-	ns, v, isNodes, err := eng.evalNodes(n.sel, n.el, r)
+	var ns xpath.NodeSet
+	var v xpath.Object
+	var isNodes bool
+	var err error
+	join := n.join != nil && n.long.Load() && !disableLoopJoin
+	if join {
+		if ns, v, isNodes, err = eng.evalNodes(n.join.sel, n.el, r); err == nil {
+			n = n.join
+		}
+		join = err == nil // (an error is raised, or not, by the loop as it is written)
+	}
+	if !join {
+		ns, v, isNodes, err = eng.evalNodes(n.sel, n.el, r)
+	}
 	if err != nil {
 		return err
 	}
@@ -4241,6 +4254,9 @@ func (eng *engine) execForEach(n *forEach, r rt, out *xmltree.Node, value *value
 		if err != nil || nodes == nil {
 			return err
 		}
+	}
+	if n.join != nil && len(nodes) >= loopJoinMin && !n.long.Load() {
+		n.long.Store(true)
 	}
 	if len(n.sorts) > 0 {
 		nodes, err = eng.sortForEach(n, nodes, r)
@@ -6118,6 +6134,30 @@ func mergeUnparsed(dst, src *xmltree.Node) {
 	}
 }
 
+// A copyMark is where the children of an element ended when an instruction began to add
+// some.
+type copyMark struct {
+	n    int
+	last *xmltree.Node
+}
+
+func childMark(out *xmltree.Node) copyMark {
+	m := copyMark{n: len(out.Children)}
+	if m.n > 0 {
+		m.last = out.Children[m.n-1]
+	}
+	return m
+}
+
+// since is what was added to out since m. An attribute removes the zero-length text nodes
+// before it (holdsChild): then all there is came later.
+func (m copyMark) since(out *xmltree.Node) []*xmltree.Node {
+	if m.n > 0 && (m.n > len(out.Children) || out.Children[m.n-1] != m.last) {
+		return out.Children
+	}
+	return out.Children[m.n:]
+}
+
 func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 	if p := eng.pat; p != nil && p.lent != 0 && (n.noCopyNS || n.copyAccumulators) {
 		// What is changed in the copy afterwards must be a copy.
@@ -6140,7 +6180,7 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 		}
 		if isNodes && !hasCarrier(ns) {
 			// A path's nodes, only read: copying evaluates nothing.
-			before := len(out.Children)
+			before := childMark(out)
 			for i, nd := range ns {
 				if i == 0 && nd.Kind == xmltree.KindAttribute && cap(out.Attrs) == 0 && out.Kind == xmltree.KindElement && eng.tempOutputDepth == 0 {
 					out.Attrs = eng.nodes.List(len(ns))
@@ -6150,7 +6190,7 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 				}
 			}
 			if n.noCopyNS {
-				for _, c := range out.Children[before:] {
+				for _, c := range before.since(out) {
 					pruneCopiedNamespaces(c)
 				}
 			}
@@ -6168,7 +6208,7 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 	// the element/text/comment/PI kinds (a document node flattens, and is not
 	// paired).
 	var srcNodes []*xmltree.Node
-	before := len(out.Children)
+	before := childMark(out)
 	beforeAttrs := len(out.Attrs)
 	if n.copyAccumulators || n.val != nil {
 		for _, it := range xpath.Flatten(xpath.Items(v)) {
@@ -6184,13 +6224,15 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 	if err := eng.emitSequenceValue(v, out); err != nil {
 		return err
 	}
-	if n.copyAccumulators && len(out.Children)-before == len(srcNodes) {
-		for i, src := range srcNodes {
-			eng.recordAccOrigin(out.Children[before+i], src)
+	if n.copyAccumulators {
+		if made := before.since(out); len(made) == len(srcNodes) {
+			for i, src := range srcNodes {
+				eng.recordAccOrigin(made[i], src)
+			}
 		}
 	}
 	if n.noCopyNS {
-		for _, c := range out.Children[before:] {
+		for _, c := range before.since(out) {
 			pruneCopiedNamespaces(c)
 		}
 	}
@@ -6216,7 +6258,7 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 		// resolve against. Both apply only under "preserve", which is the one
 		// mode that keeps the annotation that makes the value sensitive.
 		if n.val.mode == valPreserve && n.val.typ == nil {
-			for _, c := range out.Children[before:] {
+			for _, c := range before.since(out) {
 				if n.noCopyNS && nsSensitiveTree(c) {
 					return errAt(n.el, "err:XTTE0950: copy-namespaces=\"no\" cannot copy %s, whose content is namespace-sensitive",
 						c.Local())
@@ -6236,7 +6278,7 @@ func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
 				break
 			}
 		}
-		for _, c := range out.Children[before:] {
+		for _, c := range before.since(out) {
 			if err := eng.applyValidationScoped(n.val, c, copiedDoc); err != nil {
 				return err
 			}

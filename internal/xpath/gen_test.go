@@ -197,6 +197,66 @@ func (g *exprGen) value(d int) string {
 		return g.pick("", "count", "exists", "string-join") + "(" + g.lookup(d) + "/@id)"
 	case 14:
 		return g.pick("sum", "max", "min") + "(" + g.lookup(d) + "/@n)"
+	case 6, 7, 8: // joins: the last sequence can take the test as a predicate
+		x := g.bind()
+		first := " $" + x + " in " + g.pick("$all", "../i", "//i[@k = '3']", "$c", g.set(d-1)) + ","
+		y := g.bind()
+		of := func() string {
+			key := g.pick("/@k", "/@s", "/@n", "/@id", "/u", "/string(@k)", "/i/@k", "/../i/@k", "")
+			switch g.r.Intn(6) {
+			case 0, 1:
+				return "$" + x + key
+			case 2:
+				return strings.TrimPrefix(g.pick(key, "/@k", "/@s"), "/")
+			case 3:
+				return g.pick("string", "number") + "($" + y + g.pick("/@k", "/@s", "/@n") + ")"
+			}
+			return "$" + y + key
+		}
+		test := ""
+		for i := g.r.Intn(3); i >= 0; i-- {
+			l, r := of(), of()
+			if l == "" {
+				l = "."
+			}
+			if r == "" {
+				r = "."
+			}
+			one := l + g.pick(" = ", " = ", " = ", " != ", " eq ", " < ", " >= ") + r
+			switch g.r.Intn(8) {
+			case 0:
+				one = "$" + y + g.pick(" is ", " << ", " >> ") + g.pick("$"+x, ".", "$c")
+			case 1:
+				one = g.pick("exists(", "empty(", "boolean(", "(") + "$" + y + g.pick("/u", "/i", "/@k", "") + ")"
+			case 2:
+				one = "generate-id($" + y + ") " + g.pick("=", "!=") + " generate-id($" + x + ")"
+			}
+			if g.r.Intn(5) == 0 {
+				one = "not(" + one + ")"
+			}
+			if test += one; i > 0 {
+				test += g.pick(" and ", " and ", " or ")
+			}
+		}
+		if g.r.Intn(3) == 0 {
+			first = ""
+			test = strings.ReplaceAll(test, "$"+x, "$c")
+		}
+		in := g.pick("$all", "$all", "../i", "/r/i", "//i[u]", g.set(d-1))
+		over := first + " $" + y + " in " + in
+		g.vars = g.vars[:len(g.vars)-2]
+		switch g.r.Intn(4) {
+		case 3:
+			return "string-join(for $" + x + " in $c/../i[@k = '3'] return filter(" + in + ", function($" + y + ") { " + test + " })/@id, ' ')"
+		case 0:
+			return "(some" + over + " satisfies (" + test + "))"
+		case 1:
+			return "(every" + over + " satisfies (" + test + "))"
+		}
+		return "string-join(for" + over + " return if (" + test + ") then $" + y + "/@id else (), ' ')"
+	case 9: // an operand of a predicate that has a list of its own
+		k := g.pick("@k", "@s", "u")
+		return "count($all[" + k + g.pick(" = ", " = ", " != ") + "$all[" + g.pick("position() mod 2 = 1", "position() > count($c/preceding-sibling::i)", "last()", "@s = $c/@s", "1") + "]/" + k + "])"
 	case 0:
 		x := g.bind()
 		s := "for $" + x + " in " + g.set(d) + " return " + g.value(d-1)

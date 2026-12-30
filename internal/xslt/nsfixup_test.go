@@ -96,3 +96,30 @@ func TestPatternAxesWithPredicates(t *testing.T) {
 	insEnv{}.check(t, []insCase{{"parentless", `<xsl:template match="/"><xsl:variable name="v" as="element()"><a/></xsl:variable><xsl:apply-templates select="$v"/></xsl:template>` +
 		`<xsl:template match="descendant::a">D</xsl:template><xsl:template match="a" priority="-1">A</xsl:template>`, "", "A", ""}})
 }
+
+// An attribute after a zero-length text node removes it (XSLT 3.0 §5.7.1): what xsl:copy-of
+// adds after that begins at the front.
+func TestCopyAfterZeroLengthText(t *testing.T) {
+	const src = `<r xmlns:p="u"><a k="1"/><b xmlns:q="v">t</b></r>`
+	for _, empty := range []string{`<xsl:text/>`, `<xsl:value-of select="''"/>`, `<xsl:value-of select="()"/>`} {
+		for sel, want := range map[string]string{
+			"a/@k":               `<x k="1"/>`,
+			"a/@k, b":            `<x k="1"><b>t</b></x>`,
+			"a/@k, b, a":         `<x k="1"><b>t</b><a k="1"/></x>`,
+			"(a/@k, b)[. != '']": `<x k="1"><b>t</b></x>`,
+		} {
+			for _, attrs := range []string{` copy-namespaces="no"`, ` copy-namespaces="no" copy-accumulators="yes"`, ` copy-namespaces="no" validation="strip"`} {
+				sheet := `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/>
+<xsl:template match="/r"><x>` + empty + `<xsl:copy-of select="` + sel + `"` + attrs + `/></x></xsl:template></xsl:stylesheet>`
+				ss, err := Compile(sheet)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, _, err := ss.Transform(src, nil)
+				if err != nil || got != want {
+					t.Errorf("%s %s%s: %q, %v; want %q", empty, sel, attrs, got, err, want)
+				}
+			}
+		}
+	}
+}

@@ -3004,6 +3004,37 @@ Desktop GUI (**run from `desktop/`**):
   empty namespace. *Lax assessment* of an undeclared element checks its attributes too
   (`laxAssessSubtree` with `laxType`; laxassess_test.go).
   A terminating message is evaluated once (`msgFailed`). Tests: pkgrules_test.go.
+- **Round 86's rules** (joins written as loops, arrays used as vectors). *Alternative forms*
+  (rewrite.go): `some`, `every … satisfies (A or B)`, several bindings and
+  `for … return if (T) then E else ()` (`quantForm`) are evaluated as predicates, which the
+  indexes answer. The rule of Round 30 holds: an error in that form is never raised, the
+  expression as written is evaluated instead. So nothing that may call a function of the
+  stylesheet or a function item goes into such a form (`callsOut`): it would be called twice, at
+  every level of a recursion, with its messages (`TestErrorsInRecursiveLoops`, `TestErrorsInRecursion`: a new shorter way that gives up goes in there); the body of a
+  `for` is evaluated outside of it (`evalJoin`). A loop is run in the other form once it was long
+  (`quantForm.long`, `forEach.long`). A test that reads the outer context item gets it
+  through a variable no expression can name (`outerFocus`, bound by `withFocus`); `both` puts a
+  comparison a lookup can answer first, and a value comparison goes into the filter form like a
+  general one. `fn:filter` with an inline function is such a predicate too (`filterOver`), for a body that
+  gives one boolean whatever it reads; `$y?key` becomes `?key`. `ownFocus` (a predicate's position, last, variables and current() are its own)
+  is for `focusFree` ONLY: a memo by the start of a path (`valueOnly`, `stepsOnly`) must not
+  use it, for the variables may change. `loopTest.keepLong` puts the value of a long operand
+  into the comparison as a literal, so that its index is kept for the loop. *Loops with one
+  test* (internal/xslt/loopjoin.go): an xsl:for-each whose body is one xsl:if, or one xsl:when
+  without xsl:otherwise, and without xsl:sort, is the loop over `S[T]`; on an error the loop as written runs. What could
+  tell the two apart declines there: position(), last(), current(), anything that hands the
+  focus on. A new instruction or function that reads the position goes into `readsPosition`
+  (`TestLoopJoinMatchesLoop`). *Arrays* (arrayput.go): from `arrayPutMin` members on array:put,
+  array:remove at the end and array:subarray from 1 keep the old members and a radix tree of
+  the changes; nothing in either is written once handed out. Read a member with `Get`,
+  all of them with `Members()` (which makes the plain slice once), never through `a.members`
+  alone. `MatchMemo` tests only what differs, in both directions (a removed change shows the old
+  member again). `TestArrayVectorMatchesSlices`. *Chains of types* (internal/xsd): while the checks of compile
+  run, `effMemo`/`effParts` keep what a type inherits; `noCollision` compares wildcards that list
+  namespaces by namespace, not in pairs. *Positions in content*: whoever has to find
+  what was added to an element takes `childMark(out).since(out)`, never the length alone: an
+  attribute removes the zero-length text nodes before it (`TestCopyAfterZeroLengthText`; a run
+  crashed on it).
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

@@ -439,3 +439,38 @@ func TestAssertionsWithOwnStack(t *testing.T) {
 		t.Error("one-sided")
 	}
 }
+
+// Schemas whose checks once took time that grew with the cube of their size: a chain of
+// extensions, and many wildcards of one namespace each.
+func TestLongChainsAndManyWildcards(t *testing.T) {
+	const n = 1200
+	var chain, wild strings.Builder
+	chain.WriteString(`<xs:complexType name="t0"/>`)
+	for i := range n {
+		fmt.Fprintf(&chain, `<xs:complexType name="t%d"><xs:complexContent><xs:extension base="t%d"><xs:sequence><xs:element name="e%[2]d"/></xs:sequence><xs:attribute name="a%[2]d"/></xs:extension></xs:complexContent></xs:complexType>`, i+1, i)
+		fmt.Fprintf(&wild, `<xs:any namespace="u%d" minOccurs="0"/>`, i)
+	}
+	for _, v := range []Version{Version10, Version11} {
+		for _, c := range []struct{ schema, want string }{
+			{chain.String(), ""},
+			{chain.String() + fmt.Sprintf(`<xs:complexType name="d"><xs:complexContent><xs:extension base="t%d"><xs:attribute name="a7"/></xs:extension></xs:complexContent></xs:complexType>`, n), "a7"},
+			{`<xs:complexType name="w"><xs:sequence>` + wild.String() + `</xs:sequence></xs:complexType>`, ""},
+			{`<xs:complexType name="w"><xs:sequence>` + wild.String() + `<xs:any namespace="x u5"/></xs:sequence></xs:complexType>`, "overlapping wildcards"},
+			{`<xs:complexType name="w"><xs:sequence>` + wild.String() + `<xs:any namespace="##other"/></xs:sequence></xs:complexType>`, "overlapping wildcards"},
+			{`<xs:complexType name="w"><xs:sequence>` + wild.String() + `<xs:element name="e"/></xs:sequence></xs:complexType>`, ""},
+		} {
+			_, err := Compile([]string{`<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">` + c.schema + `</xs:schema>`}, "", v)
+			if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+				t.Errorf("version %v, %.80s…: %v, want %q", v, c.schema, err, c.want)
+			}
+		}
+	}
+	// In 1.0 an element competes with a wildcard that lists its namespace.
+	const own = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="u" elementFormDefault="qualified"><xs:complexType name="w"><xs:sequence><xs:any namespace="v" minOccurs="0"/><xs:any namespace="##targetNamespace" minOccurs="0"/><xs:element name="e"/></xs:sequence></xs:complexType></xs:schema>`
+	if _, err := Compile([]string{own}, "", Version10); err == nil || !strings.Contains(err.Error(), "vs wildcard") {
+		t.Errorf("1.0: %v", err)
+	}
+	if _, err := Compile([]string{own}, "", Version11); err != nil {
+		t.Errorf("1.1: %v", err)
+	}
+}

@@ -860,10 +860,10 @@ func matchesItemType(it ItemType, item Item, ctx *Context) bool {
 		if it.Wild || it.ArrayItem == nil {
 			return true
 		}
-		if mt := it.ArrayItem; !mt.Empty && mt.Occur == 0 && mt.Item.Kind == itAtomic && mt.Item.SchemaType == nil && !mt.Item.BareAtom {
+		if it.atomicMembers() {
 			// One built-in atomic item per member, a test that reads no
 			// context: what the loop below would decide, remembered.
-			return a.membersAreAtomic(mt.Item.Atom, ctx)
+			return a.membersAreAtomic(it.ArrayItem.Item.Atom, ctx)
 		}
 		for _, mem := range a.Members() {
 			if !MatchesSeqTypeCtx(it.ArrayItem, mem, ctx) {
@@ -873,6 +873,12 @@ func matchesItemType(it ItemType, item Item, ctx *Context) bool {
 		return true
 	}
 	return false
+}
+
+// atomicMembers reports whether it is an array of one built-in atomic item per member.
+func (it *ItemType) atomicMembers() bool {
+	mt := it.ArrayItem
+	return mt != nil && !mt.Empty && mt.Occur == 0 && mt.Item.Kind == itAtomic && mt.Item.SchemaType == nil && !mt.Item.BareAtom
 }
 
 // The intrinsic parameter types of maps (xs:anyAtomicType) and arrays

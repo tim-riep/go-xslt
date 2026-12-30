@@ -356,6 +356,12 @@ type attrUse struct {
 
 // Schema is a compiled set of schema documents (the schema component model).
 type Schema struct {
+	// effMemo and effParts have the attributes and the content of the derived types while the
+	// checks of compile ask for them, each for the whole chain of base types; nil before and
+	// after.
+	effMemo  map[*ComplexType]effAttrSet
+	effParts map[*ComplexType]*particle
+
 	uris       *xmltree.URIs // the namespaces of the schema documents, for the instances
 	version    Version
 	baseDir    string
