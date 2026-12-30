@@ -596,7 +596,7 @@ func rangeComparison(n *CompareExpr, ctx *Context) (Object, bool, error) {
 		case a.T == XSuntypedAtomic:
 			c, cerr := CastTo(a, XSdouble)
 			if cerr != nil {
-				return nil, false, fmt.Errorf("err:FORG0001: %v", cerr)
+				return nil, false, castFailed(cerr)
 			}
 			vals = append(vals, c)
 		default:
@@ -778,7 +778,7 @@ func valueComparisonAtoms(op string, la Item, ln int, ra Item, rn int, ctx *Cont
 	}
 	a0, b0 := la.(*Atomic), ra.(*Atomic)
 	if err := cmpTypeError(valueOpToSym(op), a0, b0); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("err:XPTY0004: %s and %s are not comparable with %s", a0.T, b0.T, op) // (as it is written)
 	}
 	cmp, ok := atomicCompareColl(a0, b0, ctxCollation(ctx))
 	if !ok {
@@ -965,13 +965,13 @@ func coerceGeneralErr(a, b *Atomic, ctx *Context) ([2]*Atomic, error) {
 	case au:
 		c, err := castUntyped(a, b)
 		if err != nil {
-			return [2]*Atomic{a, b}, fmt.Errorf("err:FORG0001: %v", err)
+			return [2]*Atomic{a, b}, castFailed(err)
 		}
 		return [2]*Atomic{c, b}, nil
 	case bu:
 		c, err := castUntyped(b, a)
 		if err != nil {
-			return [2]*Atomic{a, b}, fmt.Errorf("err:FORG0001: %v", err)
+			return [2]*Atomic{a, b}, castFailed(err)
 		}
 		return [2]*Atomic{a, c}, nil
 	}

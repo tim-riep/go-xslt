@@ -939,7 +939,8 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	return result, true, nil
 }
 
-// bindArgs binds the parameters of fd, converted to their declared types.
+// bindArgs binds the parameters of fd, converted to their declared types as
+// convertArg does it (written out: a call per argument costs 0.5 % of a call).
 func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
 	for i, p := range fd.params {
 		var v xpath.Object = ""
@@ -947,10 +948,11 @@ func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
 			v = args[i]
 		}
 		if p.as != "" && !fd.memoize { // (else callUserFuncBody has converted it)
-			var err error
-			if v, err = eng.convertArg(fd, i, v); err != nil {
-				return err
+			cv, ok := eng.coerceAs(p.as, v, p.el)
+			if !ok {
+				return argError(fd, i, v)
 			}
+			v = cv
 		}
 		if nd, bare := v.(*xmltree.Node); bare {
 			v = xpath.NodeSet{nd} // (xpath's evalNodeArg)
@@ -963,19 +965,17 @@ func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
 // convertArg converts v, argument i of fd, to the parameter's declared @as type
 // under the function-conversion rules (e.g. xs:anyURI → xs:string, numeric
 // promotion) — function-1015. A supplied value the conversion rules cannot
-// reconcile with the declared type is an error as in any function call (XSLT 3.0 §10.3.2 refers to XPath): XPTY0004
-// (function-1019: 'banana' passed where xs:integer is declared), or
-// that of the atomization or cast that failed.
-// The rules are those without XPath 1.0 compatibility mode, also
-// for a call written where that mode is on (§10.3.2).
+// reconcile with the declared type is an error as in any function call (XSLT
+// 3.0 §10.3.2 refers to XPath): XPTY0004 (function-1019: 'banana' passed where
+// xs:integer is declared), or that of the atomization or cast that failed. The
+// rules are those without XPath 1.0 compatibility mode, also for a call written
+// where that mode is on (§10.3.2).
 func (eng *engine) convertArg(fd *FuncDef, i int, v xpath.Object) (xpath.Object, error) {
 	p := fd.params[i]
 	if p.as != "" {
 		cv, ok := eng.coerceAs(p.as, v, p.el)
 		if !ok {
-			err := xpath.DeclaredTypeError(p.as, v, asTypeCtx(p.el),
-				fmt.Sprintf("%s(): argument %d ($%s) does not match its declared type %q: it is %s", funcLabel(fd), i+1, p.name.Local, p.as, xpath.DescribeValue(v)))
-			return nil, err // (its place is that of the call, where the argument comes from)
+			return nil, argError(fd, i, v)
 		}
 		v = cv
 	}
@@ -983,6 +983,14 @@ func (eng *engine) convertArg(fd *FuncDef, i int, v xpath.Object) (xpath.Object,
 		v = xpath.NodeSet{nd} // (xpath's evalNodeArg)
 	}
 	return v, nil
+}
+
+// argError is the error of v, argument i of fd, that does not convert to the
+// parameter's type. (Its place is that of the call, where the argument comes from.)
+func argError(fd *FuncDef, i int, v xpath.Object) error {
+	p := fd.params[i]
+	return xpath.DeclaredTypeError(p.as, v, asTypeCtx(p.el),
+		fmt.Sprintf("%s(): argument %d ($%s) does not match its declared type %q: it is %s", funcLabel(fd), i+1, p.name.Local, p.as, xpath.DescribeValue(v)))
 }
 
 // evalFuncBody computes the raw (pre-@as-conversion) value of an xsl:function

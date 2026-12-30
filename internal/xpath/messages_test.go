@@ -127,3 +127,31 @@ func TestNoSuchFunction(t *testing.T) {
 		}
 	}
 }
+
+// An error has ONE code, the one of what failed, and names the operator as it
+// is written.
+func TestErrorCodesStandOnce(t *testing.T) {
+	doc, err := xmltree.Parse(`<a><b>five</b><c>99999999999999999999-01-01</c></a>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ expr, want string }{
+		{`/a/b = 1`, `err:FORG0001: invalid xs:double "five"`},
+		{`1 = (/a/b, 2)`, `err:FORG0001: invalid xs:double "five"`},
+		{`max((/a/b, 1))`, `err:FORG0001: invalid xs:double "five"`},
+		{`/a/b = current-date()`, `err:FORG0001: invalid xs:date "five"`},
+		{`/a/c = current-date()`, `err:FODT0001: year`}, // a date, beyond what is supported
+		{`current-date() = /a/c`, `err:FODT0001: year`},
+		{`true() eq 1`, `err:XPTY0004: xs:boolean and xs:integer are not comparable with eq`},
+		{`true() = 1`, `err:XPTY0004: xs:boolean and xs:integer are not comparable with =`},
+	} {
+		p, err := Parse(c.expr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Eval(&Context{Node: doc, Pos: 1, Size: 1})
+		if err == nil || !strings.HasPrefix(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %s", c.expr, err, c.want)
+		}
+	}
+}

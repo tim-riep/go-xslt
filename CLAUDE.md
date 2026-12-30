@@ -3066,6 +3066,8 @@ Desktop GUI (**run from `desktop/`**):
   other unknown one (§3.10); byte-order-mark applies to json and adaptive too.
   A whole predicate `. is $x` over a long list compares addresses after its first item
   (`loopTest.theOne`), never for a namespace node or past the carrier of a value.
+  An error of a cast keeps the code it has (`castFailed`), so a message has ONE code
+  (`TestErrorCodesStandOnce`); `bindArgs` writes `convertArg` out, for a call per argument shows.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of
