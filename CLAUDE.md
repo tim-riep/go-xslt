@@ -2903,6 +2903,34 @@ Desktop GUI (**run from `desktop/`**):
   type is xs:error, and a content model that needs one member of an empty xs:choice, say so.
   Tests: lookupone_test.go, group_numbers_test.go, formatinteger_test.go,
   static_rules_test.go, `TestBodyValueMatchesTree`.
+- **Round 84's rules** (identity templates; copyahead.go in internal/xslt). *Copied ahead*: where
+  a mode's rule for elements is the identity template, or `on-no-match="shallow-copy"`,
+  `applyToNodes` looks ahead by name whether another rule can match anything below an
+  element, and if not copies it in one step (`copyRules`, once per mode in `modeRules`;
+  `copyAhead` in patState remembers the last search, so that a tree is not looked through
+  once per level). The result must be that of the rules, to the byte
+  (`TestCopyAheadMatchesRules`, `COPYAHEAD_GEN=20000 COPYAHEAD_SEED=n`); the steps are counted
+  as if they had run (`copyWhole`). A new property of a rule, of xsl:copy or of
+  xsl:apply-templates that changes what they do goes into `copyBody`; one of a pattern into
+  `Pattern.MayKinds` and `LastNames`. Declined: schema awareness, packages, typed modes,
+  streaming, parameters, a collector as the destination. `modeRules.typed` is what a mode
+  asks of its nodes, so that `applyToNodes` looks a mode up once (`rulesOf`). *Borrowed*
+  (borrow.go): where only texts leave a run (`Entry.SourceMemory` is set), an element of the
+  source copied into a FINAL result (`tempOutputDepth == 0`, no list of items) is a node of
+  its own with the lists of attributes and children of the original (`Node.Borrow`,
+  xmltree/borrow.go). Nothing below it may be changed or asked for its parent's place: an
+  instruction that changes a copy afterwards sets `patState.lent` to 0 while it copies
+  (`execCopyOf` for copy-namespaces="no"), the ChunkWriter does not descend into one, and no
+  expression may ever see a node of a final result. Checked by the same test, which compares
+  every address in the source before and after, and by `DOCUMENTS=1` in the DEFAULT mode
+  (XSLT30_FULL=1 claims schema awareness, which declines). *xsl:try*
+  takes back the result documents written in it (`undoResults`; XSLT 3.0 §8.3.1): new state
+  that xsl:result-document leaves behind goes into `resultsBefore`. What a failed
+  instruction leaves behind is seen by whatever follows its xsl:catch: a cache is filled
+  only by what succeeded (an index of xsl:key with nodes missing was taken for a whole one;
+  now `keyState.failed`), and `TestTryRestoresTheContext` runs every instruction that
+  changes the dynamic context and compares what is seen after it. Tests:
+  copyahead_test.go, tryresults_test.go, trystate_test.go.
 - **A document is namespace-well-formed or refused** (internal/xmltree/nswf.go;
   Namespaces in XML §3, §5, §6.3, §7; XML 1.0 §3.1): undeclared prefixes, "a:"
   and ":a", two attributes of one name (as written or as expanded), misuse of

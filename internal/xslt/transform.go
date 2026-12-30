@@ -823,6 +823,7 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 	if eng.budget == nil {
 		eng.budget = newBudget(e.Limits, e.Context)
 	}
+	eng.lendSource(doc, &e)
 	runEng = eng
 	if doc != nil && e.SourceStreamed {
 		// Deliberately NOT eng.streamedRoots, which drives XTDE3362: that
@@ -1200,7 +1201,11 @@ entryKind:
 		// the OUTERMOST rule via eng.depth==1, not a rule it in turn calls).
 		eng.restrictInitialAccumulators(sel, e.Mode)
 		eng.captureEntryValue = true
-		err := eng.applyToNodes(sel, e.Mode, resultRoot, &withParams{defs: modeParams, r: r})
+		var w *withParams
+		if len(modeParams) > 0 {
+			w = &withParams{defs: modeParams, r: r}
+		}
+		err := eng.applyToNodes(sel, e.Mode, resultRoot, w)
 		eng.captureEntryValue = false
 		if err != nil {
 			return nil, nil, err
@@ -1692,6 +1697,10 @@ func (eng *engine) tooDeep() bool {
 		limit = eng.budget.maxDepth
 	}
 	return eng.depth > limit
+}
+
+func errTooDeep() error {
+	return errors.New("err:XPDY0130: instruction recursion too deep (possible non-terminating stylesheet)")
 }
 
 // applyFrame records the matched-template candidate list for the node currently
@@ -3510,7 +3519,7 @@ func (eng *engine) enterInstr() error {
 	// Universal recursion guard: a non-terminating stylesheet (template/function/
 	// accumulator/key recursion) errors out rather than overflowing the stack.
 	if eng.tooDeep() {
-		return fmt.Errorf("err:XPDY0130: instruction recursion too deep (possible non-terminating stylesheet)")
+		return errTooDeep()
 	}
 	// Step budget: bounds a single transform's runtime so a non-terminating-but-
 	// non-deepening loop (e.g. unbounded xsl:iterate) errors instead of hanging.
@@ -3552,7 +3561,7 @@ func (eng *engine) execInstrRaw(in instruction, r rt, out *xmltree.Node) error {
 	// is a measurable share of a template-heavy run, and enterInstr is too
 	// large to inline. The two must stay the same.
 	if eng.tooDeep() {
-		return fmt.Errorf("err:XPDY0130: instruction recursion too deep (possible non-terminating stylesheet)")
+		return errTooDeep()
 	}
 	if eng.budget == nil {
 		eng.budget = newBudget(Limits{}, nil)
@@ -4429,17 +4438,29 @@ func (eng *engine) applyToNodes(nodes xpath.NodeSet, mode string, out *xmltree.N
 	// processes to be typed (XTTE3100); no requires them to be untyped
 	// (XTTE3110). Both are about what xsl:apply-templates SELECTS, which is
 	// exactly this list.
-	// Which check the declaration asks for is decided once, not by a string
-	// switch per node (most modes declare nothing); a mode with no
-	// declaration asks for none (modeTypedKind of the default is ""), and
-	// is not built and asked.
-	var typedKind string
-	if md, ok := eng.sheet.modes[mode]; ok {
-		typedKind = modeTypedKind(md)
-	}
+	// Which check the declaration asks for is decided once per mode, and nearly
+	// always none.
+	mr := eng.rulesOf(mode)
+	typedKind := mr.typed
 	wantTyped := typedKind == "yes" || typedKind == "strict" || typedKind == "lax"
 	wantUntyped := typedKind == "no"
+	cr := mr.copy
+	if cr != nil && (w != nil || eng.inStreamable || out.NoAtomicMerge() || out.KeepDocItems()) {
+		cr = nil
+	}
 	for i, node := range nodes {
+		if cr != nil && node.Kind == xmltree.KindElement {
+			most := copyAheadMost
+			if eng.outSink != nil && eng.pat.lent == 0 {
+				most = copyAheadSink
+			}
+			if eng.pat.ahead.copiesWhole(cr, node, most) {
+				if err := eng.copyWhole(node, out); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		if (wantTyped || wantUntyped) && (node.Kind == xmltree.KindElement || node.Kind == xmltree.KindAttribute) {
 			if wantTyped && !nodeIsTyped(node) {
 				// Reached unconditionally in a non-schema-aware run, where
@@ -5864,6 +5885,14 @@ func mergeUnparsed(dst, src *xmltree.Node) {
 }
 
 func (eng *engine) execCopyOf(n *copyOf, r rt, out *xmltree.Node) error {
+	if p := eng.pat; p != nil && p.lent != 0 && (n.noCopyNS || n.copyAccumulators) {
+		// What is changed in the copy afterwards must be a copy.
+		lent := p.lent
+		p.lent = 0
+		err := eng.execCopyOf(n, r, out)
+		p.lent = lent
+		return err
+	}
 	var v xpath.Object
 	if n.copyAccumulators || n.val != nil {
 		var err error
@@ -6384,6 +6413,9 @@ func (eng *engine) emitNode(nd, out *xmltree.Node, keepRaw, byRef bool) error {
 		return nil
 	}
 	if eng.tempOutputDepth == 0 {
+		if eng.pat != nil && eng.pat.lent != 0 && nd.Tree() == eng.pat.lent && eng.borrow(nd, out) {
+			return nil
+		}
 		deepCopyFrom(nd, out, &eng.nodes)
 	} else {
 		deepCopyInto(nd, out)
@@ -6972,6 +7004,7 @@ type keyCacheKey struct {
 type keyState struct {
 	index    map[keyCacheKey]*keyIndex
 	building map[string]bool
+	failed   map[keyCacheKey]error // the lookups whose key specifier has an error
 	// last: the indexes of the last two (name, root) pairs keyIndexOn
 	// served, most recent first; decl: the declarations of the last two
 	// names key() looked up. Two slots, since a stylesheet that looks two
@@ -7144,8 +7177,11 @@ func (eng *engine) keyIndexBuild(name string, root *xmltree.Node) (*keyIndex, er
 func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (*keyIndex, error) {
 	eng.depth++
 	defer func() { eng.depth-- }()
-	if eng.tooDeep() || root == nil {
+	if root == nil {
 		return newKeyIndex(), nil
+	}
+	if eng.tooDeep() {
+		return nil, errTooDeep()
 	}
 	// Building a key index means walking the entire tree (walkAll below). Over
 	// a document being read incrementally right now that walk sees only the one
@@ -7165,6 +7201,9 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (*keyIndex, 
 	if idx, ok := ks.index[ck]; ok {
 		ks.remember(name, root, idx)
 		return idx, nil
+	}
+	if err := ks.failed[ck]; err != nil {
+		return nil, err
 	}
 	ks.building[name] = true
 	defer delete(ks.building, name)
@@ -7294,15 +7333,22 @@ func (eng *engine) keyIndexBuildIn(name string, root *xmltree.Node) (*keyIndex, 
 			eng.givePattern(sc)
 		}
 	}
-	idx.finish()
-	ks.index[ck] = idx
-	ks.remember(name, root, idx)
 	if walkErr == nil && eng.pendingErr != nil {
 		walkErr, eng.pendingErr = eng.pendingErr, nil
 	}
 	if walkErr != nil {
+		// An index with nodes missing is none: the error is that of every lookup.
+		if ofValue(walkErr) {
+			if ks.failed == nil {
+				ks.failed = map[keyCacheKey]error{}
+			}
+			ks.failed[ck] = walkErr
+		}
 		return nil, walkErr
 	}
+	idx.finish()
+	ks.index[ck] = idx
+	ks.remember(name, root, idx)
 	return idx, nil
 }
 

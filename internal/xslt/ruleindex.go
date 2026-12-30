@@ -248,6 +248,8 @@ type modeRules struct {
 	all   bool           // see modeKinds
 	cands [8][]*Template // see modeKinds
 	best  bool           // the first match is all that is ever asked for
+	typed string         // what its declaration asks of the nodes (modeTypedKind)
+	copy  *copyRules     // set if elements are copied unless a rule asks for them
 	runs  atomic.Int32   // the runs that have asked
 	filed sync.Once      // index is made
 	index *ruleIndex

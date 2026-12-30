@@ -184,6 +184,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 	var tryErr error
 	savedErrEl := eng.errEl
 	eng.errEl = nil
+	before := eng.resultsBefore()
 	ps := eng.patState()
 	ps.trys++
 	if t.sel != nil {
@@ -232,6 +233,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		// No matching catch: propagate the original error.
 		return tryErr
 	}
+	eng.undoResults(before)
 
 	eng.pushScope()
 	defer eng.popScope()

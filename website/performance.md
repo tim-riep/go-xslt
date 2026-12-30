@@ -2409,8 +2409,14 @@ libxslt's time to where it is now:
   topologically takes a quarter of the objects, grouping numbers a tenth; loops, short
   arrays and calls of the `map:` and `array:` functions make fewer. `format-integer`,
   `tokenize` and grouping by a computed text make a third to a half of the objects.
+- an eighty-fourth round looked at stylesheets that copy a document and change a few things
+  in it. The identity template, or `on-no-match="shallow-copy"`, no longer visits what no
+  other rule can match: such parts are copied at once. Where the result is only written out, they are not
+  copied at all: the result refers to the nodes of the source. A plain identity
+  transformation takes 54 % fewer instructions, `xsl:copy-of` of a whole document 17 %, and
+  both need little more than half the memory; one with a hundred rules takes 7 % less.
 
-The sixth to eighty-third rounds were each measured on Linux (a 4-core x86-64
+The sixth to eighty-fourth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

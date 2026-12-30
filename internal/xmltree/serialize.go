@@ -2463,8 +2463,8 @@ func (c *ChunkWriter) Sync() {
 		}
 		last := kids[len(kids)-1]
 		cur.Children = append(cur.Children[:0], last)
-		if last.Kind != KindElement || len(last.Children) == 0 {
-			break
+		if last.Kind != KindElement || len(last.Children) == 0 || last.Borrowed() {
+			break // nothing to take apart, or not its own to take apart
 		}
 		if !c.commit(last, depth) {
 			return

@@ -554,6 +554,9 @@ func stripAnnotations(n *xmltree.Node) {
 		n.SetListItemType(nil)
 		n.SetValueType(nil)
 	}
+	if n.Borrowed() {
+		return // there are no annotations (lendSource), and the nodes are not n's own
+	}
 	for _, a := range n.Attrs {
 		a.SetTypeAnno(0)
 		a.SetSchemaType(nil)

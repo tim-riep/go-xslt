@@ -431,6 +431,9 @@ type patState struct {
 	// modes (see modeKinds).
 	unnamed modeKinds
 	named   map[string]*modeKinds
+	// lastKinds is that of lastMode, the one asked for last.
+	lastMode  string
+	lastKinds *modeKinds
 	// args is the argument stack of every context a pattern is matched in
 	// (patArgs), nil until one is.
 	args *xpath.ArgStack
@@ -449,6 +452,10 @@ type patState struct {
 	nameText []byte // madeName's array
 	// tail is where a call in tail position leaves its arguments.
 	tail tailState
+	// ahead is what is known of the nodes the identity template comes to next.
+	ahead copyAhead
+	// lent is the tree whose elements the result may borrow, or 0 (lendSource).
+	lent uint64
 	// varKeys are the keys of variables in a namespace (varKey), by a hash of the name;
 	// nil until there is one.
 	varKeys *[varKeySlots]varKeyOf
@@ -496,6 +503,9 @@ func (eng *engine) patState() *patState {
 
 // namedKinds returns the memo slot of the named mode, made on first use.
 func (p *patState) namedKinds(mode string) *modeKinds {
+	if p.lastKinds != nil && p.lastMode == mode {
+		return p.lastKinds
+	}
 	mk := p.named[mode]
 	if mk == nil {
 		if p.named == nil {
@@ -504,6 +514,7 @@ func (p *patState) namedKinds(mode string) *modeKinds {
 		mk = new(modeKinds)
 		p.named[mode] = mk
 	}
+	p.lastMode, p.lastKinds = mode, mk
 	return mk
 }
 
@@ -553,6 +564,8 @@ func (mr *modeRules) make(eng *engine, mode string) {
 			all = false
 		}
 	}
+	mr.typed = modeTypedKind(eng.sheet.modes[mode])
+	mr.copy = eng.makeCopyRules(mode, mr.rules)
 	if !all {
 		return
 	}

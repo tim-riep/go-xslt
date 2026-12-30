@@ -182,6 +182,8 @@ const (
 	nodeFlagAtomic
 	// nodeFlagFixup: see NewFixupNS.
 	nodeFlagFixup
+	// nodeFlagBorrowed: see Borrow.
+	nodeFlagBorrowed
 )
 
 // XSINS is the XML Schema instance namespace.

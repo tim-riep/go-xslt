@@ -463,6 +463,52 @@ func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method, e
 	return nil
 }
 
+// resultsBefore is what undoResults goes back to.
+type resultsBefore struct {
+	secondary int // the number of secondary results
+	children  int // of the principal result
+	sealedAt  int
+	raw, keep bool // NoAtomicMerge and KeepDocItems of the principal result
+	output    *Output
+}
+
+func (eng *engine) resultsBefore() resultsBefore {
+	b := resultsBefore{secondary: len(eng.secondary), sealedAt: eng.principalSealedAt, output: eng.rdOutput}
+	if p := eng.principalRoot; p != nil {
+		b.children, b.raw, b.keep = len(p.Children), p.NoAtomicMerge(), p.KeepDocItems()
+	}
+	return b
+}
+
+// undoResults takes back the result documents written since: "any output written
+// to the result tree during the execution of xsl:try until the point where the
+// error occurs must effectively be undone" (XSLT 3.0 §8.3.1).
+func (eng *engine) undoResults(b resultsBefore) {
+	if len(eng.secondary) > b.secondary {
+		written, _ := eng.scratch[rdWrittenKey].(map[string]bool)
+		for _, d := range eng.secondary[b.secondary:] {
+			delete(written, d.Href)
+		}
+		clear(eng.secondary[b.secondary:])
+		eng.secondary = eng.secondary[:b.secondary]
+	}
+	// Only an xsl:result-document without an href writes to the principal result
+	// from within an xsl:try, and only to an empty one.
+	p := eng.principalRoot
+	if p == nil || b.children > 0 || eng.rdOutput == b.output {
+		return
+	}
+	clear(p.Children)
+	p.Children, p.Attrs = p.Children[:0], nil
+	if len(p.NSDecls()) > 0 {
+		p.SetNSDecls(nil)
+	}
+	p.SetNoAtomicMerge(b.raw)
+	p.SetKeepDocItems(b.keep)
+	eng.rdOutput, eng.principalSealedAt = b.output, b.sealedAt
+	eng.principalSealedLastText, eng.principalSealedTextLen = nil, 0
+}
+
 // isOutputBool reports whether v is one of the lexical forms an xs:boolean
 // serialization parameter accepts.
 func isOutputBool(v string) bool {
