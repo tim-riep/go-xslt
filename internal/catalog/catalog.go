@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tim-riep/go-xslt/internal/fileuri"
+	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
@@ -157,11 +158,7 @@ func (s *Set) Err() error { return errors.Join(s.errs...) }
 func (f *file) read() error {
 	b, err := os.ReadFile(f.path)
 	if err != nil {
-		var pe *os.PathError
-		if errors.As(err, &pe) {
-			err = pe.Err
-		}
-		return err
+		return fsaccess.Reason(err)
 	}
 	doc, err := xmltree.ParseWithBase(string(b), "") // (its DOCTYPE is not followed)
 	if err != nil {

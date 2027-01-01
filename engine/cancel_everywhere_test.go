@@ -3,6 +3,7 @@ package engine_test
 import (
 	"bytes"
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -129,9 +130,13 @@ func TestXPathWithoutSource(t *testing.T) {
 			t.Errorf("%s: %v %v", e, res.Items, res.Diagnostics)
 		}
 	}
-	for _, uri := range []string{"", "/data/a.xml"} {
+	file, err := filepath.Abs("/data/a.xml") // (with a drive on Windows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for uri, want := range map[string]string{"": "", file: "file:///" + strings.TrimPrefix(filepath.ToSlash(file), "/")} {
 		res := engine.EvalXPath(engine.XPathRequest{Expression: "string(document-uri(/))", Source: "<a/>", SourceURI: uri, BaseDir: t.TempDir()})
-		if want := map[string]string{"": "", "/data/a.xml": "file:///data/a.xml"}[uri]; res.Value != want {
+		if res.Value != want {
 			t.Errorf("document-uri with SourceURI %q: %q", uri, res.Value)
 		}
 	}

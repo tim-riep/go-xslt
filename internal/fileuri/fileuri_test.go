@@ -1,6 +1,9 @@
 package fileuri
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestFromPath(t *testing.T) {
 	for _, c := range []struct {
@@ -93,5 +96,23 @@ func TestRemote(t *testing.T) {
 	}
 	if got, err := Abs("http://h/a"); got != "http://h/a" || err != nil {
 		t.Error(got, err)
+	}
+}
+
+// A file URI without a drive is absolute all the same: on Windows it is on the
+// drive of the document, never below its directory.
+func TestOnDriveOf(t *testing.T) {
+	for _, c := range []struct{ p, volume, expect string }{
+		{`\etc\passwd`, `C:`, `C:\etc\passwd`},
+		{`\etc\passwd`, `\\srv\share`, `\\srv\share\etc\passwd`},
+		{`a\b`, `C:`, ""},
+		{"", `C:`, ""},
+	} {
+		if got, ok := onDriveOf(c.p, c.volume); got != c.expect || ok != (c.expect != "") {
+			t.Errorf("onDriveOf(%q, %q) = %q, %v, want %q", c.p, c.volume, got, ok, c.expect)
+		}
+	}
+	if got := Join("/x/y", "file:///etc/z"); filepath.ToSlash(got)[len(filepath.VolumeName(got)):] != "/etc/z" {
+		t.Errorf("a file URI became %q", got)
 	}
 }

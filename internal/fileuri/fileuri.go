@@ -64,7 +64,25 @@ func Join(dir, ref string) string {
 	if filepath.IsAbs(p) {
 		return p
 	}
+	if runtime.GOOS == "windows" && p != ref {
+		if q, ok := onDriveOf(p, filepath.VolumeName(dir)); ok {
+			return q
+		}
+	}
 	return filepath.Join(dir, Unescape(p))
+}
+
+// onDriveOf is the path p of a file URI that names no drive, file:///d on Windows: on
+// the given volume, never below the directory, for the URI is absolute.
+func onDriveOf(p, volume string) (string, bool) {
+	if p == "" || p[0] != '/' && p[0] != '\\' {
+		return "", false
+	}
+	if volume == "" {
+		q, err := filepath.Abs(p)
+		return q, err == nil
+	}
+	return volume + p, true
 }
 
 // resolve is the reference ref written in a document of the directory dir, a URI.

@@ -45,7 +45,7 @@ func TestCompileStops(t *testing.T) {
 	} {
 		for _, v := range []Version{Version10, Version11} {
 			docs := []string{`<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">` + src + `</xs:schema>`}
-			all := &endsAfter{context.Background(), 1 << 40}
+			all := &endsAfter{context.Background(), 1 << 30}
 			sch, err := CompileContext(all, docs, "", v, nil)
 			if err != nil {
 				t.Errorf("%s: %v", name, err)
@@ -54,7 +54,7 @@ func TestCompileStops(t *testing.T) {
 			if sch.interrupt != nil {
 				t.Errorf("%s: the schema keeps the context of its compile", name)
 			}
-			asked := 1<<40 - all.left
+			asked := 1<<30 - all.left
 			if asked < 5 {
 				t.Errorf("%s, version %v: the context is asked %d times", name, v, asked)
 			}
