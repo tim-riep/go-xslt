@@ -1,6 +1,7 @@
 package xsd
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -268,7 +269,7 @@ func diffOneInstance(sch *Schema, v Version, name, inst string, tally *diffTally
 	// deliberately does not (XSLT's component set is static). Replicate the
 	// merge here so what is being compared is the BRIDGE, not that documented
 	// difference in where components come from.
-	useSch := sch.withHints(root)
+	useSch := sch.withHints(context.Background(), root)
 
 	// Document: true because this differential mirrors Validate, whose input
 	// IS a whole instance document — so the document-level constraints

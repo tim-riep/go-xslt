@@ -180,6 +180,16 @@ const (
 	nodeFlagNSAbove
 	// nodeFlagAtomic: see Node.Atomic.
 	nodeFlagAtomic
+	// nodeFlagFixup: see NewFixupNS.
+	nodeFlagFixup
+	// nodeFlagBorrowed: see Borrow.
+	nodeFlagBorrowed
+	// nodeFlagIncomplete: see StreamReader.Incomplete.
+	nodeFlagIncomplete
+	// nodeFlagFinished marks a collector (NoAtomicMerge) whose value was handed out:
+	// nothing is put into it any more. It shares the last bit, for a collector is never
+	// a node of a stream: ask Collecting.
+	nodeFlagFinished = nodeFlagIncomplete
 )
 
 // XSINS is the XML Schema instance namespace.
@@ -194,12 +204,19 @@ const XSINS = "http://www.w3.org/2001/XMLSchema-instance"
 // The value is the same either way; only the backing bytes differ.
 const XSLTNS = "http://www.w3.org/1999/XSL/Transform"
 
+// XSDNS is the XML Schema namespace, handed out in the same way: the compiler of
+// schemas compares with it for every element, several times.
+const XSDNS = "http://www.w3.org/2001/XMLSchema"
+
 // wellKnownURI returns uri as the package constant's own string when it
-// is one of the namespace URIs the readers hand out that way (XSLTNS), and
+// is one of the namespace URIs the readers hand out that way (XSLTNS, XSDNS), and
 // uri itself otherwise.
 func wellKnownURI(uri string) string {
-	if uri == XSLTNS {
+	switch uri {
+	case XSLTNS:
 		return XSLTNS
+	case XSDNS:
+		return XSDNS
 	}
 	return uri
 }
@@ -281,13 +298,21 @@ func NewAttribute(name Name, value string) *Node {
 // builds a whole tree at once (a deep copy) and would otherwise allocate it
 // one node at a time: a node from New is exactly a new(Node), but a slab is
 // one allocation for many nodes. A slab lives as long as any node carved
-// from it, so the slabs are kept small — the first is sized by Reserve, every
-// later one holds nodeAllocSlab nodes — which bounds what one retained node
+// from it, so the slabs are kept small — the first is sized by Reserve, none
+// holds more than nodeAllocSlab nodes — which bounds what one retained node
 // can keep alive.
 type NodeAlloc struct {
-	slab []Node
-	next int // size of the next slab (0: nodeAllocSlab)
+	slab  []Node
+	lists []*Node
+	next  int32 // size of the next slab (0: nodeAllocSlab)
+	room  int32 // of the next slab of lists (0: nodeAllocLists)
+	// mem has the slabs, if there is one: for nodes that nothing can reach any
+	// more when it is released.
+	mem *ParseMemory
 }
+
+// In makes a take its slabs from m.
+func (a *NodeAlloc) In(m *ParseMemory) { a.mem = m }
 
 // nodeAllocSlab is the size of a NodeAlloc slab after the first: a couple of
 // pages' worth, few enough that retention stays bounded. (With the allocator's
@@ -297,23 +322,98 @@ const nodeAllocSlab = 73
 // Reserve sizes the first slab for n nodes (at most nodeAllocSlab), so a copy
 // of a few nodes takes no more than it needs. Call it before the first New.
 func (a *NodeAlloc) Reserve(n int) {
-	a.next = min(max(n, 1), nodeAllocSlab)
+	a.next = int32(min(max(n, 1), nodeAllocSlab))
+	a.room = a.next
 }
 
-// New returns a zeroed node.
-func (a *NodeAlloc) New() *Node {
-	if len(a.slab) == 0 {
-		n := a.next
-		if n <= 0 {
-			n = nodeAllocSlab
-		}
-		a.slab = make([]Node, n)
+// more starts a slab with room for at least k nodes (k <= nodeAllocSlab). After
+// the first each has twice the nodes of the one before, so that what is made of
+// a small document takes little (18, 36 and 73 nodes fill their size classes).
+func (a *NodeAlloc) more(k int) {
+	n := int(a.next)
+	if n <= 0 || n > nodeAllocSlab/2 {
 		a.next = nodeAllocSlab
+	} else {
+		a.next = int32(2 * n)
 	}
-	n := &a.slab[0]
-	a.slab = a.slab[1:]
-	return n
+	if n <= 0 {
+		n = nodeAllocSlab
+	}
+	if a.mem != nil {
+		a.slab = a.mem.made.nodes.take(max(n, k))
+	} else {
+		a.slab = make([]Node, max(n, k))
+	}
 }
+
+// one is more for one node. (New is inlined where it is called, and an argument
+// would be too much for that.)
+//
+//go:noinline
+func (a *NodeAlloc) one() { a.more(1) }
+
+// New returns a zeroed node.
+func (a *NodeAlloc) New() (n *Node) {
+	if len(a.slab) == 0 {
+		a.one()
+	}
+	n, a.slab = &a.slab[0], a.slab[1:]
+	return
+}
+
+// nodeAllocLists is the size of a NodeAlloc's slab of lists after the first:
+// with the allocator's header 4 KB.
+const nodeAllocLists = 511
+
+// List returns an empty list with room for exactly k nodes: an append past it
+// moves it, as any slice.
+func (a *NodeAlloc) List(k int) (l []*Node) {
+	if k > len(a.lists) {
+		a.moreLists(k)
+	}
+	l, a.lists = a.lists[:0:k], a.lists[k:]
+	return
+}
+
+// HasRoom reports whether List(k) has its place in the slab begun.
+func (a *NodeAlloc) HasRoom(k int) bool { return k <= len(a.lists) }
+
+// moreLists starts a slab of lists with room for one of k nodes.
+func (a *NodeAlloc) moreLists(k int) {
+	n := int(a.room)
+	if n == 0 {
+		n = nodeAllocLists
+	}
+	a.room = int32(min(2*n+1, nodeAllocLists))
+	if a.mem != nil && k <= nodeAllocLists {
+		a.lists = a.mem.made.lists.take(max(n, k))
+	} else {
+		a.lists = make([]*Node, max(n, k))
+	}
+}
+
+// Element makes an element with room for attrs attributes, whose nodes are in room
+// (NewAttributeIn), and for children in its list.
+func (a *NodeAlloc) Element(name *Name, attrs, children int) (el *Node, room []Node) {
+	if attrs >= nodeAllocSlab {
+		el, room = NewElementFor(name, attrs, false)
+	} else {
+		if len(a.slab) <= attrs {
+			a.more(1 + attrs)
+		}
+		el, room = &a.slab[0], a.slab[1:1+attrs]
+		a.slab = a.slab[1+attrs:]
+		el.Kind, el.NameRef = KindElement, name
+		el.Attrs = a.List(attrs)
+	}
+	el.Children = a.List(children)
+	return el, room
+}
+
+// Cut leaves what is left of the slabs. A slab keeps its nodes, and through
+// them those of the slabs before and after it: where a tree is written and
+// dropped piece by piece, a new piece begins with slabs of its own.
+func (a *NodeAlloc) Cut() { a.slab, a.lists = nil, nil }
 
 // TreeAlloc carves one tree whose size is known before it is built from
 // slabs — its nodes, the pointer slices of their children and attributes,
@@ -337,6 +437,9 @@ type TreeAlloc struct {
 	nodeSlab []Node
 	ptrSlab  []*Node
 	extSlab  []nodeExt
+	// How much of each slab Init or Reset lent: a slab made for a large tree keeps its size,
+	// and only what the last tree took of it is cleared.
+	lentNodes, lentPtrs, lentExts int
 }
 
 // Init sizes the slabs for nodes nodes and ptrs pointer slots in all, and no
@@ -346,6 +449,7 @@ func (a *TreeAlloc) Init(nodes, ptrs int) {
 	a.ptrSlab = make([]*Node, ptrs)
 	a.nodes, a.ptrs = a.nodeSlab, a.ptrSlab
 	a.extSlab, a.exts = nil, nil
+	a.lentNodes, a.lentPtrs, a.lentExts = nodes, ptrs, 0
 }
 
 // Reset prepares a for a tree of nodes nodes, ptrs pointer slots and exts
@@ -353,9 +457,15 @@ func (a *TreeAlloc) Init(nodes, ptrs int) {
 // large enough and allocating larger ones where not. What the previous tree
 // used is cleared, so it is let go of; nothing of it may still be in use.
 func (a *TreeAlloc) Reset(nodes, ptrs, exts int) {
-	a.nodeSlab, a.nodes = resetSlab(a.nodeSlab, len(a.nodeSlab)-len(a.nodes), nodes)
-	a.ptrSlab, a.ptrs = resetSlab(a.ptrSlab, len(a.ptrSlab)-len(a.ptrs), ptrs)
-	a.extSlab, a.exts = resetSlab(a.extSlab, len(a.extSlab)-len(a.exts), exts)
+	a.nodeSlab, a.nodes = resetSlab(a.nodeSlab, a.lentNodes-len(a.nodes), nodes)
+	a.ptrSlab, a.ptrs = resetSlab(a.ptrSlab, a.lentPtrs-len(a.ptrs), ptrs)
+	a.extSlab, a.exts = resetSlab(a.extSlab, a.lentExts-len(a.exts), exts)
+	a.lentNodes, a.lentPtrs, a.lentExts = nodes, ptrs, exts
+}
+
+// Size is how many nodes, pointers and extensions a has room for.
+func (a *TreeAlloc) Size() int {
+	return len(a.nodeSlab) + len(a.ptrSlab) + len(a.extSlab)
 }
 
 // resetSlab returns a slab of at least n zero elements and the n of them to
@@ -438,21 +548,9 @@ func (n *Node) SetAttrFrom(a *NodeAlloc, name *Name, value string) *Node {
 	at := a.New()
 	at.Kind, at.NameRef, at.Value = KindAttribute, name, value
 	at.Parent = n
-	n.Attrs = append(n.Attrs, at)
-	return at
-}
-
-// AppendAttrFrom adds a new attribute node taken from a without looking for
-// an attribute of the same name: for a copy of an element whose attributes
-// are known to have distinct names (a parsed element's — the parser rejects
-// a duplicate — or one built through SetAttr, which replaces by name), where
-// SetAttrFrom's scan of the attributes copied so far finds nothing. The
-// caller answers for the names being distinct. The node it fills is
-// SetAttrFrom's (TestAppendAttrFrom).
-func (n *Node) AppendAttrFrom(a *NodeAlloc, name *Name, value string) *Node {
-	at := a.New()
-	at.Kind, at.NameRef, at.Value = KindAttribute, name, value
-	at.Parent = n
+	if k := len(n.Attrs); k == cap(n.Attrs) && k < 16 && a.HasRoom(max(2, 2*k)) {
+		n.Attrs = append(a.List(max(2, 2*k)), n.Attrs...) // (a list that grows, in the slab too)
+	}
 	n.Attrs = append(n.Attrs, at)
 	return at
 }
@@ -526,7 +624,7 @@ func copyTypeInfoExt(dst, src *Node) {
 	// dst's ext (the exact per-copy allocation this Node layout exists to
 	// avoid) — per field, not by clearing dst.extPtr wholesale, which keeps
 	// this function's effect scoped to its own fields, exactly as before.
-	if src.extPtr == nil || src.extPtr.shared { // (an NSList's has no type)
+	if !src.extPtr.typed() { // (an NSList's has no type)
 		if dst.extPtr != nil && !dst.extPtr.shared {
 			dst.extPtr.TypeAnno = 0
 			dst.extPtr.IDKind = 0
@@ -538,13 +636,21 @@ func copyTypeInfoExt(dst, src *Node) {
 		}
 		return
 	}
-	dst.ext().TypeAnno = src.extPtr.TypeAnno
-	dst.ext().IDKind = src.extPtr.IDKind
-	dst.ext().SchemaType = src.extPtr.SchemaType
-	dst.ext().Nilled = src.extPtr.Nilled
-	dst.ext().ListTyped = src.extPtr.ListTyped
-	dst.ext().ListItemType = src.extPtr.ListItemType
-	dst.ext().ValueType = src.extPtr.ValueType
+	to, from := dst.ext(), src.extPtr
+	to.TypeAnno = from.TypeAnno
+	to.IDKind = from.IDKind
+	to.SchemaType = from.SchemaType
+	to.Nilled = from.Nilled
+	to.ListTyped = from.ListTyped
+	to.ListItemType = from.ListItemType
+	to.ValueType = from.ValueType
+}
+
+// typed reports whether e holds anything copyTypeInfoExt copies: an item of a
+// sequence being made has an extension for its place alone (SeqIndex).
+func (e *nodeExt) typed() bool {
+	return e != nil && !e.shared && (e.TypeAnno != 0 || e.IDKind != 0 || e.SchemaType != nil || e.Nilled ||
+		e.ListTyped || e.ListItemType != nil || e.ValueType != nil)
 }
 
 // Attr returns the value of the attribute with the given namespace+local, and
@@ -647,6 +753,7 @@ func (n *Node) AppendSpaced(s string) {
 }
 
 func (n *Node) appendLongText(sep, s string) {
+	CheckString(len(n.Value) + len(sep) + len(s))
 	e := n.ext()
 	var t *textBuf
 	if e.rare != nil {
@@ -703,36 +810,88 @@ func (n *Node) Root() *Node {
 }
 
 // LookupPrefix returns the namespace URI in scope for prefix at this node,
-// walking up the ancestor chain. The "xml" prefix is always bound.
+// walking up the ancestor chain. The "xml" prefix is always bound. The walks end
+// at a document node: it declares nothing, and the namespace nodes a collector
+// (NewItemCollector) holds are items beside its children, not in scope for them.
 func (n *Node) LookupPrefix(prefix string) (string, bool) {
 	if prefix == "xml" {
 		return "http://www.w3.org/XML/1998/namespace", true
 	}
-	for cur := n; cur != nil; cur = cur.Parent {
+	for cur := n; cur != nil && cur.Kind != KindDocument; cur = cur.Parent {
 		for _, ns := range cur.NSDecls() {
 			if ns.Local() == prefix {
 				return ns.Value, true
 			}
 		}
+		if prefix == "" && cur.undoesDefault() {
+			break
+		}
 		if cur.NSBarrier() {
-			break // inherit-namespaces="no": stop before the parent
+			return cur.lookupPastBarrier(prefix)
 		}
 	}
 	return "", false
 }
 
-// InScopeNamespaces returns all prefix->uri bindings in scope at this node.
+// lookupPastBarrier goes on with LookupPrefix above n, which has NSBarrier: what
+// the parent declares is not in scope.
+func (n *Node) lookupPastBarrier(prefix string) (string, bool) {
+	p := n.Parent
+	if p == nil || p.Kind == KindDocument {
+		return "", false
+	}
+	for _, ns := range p.ScopeDecls() {
+		if ns.Local() == prefix {
+			return "", false
+		}
+	}
+	switch {
+	case prefix == "" && p.undoesDefault():
+		return "", false
+	case p.NSBarrier():
+		return p.lookupPastBarrier(prefix)
+	case p.Parent == nil:
+		return "", false
+	}
+	return p.Parent.LookupPrefix(prefix)
+}
+
+// declsFor returns the declarations of n; hidden asks for those that the child of
+// n the walk comes from does not get, which are all n has in scope if n gets
+// them from a copy above it (NSAbove).
+func (n *Node) declsFor(hidden bool) []*Node {
+	if hidden {
+		return n.ScopeDecls()
+	}
+	return n.NSDecls()
+}
+
+// undoesDefault reports whether n is an element without a namespace: for it and
+// below it no default namespace of an ancestor is in scope, though a constructed
+// element holds no declaration that says so (XSLT 3.0 §5.7.1).
+func (n *Node) undoesDefault() bool {
+	return n.Kind == KindElement && n.Space() == ""
+}
+
+// InScopeNamespaces returns all prefix->uri bindings in scope at this node; one
+// that hides an ancestor's has the URI "". An element with NSBarrier does not get
+// those of its parent, but those of the ancestors above it that the parent has no
+// other declaration for (XSLT 3.0 §5.7.1: each constructed element copies its own
+// to all its descendants).
 func (n *Node) InScopeNamespaces() map[string]string {
 	out := map[string]string{}
-	for cur := n; cur != nil; cur = cur.Parent {
-		for _, ns := range cur.NSDecls() {
-			if _, seen := out[ns.Local()]; !seen {
-				out[ns.Local()] = ns.Value
+	noDefault := false
+	for cur, hidden := n, false; cur != nil && cur.Kind != KindDocument; cur, hidden = cur.Parent, cur.NSBarrier() {
+		for _, ns := range cur.declsFor(hidden) {
+			if _, seen := out[ns.Local()]; !seen && !(noDefault && ns.Local() == "") {
+				if hidden {
+					out[ns.Local()] = ""
+				} else {
+					out[ns.Local()] = ns.Value
+				}
 			}
 		}
-		if cur.NSBarrier() {
-			break // inherit-namespaces="no"
-		}
+		noDefault = noDefault || cur.undoesDefault()
 	}
 	return out
 }

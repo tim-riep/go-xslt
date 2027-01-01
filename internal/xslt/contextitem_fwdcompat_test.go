@@ -64,7 +64,15 @@ func TestCompileSpecForwardsCompatible(t *testing.T) {
 <xsl:future-declaration/><xsl:template match="/">ok</xsl:template>`)},
 		{name: "unknown attribute ignored", want: "ok", sheet: fwd(`
 <xsl:template match="/" future-attr="1">ok</xsl:template>`)},
+		{name: "unknown attribute in the XSLT namespace ignored", want: "ok", sheet: fwd(`
+<xsl:template match="/" xsl:future-attr="1">ok</xsl:template>`)},
+		{name: "unknown attribute of xsl:context-item ignored", want: "ok", sheet: fwd(`
+<xsl:template match="/"><xsl:context-item use="required" select="3"/>ok</xsl:template>`)},
 		// Without forwards-compatible mode these are static errors.
+		{name: "unknown attribute of xsl:context-item", code: "XTSE0090", sheet: `
+<xsl:template match="/"><xsl:context-item select="3"/>ok</xsl:template>`},
+		{name: "unknown attribute in the XSLT namespace", code: "XTSE0090", sheet: `
+<xsl:template match="/" xsl:future-attr="1">ok</xsl:template>`},
 		{name: "unknown declaration in 3.0 mode", code: "XTSE0010", sheet: `
 <xsl:future-declaration/><xsl:template match="/">ok</xsl:template>`},
 		{name: "instruction at top level", code: "XTSE0010", sheet: `

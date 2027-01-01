@@ -12,7 +12,9 @@ import (
 
 // parseIdentityConstraints reads the xs:key/xs:keyref/xs:unique children of an
 // element declaration node.
-func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityConstraint, error) {
+func (c *compiler) parseIdentityConstraints(node *xmltree.Node) (_ []*identityConstraint, err error) {
+	at := node
+	defer func() { locate(&err, at) }()
 	var out []*identityConstraint
 	for _, ch := range node.Children {
 		if ch.Kind != xmltree.KindElement || ch.Space() != xsNS {
@@ -25,25 +27,27 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 		default:
 			continue
 		}
+		at = ch
 		if refv, hasRef := ch.AttrLocal("ref"); hasRef {
 			// XSD 1.1 §3.11.2: an identity constraint may REFERENCE another
 			// definition of the same kind instead of declaring one. Only an
 			// annotation child is admitted, @name must be absent, and forward
 			// references are legal (resolved in checkKeyrefs).
 			if _, hasName := ch.AttrLocal("name"); hasName {
-				return nil, invalidf("src-identity-constraint", "@name and @ref are mutually exclusive on xs:%s", kind)
+				return nil, invalidf("src-identity-constraint.1", "@name and @ref are mutually exclusive on xs:%s", kind)
 			}
 			if _, hasRefer := ch.AttrLocal("refer"); hasRefer {
-				return nil, invalidf("src-identity-constraint", "@refer is not allowed together with @ref (s2_2_4si07)")
+				return nil, invalidf("src-identity-constraint.4", "@refer is not allowed together with @ref (s2_2_4si07)")
 			}
 			for _, sub := range ch.Children {
 				if sub.Kind == xmltree.KindElement && !isXS(sub, "annotation") {
-					return nil, invalidf("src-identity-constraint", "an xs:%s with @ref admits only an annotation child", kind)
+					return nil, invalidf("src-identity-constraint.4", "an xs:%s with @ref admits only an annotation child", kind)
 				}
 			}
 			ic := &identityConstraint{kind: kind, refName: resolveQName(ch, refv), refPending: true}
 			out = append(out, ic)
 			c.icRefs = append(c.icRefs, ic)
+			c.madeBy[ic] = ch
 			continue
 		}
 		ic := &identityConstraint{kind: kind, ns: ch.InScopeNamespaces()}
@@ -69,6 +73,7 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 		}
 		ic.selector = sp
 		ic.selNS = c.resolveXPathDefaultNS(sel)
+		ic.path = childPathOf(sx, sel, ic.selNS)
 		for _, fch := range ch.Children {
 			if !isXS(fch, "field") {
 				continue
@@ -84,9 +89,11 @@ func (c *compiler) parseIdentityConstraints(node *xmltree.Node) ([]*identityCons
 			ic.fields = append(ic.fields, fp)
 			ic.attrs = append(ic.attrs, fieldAttrsOf(fx, fch))
 			ic.fieldNS = append(ic.fieldNS, c.resolveXPathDefaultNS(fch))
+			ic.steps = append(ic.steps, fieldStepOf(fx, fch, ic.fieldNS[len(ic.fieldNS)-1]))
 		}
 		out = append(out, ic)
 		c.allICs = append(c.allICs, ic)
+		c.madeBy[ic] = ch
 	}
 	return out, nil
 }
@@ -98,7 +105,7 @@ func (c *compiler) checkKeyrefs() error {
 	byName := map[xname]*identityConstraint{}
 	for _, ic := range c.allICs {
 		if prev, dup := byName[ic.name]; dup && prev != ic {
-			return invalidf("c-props-correct.1", "duplicate identity constraint %s", ic.name)
+			return invalidAt(c.madeBy[ic], "sch-props-correct.2", "duplicate identity constraint %s", ic.name)
 		}
 		byName[ic.name] = ic
 	}
@@ -111,10 +118,10 @@ func (c *compiler) checkKeyrefs() error {
 		}
 		ref, ok := byName[ic.refName]
 		if !ok {
-			return invalidf("src-resolve", "identity constraint %s does not resolve", ic.refName)
+			return invalidAt(c.madeBy[ic], "src-resolve", "identity constraint %s does not resolve", ic.refName)
 		}
 		if ref.kind != ic.kind {
-			return invalidf("c-props-correct", "xs:%s @ref must name a %s (got %s)", ic.kind, ic.kind, ref.kind)
+			return invalidAt(c.madeBy[ic], "src-identity-constraint.5", "xs:%s @ref must name a %s (got %s)", ic.kind, ic.kind, ref.kind)
 		}
 		*ic = *ref
 	}
@@ -124,10 +131,16 @@ func (c *compiler) checkKeyrefs() error {
 		}
 		ref, ok := byName[ic.refer]
 		if !ok || ref.kind == "keyref" {
-			return invalidf("c-props-correct.2", "keyref %s refers to %s, which is not a key or unique", ic.name, ic.refer)
+			if err := invalidAt(c.madeBy[ic], "c-props-correct.1", "keyref %s refers to %s, which is not a key or unique", ic.name, ic.refer); !c.goOn(err) {
+				return err
+			}
+			continue
 		}
 		if len(ref.fields) != len(ic.fields) {
-			return invalidf("c-props-correct.2", "keyref %s has %d fields but %s has %d", ic.name, len(ic.fields), ic.refer, len(ref.fields))
+			if err := invalidAt(c.madeBy[ic], "c-props-correct.2", "keyref %s has %d fields but %s has %d", ic.name, len(ic.fields), ic.refer, len(ref.fields)); !c.goOn(err) {
+				return err
+			}
+			continue
 		}
 		ref.referred = true
 	}
@@ -201,14 +214,14 @@ func validateIdentityXPath(expr string, isField bool, node *xmltree.Node) error 
 			continue // '::' axis separator
 		}
 		if (i > 0 && isXPWS(expr[i-1])) || (i+1 < len(expr) && isXPWS(expr[i+1])) {
-			return invalidf("", "invalid xpath %q: whitespace inside a QName", expr)
+			return invalidf(identityPathRule(isField), "invalid xpath %q: whitespace inside a QName", expr)
 		}
 	}
 	// Nor does a name: "a b" and "a or b" are no paths.
 	for i := 1; i < len(expr); i++ {
 		if isXPWS(expr[i-1]) && xpathNameByte(expr[i]) {
 			if before := strings.TrimRight(expr[:i], " \t\r\n"); before != "" && xpathNameByte(before[len(before)-1]) {
-				return invalidf("", "invalid xpath %q: whitespace between two names", expr)
+				return invalidf(identityPathRule(isField), "invalid xpath %q: whitespace between two names", expr)
 			}
 		}
 	}
@@ -221,7 +234,7 @@ func validateIdentityXPath(expr string, isField bool, node *xmltree.Node) error 
 			if isField {
 				kind = "field"
 			}
-			return invalidf("", "invalid %s xpath %q", kind, expr)
+			return invalidf(identityPathRule(isField), "invalid %s xpath %q", kind, expr)
 		}
 	}
 	return nil
@@ -287,15 +300,15 @@ func validIdentityNameTest(s string, node *xmltree.Node) bool {
 	}
 	if i := strings.IndexByte(s, ':'); i >= 0 {
 		prefix, local := s[:i], s[i+1:]
-		if !reNCName.MatchString(prefix) {
+		if !xmltree.IsNCName(prefix) {
 			return false
 		}
 		if _, ok := node.LookupPrefix(prefix); !ok {
 			return false // undefined namespace prefix
 		}
-		return local == "*" || reNCName.MatchString(local)
+		return local == "*" || xmltree.IsNCName(local)
 	}
-	return reNCName.MatchString(s)
+	return xmltree.IsNCName(s)
 }
 
 // evalNodes evaluates a selector or field path p of ic from node, returning
@@ -324,6 +337,7 @@ func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltre
 		NS:            xsdNS(ic.ns),
 		DefaultElemNS: defNS,
 		ArgStack:      s.argStack(),
+		Interrupt:     s.xpathInterrupt,
 	}
 	// A path's node set is taken unboxed (EvalNodes): Eval would box it
 	// into an interface value, one allocation per field of every target.
@@ -336,7 +350,7 @@ func (s *Schema) evalNodes(ic *identityConstraint, p *xpath.Parsed, node *xmltre
 			sc.field = make(xpath.NodeSet, 0, 4)
 		}
 		var inBuf bool
-		if ns, obj, isNodes, inBuf, err = p.EvalNodesInto(ctx, sc.field[:0]); inBuf {
+		if ns, obj, isNodes, inBuf, err = p.EvalNodesInto(ctx, sc.field[:0], false); inBuf {
 			sc.field = ns
 		}
 	} else {
@@ -394,11 +408,11 @@ func (s *Schema) tupleFor(ic *identityConstraint, target *xmltree.Node) ([]byte,
 	}
 	state := tupleComplete
 	var nillable *xmltree.Node // a key's first field on a nillable element
-	for fi, f := range ic.fields {
+	for fi := range ic.fields {
 		if fi > 0 {
 			buf = append(buf, tupleSep...)
 		}
-		nodes, err := s.evalNodes(ic, f, target, ic.fieldNS[fi], true)
+		nodes, err := s.fieldNodes(ic, fi, target)
 		if err != nil {
 			return nil, tupleMissing, ErrUnsupported
 		}
@@ -462,7 +476,7 @@ func (s *Schema) checkFieldNodes(ic *identityConstraint, target *xmltree.Node, f
 		if ic.attrs[fi].one {
 			continue
 		}
-		nodes, err := s.evalNodes(ic, ic.fields[fi], target, ic.fieldNS[fi], true)
+		nodes, err := s.fieldNodes(ic, fi, target)
 		if err != nil {
 			return ErrUnsupported
 		}
@@ -542,7 +556,13 @@ func (s *Schema) fieldKeyType(n *xmltree.Node) (*SimpleType, error) {
 	}
 	switch t := typ.(type) {
 	case nil:
-		return nil, nil // undeclared element: no verdict, stay conservative
+		// An element that no declaration governs has no simple type (clause 3). One
+		// taken by a skip wildcard is no member of the target node set in 1.1; 1.0
+		// says nothing about it.
+		if s.icNodeVisible(owner) {
+			return nil, invalidf("cvc-identity-constraint.3", "field selects element %s, which has no declaration", nameOf(owner))
+		}
+		return nil, nil
 	case *SimpleType:
 		return t, nil
 	case *ComplexType:
@@ -715,7 +735,7 @@ func appendCanonLexical(dst []byte, prim xpath.AtomType, node *xmltree.Node, raw
 // uniqueness (and, for key, that every selected target has all fields, none of
 // them an element declared nillable: tupleFor).
 func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTable, error) {
-	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS, false)
+	targets, err := s.selected(ic, el)
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -726,32 +746,48 @@ func (s *Schema) buildKeyTable(ic *identityConstraint, el *xmltree.Node) (*keyTa
 	tbl := &keyTable{tuples: make(map[string]bool, len(targets)), room: len(targets)}
 	for _, t := range targets {
 		tuple, state, err := s.tupleFor(ic, t)
-		if err != nil {
-			return nil, err
-		}
-		if state != tupleComplete {
-			if ic.kind == "key" {
-				if state == tupleNilled {
-					return nil, invalidf("cvc-identity-constraint.4.2.3", "key %s: a field selects a nilled element", ic.name)
-				}
-				return nil, invalidf("cvc-identity-constraint.4.2.1", "key %s: a field is missing or nilled", ic.name)
+		switch {
+		case err != nil:
+		case state == tupleComplete:
+			if !tbl.tuples[string(tuple)] { // a lookup: no string is built
+				tbl.tuples[tbl.intern(tuple)] = true
+				continue
 			}
+			err = invalidf("cvc-identity-constraint.4.1", "duplicate key/unique value for %s%s", ic.name, s.tupleText(ic, t))
+		case ic.kind != "key":
 			continue // unique: a tuple without all its values equals no other
+		case state == tupleNilled:
+			err = invalidf("cvc-identity-constraint.4.2.3", "key %s: a field selects a nilled element", ic.name)
+		default:
+			err = invalidf("cvc-identity-constraint.4.2.1", "key %s: a field is missing or nilled", ic.name)
 		}
-		if tbl.tuples[string(tuple)] { // a lookup: no string is built
-			return nil, invalidf("cvc-identity-constraint.4.1", "duplicate key/unique value for %s", ic.name)
+		if cont, ret := s.soft(err, t); !cont {
+			return nil, ret
 		}
-		tbl.tuples[tbl.intern(tuple)] = true
 	}
 	return tbl, nil
 }
 
+// tupleText is ": " and what the fields of ic select below target, for a message.
+func (s *Schema) tupleText(ic *identityConstraint, target *xmltree.Node) string {
+	var b strings.Builder
+	for i, f := range ic.fields {
+		nodes, err := s.evalNodes(ic, f, target, ic.fieldNS[i], true)
+		if err != nil || len(nodes) != 1 {
+			return ""
+		}
+		b.WriteString([]string{", ", ": "}[max(0, 1-i)])
+		b.WriteString(xpath.ShortText(nodeStringValue(nodes[0])))
+	}
+	return b.String()
+}
+
 // checkKeyref verifies that each complete keyref tuple exists in a node table
 // of the referenced key/unique: the one of el itself (own), or those that the
-// elements below it hand up (below, see handedUp).
-func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own map[xname]*keyTable, below []icTable) error {
-	ref := own[ic.refer]
-	targets, err := s.evalNodes(ic, ic.selector, el, ic.selNS, false)
+// elements below it hand up (see handedUp).
+func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own *icScope) error {
+	ref := own.table(ic.refer)
+	targets, err := s.selected(ic, el)
 	if err != nil {
 		return ErrUnsupported
 	}
@@ -760,7 +796,10 @@ func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own map[x
 	for _, t := range targets {
 		tuple, state, err := s.tupleFor(ic, t)
 		if err != nil {
-			return err
+			if cont, ret := s.soft(err, t); !cont {
+				return ret
+			}
+			continue
 		}
 		if state == tupleMissing {
 			continue
@@ -770,7 +809,7 @@ func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own map[x
 				continue
 			}
 			if up == nil {
-				up = newHandedUp(ic.refer, el, below)
+				up = s.newHandedUp(ic.refer, el, own.mark)
 			}
 			if up.has(tuple) {
 				continue
@@ -778,7 +817,10 @@ func (s *Schema) checkKeyref(ic *identityConstraint, el *xmltree.Node, own map[x
 		}
 		// A nilled field (1.0) leaves the target in the qualified node set
 		// with a key-sequence that no entry of the table equals.
-		return invalidf("cvc-identity-constraint.4.3", "keyref %s has no matching key", ic.name)
+		err = invalidf("cvc-identity-constraint.4.3", "keyref %s has no matching key%s", ic.name, s.tupleText(ic, t))
+		if cont, ret := s.soft(err, t); !cont {
+			return ret
+		}
 	}
 	return nil
 }

@@ -17,13 +17,15 @@ func init() {
 	coreFuncs["deep-equal"] = sqDeepEqual
 }
 
-// sqToInt converts an Object to an int (truncating toward zero).
+// sqToInt converts an Object to an int (truncating toward zero). A number that
+// is no int, or no place in anything, becomes one farther than every place: the
+// conversion of a float64 out of range is a different one on every platform.
 func sqToInt(o Object) int {
 	f := ToNumber(o)
 	if math.IsNaN(f) {
 		return 0
 	}
-	return int(f)
+	return int(min(max(f, -farPosition), farPosition))
 }
 
 // sqIntegerArg reads a $position as xs:integer argument under the function
@@ -170,7 +172,9 @@ func sqExactlyOne(ctx *Context, args []Object) (Object, error) {
 // string comparison it makes (atomic values, text/comment/PI content and
 // attribute values). A nil coll is the default codepoint collation.
 type deepEq struct {
-	coll func(a, b string) int
+	depth int   // of the arrays and maps around the items compared
+	deep  *bool // set where that is more than maxValueDepth
+	coll  func(a, b string) int
 }
 
 // strEq compares two strings under the call's collation.
@@ -183,9 +187,10 @@ func (d deepEq) strEq(a, b string) bool {
 
 // fn:deep-equal($a, $b, $collation?) compares two sequences item-by-item.
 func sqDeepEqual(ctx *Context, args []Object) (Object, error) {
-	var d deepEq
+	deep := false
+	d := deepEq{deep: &deep}
 	if len(args) >= 3 {
-		coll, err := collationArg(args[2])
+		coll, err := collationArg(ctx, args[2])
 		if err != nil {
 			return nil, err
 		}
@@ -196,29 +201,36 @@ func sqDeepEqual(ctx *Context, args []Object) (Object, error) {
 	a := Items(arg(args, 0))
 	b := Items(arg(args, 1))
 	// Function items have no equality: FOTY0015 (inline-fn-029).
-	if sqHasFunctionItem(a) || sqHasFunctionItem(b) {
+	if has := sqHasFunctionItem(a, 1) || sqHasFunctionItem(b, 1); has {
 		return nil, fmt.Errorf("err:FOTY0015: fn:deep-equal cannot compare function items")
 	}
-	return NewBool(d.items(a, b)), nil
+	eq := d.items(a, b)
+	if deep {
+		return nil, errValueDepth()
+	}
+	return NewBool(eq), nil
 }
 
 // sqHasFunctionItem reports whether a function item occurs anywhere in the
 // items, including inside array members and map values.
-func sqHasFunctionItem(items []Item) bool {
+func sqHasFunctionItem(items []Item, depth int) bool {
+	if depth > maxValueDepth {
+		return false // (the comparison reports it)
+	}
 	for _, it := range items {
 		switch v := it.(type) {
 		case *Function:
 			return true
 		case *Array:
 			for _, m := range v.Members() {
-				if sqHasFunctionItem(Items(m)) {
+				if sqHasFunctionItem(Items(m), depth+1) {
 					return true
 				}
 			}
 		case *Map:
 			found := false
 			v.Range(func(_ Item, val Object) bool {
-				found = sqHasFunctionItem(Items(val))
+				found = sqHasFunctionItem(Items(val), depth+1)
 				return !found
 			})
 			if found {
@@ -254,6 +266,10 @@ func (d deepEq) item(a, b Item) bool {
 	}
 	// Maps: same keys (order-insensitive) with deep-equal values. Arrays:
 	// deep-equal members in order.
+	if d.depth++; d.depth > maxValueDepth {
+		*d.deep = true
+		return false
+	}
 	if am, ok := a.(*Map); ok {
 		bm, ok := b.(*Map)
 		if !ok || am.Size() != bm.Size() {
@@ -298,6 +314,9 @@ func (d deepEq) item(a, b Item) bool {
 	}
 	if d.coll != nil && isComparableAsString(aa) && isComparableAsString(bb) {
 		return d.strEq(aa.Lexical(), bb.Lexical())
+	}
+	if cmpTypeError("=", aa, bb) != nil {
+		return false // a date is no dateTime, whatever instant it starts at
 	}
 	cmp, ok := atomicCompare(aa, bb)
 	return ok && cmp == 0

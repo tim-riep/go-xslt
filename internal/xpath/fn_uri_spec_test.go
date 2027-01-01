@@ -88,7 +88,8 @@ func TestURIResolve(t *testing.T) {
 		// §5.2.3 merge with an authority and an empty base path.
 		coreCase{expr: `resolve-uri("g", "http://a")`, want: "http://a/g"},
 		coreCase{expr: `resolve-uri("//h/x/../y?q", "http://a/b")`, want: "http://h/y?q"},
-		coreCase{expr: `resolve-uri("g", "urn:x")`, want: "urn:g"},
+		// "non-hierarchic URI": FORG0002 (F&O 3.1 §6.1).
+		coreCase{expr: `resolve-uri("g", "urn:x")`, err: "FORG0002"},
 		coreCase{expr: `resolve-uri("g", "http://a/b") instance of xs:anyURI`, want: "true"},
 		coreCase{expr: `resolve-uri((), "http://a/b")`, want: "()"},
 		// An invalid reference or a base that is not absolute: FORG0002.

@@ -2,9 +2,10 @@ package xslt
 
 import (
 	"fmt"
-	"regexp"
+	"github.com/tim-riep/go-xslt/internal/lazyre"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -53,11 +54,14 @@ type funcRef struct {
 // userFunc is Stylesheet.funcFor for a call, remembered per run by (uri,
 // local, arity) — funcFor's key is their concatenation, which was built (one
 // allocation for a namespaced name) on every call of a stylesheet function.
-// With package-local functions in play the answer depends on the calling
-// package, so it is looked up as before.
+// With several packages the answer depends on the calling one, which has a
+// table of its own.
 func (eng *engine) userFunc(el *xmltree.Node, uri, local string, arity int) (*FuncDef, bool) {
-	if len(eng.sheet.pkgFuncs) > 0 {
-		return eng.sheet.funcFor(el, funcKey(uri, local, arity))
+	if eng.sheet.pkgs != nil {
+		if eng.evalHome != nil && eng.sheet.pkgs[topElement(el)] == nil {
+			el = eng.evalHome // el is an @namespace-context, a node of a source document
+		}
+		return eng.sheet.funcFor(el, uri, local, arity)
 	}
 	ref := funcRef{uri, local, arity}
 	if fd, seen := eng.userFuncs[ref]; seen {
@@ -74,6 +78,14 @@ func (eng *engine) userFunc(el *xmltree.Node, uri, local string, arity int) (*Fu
 	return fd, ok
 }
 
+// absentInItems are the functions of the XSLT part of the dynamic context that
+// raise an error where it is absent (xpath.Context.HostAbsent).
+var absentInItems = map[string]string{
+	"current-group": "XTDE1061", "current-grouping-key": "XTDE1071",
+	"current-merge-group": "XTDE3480", "current-merge-key": "XTDE3510",
+}
+
+// callFunc calls a function of the stylesheet or of XSLT; false: there is none,
 // an "unknown function" error.
 func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *evalEnv, ctx *xpath.Context) (xpath.Object, bool, error) {
 	// User-defined xsl:function (always namespace-qualified).
@@ -90,18 +102,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			// function via Q{http://app.com/}count-elements).
 			uri = prefix
 		}
-		if uri == NS && local == "original" {
-			if fd := eng.sheet.originalFunc(env.el, len(args)); fd != nil {
-				return eng.callUserFunc(fd, args, env)
-			}
-		}
 		if fd, ok := eng.userFunc(env.el, uri, local, len(args)); ok {
-			if len(eng.sheet.hiddenAt) > 0 && eng.sheet.hiddenRef(env.el, "function#"+clark(uri, local)+"#"+itoa(len(args))) {
-				return nil, false, nil // hidden by the used package: undeclared here (XPST0017)
-			}
-			if err := eng.checkEvaluateVisibility(fd); err != nil {
-				return nil, true, err
-			}
 			return eng.callUserFunc(fd, args, env)
 		}
 		if uri == xpathFunctionsNS {
@@ -114,9 +115,6 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		}
 		return nil, false, nil
 	}
-	if eng.evaluateDepth > 0 && evNotAvailable[local] {
-		return nil, true, errAt(nil, "err:XTDE3160: %s() is not available in the static context of xsl:evaluate", local)
-	}
 	// The arguments of an XSLT-defined function meet the function
 	// conversion rules (XPath 3.1 §3.1.5.2) like those of any built-in.
 	args, known, arityOK, err := xsltSigs.CheckCall(local, args, ctx)
@@ -125,6 +123,14 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 	}
 	if err != nil {
 		return nil, true, err
+	}
+	if ctx != nil && ctx.HostAbsent {
+		if code := absentInItems[local]; code != "" {
+			return nil, true, errAt(nil, "err:%s: %s() has no value in a function called dynamically", code, local)
+		}
+		if local == "regex-group" {
+			return "", true, nil
+		}
 	}
 	// Registry-based XSLT context functions (current-group, current-merge-*,
 	// accumulator-before/after, …) registered by instr_*.go via init().
@@ -166,14 +172,14 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		// — every xsl:key declaration sharing a name must agree, so finding
 		// composite="yes" on any one of them is enough.
 		known := false
-		composite := false
+		composite, bc := false, false
 		collURI := ""
 		ks := eng.keyState()
-		if d := &ks.decl[0]; keyName == d.name {
+		if d := &ks.decl[0]; keyName == d.name && keyName != "" {
 			// A name of the last two calls: what the walk below gathered.
-			known, composite, collURI = true, d.composite, d.coll
-		} else if d := &ks.decl[1]; keyName == d.name {
-			known, composite, collURI = true, d.composite, d.coll
+			known, composite, bc, collURI = true, d.composite, d.bc, d.coll
+		} else if d := &ks.decl[1]; keyName == d.name && keyName != "" {
+			known, composite, bc, collURI = true, d.composite, d.bc, d.coll
 		} else {
 			for _, kd := range eng.sheet.keys {
 				if kd.name == keyName {
@@ -188,7 +194,8 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			}
 			if known {
 				ks.decl[1] = ks.decl[0]
-				ks.decl[0] = keyDecl{keyName, composite, collURI}
+				bc = !composite && eng.keyBC(keyName)
+				ks.decl[0] = keyDecl{keyName, composite, bc, collURI}
 			}
 		}
 		if !known {
@@ -229,14 +236,14 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		if composite {
 			// The whole second-argument sequence is ONE tuple to look up
 			// (mirrors CompositeKeyString's use in keyIndexOn exactly).
-			values = []string{ks.canon(xpath.CompositeKeyString(xpath.Items(argN(args, 1))), collURI)}
+			values = []string{ks.compositeKey(xpath.Items(argN(args, 1)), collURI)}
 		} else if n, ok := argN(args, 1).(*xmltree.Node); ok {
 			// One plain node, as evalFunc hands a string parameter its path
 			// argument.
 			if n.Untyped() {
 				values = append(values, ks.canon(n.StringValue(), collURI))
 			} else {
-				values = keyNodeStrings(values, n)
+				values = keyNodeStrings(values, n, bc)
 				for i, v := range values {
 					values[i] = ks.canon(v, collURI)
 				}
@@ -246,7 +253,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 				if n.Untyped() {
 					values = append(values, n.StringValue())
 				} else {
-					values = keyNodeStrings(values, n)
+					values = keyNodeStrings(values, n, bc)
 				}
 			}
 			for i, v := range values {
@@ -260,7 +267,6 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			// timezone offsets, or NaN, would (mis)match by accident of spelling
 			// (key-069/070); collURI additionally re-canonicalizes string-family
 			// keys per the key's @collation/@default-collation (collations-0105).
-			bc := eng.bc10AtDynamic(env.el)
 			var oneItem [1]xpath.Item
 			var items []xpath.Item
 			switch v := argN(args, 1).(type) {
@@ -270,41 +276,25 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 				oneItem[0] = v
 				items = oneItem[:]
 			default:
-				items = xpath.Items(v)
+				if items = xpath.Items(v); bc {
+					items, _ = xpath.Atomize(v)
+				}
 			}
 			for _, it := range items {
-				if at, ok := it.(*xpath.Atomic); ok && bc && at.IsNumeric() {
-					// XSLT 1.0 key(): the search value is converted with
-					// string() — a number is XPath 1.0's "1", not the decimal's
-					// "1.0" — and compared as text (backwards-038).
-					s := xpath.ToString(xpath.ToNumber(at))
-					// Both spellings: an index entry built from a NUMBER (use="1")
-					// carries the numeric key, one built from text the string key
-					// (backwards-043 vs 038).
-					values = append(values, ks.canon(xpath.KeyString(xpath.NewUntyped(s)), collURI))
-				}
-				values = append(values, ks.canon(xpath.KeyString(it), collURI))
+				values = append(values, ks.canon(keyItemString(it, bc), collURI))
 			}
 		}
 		if len(values) == 1 && scope == nil {
-			// The common lookup — one search value, no scoping: the index's
-			// entry list itself, with its capacity cut so an append copies
-			// (EXPERIMENT: shared read-only; the guard below checks nothing
-			// writes it). keyIndexOn stored it normalized already, so this
-			// is what Unique would return.
-			lst := idx[values[0]]
-			if len(lst) == 0 {
-				return xpath.NodeSet{}, true, nil
-			}
-			return xpath.NodeSet(lst[:len(lst):len(lst)]), true, nil
+			// The common lookup — one search value, no scoping: the index's own
+			// list, which nothing writes to.
+			return idx.value(values[0]), true, nil
 		}
 		var out xpath.NodeSet
 		if len(values) == 1 {
-			out = idx[values[0]]
-			out = out[:len(out):len(out)] // (read-only, as above)
+			out = idx.list(values[0])
 		} else {
 			for _, v := range values {
-				out = append(out, idx[v]...)
+				out = append(out, idx.list(v)...)
 			}
 		}
 		if len(scope) == 1 && len(values) == 1 && len(out) >= keyScopeMin {
@@ -333,7 +323,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		if len(eng.regexGroups) > 0 {
 			g := eng.regexGroups[len(eng.regexGroups)-1]
 			if n >= 0 && n < len(g) {
-				return g[n], true, nil
+				return xpath.StringResult(ctx, g[n]), true, nil
 			}
 		}
 		return "", true, nil
@@ -355,7 +345,13 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 				return items[0], true, nil
 			}
 		}
-		return xpath.NodeSet{env.current}, true, nil
+		// (Asked for once per candidate in a predicate: the set is read only, like
+		// every set handed out.)
+		cur := &eng.patState().current
+		if cur.node != env.current {
+			cur.node, cur.set = env.current, xpath.SetOf(env.current)
+		}
+		return cur.set, true, nil
 
 	case "document":
 		// document($uri-sequence[, $base-node]) — XSLT's legacy analog of
@@ -375,7 +371,21 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			}
 		}
 		var out xpath.NodeSet
+		var items []xpath.Item
 		for _, it := range xpath.Items(args[0]) {
+			if _, isNode := it.(*xmltree.Node); isNode {
+				items = append(items, it)
+				continue
+			}
+			vals, err := xpath.Atomize(xpath.FromItems([]xpath.Item{it}))
+			if err != nil {
+				return nil, true, err
+			}
+			for _, v := range vals {
+				items = append(items, v)
+			}
+		}
+		for _, it := range items {
 			// ToString needs an Object, not a bare Item: xpath.Items(NodeSet)
 			// yields raw *xmltree.Node items, which ToString's type switch
 			// does not itself recognize (only its NodeSet/Sequence wrappers)
@@ -451,9 +461,10 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			if eng.resolver == nil {
 				return nil, true, errAt(nil, "err:FODC0002: document(%q) could not be retrieved", uri)
 			}
-			d, ok := eng.resolverAt(env.el).ResolveDoc(resolved)
+			res := eng.resolverAt(env.el)
+			d, ok := res.ResolveDoc(resolved)
 			if !ok {
-				return nil, true, errAt(nil, "err:FODC0002: document(%q) could not be retrieved", uri)
+				return nil, true, errAt(nil, "err:FODC0002: document(%q) could not be retrieved%s", uri, xpath.WhyMissing(res))
 			}
 			if err := checkXMLFragment(frag); err != nil {
 				return nil, true, err
@@ -486,7 +497,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		// xsl:function/variable/key/accumulator body (005/006/007), or a
 		// context where the XSLT dynamic context is not available at all, such
 		// as a match pattern or a dynamically-called function item (008/016/017).
-		if ctx != nil && ctx.NoOutputURI {
+		if ctx != nil && ctx.HostAbsent {
 			return xpath.EmptySequence, true, nil
 		}
 		uri := eng.currentOutputURI()
@@ -515,6 +526,13 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		default:
 			return nil, true, errAt(nil, "err:XPDY0002: fn:%s has no context item", local)
 		}
+		if ns, ok := in.(xpath.NodeSet); ok && len(ns) == 1 && ns[0].RealItem() == nil {
+			cp, err := eng.copyForFunc(ns[0], local)
+			if err != nil {
+				return nil, true, err
+			}
+			return xpath.NodeSet{cp}, true, nil
+		}
 		var items []xpath.Item
 		for _, it := range xpath.Items(in) {
 			nd, ok := it.(*xmltree.Node)
@@ -522,51 +540,10 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 				items = append(items, it)
 				continue
 			}
-			// XTTE0950: copying an ATTRIBUTE with namespace-sensitive content
-			// (a typed value of xs:QName/xs:NOTATION, or a type derived from
-			// one) without its parent element loses the very bindings the
-			// value's prefix resolves through. fn:copy-of preserves types, so
-			// the rule's "validation='preserve'" precondition always holds
-			// here (copy-of-009).
-			if nd.Kind == xmltree.KindAttribute && nsSensitiveNode(nd) {
-				return nil, true, errAt(nil,
-					"err:XTTE0950: fn:%s cannot copy the attribute %s, whose content is namespace-sensitive, without its parent element",
-					local, nd.Local())
+			cp, err := eng.copyForFunc(nd, local)
+			if err != nil {
+				return nil, true, err
 			}
-			var cp *xmltree.Node
-			if local == "snapshot" {
-				cp = snapshotNode(nd)
-			} else {
-				cp = cloneNode(nd)
-			}
-			materializeInScopeNS(cp, nd)
-			if local != "snapshot" {
-				// A detached fn:copy-of copy is a tree of its own, and until it
-				// is stamped it has none: every node in it keeps the zero order
-				// and the zero tree id, so two unrelated copies compare EQUAL in
-				// document order and all of them sort ahead of every real tree
-				// (whose ids start at 1). That is what put the copies before the
-				// variable's nodes in "$insertion union copy-of(...)". Stamping
-				// it as a constructed tree puts it after every retrieved one
-				// and, among constructed trees, in creation order — the ordering
-				// xmltree's ephemeralTreeBit already defines. Marking the root
-				// Ephemeral is what selects that half: the only other reader of
-				// the flag, fn:document-uri, returns early for anything but a
-				// document node, and a copied DOCUMENT node is already marked by
-				// cloneNode.
-				//
-				// fn:snapshot is excluded because snapshotNode numbers the whole
-				// snapshot — the copied node PLUS the ancestor spine it rebuilds
-				// — from that spine's own root. Re-stamping from the returned
-				// node would renumber its subtree alone and split one tree in
-				// two, which snapshot-0112 catches by checking that every node
-				// in a snapshot has a distinct generate-id().
-				cp.SetEphemeral(true)
-				xmltree.AssignOrder(cp)
-			}
-			// fn:copy-of and fn:snapshot both PRESERVE accumulator values
-			// (XSLT 3.0 §18.2.4, accumulator-046/047).
-			eng.recordAccOrigin(cp, nd)
 			items = append(items, cp)
 		}
 		return xpath.FromItems(items), true, nil
@@ -611,17 +588,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			el = env.el
 		}
 		uri, local := elementAvailableName(el, name)
-		_, known := xsltElemSpecs[local]
-		// xsl:import-schema is available exactly when this run claims
-		// schema-awareness — which is what its own declRegistry entry
-		// enforces, rejecting the declaration outright otherwise. Reporting
-		// anything else here contradicts system-property('xsl:is-schema-aware')
-		// in the same run (catalog-006 asserts the two agree: an XSLT element
-		// may be unavailable only when that property says "no").
-		if local == "import-schema" && uri == NS {
-			return featuresAt(el).SchemaAware, true, nil
-		}
-		return uri == NS && (known || elementAvailableExtra[local]), true, nil
+		return xsltElementAvailable(el, uri, local), true, nil
 
 	case "type-available":
 		name := xpath.ToString(arg0(args))
@@ -632,7 +599,7 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		if env != nil {
 			el = env.el
 		}
-		uri, local := resolveAvailableName(el, name, "")
+		uri, local := resolveAvailableName(el, name, defaultNamespace(el))
 		return typeAvailable(el, uri, local), true, nil
 
 	case "unparsed-entity-uri", "unparsed-entity-public-id":
@@ -640,14 +607,12 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 		if local == "unparsed-entity-public-id" {
 			notInDoc = "XTDE1380"
 		}
-		node := env.current
+		var node *xmltree.Node
 		if len(args) > 1 {
-			if ns, ok := xpath.ToNodeSet(args[1]); ok && len(ns) > 0 {
-				node = ns[0]
-			}
-		}
-		if node == nil {
-			return nil, true, errAt(nil, "err:%s: %s() requires a context node in a document", notInDoc, local)
+			ns, _ := xpath.ToNodeSet(args[1])
+			node = ns[0]
+		} else if node, err = xpath.FocusNode(ctx); err != nil {
+			return nil, true, err
 		}
 		root := xdmRoot(node)
 		if root == nil || root.Kind != xmltree.KindDocument {
@@ -823,7 +788,7 @@ func (eng *engine) callUserFunc(fd *FuncDef, args []xpath.Object, env *evalEnv) 
 		// before it can ever actually be CALLED (use-package-295: the
 		// override never happens, and the call is reached only through
 		// another function, so this can only be caught here, dynamically,
-		// not by the static XTSE3080 checks, finishHidden and
+		// not by the static XTSE3080 checks, checkPackage and
 		// checkOwnAbstract).
 		return nil, true, errAt(fd.el, "err:XTDE3052: function %s#%d is abstract and has no implementation", clarkName(fd.name), len(fd.params))
 	}
@@ -874,6 +839,15 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	key, memoOK := "", false
 	var held []*xmltree.Node
 	if fd.memoize {
+		// The function gets the arguments as its parameters declare them: two
+		// nodes with one text are the same xs:string.
+		for i := range min(len(args), len(fd.params)) {
+			v, err := eng.convertArg(fd, i, args[i])
+			if err != nil {
+				return nil, true, err
+			}
+			args[i] = v
+		}
 		if key, held, memoOK = funcMemoKey(fd, args); memoOK {
 			if hit, ok := eng.funcMemo[key]; ok {
 				return hit.val, hit.confident, nil
@@ -899,27 +873,8 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	st.prevTunnel = eng.tunnel
 	eng.tunnel = nil
 	st.entered = true
-	for i, p := range fd.params {
-		var v xpath.Object = ""
-		if i < len(args) {
-			v = args[i]
-		}
-		// Coerce the argument to the parameter's declared @as type under the
-		// function-conversion rules (e.g. xs:anyURI → xs:string, numeric
-		// promotion) — function-1015. A supplied value the conversion
-		// rules cannot reconcile with the declared type is XPTY0004, as for
-		// any function call (XSLT 3.0 §10.3.2 refers to XPath)
-		// (function-1019: 'banana' passed where xs:integer is declared).
-		// The rules are those without XPath 1.0 compatibility mode, also
-		// for a call written where that mode is on (§10.3.2).
-		if p.as != "" {
-			cv, ok := eng.coerceAs(p.as, v, p.el)
-			if !ok {
-				return nil, true, errAt(p.el, "err:XPTY0004: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
-			}
-			v = cv
-		}
-		eng.bindVar(p.name, v)
+	if err := eng.bindArgs(fd, args); err != nil {
+		return nil, true, err
 	}
 	// A stylesheet function call establishes a context with NO context item
 	// (unless a future xsl:context-item/use="required" feature says
@@ -939,7 +894,7 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	// function body means the unnamed mode, not the mode the caller happened
 	// to be running in (mode-1401).
 	savedMode := eng.curMode
-	eng.curMode = ""
+	eng.curMode = fd.unnamed
 	// The current template rule is cleared inside xsl:function (XSLT 3.0
 	// §6.8), so xsl:next-match / xsl:apply-imports in a function body is
 	// XTDE0560 rather than a continuation of the caller's rule.
@@ -949,7 +904,13 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 	// a function call "sets the current group to absent").
 	savedGroupOK := eng.curGroupOK
 	eng.curGroupOK = false
-	result, err := eng.evalFuncBody(fd, r)
+	var result xpath.Object
+	var err error
+	if fd.tail {
+		result, err = eng.evalTailBody(fd, r, st)
+	} else {
+		result, err = eng.evalFuncBody(fd, r)
+	}
 	eng.curGroupOK = savedGroupOK
 	eng.applyStack = savedApply
 	eng.curMode = savedMode
@@ -966,7 +927,7 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 		if ok {
 			result = cv
 		} else {
-			return nil, true, errAt(fd.el, "err:XTTE0780: result of function %s does not match declared return type %q", fd.name.Local, fd.as)
+			return nil, true, errAt(fd.el, "err:XTTE0780: result of function %s does not match declared return type %q: it is %s", funcLabel(fd), fd.as, xpath.DescribeValue(result))
 		}
 	}
 	if memoOK {
@@ -976,6 +937,60 @@ func (eng *engine) callUserFuncBody(fd *FuncDef, args []xpath.Object, env *evalE
 		eng.funcMemo[key] = memoResult{val: result, confident: true, held: held}
 	}
 	return result, true, nil
+}
+
+// bindArgs binds the parameters of fd, converted to their declared types as
+// convertArg does it (written out: a call per argument costs 0.5 % of a call).
+func (eng *engine) bindArgs(fd *FuncDef, args []xpath.Object) error {
+	for i, p := range fd.params {
+		var v xpath.Object = ""
+		if i < len(args) {
+			v = args[i]
+		}
+		if p.as != "" && !fd.memoize { // (else callUserFuncBody has converted it)
+			cv, ok := eng.coerceAs(p.as, v, p.el)
+			if !ok {
+				return argError(fd, i, v)
+			}
+			v = cv
+		}
+		if nd, bare := v.(*xmltree.Node); bare {
+			v = xpath.NodeSet{nd} // (xpath's evalNodeArg)
+		}
+		eng.bindVar(p.name, v)
+	}
+	return nil
+}
+
+// convertArg converts v, argument i of fd, to the parameter's declared @as type
+// under the function-conversion rules (e.g. xs:anyURI → xs:string, numeric
+// promotion) — function-1015. A supplied value the conversion rules cannot
+// reconcile with the declared type is an error as in any function call (XSLT
+// 3.0 §10.3.2 refers to XPath): XPTY0004 (function-1019: 'banana' passed where
+// xs:integer is declared), or that of the atomization or cast that failed. The
+// rules are those without XPath 1.0 compatibility mode, also for a call written
+// where that mode is on (§10.3.2).
+func (eng *engine) convertArg(fd *FuncDef, i int, v xpath.Object) (xpath.Object, error) {
+	p := fd.params[i]
+	if p.as != "" {
+		cv, ok := eng.coerceAs(p.as, v, p.el)
+		if !ok {
+			return nil, argError(fd, i, v)
+		}
+		v = cv
+	}
+	if nd, bare := v.(*xmltree.Node); bare {
+		v = xpath.NodeSet{nd} // (xpath's evalNodeArg)
+	}
+	return v, nil
+}
+
+// argError is the error of v, argument i of fd, that does not convert to the
+// parameter's type. (Its place is that of the call, where the argument comes from.)
+func argError(fd *FuncDef, i int, v xpath.Object) error {
+	p := fd.params[i]
+	return xpath.DeclaredTypeError(p.as, v, asTypeCtx(p.el),
+		fmt.Sprintf("%s(): argument %d ($%s) does not match its declared type %q: it is %s", funcLabel(fd), i+1, p.name.Local, p.as, xpath.DescribeValue(v)))
 }
 
 // evalFuncBody computes the raw (pre-@as-conversion) value of an xsl:function
@@ -997,8 +1012,8 @@ func (eng *engine) evalFuncBody(fd *FuncDef, r rt) (result xpath.Object, err err
 // evalFuncBodyRaw is evalFuncBody inside the temporary-output count.
 func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err error) {
 	var made xpath.Object // a valued body's value that has to go through the tree
-	if fd.valued && !disableValueBody {
-		v, err := eng.bodyValue(fd.body, r)
+	if fd.shape != listNone && !disableValueBody {
+		v, err := eng.bodyValue(fd.body, r, fd.asString, fd.shape)
 		if err != nil {
 			return nil, err
 		}
@@ -1014,45 +1029,28 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 		switch b := fd.body[0].(type) {
 		case *sequenceInstr:
 			if b.sel != nil { // body (content) form falls through to general handling
+				if err := eng.enterCall(); err != nil {
+					return nil, err
+				}
+				if b.tail != 0 {
+					return eng.evalTailSequence(b, r)
+				}
 				v, err := eng.eval(b.sel, b.el, r)
+				if err != nil {
+					eng.errAtElement(err, b.el)
+				}
 				return v, err
 			}
 		case *valueOf:
 			if b.sel == nil { // body (content) form falls through to general handling
 				break
 			}
-			// The string value of the selected SEQUENCE, joined by the
-			// separator (default a single space) — not just its first item,
-			// which is all evalString takes (use-package-101: a value-of over
-			// two format-number() calls inside a function).
-			sep := " "
-			hasSep := b.sep != nil
-			if hasSep {
-				var serr error
-				if sep, serr = eng.evalAVT(b.sep, b.el, r); serr != nil {
-					return nil, serr
-				}
-			}
-			sv, err := eng.eval(b.sel, b.el, r)
+			s, err := eng.valueOfString(b, r)
 			if err != nil {
+				eng.errAtElement(err, b.el)
 				return nil, err
 			}
-			for _, it := range xpath.Flatten(xpath.Items(sv)) {
-				switch it.(type) {
-				case *xpath.Map, *xpath.Function:
-					return nil, errAt(b.el, "err:FOTY0013: xsl:value-of cannot compute the string value of a map or function item")
-				}
-			}
-			var s string
-			if !hasSep && eng.bc10At(b.el) {
-				s = xpath.ToString(sv)
-			} else {
-				s = joinSeq(sv, sep)
-			}
-			if fd.as == "" {
-				return s, nil
-			}
-			if !xpath.SeqTypeWantsNodes(fd.as) {
+			if fd.as != "" && !xpath.SeqTypeWantsNodes(fd.as) {
 				// xsl:value-of constructs a TEXT NODE, whose atomized value is
 				// xs:untypedAtomic — not the concrete xs:string a bare Go
 				// string is otherwise treated as (itemAtomType) — so a
@@ -1063,13 +1061,18 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 				// select="xs:nonPositiveInteger(...)"/>).
 				return xpath.NewUntyped(s), nil
 			}
-			// A node-kind target (text()/node()) needs an actual text node —
+			// A node-kind target (text()/node()), or none, needs an actual text node —
 			// xsl:value-of always constructs exactly one (avt-1205: as="text()*").
-			return xpath.NodeSet{textNode(s, b.doe)}, nil
+			t := textNode(s, b.doe)
+			xmltree.AssignOrder(t)
+			return xpath.NodeSet{t}, nil
 		case *evEvaluate:
 			// A function body that is a single xsl:evaluate returns the
 			// dynamic expression's SEQUENCE (evaluate-028/029).
 			v, err := b.value(eng, r)
+			if err != nil {
+				eng.errAtElement(err, b.el)
+			}
 			return v, err
 		case *performSort:
 			// xsl:perform-sort's result is a SEQUENCE, and a function whose
@@ -1176,13 +1179,13 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 	// a leading non-content xsl:variable with a multi-item xsl:sequence tail
 	// must not silently collapse to one joined string).
 	wantsNodes := fd.wantsNodes
-	frag := &xmltree.Node{Kind: xmltree.KindDocument}
-	frag.SetKeepDocItems(true)
-	frag.SetNoAtomicMerge(!wantsNodes)
-	frag.SetEphemeral(true)
+	frag := xmltree.NewItemCollector()
+	if wantsNodes {
+		frag.SetNoAtomicMerge(false)
+	}
 	eng.tempOutputDepth++
 	if made != nil {
-		err = emitSequenceValueRef(made, frag)
+		err = eng.emitSequenceValueRef(made, frag)
 	} else {
 		err = eng.execSequence(fd.body, r, frag)
 	}
@@ -1196,6 +1199,8 @@ func (eng *engine) evalFuncBodyRaw(fd *FuncDef, r rt) (result xpath.Object, err 
 	// the returned nodes — see xmltree.AssignOrder's doc comment.
 	numberValue(frag)
 	if fragHasMarkup(frag) {
+		// (The nodes of the sequence are parentless, as in every other collector.)
+		frag.SetNoAtomicMerge(true)
 		return fnUntypeAtomics(fragAsSequence(frag)), nil
 	}
 	if len(frag.Children) == 0 {
@@ -1334,16 +1339,14 @@ fn:available-system-properties() as xs:QName*
 `
 
 // xsltSigs is xsltSigSrc, parsed.
-var xsltSigs = func() *xpath.SigCatalog {
-	c, err := xpath.NewSigCatalog(xsltSigSrc)
-	if err != nil {
-		panic("xslt: function catalogue: " + err.Error())
-	}
-	return c
-}()
+var xsltSigs = xpath.LazySigCatalog(xsltSigSrc)
 
 // xsltExtraArity is the [min,max] arity of each function in xsltSigSrc.
-var xsltExtraArity = xsltSigs.ArityRanges()
+var xsltExtraArity = sync.OnceValue(func() map[string][2]int {
+	ranges := xsltSigs.ArityRanges()
+	ranges["transform"] = [2]int{1, 1} // fn_transform.go
+	return ranges
+})
 
 // elementAvailableExtra names XSLT elements this processor implements that
 // have no entry in xsltElemSpecs (whose purpose is STATIC validation, which
@@ -1379,7 +1382,7 @@ func (e *evalEnv) HostFuncArity(uri, local string) (int, int, bool) {
 	if uri != xpathFunctionsNS || !xsltDynamicCallable[local] {
 		return 0, 0, false
 	}
-	if r, ok := xsltExtraArity[local]; ok {
+	if r, ok := xsltExtraArity()[local]; ok {
 		return r[0], r[1], true
 	}
 	return 0, 0, false
@@ -1419,12 +1422,34 @@ func funcAvailableName(el *xmltree.Node, name string) (uri, local string) {
 	return resolveAvailableName(el, name, xpathFunctionsNS)
 }
 
+// xsltElementAvailable answers element-available for a resolved name, written on
+// el. xsl:import-schema is available exactly when the stylesheet claims
+// schema-awareness, as system-property('xsl:is-schema-aware') says (catalog-006).
+func xsltElementAvailable(el *xmltree.Node, uri, local string) bool {
+	if uri != NS {
+		return false
+	}
+	if local == "import-schema" {
+		return featuresAt(el).SchemaAware
+	}
+	_, known := xsltElemSpecs[local]
+	return known || elementAvailableExtra[local]
+}
+
 // elementAvailableName is funcAvailableName's analog for fn:element-available:
-// an unprefixed name defaults to the XSLT namespace instead of the standard
-// function namespace (function-0302: element-available('get-a-life') is
-// false, but so would a bare 'value-of' be true — a10/$zls||'value-of').
+// an unprefixed name is in the default namespace of el, none included.
 func elementAvailableName(el *xmltree.Node, name string) (uri, local string) {
-	return resolveAvailableName(el, name, NS)
+	return resolveAvailableName(el, name, defaultNamespace(el))
+}
+
+// defaultNamespace is the one an unprefixed name in the argument of
+// element-available and type-available is in (XSLT 3.0 §24.2.2, §24.3.1).
+func defaultNamespace(el *xmltree.Node) string {
+	if el == nil {
+		return ""
+	}
+	uri, _ := el.LookupPrefix("")
+	return uri
 }
 
 // resolveAvailableName is the shared QName-resolution logic behind
@@ -1434,6 +1459,7 @@ func elementAvailableName(el *xmltree.Node, name string) (uri, local string) {
 // in-scope namespaces (a prefix rebound to some OTHER uri does not match);
 // an unprefixed name defaults to defaultNS.
 func resolveAvailableName(el *xmltree.Node, name, defaultNS string) (uri, local string) {
+	name = xmltree.TrimSpace(name)
 	if u, l, ok := bracedEQName(name); ok {
 		return u, l
 	}
@@ -1460,7 +1486,7 @@ func resolveAvailableName(el *xmltree.Node, name, defaultNS string) (uri, local 
 // stylesheet check eng.sheet.functions first).
 func stdFuncAvailable(uri, local string, arity int, hasArity bool) bool {
 	if uri == xpathFunctionsNS {
-		if r, ok := xsltExtraArity[local]; ok {
+		if r, ok := xsltExtraArity()[local]; ok {
 			return !hasArity || (arity >= r[0] && arity <= r[1])
 		}
 	}
@@ -1491,9 +1517,32 @@ func (eng *engine) funcAvailable(env *evalEnv, name string, arity int, hasArity 
 		el = env.el
 	}
 	uri, local := funcAvailableName(el, name)
+	if uri == NS {
+		return false // xsl:original has no name at run time (§3.5.3.4)
+	}
+	if uri != xsNS && (!hasArity || arity == 1) && schemaConstructor(el, uri, local) {
+		return true
+	}
+	p := eng.sheet.pkgAt(el)
 	if hasArity {
-		if _, ok := eng.sheet.functions[funcKey(uri, local, arity)]; ok {
-			return true
+		fd, ok := eng.sheet.funcFor(el, uri, local, arity)
+		if p != nil && p.id != "" {
+			// What a using package overrides is not considered, as for function-lookup.
+			fd = p.lookupFunc[funcRef{uri, local, arity}]
+			ok = fd != nil
+		}
+		if ok {
+			return fd.visibility != "abstract" // (§3.5.3.6)
+		}
+	} else if p != nil {
+		funcs := p.funcs
+		if p.id != "" {
+			funcs = p.lookupFunc
+		}
+		for ref, fd := range funcs {
+			if ref.uri == uri && ref.local == local && fd.visibility != "abstract" {
+				return true
+			}
 		}
 	} else {
 		want := clark(uri, local)
@@ -1504,6 +1553,17 @@ func (eng *engine) funcAvailable(env *evalEnv, name string, arity int, hasArity 
 		}
 	}
 	return stdFuncAvailable(uri, local, arity, hasArity)
+}
+
+// schemaConstructor reports whether a simple type of the schemas imported for el has
+// that name: it has a constructor function of one argument (XPath 3.1 §3.18.5).
+func schemaConstructor(el *xmltree.Node, uri, local string) bool {
+	is := schemaForElement(el)
+	if is == nil {
+		return false
+	}
+	t, ok := is.sch.TypeByName(uri, local)
+	return ok && !t.Complex
 }
 
 // nodeInSubtree reports whether n is top or a descendant of top (attributes
@@ -1549,7 +1609,7 @@ func nodeInSubtree(n, top *xmltree.Node) bool {
 // error: id-001's document('#non-existent', /)).
 // reSchemePointer matches an XPointer scheme-based pointer: one or more
 // SchemeName(SchemeData) parts, such as element(/1/2) or xpointer(id('a')).
-var reSchemePointer = regexp.MustCompile(`^(\s*[\pL_][\pL\pN_.:\-]*\(.*\)\s*)+$`)
+var reSchemePointer = lazyre.New(`^(\s*[\pL_][\pL\pN_.:\-]*\(.*\)\s*)+$`)
 
 // checkXMLFragment implements the syntax half of XTDE1160 for the XML media
 // types this processor reads: a fragment identifier of an XML resource is an
@@ -1559,7 +1619,7 @@ var reSchemePointer = regexp.MustCompile(`^(\s*[\pL_][\pL\pN_.:\-]*\(.*\)\s*)+$`
 // #123456789 starts with a digit. A well-formed pointer that selects nothing
 // is not an error; the REC lets a fragment select "zero or more nodes".
 func checkXMLFragment(frag string) error {
-	if frag == "" || isNCName(frag) || reSchemePointer.MatchString(frag) {
+	if frag == "" || isNCName(frag) || reSchemePointer().MatchString(frag) {
 		return nil
 	}
 	return errAt(nil, "err:XTDE1160: the fragment identifier %q is not a valid XPointer for an XML resource", frag)
@@ -1615,7 +1675,6 @@ func elementWithID(n *xmltree.Node, id string) *xmltree.Node {
 // xs:dateTimeStamp is XSD 1.1-only and this processor reports XSD 1.1
 // (type-available-0151a).
 func typeAvailable(el *xmltree.Node, uri, local string) bool {
-	f := featuresAt(el)
 	if uri != "http://www.w3.org/2001/XMLSchema" {
 		if is := schemaForElement(el); is != nil {
 			_, ok := is.sch.TypeByName(uri, local)
@@ -1635,21 +1694,11 @@ func typeAvailable(el *xmltree.Node, uri, local string) bool {
 	if _, ok := xpath.AtomTypeByName(local); ok {
 		return true
 	}
-	// The built-in LIST types are types too, and this processor implements
-	// them (xpath's xsListItemType, xsd's builtinList) — but AtomTypeByName
-	// knows only atomic types.
-	//
-	// Gated on the schema-awareness claim because the suite pins both answers:
-	// type-available-0147 (XSLT20+, feature schema_aware) wants true, while
-	// type-available-0148 — spec="XSLT20" exactly, with schema_aware
-	// explicitly NOT satisfied, one of the 31 canary cases — wants false,
-	// XSLT 2.0 §3.13 giving a basic processor only a short list of types
-	// where §3.15 gives a schema-aware one all of XSD Part 2.
-	if f.SchemaAware {
-		switch local {
-		case "NMTOKENS", "IDREFS", "ENTITIES":
-			return true
-		}
+	// The built-in list types are types, too (XSLT 3.0 §3.14), of which
+	// AtomTypeByName knows the atomic ones only.
+	switch local {
+	case "NMTOKENS", "IDREFS", "ENTITIES":
+		return true
 	}
 	return false
 }
@@ -1701,7 +1750,9 @@ func xsltSystemProperty(local string, f Features) string {
 	case "xpath-version":
 		return "3.1"
 	case "xsd-version":
-		return "1.0"
+		// The built-in datatypes (xs:dateTimeStamp among them) and the
+		// schemas of xsl:import-schema are those of XSD 1.1.
+		return "1.1"
 	}
 	return ""
 }
@@ -1720,6 +1771,56 @@ func xdmRoot(n *xmltree.Node) *xmltree.Node {
 		n = n.Parent
 	}
 	return n
+}
+
+// copyForFunc is the copy fn:copy-of or fn:snapshot (fn) makes of one node.
+func (eng *engine) copyForFunc(nd *xmltree.Node, fn string) (*xmltree.Node, error) {
+	// XTTE0950: copying an ATTRIBUTE with namespace-sensitive content
+	// (a typed value of xs:QName/xs:NOTATION, or a type derived from
+	// one) without its parent element loses the very bindings the
+	// value's prefix resolves through. fn:copy-of preserves types, so
+	// the rule's "validation='preserve'" precondition always holds
+	// here (copy-of-009).
+	if nd.Kind == xmltree.KindAttribute && nsSensitiveNode(nd) {
+		return nil, errAt(nil,
+			"err:XTTE0950: fn:%s cannot copy the attribute %s, whose content is namespace-sensitive, without its parent element",
+			fn, nd.Local())
+	}
+	var cp *xmltree.Node
+	if fn == "snapshot" {
+		cp = snapshotNode(nd)
+	} else {
+		cp = cloneNode(nd)
+	}
+	materializeInScopeNS(cp, nd)
+	if fn != "snapshot" {
+		// A detached fn:copy-of copy is a tree of its own, and until it
+		// is stamped it has none: every node in it keeps the zero order
+		// and the zero tree id, so two unrelated copies compare EQUAL in
+		// document order and all of them sort ahead of every real tree
+		// (whose ids start at 1). That is what put the copies before the
+		// variable's nodes in "$insertion union copy-of(...)". Stamping
+		// it as a constructed tree puts it after every retrieved one
+		// and, among constructed trees, in creation order — the ordering
+		// xmltree's ephemeralTreeBit already defines. Marking the root
+		// Ephemeral is what selects that half: the only other reader of
+		// the flag, fn:document-uri, returns early for anything but a
+		// document node, and a copied DOCUMENT node is already marked by
+		// cloneNode.
+		//
+		// fn:snapshot is excluded because snapshotNode numbers the whole
+		// snapshot — the copied node PLUS the ancestor spine it rebuilds
+		// — from that spine's own root. Re-stamping from the returned
+		// node would renumber its subtree alone and split one tree in
+		// two, which snapshot-0112 catches by checking that every node
+		// in a snapshot has a distinct generate-id().
+		cp.SetEphemeral(true)
+		xmltree.AssignOrder(cp)
+	}
+	// fn:copy-of and fn:snapshot both PRESERVE accumulator values
+	// (XSLT 3.0 §18.2.4, accumulator-046/047).
+	eng.recordAccOrigin(cp, nd)
+	return cp, nil
 }
 
 // snapshotNode implements fn:snapshot for a single node: a deep copy of the
@@ -1743,6 +1844,13 @@ func xdmRoot(n *xmltree.Node) *xmltree.Node {
 // not resurrected.
 func materializeInScopeNS(cp, src *xmltree.Node) {
 	if cp == nil || src == nil || cp.Kind != xmltree.KindElement || src.Kind != xmltree.KindElement {
+		return
+	}
+	declared := false
+	for p := src; p != nil && !declared; p = p.Parent {
+		declared = p.NSAbove() || len(p.NSDecls()) > 0
+	}
+	if !declared {
 		return
 	}
 	// Only the copy's OWN declarations count as present. fn:snapshot rebuilds
@@ -1773,12 +1881,15 @@ func materializeInScopeNS(cp, src *xmltree.Node) {
 }
 
 func snapshotNode(n *xmltree.Node) *xmltree.Node {
-	var anc []*xmltree.Node
+	var room [16]*xmltree.Node
+	anc := room[:0]
+	size := copySizeHint(n, 64)
 	for p := n.Parent; p != nil; p = p.Parent {
 		if p.Kind == xmltree.KindDocument && p.NoAtomicMerge() {
 			break
 		}
 		anc = append(anc, p)
+		size += 1 + len(p.Attrs)
 		if p.Kind != xmltree.KindElement && p.Kind != xmltree.KindDocument {
 			break
 		}
@@ -1790,31 +1901,37 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 	// (tree identity, document order) — reports the same id for every node in
 	// the snapshot (snapshot-0112 checks exactly that they are all distinct).
 	var parent, snapRoot *xmltree.Node
+	var alloc xmltree.NodeAlloc
+	alloc.Reserve(size)
 	for i := len(anc) - 1; i >= 0; i-- {
 		a := anc[i]
 		var c *xmltree.Node
 		switch a.Kind {
 		case xmltree.KindDocument:
-			c = &xmltree.Node{Kind: xmltree.KindDocument}
+			c = alloc.New()
+			c.Kind = xmltree.KindDocument
 			c.SetBase(xpath.NodeBaseURI(a, ""))
 			c.SetEphemeral(true)
 			mergeUnparsed(c, a)
 		case xmltree.KindElement:
-			c = xmltree.NewElementRef(a.NameRef)
+			c = alloc.New()
+			c.Kind, c.NameRef = xmltree.KindElement, a.NameRef
 			xmltree.CopyTypeInfo(c, a)
 			if !c.ShareNSOf(a) {
 				for _, ns := range a.NSDecls() {
 					c.AddNS(&xmltree.Node{Kind: xmltree.KindNamespace, NameRef: ns.NameRef, Value: ns.Value, Parent: c})
 				}
 			}
+			c.Attrs = alloc.List(len(a.Attrs))
 			for _, at := range a.Attrs {
-				xmltree.CopyTypeInfo(c.SetAttrRef(at.NameRef, at.Value), at)
+				xmltree.CopyTypeInfo(c.SetAttrFrom(&alloc, at.NameRef, at.Value), at)
 			}
 			c.SetBase(a.Base())
 		default:
 			continue
 		}
 		if parent != nil {
+			parent.Children = alloc.List(1)
 			parent.Append(c)
 		}
 		parent = c
@@ -1822,7 +1939,7 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 			snapRoot = c
 		}
 	}
-	copyN := cloneNode(n)
+	copyN := cloneNodeIn(n, &alloc)
 	if parent == nil {
 		xmltree.AssignOrder(copyN)
 		return copyN
@@ -1854,6 +1971,7 @@ func snapshotNode(n *xmltree.Node) *xmltree.Node {
 		parent.AddNS(nsn)
 		return nsn
 	default:
+		parent.Children = alloc.List(1)
 		parent.Append(copyN)
 		return copyN
 	}
@@ -1952,7 +2070,12 @@ func (k *memoKey) item(it xpath.Item) bool {
 		return false // whether two are equivalent is not known
 	default:
 		tag, _ := xpath.ItemAtomTypeTag(it)
-		s := xpath.KeyString(it)
+		// The value as it is written, not as eq compares it: a function may
+		// tell two equal dates with other timezones apart.
+		s := xpath.ToString(it)
+		if a, ok := it.(*xpath.Atomic); ok && (a.T == xpath.XSqname || a.T == xpath.XSnotation) {
+			s += " " + xpath.KeyString(it)
+		}
 		fmt.Fprintf(&k.b, "%d:%d:%s", tag, len(s), s)
 	}
 	return true
@@ -1966,6 +2089,16 @@ func (k *memoKey) item(it xpath.Item) bool {
 // The single-item and multi-item no-markup paths below already do this; only
 // the markup path did not.
 func fnUntypeAtomics(o xpath.Object) xpath.Object {
+	if ns, ok := o.(xpath.NodeSet); ok {
+		// Only a text node can stand for an atomic value.
+		i := 0
+		for i < len(ns) && ns[i] != nil && ns[i].Kind != xmltree.KindText {
+			i++
+		}
+		if i == len(ns) {
+			return o
+		}
+	}
 	items := xpath.Items(o)
 	out := make([]xpath.Item, 0, len(items))
 	changed := false

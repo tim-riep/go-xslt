@@ -206,24 +206,33 @@ func decAddRaw(ma int64, sa int, mb int64, sb int) (sum int64, s int, ok bool) {
 // whose NewDecimal gives the same compact value (a quotient's compact form
 // is unique).
 func decDiv(ma int64, sa int, mb int64, sb int) (*Atomic, bool) {
-	if mb == 0 {
-		return nil, false
-	}
-	m, s, ok := intDivRaw(ma, mb)
+	m, s, ok := decDivRaw(ma, sa, mb, sb)
 	if !ok {
 		return nil, false
+	}
+	return newDecFast(m, s), true
+}
+
+// decDivRaw is decDiv's quotient as a mantissa and scale, not normalized.
+func decDivRaw(ma int64, sa int, mb int64, sb int) (m int64, s int, ok bool) {
+	if mb == 0 {
+		return 0, 0, false
+	}
+	m, s, ok = intDivRaw(ma, mb)
+	if !ok {
+		return 0, 0, false
 	}
 	s += sa - sb
 	if s < 0 {
 		if m, ok = decScale(m, -s); !ok {
-			return nil, false
+			return 0, 0, false
 		}
 		s = 0
 	}
 	if s > decMaxScale {
-		return nil, false
+		return 0, 0, false
 	}
-	return newDecFast(m, s), true
+	return m, s, true
 }
 
 // decIdiv is the xs:integer trunc(a div b) of two compact decimals: the
@@ -255,6 +264,15 @@ func decMod(ma int64, sa int, mb int64, sb int) (*Atomic, bool) {
 // decMul multiplies two compact decimals; ok is false where the product or
 // its scale does not fit.
 func decMul(ma int64, sa int, mb int64, sb int) (*Atomic, bool) {
+	m, s, ok := decMulRaw(ma, sa, mb, sb)
+	if !ok {
+		return nil, false
+	}
+	return newDecFast(m, s), true
+}
+
+// decMulRaw is decMul's product as a normalized mantissa and scale.
+func decMulRaw(ma int64, sa int, mb int64, sb int) (m int64, s int, ok bool) {
 	aa, ab := uint64(ma), uint64(mb)
 	if ma < 0 {
 		aa = -aa
@@ -264,17 +282,14 @@ func decMul(ma int64, sa int, mb int64, sb int) (*Atomic, bool) {
 	}
 	hi, lo := bits.Mul64(aa, ab)
 	if hi != 0 || lo > math.MaxInt64 {
-		return nil, false
+		return 0, 0, false
 	}
-	m := int64(lo)
+	m = int64(lo)
 	if (ma < 0) != (mb < 0) {
 		m = -m
 	}
-	m, s := decNormalize(m, sa+sb)
-	if s > decMaxScale {
-		return nil, false
-	}
-	return newDecFast(m, s), true
+	m, s = decNormalize(m, sa+sb)
+	return m, s, s <= decMaxScale
 }
 
 // decFloat is the float64 nearest to m / 10^s, for the values where one

@@ -1,6 +1,10 @@
 package xpath
 
-import "github.com/tim-riep/go-xslt/internal/xmltree"
+import (
+	"strings"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
+)
 
 // SubsetOfVar reports whether every item of the expression's value is an
 // item of the variable $prefix:local's value — the expression is the
@@ -17,11 +21,24 @@ func (p *Parsed) SubsetOfVar() (prefix, local string, ok bool) {
 	return subsetOfVar(p.root)
 }
 
+// OfNode reports whether the expression's value is a function of the context node
+// alone: of no variable, not of the position, and of nothing else of the context.
+func (p *Parsed) OfNode() bool {
+	return exprPosUse(p.root)&(posReads|posLast) == 0 && focusOnly(p.root)
+}
+
+// IsContextItem reports whether the expression is ".".
+func (p *Parsed) IsContextItem() bool {
+	_, is := p.root.(*ContextItemExpr)
+	return is
+}
+
 func subsetOfVar(e Expr) (prefix, local string, ok bool) {
 	for {
 		switch x := e.(type) {
 		case *VarRef:
-			return x.Prefix, x.Local, true
+			local, _, _ = strings.Cut(x.Local, "\x01") // Hidden: as written
+			return x.Prefix, local, true
 		case *FilterExpr:
 			e = x.Primary
 		case *FuncCall:

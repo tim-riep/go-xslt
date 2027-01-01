@@ -29,6 +29,7 @@ func shadowElement(t *testing.T, s *serializer, n *Node, depth int, accepted *in
 		if qname, indent, ok := p.startTagPlain(n, depth); ok {
 			*accepted++
 			g.startTag(n, depth, &og)
+			og.may = false // (startTagPlain returns it as part of indent)
 			if !bytes.Equal(p.out, g.out) {
 				t.Errorf("<%s> at depth %d: plain %q, general %q", n.Local(), depth, p.out, g.out)
 			}
@@ -53,16 +54,14 @@ func shadowElement(t *testing.T, s *serializer, n *Node, depth int, accepted *in
 		return
 	}
 	s.flushTagOpen()
-	may := s.opts.Indent && s.mayIndentIn(n)
-	var prev *Node
+	may := o.may
 	for _, c := range n.Children {
-		s.child = childPos{parentMayIndent: may, prev: prev}
+		s.child = childPos{parentMayIndent: may, prevInline: false}
 		if c.Kind == KindElement {
 			shadowElement(t, s, c, depth+1, accepted)
 		} else {
 			s.node(c, depth+1)
 		}
-		prev = c
 	}
 	s.closeTag(&o, depth)
 }

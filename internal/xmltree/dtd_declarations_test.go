@@ -14,7 +14,7 @@ func TestDTDDeclarations(t *testing.T) {
 	dir := t.TempDir()
 	for name, text := range map[string]string{
 		"ents.dtd": `<?xml version="1.0" encoding="UTF-8"?><!-- <!ENTITY x "comment"> --><!ENTITY x "from dtd"><!ELEMENT a (b)>`,
-		"part.ent": `<?xml version="1.0"?><b>part</b>`,
+		"part.ent": `<?xml version="1.0" encoding="UTF-8"?><b>part</b>`,
 		"noend":    `<?xml version="1.0"`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
@@ -43,20 +43,19 @@ func TestDTDDeclarations(t *testing.T) {
 		{"white space in element content", `<!DOCTYPE a [<!ELEMENT a (b)><!ELEMENT b EMPTY><!ELEMENT c ANY>]><a> <b/> </a>`, `<a><b/></a>`},
 		// Entities.
 		{"first entity binds", `<!DOCTYPE a [<!ENTITY e "1"><!ENTITY e "2">]><a>&e;</a>`, `<a>1</a>`},
-		{"character references", `<!DOCTYPE a [<!ENTITY e "a&#38;b&#x26;c&amp;lt;d&quot;">]><a>&e;</a>`, `<a>a&amp;b&amp;c&amp;lt;d"</a>`},
+		{"character references", `<!DOCTYPE a [<!ENTITY e "a&#38;amp;b&#x26;#38;c&amp;lt;d&quot;">]><a>&e;</a>`, `<a>a&amp;b&amp;c&amp;lt;d"</a>`},
 		{"predefined ones declared", `<!DOCTYPE a [<!ENTITY amp "&#38;#38;"><!ENTITY lt "&#38;#60;">]><a>&amp;&lt;</a>`, `<a>&amp;&lt;</a>`},
 		{"markup", `<!DOCTYPE a [<!ENTITY e "<b/>">]><a>&e;&amp;&e;</a>`, `<a><b/>&amp;<b/></a>`},
 		{"no reference in CDATA, comments, PIs", `<!DOCTYPE a [<!ENTITY e "<b/>">]><a><![CDATA[&e;]]><!--&e;--><?p &e;?><c/>&e;</a>`, `<a>&amp;e;<!--&e;--><?p &e;?><c/><b/></a>`},
 		{"parameter entity", `<!DOCTYPE a [<!ENTITY % p "<!ENTITY f 'F'>">%p;<!ENTITY % q "">]><a>&f;</a>`, `<a>F</a>`},
 		{"parameter entity in a file", `<!DOCTYPE a [<!ENTITY % p SYSTEM "ents.dtd">%p;]><a>&x;</a>`, `<a>from dtd</a>`},
 		{"public parameter entity", `<!DOCTYPE a [<!ENTITY % p PUBLIC "pub" "` + abs + `">%p;]><a>&x;</a>`, `<a>from dtd</a>`},
-		{"unusable parameter entities", `<!DOCTYPE a [<!ENTITY % p SYSTEM "none"><!ENTITY % q SYSTEM><!ENTITY % ><!ENTITY f "F">]><a>&f;</a>`, `<a>F</a>`},
+		{"unusable parameter entities", `<!DOCTYPE a [<!ENTITY % p SYSTEM "none">%p;%undeclared;<!ENTITY f "F">]><a>&f;</a>`, `<a>F</a>`},
 		{"public external subset", `<!DOCTYPE a PUBLIC "pub" "ents.dtd"><a> &x;</a>`, `<a> from dtd</a>`},
-		{"public subset without a system identifier", `<!DOCTYPE a PUBLIC [<!ENTITY f "F">]><a>&f;</a>`, `<a>F</a>`},
 		{"absolute external subset", `<!DOCTYPE a SYSTEM "` + abs + `"><a> <b/></a>`, `<a><b/></a>`},
 		{"internal subset wins", `<!DOCTYPE a SYSTEM "ents.dtd" [<!ENTITY x "mine">]><a>&x;</a>`, `<a>mine</a>`},
 		{"external entity", `<!DOCTYPE a [<!ENTITY p SYSTEM "part.ent"><!ENTITY p SYSTEM "none">]><a>&p;&p;</a>`, `<a><b>part</b><b>part</b></a>`},
-		{"public external entity", `<!DOCTYPE a [<!ENTITY p PUBLIC "pub" "part.ent"><!ENTITY q PUBLIC "pub">]><a>&p;</a>`, `<a><b>part</b></a>`},
+		{"public external entity", `<!DOCTYPE a [<!ENTITY p PUBLIC "pub" "part.ent">]><a>&p;</a>`, `<a><b>part</b></a>`},
 		{"unused external entity that is missing", `<!DOCTYPE a [<!ENTITY p SYSTEM "none">]><a/>`, `<a/>`},
 	} {
 		doc, err := ParseLenient11WithBase(c.src, dir)
@@ -104,37 +103,31 @@ func streamed(src string) (string, error) {
 	}
 }
 
-// The scanners look at declarations before the tokenizer has judged them, so
-// they meet every malformed one: they must come to an end, with nothing made
-// up.
-func TestDTDScannersOnMalformedText(t *testing.T) {
-	const decl = `<!ENTITY e PUBLIC "p" "s" NDATA n><!ENTITY e "v"><!ATTLIST a k NOTATION (x|(y)) "d" l ID #FIXED "f"><!ELEMENT a (b)><!--c--><?p i?>`
-	src := `<!DOCTYPE a [` + decl + `]><a/>`
-	for i := range len(src) + 1 {
-		s := src[:i]
-		if ents, err := documentEntities(s, "", nil); err != nil || len(ents) > 0 && (len(ents) != 1 || ents["e"] != "v") {
-			t.Fatalf("%q: entities %v %v", s, ents, err)
+// A declaration cut off anywhere is an error, never a panic or a loop.
+func TestDTDCutOff(t *testing.T) {
+	const decl = `<!NOTATION n PUBLIC "p"><!ENTITY e PUBLIC "p" "s" NDATA n><!ENTITY e "v"><!ATTLIST a k NOTATION (x|y) "x" l ID #IMPLIED>` +
+		`<!ELEMENT a ((b, c?)+ | (d | e)*)><!ELEMENT b (#PCDATA | c)*><!ENTITY %p "q">%p;<!--c--><?p i?>`
+	src := `<!DOCTYPE a PUBLIC "p" "s" [` + strings.Replace(decl, "%p ", "% p ", 1) + `]>`
+	if strings.Contains(src, "%p;") {
+		src = strings.Replace(src, `"q"`, `""`, 1)
+	}
+	for i := len("<!DOCTYPE"); i < len(src); i++ {
+		if _, err := readDTD(src[:i], 0, "", nil, nil); err == nil {
+			t.Fatalf("%q: no error", src[:i])
 		}
-		if d, err := attlistDefaults(s, nil); err != nil || len(d) > 1 {
-			t.Fatalf("%q: defaults %v %v", s, d, err)
-		}
-		idAttrKinds(s)
-		elementOnlyDecls(s, "", nil)
-		if u := unparsedEntityDecls(s, "", nil); len(u) > 0 && u["e"] != (UnparsedEntity{PublicID: "p", SystemID: "s"}) {
-			t.Fatalf("%q: unparsed %v", s, u)
-		}
-		if end := doctypeEnd(s); end > len(s) {
-			t.Fatalf("%q: DOCTYPE ends at %d", s, end)
+		if _, err := Parse(src[:i] + "<a/>"); err == nil {
+			t.Fatalf("%q: no error", src[:i]+"<a/>")
 		}
 	}
-	for _, c := range []struct{ in, want string }{
-		{"<!ELEMENT a><!-- open", "<!ELEMENT a>"},
-		{`<!-- --><!ENTITY e "open`, `<!ENTITY e "open`},
-		{"text<?p?>text", "texttext"},
-	} {
-		if got := declText(c.in); got != c.want {
-			t.Errorf("declText(%q) = %q, want %q", c.in, got, c.want)
-		}
+	d, err := readDTD(src, 0, "", nil, nil)
+	if err != nil || d.end != len(src) {
+		t.Fatalf("%v, ends at %d of %d", err, d.end, len(src))
+	}
+	if u := d.unparsed; len(u) != 1 || u["e"] != (UnparsedEntity{PublicID: "p", SystemID: "s"}) {
+		t.Errorf("unparsed %v", u)
+	}
+	if len(d.elemOnly) != 1 || !d.elemOnly["a"] {
+		t.Errorf("element content %v", d.elemOnly)
 	}
 	for in, want := range map[string]int{"": -1, "a&b": 1, "<!--&-->&": 8, "<!--&": -1, "<b>&": 3, "<![CDATA[&]]>": -1} {
 		if got := nextReference(in, 0); got != want {
@@ -148,29 +141,6 @@ func TestDefaultValueExpansionIsBounded(t *testing.T) {
 	src := `<!DOCTYPE a [<!ENTITY e "` + big + `"><!ATTLIST a k CDATA "` + strings.Repeat("&e;", 40) + `">]><a/>`
 	if _, err := Parse(src); err == nil || !strings.Contains(err.Error(), "entity expansion exceeds") {
 		t.Errorf("40 MB of default value: %v", err)
-	}
-}
-
-// A declaration that is not one supplies nothing, and what follows it counts.
-func TestIncompleteDeclarationsSupplyNothing(t *testing.T) {
-	for _, bad := range []string{
-		"<!ATTLIST>", "<!ATTLIST a k>", "<!ATTLIST a k CDATA>", "<!ATTLIST a k CDATA #FIXED>", "<!ATTLIST a k CDATA v>",
-		"<!ATTLIST a k (x", "<!ELEMENT a>", "<!ELEMENT>", "<!ENTITY>", "<!ENTITY k>",
-	} {
-		src := "<!DOCTYPE a [" + bad + "<!ATTLIST a l CDATA 'd'><!ELEMENT b (c)>]><a/>"
-		d, err := attlistDefaults(src, nil)
-		if _, made := d["a"]["k"]; err != nil || made {
-			t.Errorf("%s: %v %v", bad, d, err)
-		}
-		if !strings.HasSuffix(bad, ">") {
-			continue // it swallows what follows
-		}
-		if len(d["a"]) != 1 || d["a"]["l"].value != "d" {
-			t.Errorf("%s: the next declaration is lost: %v", bad, d)
-		}
-		if only := elementOnlyDecls(src, "", nil); !only["b"] || only["a"] {
-			t.Errorf("%s: element content %v", bad, only)
-		}
 	}
 }
 

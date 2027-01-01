@@ -66,6 +66,8 @@ const (
 
 	memoRunValues = 11 // preceding-sibling::x/number(@n): the values of a part of an axisRun
 
+	memoCut = 12 // ../x[position() <= $n]/@k: a part of what all x have (belowCut)
+
 	// memoPrefix is added when a step's name test is written with a prefix
 	// or a namespace, whose checks evalPathInto makes on every evaluation.
 	memoPrefix = 16
@@ -103,7 +105,7 @@ func (n *PathExpr) splitPathOf(ctx *Context) *splitPath {
 // evalFrom evaluates a path without a start from the node cn.
 func evalFrom(n *PathExpr, cn *xmltree.Node, ctx *Context) (NodeSet, Object, error) {
 	sub := scratchCtx(ctx)
-	*sub = *ctx
+	sub.copyOf(ctx)
 	sub.captured = false
 	sub.Node, sub.CtxItem, sub.Pos, sub.Size = cn, cn, 1, 1
 	ns, v, err := evalPathNodes(n, sub)
@@ -211,7 +213,7 @@ func (u *upPath) climb(n *PathExpr, cn *xmltree.Node, ctx *Context) *xmltree.Nod
 func (n *PathExpr) pathMemoUse(ctx *Context) uint32 {
 	u := n.memoUseOf(ctx)
 	for _, s := range n.Steps {
-		if s.Test.Prefix != "" || s.Test.Braced {
+		if s.Test.Prefix != "" || s.Test.Braced && s.Test.URI == nsXMLNS {
 			u |= memoPrefix
 			break
 		}
@@ -239,12 +241,21 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 	case nil:
 		ok = ok && n.Absolute
 	case *VarRef:
+	case *UnionExpr:
+		// (preceding-sibling::x | .)/@n: see widerPart.
+		if ok && stepsOnly(n.Steps, ctx) {
+			return memoPicked
+		}
+		ok = false
 	case *FilterExpr:
 		if ok && stepsOnly(n.Steps, ctx) && lookupPlanOf(n, ctx) == nil {
 			return memoPicked
 		}
 		ok = false
 	case *FuncCall:
+		if ok && st.Prefix == "" && st.Local == "subsequence" && stepsOnly(n.Steps, ctx) {
+			return memoPicked
+		}
 		ok = ok && st.Prefix == "" && (st.Local == "doc" || st.Local == "document" || st.Local == "root" || st.Local == "current-group")
 	default:
 		ok = false
@@ -289,8 +300,28 @@ func (n *PathExpr) memoUseOf(ctx *Context) uint32 {
 	} else if sp := n.splitPathOf(ctx); sp != nil && u != memoAlways {
 		n.memo.split.Store(sp)
 		u = memoSplit
+	} else if sp := n.cutPathOf(ctx); sp != nil && u != memoAlways {
+		n.memo.split.Store(sp)
+		u = memoCut
 	}
 	return u
+}
+
+// cutPathOf divides n behind a child step whose one predicate selects a range of positions.
+func (n *PathExpr) cutPathOf(ctx *Context) *splitPath {
+	for i, s := range n.Steps[:max(len(n.Steps)-1, 0)] {
+		if s.Postfix != nil {
+			return nil
+		}
+		if len(s.Preds) == 0 {
+			continue
+		}
+		if len(s.Preds) > 1 || s.Axis != "child" || !lazyStep(s, ctx) || predShapeOf(s.Preds[0], ctx) != predPos || !stepsOnly(n.Steps[i+1:], ctx) {
+			return nil
+		}
+		return &splitPath{head: &PathExpr{Steps: n.Steps[: i+1 : i+1]}, tail: &PathExpr{Steps: n.Steps[i+1:]}}
+	}
+	return nil
 }
 
 // focusPath reports whether n selects what it does from the focus node
@@ -311,8 +342,15 @@ func rememberedPath(n *PathExpr, use uint32, ctx *Context, one *xmltree.Node, cu
 	}
 	switch use &^ memoPrefix {
 	case memoRuns:
+		if one == nil && len(current) > 1 && !disableLazy {
+			// The nodes beside a group of siblings are those beside its last (or first) one.
+			// (The predicates of a run are of the node alone.)
+			if ess := essentialContexts(n.Steps[0].Axis, current); len(ess) == 1 {
+				one = ess[0]
+			}
+		}
 		if one != nil {
-			ns, done = ctx.ArgStack.axisRunPart(n, ctx, one, lim)
+			ns, done = ctx.ArgStack.axisRunSet(n, ctx, one, lim)
 		}
 		return ns, nil, done, nil
 	case memoAlways:
@@ -409,14 +447,14 @@ func (s *ArgStack) pathMemo(n *PathExpr, ctx *Context, one *xmltree.Node, curren
 		}
 		return nil, nil, false, nil
 	}
-	if s.memoNodes >= maxMemoNodes || (one != nil && unfinishedTree(one)) || (one == nil && unfinishedTree(current[0])) {
+	if s.memoNodes >= maxMemoNodes || (one != nil && changingTree(one)) || (one == nil && changingTree(current[0])) {
 		return nil, nil, false, nil
 	}
 	from := ctx
 	if one != nil && n.Start == nil && !n.Absolute {
 		// The rest of an upPath: it starts at the node gone up to.
 		from = scratchCtx(ctx)
-		*from = *ctx
+		from.copyOf(ctx)
 		from.captured = false
 		from.Node, from.CtxItem, from.Pos, from.Size = one, one, 1, 1
 	}
@@ -444,4 +482,63 @@ func (s *ArgStack) pathMemo(n *PathExpr, ctx *Context, one *xmltree.Node, curren
 func unfinishedTree(n *xmltree.Node) bool {
 	root := n.Root()
 	return root.Streamed() || root.NoAtomicMerge()
+}
+
+// changingTree is unfinishedTree for what depends on the nodes alone, not on where
+// they are: the items of a typed variable, whose collector is no parent of theirs but
+// holds them as if it were, are finished once the value was handed out.
+func changingTree(n *xmltree.Node) bool {
+	root := n.Root()
+	return root.Streamed() || root.Collecting()
+}
+
+// holderMemo is the list of the nodes below one node (and it itself) that have
+// children, in document order: what the step "//" before a child step with
+// predicates (//item[$n], which is no descendant step) has to go through. For
+// //a[$n], asked for with one $n after the other, it is made once.
+type holderMemo struct {
+	node *xmltree.Node
+	set  NodeSet // not nil once made
+}
+
+// of returns the list for cn, or nil when it is asked for the first time or
+// may not be kept.
+func (m *holderMemo) of(cn *xmltree.Node, elems bool, s *ArgStack) NodeSet {
+	if m.node != cn {
+		*m = holderMemo{node: cn}
+		return nil
+	}
+	if m.set == nil {
+		if s.treesReused || unfinishedTree(cn) {
+			return nil
+		}
+		m.set = appendHolders(make(NodeSet, 0, 16), cn, elems)
+		m.set = m.set[:len(m.set):len(m.set)]
+	}
+	return m.set
+}
+
+// holdersStep reports whether step, on the descendant-or-self axis, selects
+// every node, and next only looks at the children of each.
+func holdersStep(step, next *Step, ctx *Context) bool {
+	return step.Test.Kind == testNode && len(step.Preds) == 0 && step.Postfix == nil && next.Axis == "child" && next.Postfix == nil &&
+		!step.Test.TypedElem && ctx.PatternTop == nil && !disableLazy
+}
+
+// appendHolders appends n and the nodes below it that have children; elems
+// says that only element children count.
+func appendHolders(dst NodeSet, n *xmltree.Node, elems bool) NodeSet {
+	at := len(dst)
+	if !elems && len(n.Children) > 0 {
+		dst = append(dst, n)
+	}
+	for _, c := range n.Children {
+		if elems && c.Kind == xmltree.KindElement && len(dst) == at {
+			dst = append(dst, n)
+		}
+		if len(c.Children) > 0 {
+			dst = appendHolders(dst, c, elems)
+		}
+	}
+	return dst
 }

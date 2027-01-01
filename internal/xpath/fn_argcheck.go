@@ -31,8 +31,7 @@ import (
 // handed over untouched (no copy, no allocation — the common case is decided
 // by the type switch in argSpec.fast), the argument slice is copied only when
 // a value is actually replaced, and XSLT 1.0 backwards-compatible processing
-// (Context.BC10) has conversions of its own (sigForm.compat10) in place of
-// the check.
+// (Context.BC10) has conversions of its own before these (sigForm.compat10).
 //
 // Two conversions are VALIDITY checks only, not materialised: numeric
 // promotion (an xs:integer where xs:double is declared is accepted as it is —
@@ -82,11 +81,6 @@ type argSpec struct {
 	// map(*), array(*) or function(*), which a *Map, an *Array (function(*)
 	// also takes both and a *Function) satisfies as it is.
 	okMap, okArray, okFunc bool
-	// XPath 1.0 compatibility mode (compat10): free10 says it changes no
-	// argument of this parameter and refuses none (any number of atomic
-	// values), conv10 that it puts a value in the place of the empty sequence
-	// (xs:string? takes "", xs:double? NaN).
-	free10, conv10 bool
 }
 
 // sigForm is the signature of one arity of a built-in function.
@@ -114,6 +108,8 @@ type builtinSig struct {
 	// every init() has filled coreFuncs/mathFuncs/mapFuncs/arrayFuncs, so a
 	// call finds the implementation and its signature with one lookup.
 	fn coreFunc
+	// str: one of strFuncs (textslot.go).
+	str bool
 }
 
 // form returns the signature of arity n, or nil when the function has none.
@@ -157,6 +153,7 @@ func ensureCatalog() {
 		}{{sigFn, coreFuncs}, {sigMath, mathFuncs}, {sigMap, mapFuncs}, {sigArray, arrayFuncs}} {
 			for name, sig := range b.set {
 				sig.fn = b.funcs[name]
+				sig.str = sig.ns == nsFn && strFuncs[name]
 			}
 		}
 	})
@@ -368,8 +365,6 @@ func parseArgSpec(txt string) (argSpec, error) {
 			p.ok[t] = atomAcceptedAsIs(p.atom, t)
 		}
 		p.okStr, p.okDbl, p.okBool = p.ok[XSstring], p.ok[XSdouble], p.ok[XSboolean]
-		p.free10 = p.occ == '*' || p.occ == '+'
-		p.conv10 = p.occ == '?' && (p.atom == XSstring || p.atom == XSdouble)
 		p.stringy = p.atom == XSstring || p.atom == XSanyAtomicType || p.atom == XSuntypedAtomic
 	case st.Item.Kind == itNode && st.Item.Node != nil && st.Item.Node.Kind == testNode:
 		p.kind = akNode
@@ -440,64 +435,34 @@ func checkSig(sig *builtinSig, ns, local string, args []Object, ctx *Context) ([
 	return f.convert(local, args, ctx)
 }
 
-// compat10 applies the conversions of XPath 1.0 compatibility mode (XPath 3.1
-// §3.1.5.2) to arguments: where a single item is expected the first one is
-// taken, where a string is expected a value of another kind becomes its
-// fn:string, where a double is expected its fn:number. A parameter that takes
-// a node, a map, an array or a function has no such conversion: another value
-// is the XPTY0004 it always is. The rest is left to the implementation, which
-// reads its atomic arguments leniently in this mode.
+// compat10 applies the rules of XPath 1.0 compatibility mode (XPath 3.1
+// §3.1.5.2) to arguments that are not of the type expected: where a single item
+// is expected the first one is taken, where a string is expected a value of
+// another kind becomes its fn:string, where a double is expected its fn:number.
+// What that gives is converted and checked as in any other call. A numeric
+// parameter counts as one for a double: those of round, floor and ceiling were
+// numbers in XPath 1.0, which the rules mean to go on working.
 func (f *sigForm) compat10(fname string, args []Object, ctx *Context) ([]Object, error) {
 	var out []Object
 	for i, a := range args {
 		p := f.spec(i)
-		if p == nil || p.st.Empty || p.pass10(a) {
-			continue // of the type expected (or nothing to check)
-		}
-		if p.occ == '*' || p.occ == '+' {
-			if p.kind == akNode || p.kind == akOther {
-				if _, _, err := p.convert(fname, i, a, ctx); err != nil {
-					return nil, err
-				}
-			}
+		if p == nil || p.fast(a) {
 			continue
 		}
-		v, changed := a, false
-		n := itemCount(a)
-		if n > 1 {
-			v, n, changed = FromItems([]Item{itemAt(a, 0)}), 1, true
+		v, changed, err := p.convert10(a, ctx)
+		if err != nil {
+			return nil, err
 		}
-		if p.kind == akNode || p.kind == akOther {
-			if _, _, err := p.convert(fname, i, v, ctx); err != nil {
+		if !changed {
+			v = a
+		}
+		if !p.fast(v) && !(p.atom == XSstring && p.kind == akAtomic && isOneNode(v)) { // (a node is read by its string value)
+			c, ch, err := p.convert(fname, i, v, ctx)
+			if err != nil {
 				return nil, err
 			}
-		}
-		if p.kind == akAtomic {
-			switch p.atom {
-			case XSstring:
-				if n == 0 {
-					v, changed = NewString(""), true
-					break
-				}
-				switch x := firstItem(v).(type) {
-				case string, *xmltree.Node: // (read by its string value)
-				case *Atomic:
-					if !isComparableAsString(x) {
-						v, changed = NewString(x.Lexical()), true
-					}
-				default:
-					s, err := fnString(ctx, []Object{v})
-					if err != nil {
-						return nil, err
-					}
-					v, changed = NewString(ToString(s)), true
-				}
-			case XSdouble:
-				d, err := fnNumber(ctx, []Object{v})
-				if err != nil {
-					return nil, err
-				}
-				v, changed = d, true
+			if ch {
+				v, changed = c, true
 			}
 		}
 		if changed {
@@ -513,52 +478,60 @@ func (f *sigForm) compat10(fname string, args []Object, ctx *Context) ([]Object,
 	return args, nil
 }
 
-// pass10 is fast for 1.0 compatibility mode: it reports whether compat10 has
-// nothing to do for a. Where a string or a double is expected the empty
-// sequence is replaced as well ("effectively replaced by fn:string(V)", also
-// for xs:string?).
-func (p *argSpec) pass10(a Object) bool {
-	if p.free10 {
-		return true
-	}
-	if !p.fast(a) {
+// isOneNode reports a value that is one node.
+func isOneNode(v Object) bool {
+	if itemCount(v) != 1 {
 		return false
 	}
-	if p.conv10 {
-		switch v := a.(type) {
-		case nil:
-			return false
-		case NodeSet:
-			return len(v) != 0
-		case Sequence:
-			return len(v) != 0
-		}
-	}
-	return true
+	_, ok := itemAt(v, 0).(*xmltree.Node)
+	return ok
 }
 
-// argsPass10 is argsPass for 1.0 compatibility mode.
-func (f *sigForm) argsPass10(args []Object, known uint32) bool {
-	params := f.params
-	for i, a := range args {
-		if known&(1<<i) != 0 {
-			continue
-		}
-		p := f.rest
-		if i < len(params) {
-			p = &params[i]
-		}
-		if p == nil || p.skip || p.free10 {
-			continue
-		}
-		if _, ok := a.(string); ok && p.okStr {
-			continue
-		}
-		if !p.pass10(a) {
-			return false
-		}
+// convert10 is what 1.0 compatibility mode does with a, which is not of the type
+// expected, before the usual conversions.
+func (p *argSpec) convert10(a Object, ctx *Context) (v Object, changed bool, err error) {
+	if p.occ == '*' || p.occ == '+' || p.st.Empty {
+		return a, false, nil
 	}
-	return true
+	n := itemCount(a)
+	if v = a; n > 1 {
+		v, n, changed = FromItems([]Item{itemAt(a, 0)}), 1, true
+	}
+	if p.kind != akAtomic || changed && p.fast(v) {
+		return v, changed, nil
+	}
+	switch p.atom {
+	case XSstring:
+		if n == 0 {
+			return NewString(""), true, nil
+		}
+		switch x := itemAt(v, 0).(type) {
+		case string, *xmltree.Node:
+			return v, changed, nil
+		case *Atomic:
+			if isComparableAsString(x) {
+				return v, changed, nil
+			}
+			return NewString(x.Lexical()), true, nil
+		}
+		s, err := fnString(ctx, []Object{v})
+		if err != nil {
+			return nil, false, err
+		}
+		return NewString(ToString(s)), true, nil
+	case XSnumeric:
+		if c, ch, err := p.convert("", 0, v, ctx); err == nil {
+			if ch {
+				return c, true, nil
+			}
+			return v, changed, nil // a number of another type stays what it is
+		}
+		fallthrough
+	case XSdouble:
+		v, err = fnNumber(ctx, []Object{v})
+		return v, true, err
+	}
+	return v, changed, nil
 }
 
 // argsPass reports whether every argument already satisfies its parameter
@@ -1008,19 +981,7 @@ func (p *argSpec) checkCount(fname string, idx int, a Object, n int) error {
 // mismatch is the XPTY0004 for argument idx.
 func (p *argSpec) mismatch(fname string, idx int, a Object) error {
 	return fmt.Errorf("err:XPTY0004: %s(): argument %d ($%s) must be %s, got %s",
-		fname, idx+1, p.name, p.text, describeArg(a))
-}
-
-// describeArg words an argument for an error message.
-func describeArg(a Object) string {
-	switch n := itemCount(a); n {
-	case 0:
-		return "the empty sequence"
-	case 1:
-		return "a " + itemKind(itemAt(a, 0))
-	default:
-		return fmt.Sprintf("a sequence of %d items starting with a %s", n, itemKind(itemAt(a, 0)))
-	}
+		fname, idx+1, p.name, p.text, DescribeValue(a))
 }
 
 // itemKind names an item's type for messages.
@@ -1053,8 +1014,28 @@ func itemKind(it Item) string {
 // key, document, current-group, …), checked by the same function conversion
 // rules as the built-ins.
 type SigCatalog struct {
-	set sigSet
+	src  string // parsed when the first function is looked up
+	once sync.Once
+	set  sigSet
 }
+
+// sigs is the parsed catalogue.
+func (c *SigCatalog) sigs() sigSet {
+	c.once.Do(c.parse)
+	return c.set
+}
+
+func (c *SigCatalog) parse() {
+	sets, err := parseSigCatalog(c.src, hostCatalogPrefixes)
+	if err != nil {
+		panic("xpath: host function catalogue: " + err.Error())
+	}
+	c.set = sets[nsFn]
+}
+
+// LazySigCatalog is NewSigCatalog for a source known to be right, which is
+// parsed when the first function is looked up.
+func LazySigCatalog(src string) *SigCatalog { return &SigCatalog{src: src} }
 
 // NewSigCatalog parses signature lines in the notation of builtinCatalogSrc,
 // all in the fn: namespace.
@@ -1063,7 +1044,9 @@ func NewSigCatalog(src string) (*SigCatalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SigCatalog{set: sets[nsFn]}, nil
+	c := &SigCatalog{set: sets[nsFn]}
+	c.once.Do(func() {})
+	return c, nil
 }
 
 // Has reports whether local is catalogued, and whether it has arity n.
@@ -1071,7 +1054,7 @@ func (c *SigCatalog) Has(local string, n int) (known, arityOK bool) {
 	if c == nil {
 		return false, false
 	}
-	s := c.set[local]
+	s := c.sigs()[local]
 	if s == nil {
 		return false, false
 	}
@@ -1086,7 +1069,7 @@ func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out [
 	if c == nil {
 		return args, false, false, nil
 	}
-	s := c.set[local]
+	s := c.sigs()[local]
 	if s == nil {
 		return args, false, false, nil
 	}
@@ -1098,7 +1081,7 @@ func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out [
 		return args, true, true, nil
 	}
 	if ctx != nil && ctx.BC10 {
-		if f.argsPass10(args, 0) {
+		if f.argsPass(args, 0) {
 			return args, true, true, nil // (as compat10 finds one by one)
 		}
 		out, err = f.compat10(local, args, ctx)
@@ -1110,8 +1093,8 @@ func (c *SigCatalog) CheckCall(local string, args []Object, ctx *Context) (out [
 
 // ArityRanges returns the [min,max] arity of every catalogued function.
 func (c *SigCatalog) ArityRanges() map[string][2]int {
-	out := make(map[string][2]int, len(c.set))
-	for n, s := range c.set {
+	out := make(map[string][2]int, len(c.sigs()))
+	for n, s := range c.sigs() {
 		out[n] = [2]int{s.lo, s.hi}
 	}
 	return out
@@ -1125,7 +1108,7 @@ func (c *SigCatalog) Check(local string, args []Object, ctx *Context) ([]Object,
 	if c == nil || len(args) == 0 {
 		return args, nil
 	}
-	s := c.set[local]
+	s := c.sigs()[local]
 	if s == nil {
 		return args, nil
 	}

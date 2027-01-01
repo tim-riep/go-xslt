@@ -35,7 +35,7 @@ func TestPlainStringGeneralMatchesGeneral(t *testing.T) {
 	carrier.SetRealItem(NewString("items"))
 	odd := NodeSet{annotated, nilled, carrier}
 	others := []Object{"items", "customer", "", NewString("items"), NewUntyped("items"), Sequence{"items"}, Sequence{NewString("x")},
-		NewDouble(1), NewAnyURI("items"), Sequence{"items", "x"}, Sequence{}, nil, NewBool(true)}
+		NewDouble(1), NewAnyURI("items"), Sequence{"items", "x"}, Sequence{NewString("customer"), NewUntyped("items"), "x"}, Sequence{"x", NewInteger(1)}, Sequence{"", "ITEMS"}, Sequence{}, nil, NewBool(true)}
 	colls := []func(a, b string) int{nil, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) }}
 	rnd := rand.New(rand.NewSource(3))
 	general := func(op string, l, r *operand, ctx *Context) (Object, error) {
@@ -72,11 +72,24 @@ func TestPlainStringGeneralMatchesGeneral(t *testing.T) {
 		if rnd.Intn(4) == 0 {
 			other = strs[rnd.Intn(len(strs))]
 		}
+		if rnd.Intn(4) == 0 { // another set of nodes, a variable's
+			var two NodeSet
+			for i := rnd.Intn(3); i >= 0; i-- {
+				two = append(two, pool[rnd.Intn(len(pool))])
+			}
+			if rnd.Intn(8) == 0 {
+				two = append(two, odd[rnd.Intn(len(odd))])
+			}
+			other = two
+		}
 		ctx := &Context{DefaultCollation: colls[rnd.Intn(len(colls))]}
 		for _, op := range []string{"=", "!="} {
 			for _, swap := range []bool{false, true} {
 				l := operand{nodes: ns, isNodes: true}
 				r := operand{v: other}
+				if trial%3 == 0 {
+					l = operand{v: others[trial/3%len(others)]} // no nodes at all
+				}
 				if swap {
 					l, r = r, l
 				}
@@ -100,7 +113,7 @@ func TestPlainStringGeneralMatchesGeneral(t *testing.T) {
 		ns    NodeSet
 		other Object
 	}{
-		{NodeSet{pool[0]}, NewDouble(1)}, {NodeSet{pool[0]}, NewAnyURI("items")}, {NodeSet{pool[0]}, Sequence{"a", "b"}},
+		{NodeSet{pool[0]}, NewDouble(1)}, {NodeSet{pool[0]}, NewAnyURI("items")}, {NodeSet{pool[0]}, Sequence{NewInteger(1), "b"}},
 		{NodeSet{annotated}, "items"}, {NodeSet{nilled}, "items"}, {NodeSet{carrier}, "items"}, {NodeSet{pool[0], nil}, "items"},
 	} {
 		l := operand{nodes: c.ns, isNodes: true}

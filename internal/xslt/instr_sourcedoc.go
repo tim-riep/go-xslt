@@ -94,6 +94,9 @@ func sdNeedsWholeDocument(req *valRequest) bool {
 }
 
 func sdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
+	if _, ok := el.AttrLocal("use-accumulators"); ok {
+		c.accUsers = append(c.accUsers, el)
+	}
 	n := &sdSourceDocument{el: el}
 	h, ok := el.AttrLocal("href")
 	if !ok {
@@ -118,6 +121,14 @@ func sdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 }
 
 func (n *sdSourceDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
+	rule := eng.applyStack // no current template rule in here (§6.7)
+	eng.applyStack = nil
+	err := n.run(eng, r, out)
+	eng.applyStack = rule
+	return err
+}
+
+func (n *sdSourceDocument) run(eng *engine, r rt, out *xmltree.Node) error {
 	href, err := eng.evalAVT(n.href, n.el, r)
 	if err != nil {
 		return err
@@ -154,9 +165,10 @@ func (n *sdSourceDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 			}
 		}
 	}
-	doc, ok := eng.resolverAt(n.el).ResolveDoc(href)
+	res := eng.resolverAt(n.el)
+	doc, ok := res.ResolveDoc(href)
 	if !ok {
-		return fmt.Errorf("err:FODC0002: cannot retrieve document %q", href)
+		return fmt.Errorf("err:FODC0002: cannot retrieve document %q%s", href, xpath.WhyMissing(res))
 	}
 	// §24.4: the retrieved document is validated as a document node before it
 	// is processed. Applied ONLY when the stylesheet asked explicitly (n.val

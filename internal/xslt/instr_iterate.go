@@ -38,6 +38,8 @@ type itrIterate struct {
 	params       []*VarDef     // leading xsl:param children (iteration variables)
 	body         []instruction // body sequence constructor (minus params/on-completion)
 	onCompletion []instruction // xsl:on-completion body (may be nil)
+	keys         []string      // the names of params as xsl:next-iteration gives them
+	shape        listShape     // of body and onCompletion together
 	el           *xmltree.Node
 }
 
@@ -134,7 +136,10 @@ func itrCompileIterate(c *compiler, el *xmltree.Node) (instruction, error) {
 	if err != nil {
 		return nil, err
 	}
-	it.body = body
+	it.body, it.shape = body, shapeOf(body).and(shapeOf(it.onCompletion))
+	for _, p := range it.params {
+		it.keys = append(it.keys, clark(p.name.Space, p.name.Local))
+	}
 	return it, nil
 }
 
@@ -250,10 +255,9 @@ func itrCompileBreak(c *compiler, el *xmltree.Node) (instruction, error) {
 // one it does not name keeps its value (XSLT 3.0 §7.2). A value supplied is
 // converted to the type of the parameter by the function conversion rules
 // (§9.2.1): for as="xs:string" a tree is atomized (iterate-042).
-func (n *itrIterate) carry(eng *engine, cur map[string]xpath.Object, nx *itrNext) error {
-	for _, p := range n.params {
-		key := clark(p.name.Space, p.name.Local)
-		v, ok := nx.value(key)
+func (n *itrIterate) carry(eng *engine, cur []xpath.Object, nx *itrNext) error {
+	for i, p := range n.params {
+		v, ok := nx.value(n.keys[i])
 		if !ok {
 			continue
 		}
@@ -262,23 +266,33 @@ func (n *itrIterate) carry(eng *engine, cur map[string]xpath.Object, nx *itrNext
 				return errAt(p.el, "err:XTTE0590: supplied value of parameter $%s does not match declared type %q", p.name.Local, p.as)
 			}
 		}
-		cur[key] = v
+		cur[i] = v
 	}
 	return nil
 }
 
 func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
-	v, err := eng.eval(n.sel, n.el, r)
-	if err != nil {
-		return err
-	}
-	nodes := itrItemsToNodes(v)
-	size := len(nodes)
+	return n.carryOut(eng, r, out, nil)
+}
 
-	// Establish the initial iteration-parameter values once, evaluated in the
-	// outer context (before any item is current).
-	cur := make(map[string]xpath.Object, len(n.params))
-	for _, p := range n.params {
+// carryOut is exec; with value, what the iterations give goes there and nothing to out.
+func (n *itrIterate) carryOut(eng *engine, r rt, out *xmltree.Node, value *valueList) error {
+	rule := eng.applyStack // no current template rule in here (§6.7)
+	eng.applyStack = nil
+	err := n.run(eng, r, out, value)
+	eng.applyStack = rule
+	return err
+}
+
+// initial gives the parameters their first values. Each is visible in the
+// declarations of those that follow it (§9.9).
+func (n *itrIterate) initial(eng *engine, r rt) ([]xpath.Object, error) {
+	cur := make([]xpath.Object, len(n.params))
+	scoped := len(n.params) > 1
+	if scoped {
+		eng.pushScope()
+	}
+	for i, p := range n.params {
 		if p.requiredParam {
 			// xsl:iterate's own xsl:param declares a purely local iteration
 			// variable — there is no caller to supply a with-param override,
@@ -286,26 +300,67 @@ func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
 			// whose declared type does not admit the empty-sequence default —
 			// compileVarDef) can never be initialized: it is unconditionally
 			// XTDE0700 (iterate-902).
-			return errAt(p.el, "err:XTDE0700: required parameter $%s was not supplied", p.name.Local)
+			if scoped {
+				eng.popScope()
+			}
+			return nil, errAt(p.el, "err:XTDE0700: required parameter $%s was not supplied", p.name.Local)
 		}
 		val, err := eng.evalVarDef(p, r)
 		if err != nil {
-			return err
+			if scoped {
+				eng.popScope()
+			}
+			return nil, err
 		}
-		cur[clark(p.name.Space, p.name.Local)] = val
+		cur[i] = val
+		if scoped {
+			eng.bindVar(p.name, val)
+		}
+	}
+	if scoped {
+		eng.popScope()
+	}
+	return cur, nil
+}
+
+func (n *itrIterate) run(eng *engine, r rt, out *xmltree.Node, value *valueList) error {
+	v, err := eng.eval(n.sel, n.el, r)
+	if err != nil {
+		return err
+	}
+	items := xpath.Items(v)
+	size := len(items)
+	var ctx loopNode
+
+	// Establish the initial iteration-parameter values once, evaluated in the
+	// outer context (before any item is current).
+	cur, err := n.initial(eng, r)
+	if err != nil {
+		return err
 	}
 
-	for i, node := range nodes {
-		ir := rt{node: node, pos: i + 1, size: size}
+	if value != nil {
+		value.room = size
+	}
+	outer := eng.patState().iter
+	defer func() { eng.patState().iter = outer }()
+	eng.patState().iter = n.params
+	for i, it := range items {
+		ir := rt{node: ctx.of(eng, it), pos: i + 1, size: size}
 		// The iteration's frame (the parameters and the body's locals) is
 		// kept for the next iteration when no function item can be holding
 		// it, as a function call keeps its frame (recycleFrame).
 		gen := eng.captureGen
 		eng.pushScope()
-		for _, p := range n.params {
-			eng.bindVar(p.name, cur[clark(p.name.Space, p.name.Local)])
+		for k, p := range n.params {
+			eng.bindVar(p.name, cur[k])
 		}
-		err := eng.execSequence(n.body, ir, out)
+		var err error
+		if value != nil {
+			err = eng.gather(n.body, ir, value)
+		} else {
+			err = eng.execSequence(n.body, ir, out)
+		}
 		frame := eng.scopes[len(eng.scopes)-1]
 		eng.popScope()
 		eng.recycleFrame(frame, gen)
@@ -315,6 +370,7 @@ func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
 		// (The sentinel is the error itself; errors.As, whose target
 		// escapes to the heap, only for a wrapped one.)
 		nx, isNext := err.(*itrNext)
+		plain := isNext
 		if !isNext {
 			var wrapped *itrNext
 			if errors.As(err, &wrapped) {
@@ -326,6 +382,10 @@ func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
 			// current value.
 			if err := n.carry(eng, cur, nx); err != nil {
 				return err
+			}
+			if plain { // nobody else has it
+				clear(nx.vals)
+				eng.patState().next = nx
 			}
 			continue
 		}
@@ -341,8 +401,8 @@ func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// final iteration-parameter values in scope.
 	if len(n.onCompletion) > 0 {
 		eng.pushScope()
-		for _, p := range n.params {
-			eng.bindVar(p.name, cur[clark(p.name.Space, p.name.Local)])
+		for k, p := range n.params {
+			eng.bindVar(p.name, cur[k])
 		}
 		// xsl:on-completion runs with NO context item — the sequence just
 		// finished, it is not positioned "at" any particular member of it
@@ -350,7 +410,12 @@ func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
 		// context item to default to, is XTTE0990; "."/position()/last()
 		// there are likewise XPDY0002) — unlike the loop body above, which
 		// correctly runs WITH a focus (the current item, r unchanged).
-		err := eng.execSequence(n.onCompletion, rt{noFocus: true}, out)
+		var err error
+		if value != nil {
+			err = eng.gather(n.onCompletion, rt{noFocus: true}, value)
+		} else {
+			err = eng.execSequence(n.onCompletion, rt{noFocus: true}, out)
+		}
 		eng.popScope()
 		return err
 	}
@@ -358,14 +423,32 @@ func (n *itrIterate) exec(eng *engine, r rt, out *xmltree.Node) error {
 }
 
 func (n *itrNextInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
-	nx := &itrNext{keys: n.keys}
+	pat := eng.patState()
+	nx := pat.next
+	pat.next = nil
+	if nx == nil {
+		nx = &itrNext{}
+	}
+	nx.keys = n.keys
 	if len(n.params) <= len(nx.small) {
 		nx.vals = nx.small[:len(n.params)]
+	} else if len(n.params) <= cap(nx.vals) {
+		nx.vals = nx.vals[:len(n.params)]
 	} else {
 		nx.vals = make([]xpath.Object, len(n.params))
 	}
 	for i, p := range n.params {
-		v, err := eng.evalVarDef(p, r)
+		var v xpath.Object
+		var err error
+		if p.sel != nil && p.sel.IsSequence() {
+			if k := paramIndex(pat.iter, p.name); k >= 0 {
+				v, err = eng.evalSupplied(p, pat.iter[k], r)
+			} else {
+				v, err = eng.evalVarDef(p, r)
+			}
+		} else {
+			v, err = eng.evalVarDef(p, r)
+		}
 		if err != nil {
 			return err
 		}
@@ -393,7 +476,7 @@ func (n *itrBreakInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err := eng.checkSerializableItems(v, out); err != nil {
 			return err
 		}
-		if err := emitSequenceValueRef(v, out); err != nil {
+		if err := eng.emitSequenceValueRef(v, out); err != nil {
 			return err
 		}
 	} else if len(n.body) > 0 {
@@ -404,24 +487,25 @@ func (n *itrBreakInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	return itrBreak{}
 }
 
-// itrItemsToNodes converts an XPath sequence into nodes for iteration. Atomic
-// items are modelled as synthetic text nodes so "." yields their value, mirroring
-// xsl:for-each.
-func itrItemsToNodes(v xpath.Object) []*xmltree.Node {
-	items := xpath.Items(v)
-	nodes := make([]*xmltree.Node, len(items))
-	for i, it := range items {
-		if nd, ok := it.(*xmltree.Node); ok {
-			nodes[i] = nd
-		} else {
-			// Atomic: true, matching xsl:for-each's own identical wrapper
-			// (execForEach) — without it, re-emitting "." elsewhere (e.g.
-			// xsl:sequence select=".") silently loses the "adjacent atomics
-			// join with a single space" treatment (simpleContentJoin's doc
-			// comment; seqtor-007 is xsl:for-each's version of this same bug).
-			nd := itemText(it, false)
-			nodes[i] = nd
-		}
+// evalSupplied is evalVarDef(vd, r) for a value that is going to be the parameter p's.
+func (eng *engine) evalSupplied(vd, p *VarDef, r rt) (xpath.Object, error) {
+	if vd.sel == nil || vd.as != "" || p.as == "" || !eng.growInto(vd.sel, p.as, p.el) {
+		return eng.evalVarDef(vd, r)
 	}
-	return nodes
+	v, err := eng.evalVarDef(vd, r)
+	eng.argStack.GrowAs(nil, nil, nil, nil)
+	return v, err
+}
+
+// growInto leaves the hint that the value of sel, evaluated next, is going to be converted to
+// the type as written on el.
+func (eng *engine) growInto(sel *xpath.Parsed, as string, el *xmltree.Node) bool {
+	if !sel.IsSequence() || eng.argStack == nil {
+		return false
+	}
+	d := eng.asDecls[el] // (nil before the first value was bound)
+	if d == nil || d.st == nil || d.as != as {
+		return false
+	}
+	return eng.argStack.GrowAs(sel, d.st, &d.known, func() *xpath.Context { return d.matchCtx(el) })
 }

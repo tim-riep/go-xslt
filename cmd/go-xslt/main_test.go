@@ -47,6 +47,8 @@ func TestCLI(t *testing.T) {
 <xsl:template match="/">embedded</xsl:template></xsl:stylesheet></d>`)
 	out := filepath.Join(dir, "out")
 	nsDoc := write("ns.xml", `<r xmlns="urn:q"/>`)
+	empty := write("empty.xml", " \n")
+	keep := write("keep.xml", "what it was")
 	slow := write("slow.xsl", `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
   <xsl:template name="xsl:initial-template"><xsl:iterate select="1 to 9000000"><xsl:value-of select="."/></xsl:iterate></xsl:template>
 </xsl:stylesheet>`)
@@ -66,11 +68,16 @@ func TestCLI(t *testing.T) {
 		{"valid", []string{"validate", "-x", schema, good}, 0, "valid", ""},
 		{"invalid", []string{"validate", "-x", schema, invalid}, 1, "invalid", "error"},
 		{"hints", []string{"validate", hinted}, 1, "invalid", ""},
-		{"schema error position", []string{"validate", "-xsd", "1.1", "-x", misplaced, small}, 1, "invalid", "schema line 5, column 3: xs:assert is not allowed in an xs:complexType with xs:simpleContent"},
-		{"schema error code", []string{"validate", "-xsd", "1.1", "-x", misplaced, small}, 1, "invalid", "[s4s-elt-invalid-content.1]"},
+		{"schema error position", []string{"validate", "-xsd", "1.1", "-x", misplaced, small}, 1, "not validated", ".xsd:5:3: error: [s4s-elt-invalid-content.1] xs:assert is not allowed in an xs:complexType with xs:simpleContent"},
+		{"schema error code", []string{"validate", "-xsd", "1.1", "-x", misplaced, small}, 1, "not validated", "[s4s-elt-invalid-content.1]"},
 		{"xpath", []string{"xpath", "count(//i), 'x'", src}, 0, "2\nx\n", ""},
 		{"xpath stdin", []string{"xpath", "count(//i)", "-"}, 0, "1\n", ""},
 		{"long flags", []string{"transform", "--stylesheet", style, "--param", "who=all", "--output-dir", out, src}, 0, "hello all (2)", ""},
+		{"empty source", []string{"transform", "-s", style, empty}, 1, "", "empty.xml: error: the source is empty"},
+		{"empty xpath source", []string{"xpath", "1", empty}, 1, "", "empty.xml: error: the source is empty"},
+		{"xpath without source", []string{"xpath", "/a"}, 1, "", "XPDY0002"},
+		{"failed run keeps the file", []string{"transform", "-s", style, "-o", keep, "--param-expr", "who=(", src}, 1, "", "error"},
+		{"what the file holds", []string{"xpath", "unparsed-text('keep.xml')", src}, 0, "what it was\n", ""},
 		{"timeout", []string{"transform", "-s", slow, "--timeout", "1ns"}, 1, "", "stopped"},
 		{"max output", []string{"transform", "-s", style, "--max-output", "3", src}, 1, "", "XPDY0130"},
 		{"xpath typed", []string{"xpath", "-t", "1 + 1"}, 0, "xs:integer\t2", ""},
@@ -161,5 +168,84 @@ func TestCLISourceURI(t *testing.T) {
 	}
 	if got := so.String(); !strings.HasPrefix(got, "du=|bu="+fileuri.FromPath(styleDir)) {
 		t.Errorf("stdin: got %q, want no document-uri and the stylesheet directory as base-uri", got)
+	}
+}
+
+// --package names a file that xsl:use-package finds; what lies beside it may be
+// read too, as beside every file on the command line.
+func TestCLIPackage(t *testing.T) {
+	dir, lib := t.TempDir(), t.TempDir()
+	write := func(d, name, text string) string {
+		p := filepath.Join(d, name)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write(lib, "part.xsl", `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:variable name="v" visibility="public" select="'from the package'"/></xsl:stylesheet>`)
+	pkg := write(lib, "lib.xsl", `<xsl:package name="urn:lib" version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="part.xsl"/></xsl:package>`)
+	style := write(dir, "s.xsl", `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:use-package name="urn:lib"/><xsl:template name="xsl:initial-template"><xsl:value-of select="$v"/></xsl:template></xsl:stylesheet>`)
+	var so, se bytes.Buffer
+	if code := run([]string{"transform", "-s", style, "--package", pkg}, strings.NewReader(""), &so, &se); code != 0 || so.String() != "from the package" {
+		t.Errorf("exit %d, %q, %s", code, so.String(), se.String())
+	}
+	se.Reset()
+	if code := run([]string{"transform", "-s", style}, strings.NewReader(""), &so, &se); code != 1 || !strings.Contains(se.String(), "XTSE3000") {
+		t.Errorf("without the package: exit %d, %s", code, se.String())
+	}
+}
+
+// --catalog says where the file for a URI is.
+func TestCLICatalog(t *testing.T) {
+	dir, lib := t.TempDir(), t.TempDir()
+	write := func(d, name, text string) string {
+		p := filepath.Join(d, name)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cat := write(lib, "catalog.xml", `<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><rewriteURI uriStartString="http://e.org/" rewritePrefix="./"/></catalog>`)
+	write(lib, "a.xsl", `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/">found</xsl:template></xsl:stylesheet>`)
+	style := write(dir, "s.xsl", `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:import href="http://e.org/a.xsl"/></xsl:stylesheet>`)
+	src := write(dir, "a.xml", "<a/>")
+	var so, se bytes.Buffer
+	if code := run([]string{"transform", "-s", style, "--catalog", cat, src}, strings.NewReader(""), &so, &se); code != 0 || so.String() != "found" {
+		t.Errorf("exit %d, %q, %s", code, so.String(), se.String())
+	}
+	se.Reset()
+	if code := run([]string{"transform", "-s", style, src}, strings.NewReader(""), &so, &se); code != 1 || !strings.Contains(se.String(), "XML catalog") {
+		t.Errorf("without the catalog: exit %d, %s", code, se.String())
+	}
+}
+
+// A source document that is not well-formed is named with the place in it, not the
+// stylesheet; one that doc() reads, in the message.
+func TestCLISourceErrors(t *testing.T) {
+	dir := t.TempDir()
+	style, src := filepath.Join(dir, "t.xsl"), filepath.Join(dir, "in.xml")
+	const bad = "<a>\n  <b x=1/>\n</a>"
+	for p, text := range map[string]string{
+		style: `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/" name="xsl:initial-template"><x><xsl:value-of select="doc('in.xml')"/></x></xsl:template></xsl:stylesheet>`,
+		src:   bad,
+	} {
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-s", style, src}, src + ":2:9: error: source: "},
+		{[]string{"-s", style, "-"}, "-:2:9: error: source: "},
+		{[]string{src}, src + ":2:9: error: err:XTSE0010: "},
+		{[]string{"-s", src}, src + ":2:9: error: "},
+		{[]string{"-s", style}, "in.xml\": line 2, column 9: "},
+	} {
+		var so, se bytes.Buffer
+		if code := run(append([]string{"transform"}, c.args...), strings.NewReader(bad), &so, &se); code != 1 || !strings.Contains(se.String(), c.want) {
+			t.Errorf("%v: exit %d, %q, want %q", c.args, code, se.String(), c.want)
+		}
 	}
 }

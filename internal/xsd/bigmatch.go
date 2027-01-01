@@ -51,7 +51,7 @@ func (r *bigRun) particle(p *particle, pos int) (int, bool) {
 			// — and one comparison answers both: matchesElementName's
 			// first test (the name itself) here, the rest (substitution)
 			// in the call.
-			if nn == ed.name && !ed.abstract {
+			if nn == ed.name && r.s.takesName(ed) {
 				if r.decls != nil {
 					r.decls[pos] = ed
 				}
@@ -62,10 +62,10 @@ func (r *bigRun) particle(p *particle, pos int) (int, bool) {
 			count++
 			continue
 		}
-		if !r.s.firstAcceptsTerm(p.term, nn) {
+		np, ok, starts := r.start(p.term, nn, pos)
+		if !starts {
 			break
 		}
-		np, ok := r.term(p.term, pos)
 		if !ok {
 			return pos, false
 		}
@@ -79,6 +79,24 @@ func (r *bigRun) particle(p *particle, pos int) (int, bool) {
 		return pos, false // minOccurs unsatisfied and no vacuous iterations possible
 	}
 	return pos, true
+}
+
+// start is term for a child named nn if an iteration can start with it (starts, the
+// answer of firstAcceptsTerm). Of a choice both ask for the same branch.
+func (r *bigRun) start(t term, nn xname, pos int) (np int, ok, starts bool) {
+	if mg, _ := t.(*modelGroup); mg != nil && mg.compositor == cChoice {
+		br := r.s.branchFor(mg, nn)
+		if br == nil {
+			return pos, true, false
+		}
+		np, ok = r.particle(br, pos)
+		return np, ok, true
+	}
+	if !r.s.firstAcceptsTerm(t, nn) {
+		return pos, true, false
+	}
+	np, ok = r.term(t, pos)
+	return np, ok, true
 }
 
 // term runs ONE iteration of a term at pos.
@@ -150,7 +168,7 @@ func (s *Schema) indexChoice(mg *modelGroup) {
 			continue
 		}
 		ed, isElem := br.term.(*ElementDecl)
-		if isElem && !ed.abstract {
+		if isElem && s.takesName(ed) {
 			if _, taken := x.own[ed.name]; !taken {
 				x.own[ed.name] = i
 			}

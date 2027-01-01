@@ -35,11 +35,7 @@ type jsObj struct {
 	// were eight (parse-json over 20,000 records: a fifth of the run's
 	// allocations). A jsObj is only ever used through its pointer.
 	entries []jsEntry
-	// raw marks the keys that are already JSON-escaped, to emit verbatim.
-	// It is nil until putRaw marks one (nearly always: a parsed JSON text
-	// has none), so an ordinary object grows one list, not two.
-	raw    []bool
-	inline [4]jsEntry
+	inline  [4]jsEntry
 }
 
 // jsSeenLinear is the number of members up to which an object's keys are
@@ -57,33 +53,7 @@ func (o *jsObj) put(k string, v any) {
 		o.entries = o.inline[:0]
 	}
 	o.entries = append(o.entries, jsEntry{k, v})
-	if o.raw != nil {
-		o.raw = append(o.raw, false)
-	}
 }
-
-// putRaw records a key that is already JSON-escaped (escaped-key="true") and
-// must be emitted verbatim.
-func (o *jsObj) putRaw(k string, v any) {
-	if o.raw == nil {
-		o.raw = make([]bool, len(o.entries), cap(o.entries)+1)
-	}
-	if o.entries == nil {
-		o.entries = o.inline[:0]
-	}
-	o.entries = append(o.entries, jsEntry{k, v})
-	o.raw = append(o.raw, true)
-}
-
-// jsPreEscaped is a string value that is already JSON-escaped (an element with
-// escaped="true"); it is emitted inside quotes verbatim.
-type jsPreEscaped string
-
-// jsNodeText is the result of serializing a NODE under json-node-output-method.
-// It is emitted as an ordinary JSON string except that the use-character-maps
-// mapping is not applied to it again — that nested serialization already
-// applied it (serNodeString), and mapping twice would corrupt the text.
-type jsNodeText string
 
 // jsEmitOpts carries the per-serialization knobs the JSON writer honours: the
 // largest code point the output encoding can carry directly (0 = unrestricted)
@@ -103,19 +73,6 @@ type jsEmitOpts struct {
 	depth  int
 }
 
-// jsMarshalOpts renders a Go value graph (jsObj, []any, json.RawMessage, a
-// decimal or integer *Atomic, string, bool, float64, nil) as JSON. It is a
-// self-contained serializer so we control key order and string escaping exactly
-// (no HTML escaping of <, >, &; no key sorting), matching the XPath 3.1 JSON
-// output rules.
-func jsMarshalOpts(v any, o jsEmitOpts) (string, error) {
-	var b strings.Builder
-	if err := jsEmit(&b, v, o); err != nil {
-		return "", err
-	}
-	return b.String(), nil
-}
-
 // jsEmitNewline starts a new pretty-printed line at o's depth. It writes
 // nothing at all when indentation is off, so the compact writer is untouched.
 func jsEmitNewline(b *strings.Builder, o jsEmitOpts) {
@@ -126,89 +83,6 @@ func jsEmitNewline(b *strings.Builder, o jsEmitOpts) {
 	for i := 0; i < o.depth; i++ {
 		b.WriteString("  ")
 	}
-}
-
-func jsEmit(b *strings.Builder, v any, o jsEmitOpts) error {
-	switch t := v.(type) {
-	case nil:
-		b.WriteString("null")
-	case *jsObj:
-		inner := o
-		inner.depth = o.depth + 1
-		b.WriteByte('{')
-		for i := range t.entries {
-			k := t.entries[i].k
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			jsEmitNewline(b, inner)
-			if i < len(t.raw) && t.raw[i] {
-				b.WriteByte('"')
-				b.WriteString(k)
-				b.WriteByte('"')
-			} else {
-				jsEmitStringOpts(b, k, o)
-			}
-			b.WriteByte(':')
-			if o.indent {
-				b.WriteByte(' ')
-			}
-			if err := jsEmit(b, t.entries[i].v, inner); err != nil {
-				return err
-			}
-		}
-		if len(t.entries) > 0 {
-			jsEmitNewline(b, o)
-		}
-		b.WriteByte('}')
-	case []any:
-		inner := o
-		inner.depth = o.depth + 1
-		b.WriteByte('[')
-		for i, m := range t {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			jsEmitNewline(b, inner)
-			if err := jsEmit(b, m, inner); err != nil {
-				return err
-			}
-		}
-		if len(t) > 0 {
-			jsEmitNewline(b, o)
-		}
-		b.WriteByte(']')
-	case *Atomic: // a decimal or an integer
-		b.WriteString(t.Lexical())
-	case json.RawMessage:
-		b.Write(t)
-	case jsPreEscaped:
-		b.WriteByte('"')
-		b.WriteString(string(t))
-		b.WriteByte('"')
-	case jsNodeText:
-		// A node already serialized by json-node-output-method: escaped like
-		// any other JSON string, but NOT character-mapped a second time (the
-		// nested serialization applied the character map itself).
-		jsEmitStringOpts(b, string(t), jsEmitOpts{maxRune: o.maxRune})
-	case string:
-		jsEmitStringOpts(b, t, o)
-	case bool:
-		if t {
-			b.WriteString("true")
-		} else {
-			b.WriteString("false")
-		}
-	case float64:
-		s, err := jsMarshalNumber(t)
-		if err != nil {
-			return err
-		}
-		b.WriteString(s)
-	default:
-		return fmt.Errorf("err:SERE0021: cannot serialize %T to JSON", v)
-	}
-	return nil
 }
 
 // jsEmitStringOpts writes a JSON string literal, escaping what JSON requires (",
@@ -340,31 +214,71 @@ func serAdaptive(in Object, p serParams) (Object, error) {
 		if i > 0 {
 			b.WriteString(sep)
 		}
-		s, err := serAdaptiveItem(it, p)
-		if err != nil {
+		if err := serAdaptiveTo(&b, it, &p, 1); err != nil {
 			return nil, err
 		}
-		b.WriteString(s)
 	}
 	return NewString(b.String()), nil
 }
 
-// serAdaptiveSeq renders a map value or array member: a single item stands
+// serAdaptiveTo writes an item; what it holds goes straight into b.
+func serAdaptiveTo(b *strings.Builder, it Item, p *serParams, depth int) (err error) {
+	if depth > xmltree.MaxDepth {
+		return errJSNesting()
+	}
+	switch v := it.(type) {
+	case *Map:
+		b.WriteString("map{")
+		first := true
+		v.Range(func(k Item, val Object) bool {
+			if !first {
+				b.WriteByte(',')
+			}
+			first = false
+			if err = serAdaptiveTo(b, k, p, depth+1); err == nil {
+				b.WriteByte(':')
+				err = serAdaptiveSeq(b, val, p, depth)
+			}
+			return err == nil
+		})
+		b.WriteByte('}')
+		return err
+	case *Array:
+		b.WriteByte('[')
+		for i, m := range v.Members() {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			if err := serAdaptiveSeq(b, m, p, depth); err != nil {
+				return err
+			}
+		}
+		b.WriteByte(']')
+		return nil
+	}
+	s, err := serAdaptiveItem(it, *p)
+	b.WriteString(s)
+	return err
+}
+
+// serAdaptiveSeq writes a map value or array member: a single item stands
 // alone, anything else is parenthesised.
-func serAdaptiveSeq(o Object, p serParams) (string, error) {
+func serAdaptiveSeq(b *strings.Builder, o Object, p *serParams, depth int) error {
 	items := Items(o)
 	if len(items) == 1 {
-		return serAdaptiveItem(items[0], p)
+		return serAdaptiveTo(b, items[0], p, depth+1)
 	}
-	parts := make([]string, 0, len(items))
-	for _, it := range items {
-		s, err := serAdaptiveItem(it, p)
-		if err != nil {
-			return "", err
+	b.WriteByte('(')
+	for i, it := range items {
+		if i > 0 {
+			b.WriteByte(',')
 		}
-		parts = append(parts, s)
+		if err := serAdaptiveTo(b, it, p, depth+1); err != nil {
+			return err
+		}
 	}
-	return "(" + strings.Join(parts, ",") + ")", nil
+	b.WriteByte(')')
+	return nil
 }
 
 // serAdaptivePrefixes maps the well-known function namespaces to their
@@ -443,48 +357,22 @@ func serAdaptiveItem(it Item, p serParams) (string, error) {
 		// unaffected. The character map is handed to the xml serializer, which
 		// applies it INSTEAD of escaping (a pre-mapped tree would have its
 		// replacement text escaped again: character-map-026's &apos;).
-		var cmap map[rune]string
-		if len(p.charMaps) > 0 {
-			cmap = make(map[rune]string, len(p.charMaps))
-			for k, rep := range p.charMaps {
-				for _, r := range k {
-					cmap[r] = rep
-				}
+		// The other parameters are passed on too, but for the byte order mark
+		// (§10.1).
+		if err := p.conflict(true); err != nil {
+			return "", err
+		}
+		opts := p.options("xml")
+		if p.doctypeSystem != "" || p.standalone != "" {
+			if err := serCheckDocument([]Item{v}, &p); err != nil {
+				return "", err
 			}
 		}
-		return xmltree.Serialize(v, xmltree.SerializeOptions{
-			Method: "xml", Indent: p.indent, OmitXMLDeclaration: p.omitXMLDecl,
-			Encoding: p.encoding, XMLVersion: p.version, CharacterMap: cmap,
-		}), nil
-	case *Map:
+		return serNode(v, opts)
+	case *Map, *Array:
 		var b strings.Builder
-		b.WriteString("map{")
-		for i, k := range v.Keys() {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			ks, err := serAdaptiveItem(k, p)
-			if err != nil {
-				return "", err
-			}
-			vs, err := serAdaptiveSeq(v.Get(k), p)
-			if err != nil {
-				return "", err
-			}
-			b.WriteString(ks + ":" + vs)
-		}
-		b.WriteByte('}')
-		return b.String(), nil
-	case *Array:
-		parts := make([]string, 0, v.Size())
-		for _, m := range v.Members() {
-			s, err := serAdaptiveSeq(m, p)
-			if err != nil {
-				return "", err
-			}
-			parts = append(parts, s)
-		}
-		return "[" + strings.Join(parts, ",") + "]", nil
+		err := serAdaptiveTo(&b, it, &p, 1)
+		return b.String(), err
 	case *Function:
 		name := "(anonymous-function)"
 		if v.Name != "" {
@@ -731,13 +619,11 @@ func jsReadOptions(o Object) (jsOptions, error) {
 	if !ok {
 		return opts, nil
 	}
-	if dv := m.Get(NewString("duplicates")); !jsIsEmpty(dv) {
-		if a, ok := firstItem(dv).(*Atomic); ok && !isStringType(a.T) && a.T != XSuntypedAtomic && a.T != XSanyURI {
-			return opts, fmt.Errorf("err:XPTY0004: the option 'duplicates' is a string, not %s", a.T)
-		}
-		d := itemString(firstItem(dv))
+	if d, present, err := stringOption(m, "duplicates"); err != nil {
+		return opts, err
+	} else if present {
 		switch d {
-		case "reject", "use-first", "use-last", "use-any":
+		case "reject", "use-first", "use-last":
 			opts.duplicates = d
 		default:
 			return opts, fmt.Errorf("err:FOJS0005: invalid value %q for option 'duplicates'", d)
@@ -759,22 +645,86 @@ func jsReadOptions(o Object) (jsOptions, error) {
 			opts.escape = b
 		}
 	}
-	if fv := m.Get(NewString("fallback")); !jsIsEmpty(fv) {
-		fn, isFn := firstItem(fv).(*Function)
-		if !isFn {
-			return opts, fmt.Errorf("err:XPTY0004: option \"fallback\" must be a function")
-		}
-		if fn.Arity != 1 {
-			return opts, fmt.Errorf("err:XPTY0004: the fallback function must have arity 1")
-		}
-		// fallback is only meaningful with escape=false; combining it with
-		// escape=true is an error (json-doc-027).
-		if ev := m.Get(NewString("escape")); !jsIsEmpty(ev) && ToBool(ev) {
-			return opts, fmt.Errorf("err:FOJS0005: options \"escape\" and \"fallback\" cannot be combined")
-		}
-		opts.fallback = fn
+	fn, err := jsFallbackOption(m)
+	if err != nil {
+		return opts, err
 	}
+	opts.fallback = fn
 	return opts, nil
+}
+
+// stringOption reads the option key of an options map whose type is xs:string
+// (F&O 3.1 §1.5: converted by the function conversion rules). It reports whether
+// the option was given at all.
+func stringOption(m *Map, key string) (val string, present bool, err error) {
+	k := NewString(key)
+	if !m.Contains(k) {
+		return "", false, nil
+	}
+	atom, n, err := optionAtom(m.Get(k))
+	if err != nil {
+		return "", true, err
+	}
+	if n != 1 {
+		return "", true, fmt.Errorf("err:XPTY0004: option %q must be a single xs:string", key)
+	}
+	switch a := atom.(type) {
+	case string:
+		return a, true, nil
+	case *Atomic:
+		if isStringType(a.T) || a.T == XSuntypedAtomic || a.T == XSanyURI {
+			return a.Lexical(), true, nil
+		}
+		return "", true, fmt.Errorf("err:XPTY0004: option %q must be an xs:string, not %s", key, a.T)
+	}
+	return "", true, fmt.Errorf("err:XPTY0004: option %q must be an xs:string", key)
+}
+
+// optionAtom atomizes the value of an option and returns the first item and the
+// number of items.
+func optionAtom(v Object) (Item, int, error) {
+	switch v := v.(type) {
+	case *Atomic:
+		return v, 1, nil
+	case Sequence:
+		if len(v) == 1 {
+			if a, ok := v[0].(*Atomic); ok {
+				return a, 1, nil
+			}
+		}
+	}
+	atoms, err := Atomize(v)
+	if err != nil || len(atoms) == 0 {
+		return nil, 0, err
+	}
+	return atoms[0], len(atoms), nil
+}
+
+// jsFallbackOption reads the option "fallback" of the JSON functions, one function
+// of one argument (json-to-xml-error-041; a map is such a function), which makes
+// sense only without escape=true (json-doc-027, json-to-xml-027).
+func jsFallbackOption(m *Map) (*Function, error) {
+	k := NewString("fallback")
+	if !m.Contains(k) {
+		return nil, nil
+	}
+	items := Items(m.Get(k))
+	if len(items) != 1 {
+		return nil, fmt.Errorf("err:XPTY0004: option \"fallback\" must be a single function")
+	}
+	fn, ok := asFunc(items[0])
+	if !ok {
+		return nil, fmt.Errorf("err:XPTY0004: option \"fallback\" must be a function")
+	}
+	if fn.Arity != 1 {
+		return nil, fmt.Errorf("err:XPTY0004: the fallback function must have arity 1")
+	}
+	if esc, _, err := jsBoolOption(m, "escape"); err != nil {
+		return nil, err
+	} else if esc {
+		return nil, fmt.Errorf("err:FOJS0005: options \"escape\" and \"fallback\" cannot be combined")
+	}
+	return fn, nil
 }
 
 // jsBoolOption reads one xs:boolean-valued entry from a JSON function's option
@@ -786,11 +736,14 @@ func jsBoolOption(m *Map, key string) (val, present bool, err error) {
 	if !m.Contains(k) {
 		return false, false, nil
 	}
-	items := Items(m.Get(k))
-	if len(items) != 1 {
+	item, n, err := optionAtom(m.Get(k))
+	if err != nil {
+		return false, true, err
+	}
+	if n != 1 {
 		return false, true, fmt.Errorf("err:XPTY0004: option %q must be a single xs:boolean", key)
 	}
-	switch b := items[0].(type) {
+	switch b := item.(type) {
 	case bool:
 		return b, true, nil
 	case *Atomic:
@@ -1290,9 +1243,13 @@ func fnJSJSONDoc(ctx *Context, args []Object) (Object, error) {
 	if ctx == nil || ctx.Resolver == nil {
 		return nil, fmt.Errorf("err:FOUT1170: cannot retrieve %q (no resolver)", uri)
 	}
+	uri = resolveAgainstBase(ctx.StaticBase(), uri)
+	if strings.ContainsRune(uri, '#') {
+		return nil, fmt.Errorf("err:FOUT1170: json-doc URI %q contains a fragment identifier", uri)
+	}
 	s, ok := ctx.Resolver.ResolveText(uri)
 	if !ok {
-		return nil, fmt.Errorf("err:FOUT1170: cannot retrieve %q", uri)
+		return nil, fmt.Errorf("err:FOUT1170: cannot retrieve %q%s", uri, WhyMissing(ctx.Resolver))
 	}
 	opts, err := jsReadOptions(arg(args, 1))
 	if err != nil {
@@ -1322,6 +1279,94 @@ type serParams struct {
 	doctypePublic string
 	doctypeSystem string
 	normForm      string // normalization-form
+	mediaType     string // media-type
+	noEscapeURI   bool   // escape-uri-attributes="no"
+}
+
+// options is what the serializer is told for a method that writes nodes.
+func (p *serParams) options(method string) xmltree.SerializeOptions {
+	o := xmltree.SerializeOptions{
+		Method:              method,
+		Indent:              p.indent,
+		OmitXMLDeclaration:  p.omitXMLDecl,
+		Encoding:            p.encoding,
+		Standalone:          p.standalone,
+		CDATAElements:       p.cdataElems,
+		SuppressIndentation: p.suppressInd,
+		XMLVersion:          p.version,
+		UndeclarePrefixes:   p.undeclarePfx,
+		CharacterMap:        serCharMap(p.charMaps),
+		DoctypePublic:       p.doctypePublic,
+		DoctypeSystem:       p.doctypeSystem,
+		NormalizationForm:   p.normForm,
+	}
+	if method == "html" || method == "xhtml" {
+		o.HTMLVersion = p.htmlVersion
+		o.IncludeContentType = !p.noContentType
+		o.MediaType = p.mediaType
+		o.NoEscapeURIAttributes = p.noEscapeURI
+	}
+	return o
+}
+
+// conflict reports parameters that contradict one another, or that the method
+// cannot follow.
+func (p *serParams) conflict(xmlLike bool) error {
+	if (p.method == "html" || p.method == "text") && p.encoding != "" && !xmltree.OutputEncodingSupported(p.encoding) {
+		return fmt.Errorf("err:SESU0007: unsupported encoding %q", p.encoding) // the xml methods take UTF-8 (§5.1.3)
+	}
+	if !xmlLike {
+		return nil
+	}
+	if p.undeclarePfx && (p.version == "" || p.version == "1.0") { // Serialization 3.1 §5.1.8
+		return fmt.Errorf("err:SEPM0010: undeclare-prefixes=yes requires version 1.1")
+	}
+	if p.omitXMLDecl { // Serialization 3.1 §5.1.7
+		if p.standalone != "" {
+			return fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with standalone=%q", p.standalone)
+		}
+		if p.doctypeSystem != "" && p.version != "" && p.version != "1.0" {
+			return fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with doctype-system at version %q", p.version)
+		}
+	}
+	return nil
+}
+
+// serNode writes one node, or reports what its output method cannot write. The
+// encoding is the caller's to check: it does not apply to the adaptive method
+// (Serialization 3.1 §10.1.3).
+// beginsContent reports whether an element, or text other than white space, is
+// among what n writes at the top: no DOCTYPE follows it (Serialization 3.1
+// §6.1.7, §7.4.6).
+func beginsContent(n *xmltree.Node) bool {
+	switch n.Kind {
+	case xmltree.KindElement:
+		return true
+	case xmltree.KindText:
+		return xmltree.TrimSpace(n.Value) != ""
+	case xmltree.KindDocument:
+		return slices.ContainsFunc(n.Children, beginsContent)
+	}
+	return false
+}
+
+func serNode(n *xmltree.Node, opts xmltree.SerializeOptions) (string, error) {
+	if opts.Method == "html" && !xmltree.HTMLVersion5(opts) && xmltree.HasC1Control(n) {
+		return "", fmt.Errorf("err:SERE0014: the html output method cannot represent a #x7F-#x9F character")
+	}
+	out, seen := xmltree.SerializeChecking(n, opts)
+	if seen {
+		if opts.Method == "html" {
+			if xmltree.PIContainsGT(n) {
+				return "", fmt.Errorf(`err:SERE0015: the html output method cannot represent ">" inside a processing instruction`)
+			}
+		} else if xmltree.TrimSpace(opts.XMLVersion) != "1.1" {
+			if c, bad := xmltree.IllegalXML10Char(n); bad {
+				return "", fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
+			}
+		}
+	}
+	return out, nil
 }
 
 // serBool interprets a serialization-parameter boolean ("yes"/"no"/"true"/"false").
@@ -1376,6 +1421,10 @@ func serApply(p *serParams, name, val string) error {
 			return fmt.Errorf("err:SESU0011: unsupported normalization-form %q", val)
 		}
 		p.normForm = val
+	case "media-type":
+		p.mediaType = val
+	case "escape-uri-attributes":
+		p.noEscapeURI = !serBool(val)
 	}
 	return nil
 }
@@ -1384,12 +1433,15 @@ func serApply(p *serParams, name, val string) error {
 // parameter; an xs:QName key is an implementation-defined parameter and is
 // ignored — including one in no namespace, which is not the standard
 // parameter of that name (serialize-xml-120b: QName("","indent") does not
-// switch indentation on).
+// switch indentation on). So is every other name (F&O 3.1 §1.5: "It is not an
+// error if the options map contains options with names other than those
+// described").
 func serMapKey(k Item) (string, bool) {
-	if a, ok := k.(*Atomic); ok && a.T == XSqname {
+	if a, ok := k.(*Atomic); ok && !isComparableAsString(a) {
 		return "", false
 	}
-	return itemString(k), true
+	name := itemString(k)
+	return name, serStdParams[name]
 }
 
 // serSetMapValue applies one map-form parameter, enforcing the value types of
@@ -1434,7 +1486,13 @@ func serSetMapValue(p *serParams, name string, v Object) error {
 	if len(items) > 1 {
 		return fmt.Errorf("err:XPTY0004: serialize: %s must be a single item, got %d", name, len(items))
 	}
-	it := items[0]
+	it, n, err := optionAtom(v)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("err:XPTY0004: serialize: %s must be a single item, got %d", name, n)
+	}
 	boolLex := func(b bool) string {
 		if b {
 			return "yes"
@@ -1459,18 +1517,38 @@ func serSetMapValue(p *serParams, name string, v Object) error {
 		}
 		return fmt.Errorf("err:XPTY0004: serialize: %s must be an xs:boolean", name)
 	}
-	if name == "html-version" {
-		if a, ok := it.(*Atomic); !ok || !a.IsNumeric() {
-			return fmt.Errorf("err:XPTY0004: serialize: html-version must be numeric")
+	a, isAtom := it.(*Atomic)
+	if name == "html-version" { // xs:decimal?, no promotion from a double or a string
+		if isAtom && a.T == XSuntypedAtomic {
+			d, err := CastTo(a, XSdecimal)
+			if err != nil {
+				return err
+			}
+			return serApply(p, name, itemString(d))
+		}
+		if !isAtom || a.T != XSdecimal && !isIntegerType(a.T) {
+			return fmt.Errorf("err:XPTY0004: serialize: html-version must be an xs:decimal")
+		}
+		return serApply(p, name, itemString(it))
+	}
+	isMethod := name == "method" || name == "json-node-output-method"
+	if serStdParams[name] && !(isMethod && isAtom && a.T == XSqname) {
+		// The other ones are strings; a method may be a QName as well (F&O 3.1
+		// §14.1.3; the values are converted by the option parameter conventions,
+		// §1.5, that is by the function conversion rules).
+		if isAtom && !isStringType(a.T) && a.T != XSuntypedAtomic && a.T != XSanyURI {
+			return fmt.Errorf("err:XPTY0004: serialize: %s must be an xs:string", name)
+		}
+		if _, ok := it.(string); !ok && !isAtom {
+			return fmt.Errorf("err:XPTY0004: serialize: %s must be an xs:string", name)
 		}
 	}
-	if name == "method" || name == "json-node-output-method" {
+	if isMethod {
 		// The methods without a namespace are those of the specification (F&O
 		// 3.1 §14.1.3, note 2; Serialization 3.1 §3); json and adaptive write no node.
-		a, _ := it.(*Atomic)
 		switch m := itemString(it); {
-		case a != nil && a.T == XSqname && a.qnv().Space != "":
-		case a != nil && a.T == XSqname,
+		case isAtom && a.T == XSqname && a.qnv().Space != "":
+		case isAtom && a.T == XSqname,
 			!slices.Contains([]string{"xml", "xhtml", "html", "text", "json", "adaptive"}, m),
 			name != "method" && (m == "json" || m == "adaptive"):
 			return fmt.Errorf("err:SEPM0016: serialize: invalid %s %q", name, m)
@@ -1497,6 +1575,9 @@ func serReadParams(o Object) (serParams, error) {
 				continue
 			}
 			if name == "use-character-maps" {
+				if len(Items(m.Get(k))) == 0 {
+					continue
+				}
 				cm, ok := firstItem(m.Get(k)).(*Map)
 				if !ok {
 					return p, fmt.Errorf("err:XPTY0004: use-character-maps must be a map")
@@ -1525,6 +1606,12 @@ func serReadParams(o Object) (serParams, error) {
 			}
 			if err := serSetMapValue(&p, name, m.Get(k)); err != nil {
 				return p, err
+			}
+		}
+		if p.htmlVersion == "" { // what the map does not say has a default (F&O 3.1 §14.7.3)
+			p.htmlVersion = "5"
+			if p.method == "html" && p.version != "" {
+				p.htmlVersion = p.version
 			}
 		}
 		return p, nil
@@ -1577,15 +1664,15 @@ func serSetLexical(p *serParams, c *xmltree.Node, val string) error {
 	return serApply(p, name, val)
 }
 
-// serStringItem returns the lexical value of an item that is an xs:string or
-// xs:untypedAtomic (or a bare Go string), and false for any other type — used
+// serStringItem returns the lexical value of an item that is an xs:string (or of a
+// type derived from it) or xs:untypedAtomic (or a bare Go string), and false for any other type — used
 // to enforce the use-character-maps key/value string types (139b/140b/141b).
 func serStringItem(it Item) (string, bool) {
 	switch v := it.(type) {
 	case string:
 		return v, true
 	case *Atomic:
-		if v.T == XSstring || v.T == XSuntypedAtomic {
+		if isStringType(v.T) || v.T == XSuntypedAtomic {
 			return v.Lexical(), true
 		}
 	}
@@ -1730,16 +1817,8 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		return nil, err
 	}
 	xmlLike := p.method == "" || p.method == "xml" || p.method == "xhtml"
-	if xmlLike && p.undeclarePfx && (p.version == "" || p.version == "1.0") { // Serialization 3.1 §5.1.8
-		return nil, fmt.Errorf("err:SEPM0010: undeclare-prefixes=yes requires version 1.1")
-	}
-	if xmlLike && p.omitXMLDecl { // Serialization 3.1 §5.1.7
-		if p.standalone != "" {
-			return nil, fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with standalone=%q", p.standalone)
-		}
-		if p.doctypeSystem != "" && p.version != "" && p.version != "1.0" {
-			return nil, fmt.Errorf("err:SEPM0009: omit-xml-declaration=yes is incompatible with doctype-system at version %q", p.version)
-		}
+	if err := p.conflict(xmlLike); err != nil {
+		return nil, err
 	}
 	if jsIsEmpty(in) {
 		if p.method == "json" {
@@ -1750,15 +1829,11 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		}
 	}
 	if p.method == "json" {
-		v, err := jsToJSONValue(in, &p)
-		if err != nil {
+		var b strings.Builder
+		if err := jsWriteValue(&b, in, &p, jsEmitOpts{maxRune: serMaxRune(p.encoding), charMap: p.charMaps, indent: p.indent}); err != nil {
 			return nil, err
 		}
-		b, err := jsMarshalOpts(v, jsEmitOpts{maxRune: serMaxRune(p.encoding), charMap: p.charMaps})
-		if err != nil {
-			return nil, err
-		}
-		return NewString(b), nil
+		return NewString(b.String()), nil
 	}
 	if p.method == "adaptive" {
 		return serAdaptive(in, p)
@@ -1770,28 +1845,7 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 	if p.hasItemSep {
 		sep = p.itemSeparator
 	}
-	opts := xmltree.SerializeOptions{
-		Method:              p.method,
-		Indent:              p.indent,
-		OmitXMLDeclaration:  p.omitXMLDecl,
-		Encoding:            p.encoding,
-		Standalone:          p.standalone,
-		CDATAElements:       p.cdataElems,
-		SuppressIndentation: p.suppressInd,
-		XMLVersion:          p.version,
-		UndeclarePrefixes:   p.undeclarePfx,
-		CharacterMap:        serCharMap(p.charMaps),
-		DoctypePublic:       p.doctypePublic,
-		DoctypeSystem:       p.doctypeSystem,
-		NormalizationForm:   p.normForm,
-	}
-	if p.method == "html" {
-		opts.HTMLVersion = p.htmlVersion
-		if opts.HTMLVersion == "" {
-			opts.HTMLVersion = p.version
-		}
-		opts.IncludeContentType = !p.noContentType
-	}
+	opts := p.options(p.method)
 	// SER 3.1 §2 step 1: "Each item in the sequence that is an array is
 	// flattened by calling the function array:flatten() before being
 	// copied."
@@ -1802,27 +1856,38 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		}
 	}
 	var b strings.Builder
+	var bad error
 	write := func(n *xmltree.Node) {
-		b.WriteString(xmltree.Serialize(n, opts))
+		out, err := serNode(n, opts)
+		if err == nil {
+			err = xmltree.CheckOutputEncoding(out, opts.Encoding)
+		}
+		if err != nil && bad == nil {
+			bad = err
+		}
+		b.WriteString(out)
 		opts.OmitXMLDeclaration = true // it stands once, in front
 		if n.Kind == xmltree.KindElement || n.Kind == xmltree.KindDocument {
 			opts.DoctypePublic, opts.DoctypeSystem = "", "" // before the first element
 		}
+		if beginsContent(n) {
+			opts.NoHTML5Doctype = true
+		}
 	}
 	// The atomic values and the separators are strings, which steps 3 and 4
 	// make text nodes: a "&" in them is written as a node's is.
-	text := ""
+	var text strings.Builder
 	flush := func() {
-		if text != "" {
-			write(xmltree.NewText(text))
-			text = ""
+		if text.Len() > 0 {
+			write(xmltree.NewText(text.String()))
+			text.Reset()
 		}
 	}
 	prevAtomic := false
 	for i, it := range items {
 		_, isNode := it.(*xmltree.Node)
 		if i > 0 && (p.hasItemSep || (prevAtomic && !isNode)) {
-			text += sep
+			text.WriteString(sep)
 		}
 		prevAtomic = !isNode
 		switch n := it.(type) {
@@ -1840,12 +1905,15 @@ func fnJSSerialize(ctx *Context, args []Object) (Object, error) {
 		case *Map, *Function:
 			return nil, fmt.Errorf("err:SENR0001: cannot serialize a %T with method %q", it, p.method)
 		default:
-			text += itemString(it)
+			text.WriteString(itemString(it))
 		}
 	}
 	flush()
 	if b.Len() == 0 && xmlLike && !opts.OmitXMLDeclaration {
 		write(xmltree.NewText("")) // the declaration alone
+	}
+	if bad != nil {
+		return nil, bad
 	}
 	return NewString(b.String()), nil
 }
@@ -1870,8 +1938,10 @@ func serMaxRune(encoding string) rune {
 // serNodeString renders a node for the JSON output method: nodes become the
 // string of their serialization under json-node-output-method (default xml,
 // serialize-json-008b/009b/127); attribute and namespace nodes have no such
-// form (SENR0001).
-func serNodeString(n *xmltree.Node, p *serParams) (jsNodeText, error) {
+// form (SENR0001). No other parameter applies to the node (Serialization 3.1
+// §9.1): the character map and the encoding are applied to the string, as to any
+// other one.
+func serNodeString(n *xmltree.Node, p *serParams) (string, error) {
 	switch n.Kind {
 	case xmltree.KindAttribute, xmltree.KindNamespace:
 		return "", fmt.Errorf("err:SENR0001: cannot serialize an attribute or namespace node as JSON")
@@ -1881,7 +1951,7 @@ func serNodeString(n *xmltree.Node, p *serParams) (jsNodeText, error) {
 		method = p.nodeMethod
 	}
 	if method == "text" {
-		return jsNodeText(n.StringValue()), nil
+		return n.StringValue(), nil
 	}
 	// An html/xhtml json-node-output-method writes the content-type <meta>
 	// the same way the standalone html serializer does (output-0702,
@@ -1889,125 +1959,139 @@ func serNodeString(n *xmltree.Node, p *serParams) (jsNodeText, error) {
 	// http-equiv="Content-Type"); include-content-type defaults to yes and
 	// there is no way to spell it separately for the nested serialization.
 	opts := xmltree.SerializeOptions{Method: method, OmitXMLDeclaration: true}
-	if p != nil {
-		opts.CharacterMap = serCharMap(p.charMaps)
-	}
 	if method == "html" || method == "xhtml" {
 		opts.IncludeContentType = true
-		opts.HTMLVersion = p.htmlVersion
 	}
-	return jsNodeText(xmltree.Serialize(n, opts)), nil
+	return xmltree.Serialize(n, opts), nil
 }
 
-// jsXMLValue converts an XDM Object decoded representation into the Go value
-// graph used by encoding/json (used by xml-to-json). p carries the fn:serialize
-// parameters (allow-duplicate-names, json-node-output-method); nil for callers
-// without any.
-func jsToJSONValue(o Object, p *serParams) (any, error) {
+// jsWriteValue writes o as JSON (Serialization 3.1 §9). p carries the
+// fn:serialize parameters (allow-duplicate-names, json-node-output-method).
+func jsWriteValue(b *strings.Builder, o Object, p *serParams, e jsEmitOpts) error {
 	switch v := o.(type) {
 	case *Map:
-		out := &jsObj{}
-		// The names put so far are the entries' keys; a set of them is
-		// built only past jsSeenLinear members (see jsXMLNodeToValueIn).
+		inner := e
+		if inner.depth++; inner.depth > xmltree.MaxDepth {
+			return errJSNesting()
+		}
+		b.WriteByte('{')
+		// Distinct map keys whose string values coincide (an xs:QName and a
+		// string, say) would give two members of one name, which is an error
+		// unless allow-duplicate-names is set (serialize-json-010/011).
 		var seen map[string]bool
+		if !p.allowDup && !v.stringKeys() {
+			seen = make(map[string]bool, v.Size())
+		}
 		var err error
+		i := 0
 		v.Range(func(k Item, val Object) bool {
-			var mv any
-			if mv, err = jsToJSONValue(val, p); err != nil {
-				return false
-			}
 			name := itemString(k)
-			// Distinct map keys whose string values coincide (e.g. an xs:QName
-			// and a string) would emit duplicate JSON object names, which is an
-			// error unless allow-duplicate-names is set (serialize-json-010/011).
-			dup := false
-			if seen == nil && len(out.entries) >= jsSeenLinear {
-				seen = make(map[string]bool, 2*jsSeenLinear)
-				for i := range out.entries {
-					seen[out.entries[i].k] = true
-				}
-			}
 			if seen != nil {
-				dup = seen[name]
-				seen[name] = true
-			} else {
-				for i := range out.entries {
-					if out.entries[i].k == name {
-						dup = true
-						break
-					}
+				if seen[name] {
+					err = fmt.Errorf("err:SERE0022: duplicate name %q in JSON output", name)
+					return false
 				}
+				seen[name] = true
 			}
-			if dup && (p == nil || !p.allowDup) {
-				err = fmt.Errorf("err:SERE0022: duplicate name %q in JSON output", name)
-				return false
+			if i > 0 {
+				b.WriteByte(',')
 			}
-			out.put(name, mv)
-			return true
+			i++
+			jsEmitNewline(b, inner)
+			jsEmitStringOpts(b, name, e)
+			b.WriteByte(':')
+			if e.indent {
+				b.WriteByte(' ')
+			}
+			err = jsWriteValue(b, val, p, inner)
+			return err == nil
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return out, nil
+		if i > 0 {
+			jsEmitNewline(b, e)
+		}
+		b.WriteByte('}')
+		return nil
 	case *Array:
-		out := make([]any, 0, v.Size())
-		for _, m := range v.Members() {
-			mv, err := jsToJSONValue(m, p)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, mv)
+		inner := e
+		if inner.depth++; inner.depth > xmltree.MaxDepth {
+			return errJSNesting()
 		}
-		return out, nil
+		b.WriteByte('[')
+		for i, m := range v.Members() {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			jsEmitNewline(b, inner)
+			if err := jsWriteValue(b, m, p, inner); err != nil {
+				return err
+			}
+		}
+		if v.Size() > 0 {
+			jsEmitNewline(b, e)
+		}
+		b.WriteByte(']')
+		return nil
 	case *xmltree.Node:
-		return serNodeString(v, p)
+		s, err := serNodeString(v, p)
+		if err != nil {
+			return err
+		}
+		jsEmitStringOpts(b, s, e)
+		return nil
 	case *Atomic:
 		switch {
 		case v.T == XSboolean:
-			return v.Bool(), nil
+			b.WriteString(strconv.FormatBool(v.Bool()))
 		case v.T == XSdouble || v.T == XSfloat:
-			return v.Float(), nil
+			return jsWriteNumber(b, v.Float())
 		case v.IsNumeric():
 			// The value itself: as a double it would lose digits.
-			return v, nil
+			b.WriteString(v.Lexical())
 		default:
-			return v.Lexical(), nil
+			jsEmitStringOpts(b, v.Lexical(), e)
 		}
+		return nil
 	case bool:
-		return v, nil
+		b.WriteString(strconv.FormatBool(v))
+		return nil
 	case float64:
-		return v, nil
+		return jsWriteNumber(b, v)
 	case string:
-		return v, nil
+		jsEmitStringOpts(b, v, e)
+		return nil
 	case Sequence:
-		if len(v) == 0 {
-			return nil, nil
-		}
 		if len(v) == 1 {
-			return jsToJSONValue(v[0], p)
+			return jsWriteValue(b, v[0], p, e)
 		}
-		return nil, fmt.Errorf("err:SERE0023: sequence of more than one item cannot be serialized to JSON")
+		if len(v) > 1 {
+			return fmt.Errorf("err:SERE0023: sequence of more than one item cannot be serialized to JSON")
+		}
 	case NodeSet:
-		if len(v) == 0 {
-			return nil, nil
-		}
 		if len(v) == 1 {
-			return serNodeString(v[0], p)
+			return jsWriteValue(b, v[0], p, e)
 		}
-		return nil, fmt.Errorf("err:SERE0023: sequence of more than one item cannot be serialized to JSON")
+		if len(v) > 1 {
+			return fmt.Errorf("err:SERE0023: sequence of more than one item cannot be serialized to JSON")
+		}
 	case nil:
-		return nil, nil
 	default:
-		return nil, fmt.Errorf("err:SERE0021: value cannot be serialized to JSON")
+		return fmt.Errorf("err:SERE0021: value cannot be serialized to JSON")
 	}
+	b.WriteString("null")
+	return nil
 }
 
-// jsXMLNodeToValue interprets a json-to-xml style element (in the
-// http://www.w3.org/2005/xpath-functions namespace) and produces the Go value
-// graph for re-serialization as JSON. Element local names are: map, array,
-// string, number, boolean, null. The "key" attribute names map entries.
-func jsXMLNodeToValue(n *xmltree.Node) (any, error) {
-	return jsXMLNodeToValueIn(n, false)
+// jsWriteNumber writes a double as fn:string does, but "-0.000001" as JSON has
+// it; JSON has nothing for NaN and the infinities (serialize-json-122).
+func jsWriteNumber(b *strings.Builder, f float64) error {
+	s, err := jsMarshalNumber(f)
+	if err == nil {
+		b.WriteString(s)
+	}
+	return err
 }
 
 // jsUnescape validates and decodes a JSON-escaped string (content of an
@@ -2144,13 +2228,14 @@ func jsBoolAttrOf(n *xmltree.Node, name string) (val, present bool, err error) {
 // jsCheckAttrs enforces the xml-to-json attribute rules: no-namespace
 // attributes must be in the allowed set for the element, and attributes in the
 // xpath-functions namespace are forbidden (other namespaces are ignored).
-func jsCheckAttrs(n *xmltree.Node, inMap bool) error {
+func jsCheckAttrs(n *xmltree.Node, keyed bool) error {
 	for _, a := range n.Attrs {
 		switch a.Space() {
 		case "":
-			// key/escaped-key are allowed anywhere (only significant inside a
-			// map); escaped only on string elements.
-			ok := a.Local() == "key" || a.Local() == "escaped-key" ||
+			// key and escaped-key are for the members of a map and for the
+			// element the function is called with, where they say nothing
+			// (F&O 3.1 §17.5.4); escaped only for a string.
+			ok := keyed && (a.Local() == "key" || a.Local() == "escaped-key") ||
 				(n.Local() == "string" && a.Local() == "escaped")
 			if !ok {
 				return fmt.Errorf("err:FOJS0006: unexpected attribute %q on <%s>", a.Local(), n.Local())
@@ -2183,154 +2268,173 @@ func jsElementsOnly(n *xmltree.Node) error {
 	return nil
 }
 
-func jsXMLNodeToValueIn(n *xmltree.Node, inMap bool) (any, error) {
+// jsWriteXML writes the JSON a json-to-xml style element stands for (F&O 3.1
+// §17.5.5: map, array, string, number, boolean, null in the namespace of the
+// functions; the attribute "key" names the members of a map). keyed says that n
+// may have that attribute: a member of a map, or the outermost element.
+func jsWriteXML(b *strings.Builder, n *xmltree.Node, keyed bool, e jsEmitOpts) error {
 	// Every element in the input must be in the xpath-functions namespace.
 	if n.Space() != jsXFNS {
-		return nil, fmt.Errorf("err:FOJS0006: element <%s> is not in the xpath-functions namespace", n.Local())
+		return fmt.Errorf("err:FOJS0006: element <%s> is not in the xpath-functions namespace", n.Local())
 	}
-	if err := jsCheckAttrs(n, inMap); err != nil {
-		return nil, err
+	if err := jsCheckAttrs(n, keyed); err != nil {
+		return err
 	}
 	switch n.Local() {
 	case "map":
-		if err := jsElementsOnly(n); err != nil {
-			return nil, err
-		}
-		out := &jsObj{}
-		// The decoded keys seen so far are the entries' own keys while no
-		// escaped key has been put (putRaw stores the escaped form) and the
-		// object is small: a set of them is built only past jsSeenLinear
-		// members or at the first escaped key, when every key stored so far
-		// is its decoded form. A Go map per object was two allocations and
-		// a hash per member for the four-member records of a JSON array.
-		var seen map[string]bool
-		for _, c := range n.Children {
-			if c.Kind != xmltree.KindElement {
-				continue
-			}
-			key, ok := c.AttrLocal("key")
-			if !ok {
-				return nil, fmt.Errorf("err:FOJS0006: map child <%s> has no key attribute", c.Local())
-			}
-			escKey := false
-			if esc, present, err := jsBoolAttrOf(c, "escaped-key"); err != nil {
-				return nil, err
-			} else if present && esc {
-				escKey = true
-			}
-			// Duplicate detection compares the DECODED key; output keeps the
-			// escaped form verbatim.
-			decoded := key
-			if escKey {
-				var err error
-				decoded, err = jsUnescape(key)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if seen == nil && (escKey || len(out.entries) >= jsSeenLinear) {
-				seen = make(map[string]bool, 2*jsSeenLinear)
-				for i := range out.entries {
-					seen[out.entries[i].k] = true
-				}
-			}
-			if seen != nil {
-				if seen[decoded] {
-					return nil, fmt.Errorf("err:FOJS0006: duplicate key %q in map", decoded)
-				}
-				seen[decoded] = true
-			} else {
-				for i := range out.entries {
-					if out.entries[i].k == decoded {
-						return nil, fmt.Errorf("err:FOJS0006: duplicate key %q in map", decoded)
-					}
-				}
-			}
-			cv, err := jsXMLNodeToValueIn(c, true)
-			if err != nil {
-				return nil, err
-			}
-			if escKey {
-				raw, err := jsValidateEscaped(key)
-				if err != nil {
-					return nil, err
-				}
-				out.putRaw(raw, cv)
-			} else {
-				out.put(key, cv)
-			}
-		}
-		return out, nil
+		return jsWriteXMLMap(b, n, e)
 	case "array":
 		if err := jsElementsOnly(n); err != nil {
-			return nil, err
+			return err
 		}
-		out := []any{}
+		inner := e
+		inner.depth++
+		b.WriteByte('[')
+		first := true
 		for _, c := range n.Children {
 			if c.Kind != xmltree.KindElement {
 				continue
 			}
-			cv, err := jsXMLNodeToValueIn(c, false)
-			if err != nil {
-				return nil, err
+			if !first {
+				b.WriteByte(',')
 			}
-			out = append(out, cv)
+			first = false
+			jsEmitNewline(b, inner)
+			if err := jsWriteXML(b, c, false, inner); err != nil {
+				return err
+			}
 		}
-		return out, nil
+		if !first {
+			jsEmitNewline(b, e)
+		}
+		b.WriteByte(']')
+		return nil
+	}
+	if err := jsTextOnly(n); err != nil {
+		return err
+	}
+	s := n.StringValue()
+	switch n.Local() {
 	case "string":
-		if err := jsTextOnly(n); err != nil {
-			return nil, err
-		}
-		s := n.StringValue()
 		if esc, present, err := jsBoolAttrOf(n, "escaped"); err != nil {
-			return nil, err
+			return err
 		} else if present && esc {
-			raw, err := jsValidateEscaped(s)
-			if err != nil {
-				return nil, err
-			}
-			return jsPreEscaped(raw), nil
+			return jsWriteEscaped(b, s)
 		}
-		return s, nil
+		jsEmitStringOpts(b, s, e)
 	case "number":
-		if err := jsTextOnly(n); err != nil {
-			return nil, err
-		}
-		s := xmltree.TrimSpace(n.StringValue())
-		f, err := strconv.ParseFloat(s, 64)
-		if err != nil {
-			return nil, fmt.Errorf("err:FOJS0006: invalid number: %v", err)
-		}
+		s = xmltree.TrimSpace(s)
+		f := parseNumber(s)
 		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, fmt.Errorf("err:FOJS0006: number %q is not a valid JSON number", s)
+			return fmt.Errorf("err:FOJS0006: number %q is not a valid JSON number", s)
 		}
 		// The number is the xs:double VALUE, serialized canonically (the
 		// lexical form is not preserved: " -0e0 " serializes as "-0").
-		rendered, _ := jsMarshalNumber(f)
-		return json.RawMessage(rendered), nil
+		return jsWriteNumber(b, f)
 	case "boolean":
-		if err := jsTextOnly(n); err != nil {
-			return nil, err
-		}
-		switch xmltree.TrimSpace(n.StringValue()) {
+		switch xmltree.TrimSpace(s) {
 		case "true", "1":
-			return true, nil
+			b.WriteString("true")
 		case "false", "0":
-			return false, nil
+			b.WriteString("false")
 		default:
-			return nil, fmt.Errorf("err:FOJS0006: invalid boolean %q", n.StringValue())
+			return fmt.Errorf("err:FOJS0006: invalid boolean %q", s)
 		}
 	case "null":
-		if err := jsTextOnly(n); err != nil {
-			return nil, err
+		if xmltree.TrimSpace(s) != "" {
+			return fmt.Errorf("err:FOJS0006: <null> must be empty")
 		}
-		if xmltree.TrimSpace(n.StringValue()) != "" {
-			return nil, fmt.Errorf("err:FOJS0006: <null> must be empty")
-		}
-		return nil, nil
+		b.WriteString("null")
 	default:
-		return nil, fmt.Errorf("err:FOJS0006: unexpected element <%s> in json-to-xml input", n.Local())
+		return fmt.Errorf("err:FOJS0006: unexpected element <%s> in json-to-xml input", n.Local())
 	}
+	return nil
+}
+
+// jsWriteEscaped writes a string that has its JSON escapes already.
+func jsWriteEscaped(b *strings.Builder, s string) error {
+	raw, err := jsValidateEscaped(s)
+	if err != nil {
+		return err
+	}
+	b.WriteByte('"')
+	b.WriteString(raw)
+	b.WriteByte('"')
+	return nil
+}
+
+// jsWriteXMLMap is jsWriteXML of a map.
+func jsWriteXMLMap(b *strings.Builder, n *xmltree.Node, e jsEmitOpts) error {
+	if err := jsElementsOnly(n); err != nil {
+		return err
+	}
+	inner := e
+	inner.depth++
+	b.WriteByte('{')
+	// The keys so far, decoded: a set of them from jsSeenLinear on.
+	var few [jsSeenLinear]string
+	var seen map[string]bool
+	members := 0
+	for _, c := range n.Children {
+		if c.Kind != xmltree.KindElement {
+			continue
+		}
+		key, ok := c.AttrLocal("key")
+		if !ok {
+			return fmt.Errorf("err:FOJS0006: map child <%s> has no key attribute", c.Local())
+		}
+		escaped, _, err := jsBoolAttrOf(c, "escaped-key")
+		if err != nil {
+			return err
+		}
+		decoded := key
+		if escaped {
+			if decoded, err = jsUnescape(key); err != nil {
+				return err
+			}
+		}
+		again := seen[decoded]
+		if members < len(few) {
+			again = slices.Contains(few[:members], decoded)
+			few[members] = decoded
+		} else {
+			if seen == nil {
+				seen = make(map[string]bool, 2*jsSeenLinear)
+				for _, k := range few {
+					seen[k] = true
+				}
+				again = seen[decoded]
+			}
+			seen[decoded] = true
+		}
+		if again {
+			return fmt.Errorf("err:FOJS0006: duplicate key %q in map", decoded)
+		}
+		if members > 0 {
+			b.WriteByte(',')
+		}
+		members++
+		jsEmitNewline(b, inner)
+		if escaped {
+			if err := jsWriteEscaped(b, key); err != nil {
+				return err
+			}
+		} else {
+			jsEmitStringOpts(b, key, e)
+		}
+		b.WriteByte(':')
+		if e.indent {
+			b.WriteByte(' ')
+		}
+		if err := jsWriteXML(b, c, true, inner); err != nil {
+			return err
+		}
+	}
+	if members > 0 {
+		jsEmitNewline(b, e)
+	}
+	b.WriteByte('}')
+	return nil
 }
 
 // fnJSXMLToJSON implements fn:xml-to-json($input as node()?, $options?). It
@@ -2353,23 +2457,12 @@ func fnJSXMLToJSON(ctx *Context, args []Object) (Object, error) {
 	// xs:boolean.
 	indent := false
 	if len(args) > 1 {
-		if m, ok := arg(args, 1).(*Map); ok && m.Contains(NewString("indent")) {
-			iv := m.Get(NewString("indent"))
-			items := Items(iv)
-			if len(items) != 1 {
-				return nil, fmt.Errorf("err:XPTY0004: xml-to-json 'indent' option must be a single xs:boolean")
+		if m, ok := firstItem(arg(args, 1)).(*Map); ok {
+			b, _, err := jsBoolOption(m, "indent")
+			if err != nil {
+				return nil, err
 			}
-			switch it := items[0].(type) {
-			case bool:
-				indent = it
-			case *Atomic:
-				if it.T != XSboolean {
-					return nil, fmt.Errorf("err:XPTY0004: xml-to-json 'indent' option must be an xs:boolean")
-				}
-				indent = it.Bool()
-			default:
-				return nil, fmt.Errorf("err:XPTY0004: xml-to-json 'indent' option must be an xs:boolean")
-			}
+			indent = b
 		}
 	}
 	root := ns[0]
@@ -2398,15 +2491,11 @@ func fnJSXMLToJSON(ctx *Context, args []Object) (Object, error) {
 	if root.Kind != xmltree.KindElement || root.Space() != jsXFNS {
 		return nil, fmt.Errorf("err:FOJS0006: xml-to-json root must be an element in the xpath-functions namespace")
 	}
-	v, err := jsXMLNodeToValue(root)
-	if err != nil {
+	var b strings.Builder
+	if err := jsWriteXML(&b, root, true, jsEmitOpts{indent: indent}); err != nil {
 		return nil, err
 	}
-	b, err := jsMarshalOpts(v, jsEmitOpts{indent: indent})
-	if err != nil {
-		return nil, fmt.Errorf("err:FOJS0006: %v", err)
-	}
-	return NewString(b), nil
+	return NewString(b.String()), nil
 }
 
 // jsNodeCount is the number of nodes jsTreeBuilder.build makes for v: an
@@ -2423,7 +2512,9 @@ func jsNodeCount(v any, key *string, escape bool) int {
 	switch t := v.(type) {
 	case nil:
 	case string:
-		n++
+		if t != "" {
+			n++
+		}
 		if escape && strings.Contains(t, `\`) {
 			n++
 		}
@@ -2451,6 +2542,7 @@ func jsNodeCount(v any, key *string, escape bool) int {
 type jsTreeBuilder struct {
 	a      xmltree.NodeAlloc
 	slots  []*xmltree.Node
+	open   []*xmltree.Node // the children of the open elements (read)
 	escape bool
 }
 
@@ -2478,10 +2570,10 @@ func newJSTreeBuilder(v any, key *string, escape bool) *jsTreeBuilder {
 }
 
 // list returns an empty list with room for k pointers, carved from the
-// builder's array (made on its own should the array run short).
+// builder's array (or its allocator's, where nothing was counted).
 func (b *jsTreeBuilder) list(k int) []*xmltree.Node {
 	if k > len(b.slots) {
-		return make([]*xmltree.Node, 0, k)
+		return b.a.List(k)
 	}
 	l := b.slots[:0:k]
 	b.slots = b.slots[k:]
@@ -2498,51 +2590,30 @@ func (b *jsTreeBuilder) list(k int) []*xmltree.Node {
 // from an unescaped one and carries no attribute (json-to-xml-escape-003 vs
 // -005/-006).
 func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
-	esc := func(s string) bool { return b.escape && strings.Contains(s, `\`) }
-	element := func(name *xmltree.Name) *xmltree.Node {
-		el := b.a.New()
-		el.Kind, el.NameRef = xmltree.KindElement, name
-		return el
-	}
-	text := func(el *xmltree.Node, value string) {
-		tn := b.a.New()
-		tn.Kind, tn.Value, tn.Parent = xmltree.KindText, value, el
-		el.Children = append(b.list(1), tn)
-	}
-	// attr adds an attribute (the element's first, or its second): the
-	// names are distinct, so no scan for one of the name is needed.
-	attr := func(el *xmltree.Node, name *xmltree.Name, value string) {
-		at := b.a.New()
-		at.Kind, at.NameRef, at.Value, at.Parent = xmltree.KindAttribute, name, value, el
-		if el.Attrs == nil {
-			el.Attrs = b.list(1)
-		}
-		el.Attrs = append(el.Attrs, at)
-	}
 	var el *xmltree.Node
 	switch t := v.(type) {
 	case nil:
-		el = element(jsNameNull)
+		el = b.element(jsNameNull)
 	case bool:
-		el = element(jsNameBoolean)
-		text(el, strconv.FormatBool(t))
+		el = b.element(jsNameBoolean)
+		b.text(el, strconv.FormatBool(t))
 	case string:
-		el = element(jsNameString)
-		text(el, t)
-		if esc(t) {
-			attr(el, jsNameEscaped, "true")
+		el = b.element(jsNameString)
+		b.text(el, t)
+		if b.escapes(t) {
+			b.attr(el, jsNameEscaped, "true")
 		}
 	case json.RawMessage:
-		el = element(jsNameNumber)
-		text(el, string(t))
+		el = b.element(jsNameNumber)
+		b.text(el, string(t))
 	case json.Number:
-		el = element(jsNameNumber)
-		text(el, string(t))
+		el = b.element(jsNameNumber)
+		b.text(el, string(t))
 	case float64:
-		el = element(jsNameNumber)
-		text(el, strconv.FormatFloat(t, 'g', -1, 64))
+		el = b.element(jsNameNumber)
+		b.text(el, strconv.FormatFloat(t, 'g', -1, 64))
 	case *jsObj:
-		el = element(jsNameMap)
+		el = b.element(jsNameMap)
 		if len(t.entries) > 0 {
 			el.Children = b.list(len(t.entries))
 		}
@@ -2551,7 +2622,7 @@ func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
 			el.Append(b.build(t.entries[i].v, &k))
 		}
 	case []any:
-		el = element(jsNameArray)
+		el = b.element(jsNameArray)
 		if len(t) > 0 {
 			el.Children = b.list(len(t))
 		}
@@ -2559,15 +2630,142 @@ func (b *jsTreeBuilder) build(v any, key *string) *xmltree.Node {
 			el.Append(b.build(mv, nil))
 		}
 	default:
-		el = element(jsNameNull)
+		el = b.element(jsNameNull)
 	}
 	if key != nil {
-		attr(el, jsNameKey, *key)
-		if esc(*key) {
-			attr(el, jsNameEscapedKey, "true")
-		}
+		b.key(el, *key)
 	}
 	return el
+}
+
+// key gives el, a member of a map, its key.
+func (b *jsTreeBuilder) key(el *xmltree.Node, key string) {
+	b.attr(el, jsNameKey, key)
+	if b.escapes(key) {
+		b.attr(el, jsNameEscapedKey, "true")
+	}
+}
+
+// escapes reports whether s is a string that has its JSON escapes.
+func (b *jsTreeBuilder) escapes(s string) bool { return b.escape && strings.Contains(s, `\`) }
+
+func (b *jsTreeBuilder) element(name *xmltree.Name) *xmltree.Node {
+	el := b.a.New()
+	el.Kind, el.NameRef = xmltree.KindElement, name
+	return el
+}
+
+func (b *jsTreeBuilder) text(el *xmltree.Node, value string) {
+	if value == "" {
+		return // no text node has no characters (XDM 3.1 §6.7.1)
+	}
+	tn := b.a.New()
+	tn.Kind, tn.Value, tn.Parent = xmltree.KindText, value, el
+	el.Children = append(b.list(1), tn)
+}
+
+// attr adds an attribute (the element's first, or its second or third): the
+// names are distinct, so no scan for one of the name is needed.
+func (b *jsTreeBuilder) attr(el *xmltree.Node, name *xmltree.Name, value string) {
+	at := b.a.New()
+	at.Kind, at.NameRef, at.Value, at.Parent = xmltree.KindAttribute, name, value, el
+	if el.Attrs == nil {
+		el.Attrs = b.list(1)
+	}
+	el.Attrs = append(el.Attrs, at)
+}
+
+// read builds the element of the next value of t, a checked text, as build makes
+// it of what jsDecodeOrderedFast reads (duplicate keys retained).
+func (b *jsTreeBuilder) read(t *jsTokenizer) (*xmltree.Node, error) {
+	kind, s, err := t.scan()
+	if err != nil {
+		return nil, jsParseErr(err)
+	}
+	var el *xmltree.Node
+	switch kind {
+	case '{', '[':
+		name := jsNameArray
+		if kind == '{' {
+			name = jsNameMap
+		}
+		el = b.element(name)
+		base := len(b.open) // the children, until their number is known
+		for t.more() {
+			var kk byte
+			var key string
+			if kind == '{' {
+				if kk, key, err = t.scan(); err != nil {
+					return nil, jsParseErr(err)
+				}
+			}
+			c, err := b.read(t)
+			if err != nil {
+				return nil, err
+			}
+			if kind == '{' {
+				if kk != jsTokPlain {
+					// A key handed out as written holds nothing to replace.
+					key = jsReplaceInvalidXML(key)
+				}
+				b.key(c, key)
+			}
+			c.Parent = el
+			b.open = append(b.open, c)
+		}
+		t.skipClose()
+		if kids := b.open[base:]; len(kids) > 0 {
+			el.Children = append(b.list(len(kids)), kids...)
+			clear(kids)
+			b.open = b.open[:base]
+		}
+	case jsTokNumber:
+		el = b.element(jsNameNumber)
+		b.text(el, s)
+	case jsTokString, jsTokPlain:
+		el = b.element(jsNameString)
+		b.text(el, s)
+		if b.escapes(s) {
+			b.attr(el, jsNameEscaped, "true")
+		}
+	case jsTokTrue, jsTokFalse:
+		el = b.element(jsNameBoolean)
+		b.text(el, strconv.FormatBool(kind == jsTokTrue))
+	default:
+		el = b.element(jsNameNull)
+	}
+	return el, nil
+}
+
+// jsReadTree reads the text of t into the tree of json-to-xml.
+func jsReadTree(t *jsTokenizer, reject, useFirst bool) (*xmltree.Node, error) {
+	if t.fast && !reject && !useFirst {
+		b := jsTreeBuilder{escape: t.opts.escape}
+		if len(t.src) < 4<<10 {
+			b.a.Reserve(4 * (1 + strings.Count(t.src, ","))) // about a string member's nodes each
+		}
+		root, err := b.read(t)
+		if err != nil {
+			return nil, err
+		}
+		return root, t.trailing()
+	}
+	v, err := jsDecodeOrdered(t)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.trailing(); err != nil {
+		return nil, err
+	}
+	if reject {
+		if err := jsCheckNoDupKeys(v); err != nil {
+			return nil, err
+		}
+	}
+	if useFirst {
+		v = jsDedupFirst(v)
+	}
+	return newJSTreeBuilder(v, nil, t.opts.escape).build(v, nil), nil
 }
 
 // fnJSJSONToXML implements fn:json-to-xml($json as xs:string?, $options?). It
@@ -2609,17 +2807,11 @@ func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 			}
 			// json-to-xml accepts only reject|use-first|retain for duplicates
 			// (use-last/use-any are parse-json-only → FOJS0005, json-to-xml-error-040).
-			if dv := m.Get(NewString("duplicates")); !jsIsEmpty(dv) {
+			if d, present, err := stringOption(m, "duplicates"); err != nil {
+				return nil, err
+			} else if present {
 				dupGiven = true
-				switch it := firstItem(dv).(type) {
-				case *Atomic:
-					if !isStringType(it.T) && it.T != XSuntypedAtomic && it.T != XSanyURI {
-						return nil, fmt.Errorf("err:XPTY0004: the option 'duplicates' is a string, not %s", it.T)
-					}
-				case bool, float64:
-					return nil, fmt.Errorf("err:XPTY0004: the option 'duplicates' is a string")
-				}
-				switch itemString(firstItem(dv)) {
+				switch d {
 				case "reject":
 					reject = true
 				case "use-first":
@@ -2632,48 +2824,25 @@ func fnJSJSONToXML(ctx *Context, args []Object) (Object, error) {
 					return nil, fmt.Errorf("err:FOJS0005: invalid 'duplicates' value for json-to-xml")
 				}
 			}
-			// A fallback must be a single-argument function (json-to-xml-error-041).
-			if fv := m.Get(NewString("fallback")); !jsIsEmpty(fv) {
-				fn, ok := firstItem(fv).(*Function)
-				if !ok {
-					return nil, fmt.Errorf("err:XPTY0004: 'fallback' must be a function")
-				}
-				if fn.Arity != 1 {
-					return nil, fmt.Errorf("err:XPTY0004: 'fallback' function must have arity 1")
-				}
-				// fallback is only meaningful with escape=false; combining the
-				// two is an error (json-to-xml-027).
-				if ev := m.Get(NewString("escape")); !jsIsEmpty(ev) && ToBool(ev) {
-					return nil, fmt.Errorf("err:FOJS0005: options \"escape\" and \"fallback\" cannot be combined")
-				}
-				opts.fallback = fn
+			fn, err := jsFallbackOption(m)
+			if err != nil {
+				return nil, err
 			}
+			opts.fallback = fn
 		}
 	}
 	// A leading byte order mark is ignored (F&O 3.1 §17.5.4).
 	src := strings.TrimPrefix(ToString(in), "\uFEFF")
 	tok := newJSTokenizer(src, opts)
-	v, err := jsDecodeOrdered(tok)
-	if err != nil {
-		return nil, err
-	}
-	if err := tok.trailing(); err != nil {
-		return nil, err
-	}
 	if validate && !dupGiven {
 		reject = true // the default, as the schema admits no duplicates
 	}
-	if reject {
-		if err := jsCheckNoDupKeys(v); err != nil {
-			return nil, err
-		}
-	}
-	if useFirst {
-		v = jsDedupFirst(v)
+	root, err := jsReadTree(tok, reject, useFirst)
+	if err != nil {
+		return nil, err
 	}
 	doc := &xmltree.Node{Kind: xmltree.KindDocument}
 	doc.SetEphemeral(true)
-	root := newJSTreeBuilder(v, nil, opts.escape).build(v, nil)
 	// The elements are built with their expanded name only; the serializer
 	// synthesizes xmlns="…" from Name.Space at write time, so the output looks
 	// right, but the NAMESPACE AXIS is derived from Node.NS and would be empty
@@ -2820,4 +2989,8 @@ func serCheckDocument(items []Item, p *serParams) error {
 		return fmt.Errorf("err:SEPM0004: a document with doctype-system or standalone is a single element without text beside it")
 	}
 	return nil
+}
+
+func errJSNesting() error {
+	return fmt.Errorf("err:XPDY0130: maps and arrays nested more than %d levels deep cannot be serialized", xmltree.MaxDepth)
 }

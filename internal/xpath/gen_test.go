@@ -91,11 +91,19 @@ func (g *exprGen) set(d int) string {
 	case 2:
 		return "$all[" + g.pred(d-1) + "]"
 	case 3:
+		if g.r.Intn(2) == 0 {
+			// Attributes among the nodes that an axis is walked from.
+			return "(" + g.set(d-1) + " | " + g.set(d-1) + "/" + g.pick("@*", "@k") + ")/" + g.pick("ancestor::", "descendant::", "descendant-or-self::",
+				"ancestor-or-self::", "parent::", "self::", "following::", "preceding::", "following-sibling::", "preceding-sibling::") + g.pick("node()", "node()", "*") + g.pick("", "", "", "[1]", "[@k]")
+		}
 		return "(" + g.set(d-1) + g.pick(" | ", " intersect ", " except ") + g.set(d-1) + ")"
 	case 4:
 		return "$" + g.vars[g.r.Intn(len(g.vars))]
 	case 5:
 		return g.pick("subsequence", "remove") + "(" + g.set(d-1) + ", 2)"
+	case 6, 7: // parts of one set, one after the other
+		n := "count($" + g.vars[g.r.Intn(len(g.vars))] + g.pick("/preceding-sibling::i)", "/preceding::*)", "/ancestor::*)", "/@k)")
+		return g.pick("$all[position() <= "+n+"]", "$all[position() > "+n+"]", "subsequence($all, 1, "+n+")", "//i["+n+"]", "//u["+n+"]", "$c/../i[position() <= "+n+"]", "/r/i[position() > "+n+"]", "/r/*[position() = 2 to "+n+"]") + g.pick("", "/@k", "/u", "/@n", "/..")
 	}
 	return g.path(d)
 }
@@ -126,7 +134,7 @@ func (g *exprGen) pred(d int) string {
 	}
 	switch g.r.Intn(16) {
 	case 0:
-		return g.pick("1", "2", "last()", "position() < 3", "position() = last() - 1", "count($c/*) + 1")
+		return g.pick("1", "2", "last()", "position() < 3", "position() = last() - 1", "position() != last()", "position() != 1", "last() ne position()", "count($c/*) + 1")
 	case 1:
 		return g.set(d - 1)
 	case 2:
@@ -189,6 +197,66 @@ func (g *exprGen) value(d int) string {
 		return g.pick("", "count", "exists", "string-join") + "(" + g.lookup(d) + "/@id)"
 	case 14:
 		return g.pick("sum", "max", "min") + "(" + g.lookup(d) + "/@n)"
+	case 6, 7, 8: // joins: the last sequence can take the test as a predicate
+		x := g.bind()
+		first := " $" + x + " in " + g.pick("$all", "../i", "//i[@k = '3']", "$c", g.set(d-1)) + ","
+		y := g.bind()
+		of := func() string {
+			key := g.pick("/@k", "/@s", "/@n", "/@id", "/u", "/string(@k)", "/i/@k", "/../i/@k", "")
+			switch g.r.Intn(6) {
+			case 0, 1:
+				return "$" + x + key
+			case 2:
+				return strings.TrimPrefix(g.pick(key, "/@k", "/@s"), "/")
+			case 3:
+				return g.pick("string", "number") + "($" + y + g.pick("/@k", "/@s", "/@n") + ")"
+			}
+			return "$" + y + key
+		}
+		test := ""
+		for i := g.r.Intn(3); i >= 0; i-- {
+			l, r := of(), of()
+			if l == "" {
+				l = "."
+			}
+			if r == "" {
+				r = "."
+			}
+			one := l + g.pick(" = ", " = ", " = ", " != ", " eq ", " < ", " >= ") + r
+			switch g.r.Intn(8) {
+			case 0:
+				one = "$" + y + g.pick(" is ", " << ", " >> ") + g.pick("$"+x, ".", "$c")
+			case 1:
+				one = g.pick("exists(", "empty(", "boolean(", "(") + "$" + y + g.pick("/u", "/i", "/@k", "") + ")"
+			case 2:
+				one = "generate-id($" + y + ") " + g.pick("=", "!=") + " generate-id($" + x + ")"
+			}
+			if g.r.Intn(5) == 0 {
+				one = "not(" + one + ")"
+			}
+			if test += one; i > 0 {
+				test += g.pick(" and ", " and ", " or ")
+			}
+		}
+		if g.r.Intn(3) == 0 {
+			first = ""
+			test = strings.ReplaceAll(test, "$"+x, "$c")
+		}
+		in := g.pick("$all", "$all", "../i", "/r/i", "//i[u]", g.set(d-1))
+		over := first + " $" + y + " in " + in
+		g.vars = g.vars[:len(g.vars)-2]
+		switch g.r.Intn(4) {
+		case 3:
+			return "string-join(for $" + x + " in $c/../i[@k = '3'] return filter(" + in + ", function($" + y + ") { " + test + " })/@id, ' ')"
+		case 0:
+			return "(some" + over + " satisfies (" + test + "))"
+		case 1:
+			return "(every" + over + " satisfies (" + test + "))"
+		}
+		return "string-join(for" + over + " return if (" + test + ") then $" + y + "/@id else (), ' ')"
+	case 9: // an operand of a predicate that has a list of its own
+		k := g.pick("@k", "@s", "u")
+		return "count($all[" + k + g.pick(" = ", " = ", " != ") + "$all[" + g.pick("position() mod 2 = 1", "position() > count($c/preceding-sibling::i)", "last()", "@s = $c/@s", "1") + "]/" + k + "])"
 	case 0:
 		x := g.bind()
 		s := "for $" + x + " in " + g.set(d) + " return " + g.value(d-1)
@@ -231,6 +299,8 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 		"/r/i[concat(@k, @s) = $c/string(@k)][empty($all[@k = '3']) or true()]/@id/string()",
 		"//i[@s = $c/@s][count($all[@k = '3']) >= 0]/u/string()",
 		"count($all[@s = $c/@s][exists($all[@k = '3']/@id)]/@id)",
+		// Once wrong: an attribute and its element.
+		"count(($c | $c/@k | $c/u)/descendant-or-self::node())",
 	}
 	if v, err := strconv.Atoi(os.Getenv("EXPR_GEN")); err == nil {
 		n = v
@@ -240,7 +310,9 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 	}
 	oldMin, oldStr := callMemoMin, callMemoMinStr
 	callMemoMin, callMemoMinStr = 2, 2
-	defer func() { callMemoMin, callMemoMinStr = oldMin, oldStr }()
+	oldTable := tableMin
+	tableMin = 4
+	defer func() { callMemoMin, callMemoMinStr, tableMin = oldMin, oldStr, oldTable }()
 	r := rand.New(rand.NewSource(seed))
 	text := func() string {
 		var b strings.Builder
@@ -264,6 +336,18 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 	}
 	trees := []*xmltree.Node{doc, lazyUnnumbered(doc),
 		typedTree(t, text(), map[string]AtomType{"k": XSinteger, "s": XSstring, "n": XSdouble, "u": XSinteger})}
+	// The value of a typed variable: elements without a parent, held by a collector.
+	held, err := xmltree.Parse(text())
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll := xmltree.NewItemCollector()
+	for _, c := range append(NodeSet(nil), held.Children[0].Children...) {
+		coll.Append(c)
+	}
+	xmltree.AssignOrder(coll)
+	coll.FinishCollector()
+	trees = append(trees, coll)
 	jp, err := Parse("array{for $x in $a return map{'k': xs:integer($x/@k), 's': string($x/@s), 'n': $x/@n}}")
 	if err != nil {
 		t.Fatal(err)
@@ -294,6 +378,9 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 		}
 		root := trees[r.Intn(len(trees))]
 		items := NodeSet(root.Children[0].Children)
+		if root == coll {
+			items = NodeSet(coll.Children)
+		}
 		stack := NewArgStack()
 		for k := 0; k < 20; k++ {
 			c, f := items[r.Intn(len(items))], items[r.Intn(len(items))]
@@ -303,17 +390,23 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 			ev := func(p *Parsed, s *ArgStack) string {
 				polls := 0
 				stop := func() error { // (some would take minutes)
-					if polls++; p == plain && polls > 300 {
+					if polls++; polls > 300 && (p == plain || polls > 30000) {
 						return errors.New("too long")
 					}
 					return nil
 				}
-				v, err := p.Eval(&Context{Node: f, CtxItem: f, Pos: 1, Size: 1, ArgStack: s, Interrupt: stop, Vars: mapVars{"c": NodeSet{c}, "all": items, "m": js}})
+				v, err := p.Eval(&Context{Node: f, CtxItem: f, BC10: i%3 == 1, Pos: 1, Size: 1, ArgStack: s, Interrupt: stop, Vars: mapVars{"c": NodeSet{c}, "all": items, "m": js}})
 				if err != nil {
+					if polls > 300 {
+						return "too long"
+					}
 					return "error"
 				}
 				var out strings.Builder
 				for _, it := range Items(v) {
+					if s, ok := it.(string); ok {
+						it = NewString(s) // (two forms of one value)
+					}
 					switch it := it.(type) {
 					case *xmltree.Node:
 						fmt.Fprintf(&out, "%p|", it)
@@ -328,6 +421,9 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 			disableLazy, disableEqIndex, disableLoopTest = true, true, true
 			want := ev(plain, NewArgStack())
 			disableLazy, disableEqIndex, disableLoopTest = false, false, false
+			if want == "too long" {
+				break
+			}
 			got := ev(p, stack)
 			if want == "error" {
 				errs++
@@ -338,7 +434,7 @@ func TestRandomExpressionsMatchPlainEvaluation(t *testing.T) {
 				vals++
 			}
 			if got != want {
-				t.Errorf("expression %d, evaluation %d: %s\n remembered %.300s\n evaluated  %.300s", i, k, src, got, want)
+				t.Errorf("expression %d, evaluation %d, 1.0 %v: %s\n remembered %.300s\n evaluated  %.300s", i, k, i%3 == 1, src, got, want)
 				break
 			}
 		}

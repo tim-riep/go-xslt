@@ -27,18 +27,26 @@ const (
 	growMinStr = 256
 )
 
-// growSlots is how many arrays of each kind a run remembers.
-const growSlots = 4
+// growSlots is how many arrays of each kind a run remembers: a map whose entries are
+// lengthened in turns, map:put($groups, $k, ($groups($k), .)), has one for each key. From
+// growFew arrays on only while all of them together have at most growRoom places.
+const (
+	growSlots = 64
+	growFew   = 4
+	growRoom  = 1 << 15
+)
 
 // growBuf is an array of which [lo, hi) is in use by values handed out.
 type growBuf[T any] struct {
 	full   []T
 	lo, hi int
+	plain  bool // nodes none of which is a carrier (noCarriers)
 }
 
 type growBufs[T any] struct {
-	slots [growSlots]growBuf[T]
+	slots []growBuf[T]
 	next  int // the slot to give up next
+	last  int // the slot of the last result
 }
 
 // join is front, base and back in one slice.
@@ -55,7 +63,10 @@ func (g *growBufs[T]) join(front, base, back []T) []T {
 		if !atEnd && len(back) > 0 || !atStart && len(front) > 0 || !atEnd && !atStart {
 			continue
 		}
-		g.next = i ^ 1 // the slot in use is not the next to go
+		g.last, s.plain = i, false
+		if g.next == i { // the slot in use is not the next to go
+			g.next = (i + 1) % len(g.slots)
+		}
 		if s.lo >= len(front) && len(s.full)-s.hi >= len(back) {
 			lo, hi := s.lo, s.hi
 			if len(front) > 0 {
@@ -92,9 +103,49 @@ func (g *growBufs[T]) join(front, base, back []T) []T {
 	}
 	full := make([]T, 0, total)
 	full = append(append(append(full, front...), base...), back...)
-	g.slots[g.next] = growBuf[T]{full: full, hi: total}
-	g.next = (g.next + 1) % growSlots
+	g.keep(growBuf[T]{full: full, hi: total})
 	return full
+}
+
+// keep remembers b, in place of another one if there are enough of them.
+func (g *growBufs[T]) keep(b growBuf[T]) {
+	if n := len(g.slots); n < growSlots {
+		room := len(b.full)
+		for i := range g.slots {
+			room += len(g.slots[i].full)
+		}
+		if n < growFew || room <= growRoom {
+			g.last = n
+			g.slots = append(g.slots, b)
+			return
+		}
+	}
+	if g.next >= len(g.slots) {
+		g.next = 0
+	}
+	g.slots[g.next], g.last = b, g.next
+	g.next = (g.next + 1) % len(g.slots)
+}
+
+// withRoom is front, base and back in an array of their own with room for what is going
+// to be added on the side something was added to (behind, if none was).
+func (s *ArgStack) withRoom(front, base, back []Item) Sequence {
+	if s.growItems == nil {
+		s.growItems = new(growBufs[Item])
+	}
+	g := s.growItems
+	total := len(front) + len(base) + len(back)
+	before, after := 0, total/4+growMin
+	if len(front) > 0 {
+		before, after = after, 0
+	}
+	full := make([]Item, before+total+after)
+	k := before
+	k += copy(full[k:], front)
+	k += copy(full[k:], base)
+	copy(full[k:], back)
+	g.keep(growBuf[Item]{full: full, lo: before, hi: before + total})
+	return full[before : before+total : before+total]
 }
 
 // Join is the value of (front, long, back).
@@ -154,10 +205,22 @@ func (s *ArgStack) joinSequence(front []Item, base Object, back []Item) (Object,
 			return b[:len(b):len(b)], true
 		}
 		joined := s.joinNodes(nodes[:len(front)], b, nodes[len(front):])
-		s.plain = joined
+		s.growNodes.slots[s.growNodes.last].plain = true
 		return joined, true
 	}
 	return nil, false
+}
+
+// grownPlain reports whether ns lies in an array that holds no carrier.
+func (s *ArgStack) grownPlain(ns NodeSet) bool {
+	if s.growNodes != nil {
+		for i := range s.growNodes.slots {
+			if b := &s.growNodes.slots[i]; b.plain && within(b.full[b.lo:b.hi], ns) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *ArgStack) joinNodes(front, base, back NodeSet) NodeSet {
@@ -213,7 +276,7 @@ func (s *ArgStack) noCarriers(ns NodeSet) bool {
 	if len(ns) == 0 {
 		return true
 	}
-	if s != nil && within(s.plain, ns) {
+	if s != nil && (within(s.plain, ns) || s.grownPlain(ns)) {
 		return true
 	}
 	for _, n := range ns {
@@ -247,12 +310,13 @@ type strBuf struct {
 }
 
 type strBufs struct {
-	slots [growSlots]strBuf
+	slots [growFew]strBuf
 	next  int
 }
 
 // appendString is base followed by rest.
 func (s *ArgStack) appendString(base, rest string) string {
+	checkString(len(base) + len(rest))
 	if s == nil || disableLazy || len(base) < growMinStr || len(rest) == 0 {
 		return base + rest
 	}
@@ -281,7 +345,7 @@ func (s *ArgStack) appendString(base, rest string) string {
 	}
 	joined := base + rest
 	g.slots[g.next] = strBuf{s: joined, size: total}
-	g.next = (g.next + 1) % growSlots
+	g.next = (g.next + 1) % growFew
 	return joined
 }
 

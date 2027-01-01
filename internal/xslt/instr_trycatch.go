@@ -125,6 +125,9 @@ func tcCompileCatch(c *compiler, el *xmltree.Node) (*tcCatch, error) {
 				cat.all = true
 				continue
 			}
+			if !isNameTest(tok) {
+				return nil, errAt(el, "err:XTSE0020: %q in xsl:catch/@errors is not a name test", tok)
+			}
 			cat.codes = append(cat.codes, tcParseNameTest(el, tok))
 		}
 		if len(cat.codes) == 0 && !cat.all {
@@ -180,16 +183,19 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// is: the items keep their types, their places and their identity, and
 	// flushItems makes of them what the destination makes of such a sequence
 	// (catalog-006/007, higher-order-functions-067).
-	frag := newValueFrag()
+	frag := eng.takeFrag()
 	var tryErr error
 	savedErrEl := eng.errEl
 	eng.errEl = nil
+	before := eng.resultsBefore()
+	ps := eng.patState()
+	ps.trys++
 	if t.sel != nil {
 		obj, err := eng.eval(t.sel, t.el, r)
 		if err != nil {
 			tryErr = err
 		} else {
-			tryErr = emitSequenceValueRef(obj, frag)
+			tryErr = eng.emitSequenceValueRef(obj, frag)
 		}
 	} else {
 		eng.pushScope()
@@ -197,6 +203,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		eng.popScope()
 	}
 
+	ps.trys--
 	if tryErr == nil || isControlSignal(tryErr) {
 		// A control-flow SENTINEL (xsl:break / xsl:next-iteration, which
 		// propagate as error values) is not a failure: the try body completed
@@ -205,9 +212,21 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		// subject to the rollback-output check (iterate-035 builds <pos> and
 		// then breaks, and expects the <pos> to survive).
 		eng.errEl = savedErrEl
-		if err := flushItems(frag, out); err != nil {
+		if err := eng.flushItems(frag, out); err != nil {
 			return err
 		}
+		eng.giveFrag(frag)
+		return tryErr
+	}
+	if b := eng.budget; b != nil && b.ctx != nil && b.ctx.Err() != nil {
+		return b.stop() // whatever the error was: a long one may not have asked
+	}
+	if err := eng.ended(); err != nil {
+		return err // a cancelled run is not to be recovered
+	}
+	if eng.ofGlobal(tryErr) || eng.ofOuter(tryErr, ps.trys) {
+		// It did not arise in the try part, which only reads the variable (§8.3;
+		// try-028).
 		return tryErr
 	}
 	errEl := eng.errEl
@@ -224,6 +243,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		// No matching catch: propagate the original error.
 		return tryErr
 	}
+	eng.undoResults(before)
 
 	eng.pushScope()
 	defer eng.popScope()
@@ -232,7 +252,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		bind(0, xpath.NewQName(code))
 	}
 	if cat.uses[1] {
-		bind(1, xpath.NewString(tcErrorDescription(tryErr)))
+		bind(1, tcErrorDescription(tryErr, code))
 	}
 	if cat.uses[2] {
 		bind(2, value)
@@ -248,7 +268,7 @@ func (t *tryCatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		return emitSequenceValueRef(v, out)
+		return eng.emitSequenceValueRef(v, out)
 	}
 	return eng.execSequence(cat.body, r, out)
 }
@@ -273,15 +293,18 @@ func tcErrorParts(err error) (xmltree.Name, xpath.Object) {
 	return xmltree.Name{Space: tcErrNS, Local: code, Prefix: "err"}, xpath.Sequence{}
 }
 
-// tcErrorDescription is $err:description (XSLT 3.0 §8.3): for a structured
-// error raised with a description (fn:error's second argument) it is that
-// description itself, not the flat "err:CODE: description" message.
-func tcErrorDescription(err error) string {
+// tcErrorDescription is $err:description (XSLT 3.0 §8.3): the message of the
+// error without its code, which $err:code has. For an error raised by fn:error
+// it is what the call gave, or the empty sequence.
+func tcErrorDescription(err error, code xmltree.Name) xpath.Object {
 	var xe *xpath.Error
-	if errors.As(err, &xe) && xe.Desc != "" {
-		return xe.Desc
+	if errors.As(err, &xe) {
+		if xe.Desc == "" {
+			return xpath.Sequence{}
+		}
+		return xpath.NewString(xe.Desc)
 	}
-	return err.Error()
+	return xpath.NewString(strings.TrimPrefix(err.Error(), "err:"+code.Local+": "))
 }
 
 // tcErrorLocation reports $err:module / $err:line-number / $err:column-number.
@@ -292,10 +315,13 @@ func tcErrorDescription(err error) string {
 // what the tests accept.
 func tcErrorLocation(err error, errEl, tryEl *xmltree.Node) (xpath.Object, xpath.Object, xpath.Object) {
 	line, col := 0, 0
+	el, file := errEl, ""
 	if ce, ok := err.(*CompileError); ok {
-		line, col = ce.Line, ce.Col
+		line, col, file = ce.Line, ce.Col, ce.module
+		if line > 0 && ce.el != nil {
+			el = ce.el
+		}
 	}
-	el := errEl
 	if el == nil {
 		el = tryEl
 	}
@@ -303,7 +329,9 @@ func tcErrorLocation(err error, errEl, tryEl *xmltree.Node) (xpath.Object, xpath
 		line, col = int(el.Line), int(el.Col)
 	}
 	var module xpath.Object = xpath.Sequence{}
-	if el != nil {
+	if file != "" {
+		module = xpath.NewString(fileURI(file))
+	} else if el != nil {
 		if base := xpath.NodeBaseURI(el, ""); base != "" {
 			module = xpath.NewString(base)
 		}

@@ -10,7 +10,7 @@ desktop app, in its Licenses view (toolbar).
 
 Go standard library and code derived from it
 --------------------------------------------
-  FreeBSD msun e_exp.c (via Go math.Exp) - SunPro - Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+  FreeBSD msun (via Go math) - SunPro - Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
   Go standard library go1.26.12 - BSD-3-Clause - Copyright 2009 The Go Authors.
 
 Go modules (the library needs only golang.org/x/text; the desktop app the rest)
@@ -74,8 +74,8 @@ Data
 Notices that must accompany the software, reproduced in full
 ------------------------------------------------------------
 
-FreeBSD msun e_exp.c (via Go math.Exp) (SunPro)
-internal/xpath/exp.go copies Go's portable math.Exp, whose algorithm and constants carry this notice.
+FreeBSD msun (via Go math) (SunPro)
+Go's math package, linked into every binary, has functions whose algorithms and constants carry this notice.
 
 Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
 
@@ -84,7 +84,7 @@ software is freely granted, provided that this notice
 is preserved.
 
 Go standard library go1.26.12 (BSD-3-Clause)
-Linked into every binary (library CLI and desktop app); internal/xpath/exp.go is also a copy of its math.Exp.
+Linked into every binary (library CLI and desktop app).
 
 Copyright 2009 The Go Authors.
 

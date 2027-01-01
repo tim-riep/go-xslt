@@ -23,6 +23,21 @@ func TestSchemaDocumentSets(t *testing.T) {
 		extended = `<xs:complexType name="c2"><xs:complexContent><xs:extension base="c1"><xs:sequence><xs:element name="a"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>`
 		groups   = `<xs:attributeGroup name="ga"><xs:attribute name="p"/></xs:attributeGroup><xs:attributeGroup name="gb"><xs:attribute name="q"/><xs:attributeGroup ref="ga"/></xs:attributeGroup><xs:element name="r"><xs:complexType><xs:attributeGroup ref="gb"/></xs:complexType></xs:element>`
 	)
+	const (
+		// The groups g and h, an element r with the content g.
+		parts = `<xs:element name="a"/><xs:element name="b"/><xs:element name="c"/><xs:element name="r"><xs:complexType><xs:group ref="g"/></xs:complexType></xs:element>` +
+			`<xs:group name="g"><xs:choice><xs:element ref="a"/></xs:choice></xs:group><xs:group name="h"><xs:choice><xs:element ref="b"/><xs:element ref="c"/></xs:choice></xs:group>`
+		newG = `<xs:group name="g"><xs:choice><xs:group ref="g"/><xs:group ref="h"/></xs:choice></xs:group>`
+		newH = `<xs:group name="h"><xs:choice><xs:element ref="b"/></xs:choice></xs:group>`
+		ofB  = `<xs:redefine schemaLocation="b.xsd">`
+		end  = `</xs:redefine>`
+		// The group i is declared where g is redefined, as in the schemas of DITA:
+		// a choice without members, for maxOccurs="0" is no particle.
+		open = `<xs:element name="a"/><xs:element name="b"/><xs:element name="r"><xs:complexType><xs:choice><xs:group ref="g"/><xs:element ref="b"/></xs:choice></xs:complexType></xs:element>` +
+			`<xs:group name="g"><xs:sequence><xs:choice><xs:group ref="n"/><xs:group ref="i"/></xs:choice></xs:sequence></xs:group><xs:group name="n"><xs:sequence><xs:choice><xs:element ref="a"/></xs:choice></xs:sequence></xs:group>`
+		none = `<xs:group name="i"><xs:choice><xs:element ref="a" minOccurs="0" maxOccurs="0"/></xs:choice></xs:group>`
+	)
+	onlyAB := []docCheck{{`<r xmlns="t"><a/></r>`, true}, {`<r xmlns="t"><b/></r>`, true}, {`<r xmlns="t"><c/></r>`, false}}
 	cases := []struct {
 		name      string
 		ver       int
@@ -47,6 +62,37 @@ func TestSchemaDocumentSets(t *testing.T) {
 			{`<r xmlns="t"><e>1</e><e xmlns="u">2</e></r>`, true},
 			{`<r xmlns="t"><e>1</e><e xmlns="u">x</e></r>`, false},
 		}},
+
+		// So is one from a redefined component to another; only a reference to
+		// itself means what it was.
+		{"redefined-refers-to-redefined", verBoth, []string{"a.xsd", ofB + newG + newH + end, "b.xsd", parts}, true, onlyAB},
+		{"redefined-refers-to-redefined-before", verBoth, []string{"a.xsd", ofB + newH + newG + end, "b.xsd", parts}, true, onlyAB},
+		{"redefined-type-within-itself", verBoth, []string{"a.xsd", ofB + `<xs:complexType name="t"><xs:complexContent><xs:extension base="t"><xs:sequence><xs:element name="sub" type="t" minOccurs="0"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>` + end,
+			"b.xsd", `<xs:complexType name="t"><xs:sequence><xs:element name="v"/></xs:sequence></xs:complexType><xs:element name="r" type="t"/>`}, true, []docCheck{
+			{`<t:r xmlns:t="t"><v/><sub><v/><sub><v/></sub></sub></t:r>`, true},
+			{`<t:r xmlns:t="t"><v/><sub><sub/></sub></t:r>`, false},
+		}},
+		// In 1.1 a reference within an element of the group is not to what the
+		// group was (§4.2.4 clause 6.1); 1.0 counts it and allows only one.
+		{"redefined-group-recursive", ver11, []string{"a.xsd", ofB + `<xs:group name="g"><xs:choice><xs:group ref="g"/><xs:element name="d"><xs:complexType><xs:group ref="g"/></xs:complexType></xs:element></xs:choice></xs:group>` + end, "b.xsd", parts}, true, []docCheck{
+			{`<t:r xmlns:t="t"><d><d><t:a/></d></d></t:r>`, true}, {`<t:r xmlns:t="t"><d><t:b/></d></t:r>`, false},
+		}},
+		{"redefined-group-recursive", ver10, []string{"a.xsd", ofB + `<xs:group name="g"><xs:choice><xs:group ref="g"/><xs:element name="d"><xs:complexType><xs:group ref="g"/></xs:complexType></xs:element></xs:choice></xs:group>` + end, "b.xsd", parts}, false, nil},
+
+		// A document that is included in one place and redefined in another gives
+		// the redefined components, in either order; a component redefined twice
+		// is an error.
+		{"included-and-redefined", verBoth, []string{"a.xsd", include + ofB + newG + newH + end, "b.xsd", parts}, true, onlyAB},
+		{"redefined-and-included", verBoth, []string{"a.xsd", ofB + newG + newH + end + include, "b.xsd", parts}, true, onlyAB},
+		{"redefined-elsewhere", verBoth, []string{"a.xsd", include + `<xs:include schemaLocation="c.xsd"/>`, "b.xsd", parts, "c.xsd", ofB + newG + newH + end}, true, onlyAB},
+		{"redefined-twice", verBoth, []string{"a.xsd", ofB + newH + end + `<xs:include schemaLocation="c.xsd"/>`, "b.xsd", parts, "c.xsd", ofB + newH + end}, false, nil},
+
+		// A choice without members restricts a choice (src-redefine.6.2.2), and the
+		// redefined group may refer to groups declared after it.
+		{"redefined-as-a-choice-of-nothing", verBoth, []string{"a.xsd", ofB + `<xs:group name="g"><xs:choice><xs:group ref="i"/></xs:choice></xs:group>` + end + none, "b.xsd", open}, true, []docCheck{
+			{`<r xmlns="t"><b/></r>`, true}, {`<r xmlns="t"><a/></r>`, false},
+		}},
+		{"redefined-as-another-choice", verBoth, []string{"a.xsd", ofB + `<xs:group name="g"><xs:choice><xs:element ref="b"/></xs:choice></xs:group>` + end + none, "b.xsd", open}, false, nil},
 
 		// Every reference to a redefined type is to the redefined one (§4.2.4),
 		// the literals checked against it included.

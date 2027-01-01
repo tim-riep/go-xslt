@@ -32,6 +32,7 @@ type fegInstr struct {
 	composite bool
 	sorts     []sortKey
 	body      []instruction
+	shape     listShape // of body
 	el        *xmltree.Node
 }
 
@@ -111,7 +112,7 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		n.body = body
+		n.body, n.shape = body, shapeOf(body)
 		return n, nil
 	}
 
@@ -147,6 +148,7 @@ func fegHasAttr(el *xmltree.Node, name string) bool {
 // fegGroup is one formed group: its member nodes and (for by/adjacent) its key.
 type fegGroup struct {
 	nodes []*xmltree.Node
+	value xpath.Object // the nodes as a value, once asked for (enterGroup)
 	key   xpath.Object // nil for starting/ending-with
 	// atoms are a composite key's component atomic values, the whole
 	// (possibly empty) sequence. The key of any other group is one atomic.
@@ -224,19 +226,22 @@ func fegKeyObject(atoms []*xpath.Atomic, composite bool) xpath.Object {
 // population is the selected sequence, a synthetic text node standing for each
 // atomic item so that "." inside the body yields its value. The list is only
 // read: it may be the evaluator's own.
-func (n *fegInstr) population(eng *engine, r rt) ([]*xmltree.Node, error) {
+// carriers says that there may be such nodes in it.
+func (n *fegInstr) population(eng *engine, r rt) (pop []*xmltree.Node, carriers bool, err error) {
 	ns, v, isNodes, err := eng.evalNodes(n.sel, n.el, r)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if isNodes {
 		if !hasCarrier(ns) {
-			return ns, nil
+			return ns, false, nil
 		}
 		v = ns
 	}
 	items := xpath.Items(v)
-	pop := make([]*xmltree.Node, len(items))
+	pop = make([]*xmltree.Node, len(items))
+	texts := xmltree.NewItemTexts(len(items))
+	var digits loopNode
 	for i, it := range items {
 		if nd, ok := it.(*xmltree.Node); ok {
 			pop[i] = nd
@@ -250,15 +255,28 @@ func (n *fegInstr) population(eng *engine, r rt) ([]*xmltree.Node, error) {
 			// comment documents as the intended behavior for this kind of
 			// wrapper (the same fix xsl:for-each's identical wrapper needed
 			// in execForEach).
-			nd := itemText(it, true)
-			pop[i] = nd
+			tag, _ := xpath.ItemAtomTypeTag(it)
+			pop[i] = texts.New(digits.textOf(it), tag, it)
 		}
 	}
-	return pop, nil
+	return pop, true, nil
 }
 
 func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
-	pop, err := n.population(eng, r)
+	return n.carryOut(eng, r, out, nil)
+}
+
+// carryOut writes the result to out or, if it is given, adds it to value (listShape).
+func (n *fegInstr) carryOut(eng *engine, r rt, out *xmltree.Node, value *valueList) error {
+	rule := eng.applyStack // no current template rule in here (§6.7)
+	eng.applyStack = nil
+	err := n.run(eng, r, out, value)
+	eng.applyStack = rule
+	return err
+}
+
+func (n *fegInstr) run(eng *engine, r rt, out *xmltree.Node, value *valueList) error {
+	pop, carriers, err := n.population(eng, r)
 	if err != nil {
 		return err
 	}
@@ -271,7 +289,7 @@ func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		if err != nil {
 			return err
 		}
-		if coll, err = xpath.ResolveCollator(s); err != nil {
+		if coll, err = xpath.ResolveCollator(absCollation(n.el, s)); err != nil {
 			return errAt(n.el, "err:XTDE1110: unsupported collation %q", s)
 		}
 	} else {
@@ -293,6 +311,13 @@ func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		return err
 	}
 
+	if carriers {
+		// current-group() gives the items, not the nodes that stand for them: those
+		// are nothing the evaluator could remember anything about.
+		for _, g := range groups {
+			g.value = xpath.FromItems(xpath.Items(xpath.NodeSet(g.nodes)))
+		}
+	}
 	if len(n.sorts) > 0 {
 		groups, err = n.fegSortGroups(eng, groups, r)
 		if err != nil {
@@ -315,7 +340,7 @@ func (n *fegInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		// Each group's body is its own sequence constructor and gets its own
 		// variable scope — see execForEach's note on closure capture.
-		if err := eng.forEachIteration(n.body, rt{node: first, pos: i + 1, size: total}, out); err != nil {
+		if err := eng.forEachIteration(n.body, rt{node: first, pos: i + 1, size: total}, out, value); err != nil {
 			return err
 		}
 	}
@@ -389,7 +414,7 @@ func (n *fegInstr) fegFormBy(eng *engine, pop []*xmltree.Node, coll func(a, b st
 		}
 		if isNodes && coll == nil && len(ns) == 1 && xpath.NodeAtomizesUntyped(ns[0]) {
 			s := ns[0].StringValue()
-			target := idx.buckets[1][s]
+			target := idx.buckets[0][s]
 			if target == nil {
 				target = idx.newGroup(xpath.NewUntyped(s))
 			}
@@ -398,6 +423,13 @@ func (n *fegInstr) fegFormBy(eng *engine, pop []*xmltree.Node, coll func(a, b st
 		}
 		if isNodes {
 			v = ns
+		}
+		if s, ok := v.(string); ok { // the result of a function, not yet an atom
+			if target := idx.buckets[0][s]; target != nil && coll == nil {
+				idx.join(i, target)
+				continue
+			}
+			v = xpath.NewString(s)
 		}
 		var atoms []*xpath.Atomic
 		if a, ok := v.(*xpath.Atomic); ok {
@@ -437,7 +469,8 @@ type fegIndex struct {
 	fegGroups
 	coll    func(a, b string) int
 	narrow  bool
-	buckets [3]map[string]*fegGroup // numeric keys, string-family ones, others
+	numbers map[uint64]*fegGroup    // numeric keys, by NumericGroupingKey
+	buckets [2]map[string]*fegGroup // string-family keys, others
 	other   *fegGroup               // keys of a class with no bucket key
 	tuples  map[string]*fegGroup    // composite keys, by tupleKey
 	// collated files the string-family keys under a collation.
@@ -446,13 +479,10 @@ type fegIndex struct {
 
 // bucketOf is the index of class's map in buckets.
 func bucketOf(class byte) int {
-	switch class {
-	case 'n':
+	if class == 's' {
 		return 0
-	case 's':
-		return 1
 	}
-	return 2
+	return 1
 }
 
 func (x *fegIndex) join(item int, g *fegGroup) {
@@ -489,10 +519,10 @@ func (x *fegIndex) composite(atoms []*xpath.Atomic) *fegGroup {
 }
 
 // fileIn puts g at the end of the chain of the bucket k.
-func fileIn(m *map[string]*fegGroup, k string, g *fegGroup) {
+func fileIn[K comparable](m *map[K]*fegGroup, k K, g *fegGroup) {
 	g.next = nil
 	if *m == nil {
-		*m = map[string]*fegGroup{}
+		*m = map[K]*fegGroup{}
 	}
 	if at := (*m)[k]; at != nil {
 		at.append(g)
@@ -517,7 +547,9 @@ func (x *fegIndex) find(a *xpath.Atomic) *fegGroup {
 		return g
 	}
 	g := x.other
-	if class, k, ok := xpath.GroupingBucketClass(a, x.coll, x.narrow); ok {
+	if a.IsNumeric() {
+		g = x.numbers[xpath.NumericGroupingKey(a, x.narrow)]
+	} else if class, k, ok := xpath.GroupingBucketClass(a, x.coll, x.narrow); ok {
 		g = x.buckets[bucketOf(class)][k]
 	}
 	for ; g != nil; g = g.next {
@@ -564,6 +596,10 @@ func (x *fegIndex) file(g *fegGroup) {
 		}
 		return
 	}
+	if a.IsNumeric() {
+		fileIn(&x.numbers, xpath.NumericGroupingKey(a, x.narrow), g)
+		return
+	}
 	class, k, ok := xpath.GroupingBucketClass(a, x.coll, x.narrow)
 	switch {
 	case ok:
@@ -580,7 +616,7 @@ func (x *fegIndex) file(g *fegGroup) {
 // far, in their creation order.
 func (x *fegIndex) rebuild() {
 	x.narrow = true
-	x.buckets, x.other = [3]map[string]*fegGroup{}, nil
+	x.numbers, x.buckets, x.other = nil, [2]map[string]*fegGroup{}, nil
 	for _, g := range x.list {
 		x.file(g)
 	}
@@ -607,9 +643,30 @@ func (b *fegGroups) end(pop []*xmltree.Node, to int) {
 func (n *fegInstr) fegFormAdjacent(eng *engine, pop []*xmltree.Node, coll func(a, b string) int) ([]*fegGroup, error) {
 	var gs fegGroups
 	var curKey []*xpath.Atomic
+	var last *xpath.Atomic // the one of curKey, if there is only one
+	var one [1]*xpath.Atomic
 	size := len(pop)
 	for i, node := range pop {
-		atoms, err := n.fegKeyAtoms(eng, node, i+1, size)
+		v, err := eng.eval(n.key, n.el, rt{node: node, pos: i + 1, size: size})
+		if err != nil {
+			return nil, err
+		}
+		if s, ok := v.(string); ok {
+			if last != nil && coll == nil && last.T == xpath.XSstring && last.Lexical() == s {
+				continue
+			}
+			v = xpath.NewString(s)
+		}
+		if a, ok := v.(*xpath.Atomic); ok && !n.composite {
+			if last == nil || !xpath.SameGroupingKey(a, last, coll) {
+				cur := gs.run(pop, i)
+				cur.key, cur.hasKey = a, true
+				one[0] = a
+				last, curKey = a, one[:]
+			}
+			continue
+		}
+		atoms, err := atomsOf(v)
 		if err != nil {
 			return nil, err
 		}
@@ -621,7 +678,10 @@ func (n *fegInstr) fegFormAdjacent(eng *engine, pop []*xmltree.Node, coll func(a
 		if i == 0 || !sameFegKey(atoms, curKey, coll) {
 			cur := gs.run(pop, i)
 			cur.key, cur.hasKey = fegKeyObject(atoms, n.composite), true
-			curKey = atoms
+			curKey, last = atoms, nil
+			if !n.composite {
+				last = atoms[0]
+			}
 		}
 	}
 	gs.end(pop, size)
@@ -629,18 +689,9 @@ func (n *fegInstr) fegFormAdjacent(eng *engine, pop []*xmltree.Node, coll func(a
 }
 
 func (n *fegInstr) fegMatches(eng *engine, node *xmltree.Node) (bool, error) {
-	env := &evalEnv{eng: eng, el: n.el, current: node}
-	// XSLT §5.5: while a PATTERN is evaluated, the "current captured
-	// substrings" component of the dynamic context is an empty sequence — so
-	// regex-group() inside a group-starting-with/group-ending-with predicate
-	// returns "" even when the xsl:for-each-group sits inside an
-	// xsl:matching-substring (analyze-string-076).
-	saved := eng.regexGroups
-	eng.regexGroups = nil
-	eng.patternDepth++
-	ok, err := n.pat.Match(node, &xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: xpathDefaultNS(env.el), Now: eng.now, SchemaTypes: schemaTypesFor(env.el), ArgStack: eng.patArgs()})
-	eng.patternDepth--
-	eng.regexGroups = saved
+	sc := eng.takePattern()
+	ok, err := eng.matchPattern(&sc, n.pat, node, realItemOf(node), n.el)
+	eng.givePattern(sc)
 	return patternAnswer(ok, err)
 }
 
@@ -701,7 +752,10 @@ func (n *fegInstr) fegSortGroups(eng *engine, groups []*fegGroup, ctx rt) ([]*fe
 
 // enterGroup makes g the current group, with its key the current grouping key.
 func (eng *engine) enterGroup(g *fegGroup) {
-	eng.curGroup, eng.curGroupOK = xpath.NodeSet(g.nodes), true
+	if g.value == nil {
+		g.value = xpath.NodeSet(g.nodes)
+	}
+	eng.curGroup, eng.curGroupOK = g.value, true
 	eng.curKey, eng.curKeyOK = nil, g.hasKey
 	if g.hasKey {
 		eng.curKey = g.key

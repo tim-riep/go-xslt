@@ -2,9 +2,9 @@ package xpath
 
 import (
 	"fmt"
-	"strconv"
+	"math"
 	"strings"
-	"unsafe"
+	"unicode/utf8"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"golang.org/x/text/unicode/norm"
@@ -15,7 +15,9 @@ func init() {
 	coreFuncs["codepoints-to-string"] = fnCodepointsToString
 	coreFuncs["collation-key"] = fnCollationKey
 	coreFuncs["default-collation"] = func(c *Context, a []Object) (Object, error) {
-		// The static default collation is the Unicode codepoint collation.
+		if c != nil && c.DefaultCollationURI != "" {
+			return NewString(c.DefaultCollationURI), nil
+		}
 		return NewString(collCodepoint), nil
 	}
 	coreFuncs["generate-id"] = fnGenerateID
@@ -48,10 +50,14 @@ func fnContainsToken(c *Context, a []Object) (Object, error) {
 		return 1
 	}
 	if len(a) > 2 {
-		coll, err := collationArg(arg(a, 2))
+		coll, err := collationArg(c, arg(a, 2))
 		if err != nil {
 			return nil, err
 		}
+		if coll != nil { // nil is the codepoint collation
+			cmp = coll
+		}
+	} else if coll := ctxCollation(c); coll != nil {
 		cmp = coll
 	}
 	for _, it := range Items(arg(a, 0)) {
@@ -92,19 +98,44 @@ func fnStringToCodepoints(c *Context, a []Object) (Object, error) {
 	if s == "" {
 		return strEmptySeq(), nil
 	}
-	runes := []rune(s)
-	items := make([]Item, len(runes))
-	for i, r := range runes {
-		items[i] = NewInteger(int64(r))
+	items := make([]Item, 0, utf8.RuneCountInString(s))
+	var atoms []Atomic
+	for _, r := range s {
+		if r < 1024 {
+			items = append(items, newIntFast(int64(r)))
+			continue
+		}
+		if len(atoms) == 0 {
+			atoms = make([]Atomic, min(cap(items)-len(items), atomBlock))
+		}
+		a := &atoms[0]
+		atoms = atoms[1:]
+		a.T, a.f = XSinteger, math.Float64frombits(uint64(r))
+		items = append(items, a)
 	}
 	return FromItems(items), nil
 }
 
+// asciiStrings are the strings of one printable character of ASCII, by its code: shared,
+// never changed.
+var asciiStrings = func() (as [0x7F]Atomic) {
+	for i := ' '; i < rune(len(as)); i++ {
+		as[i] = *NewString(string(i))
+	}
+	return
+}()
+
 // fnCodepointsToString implements fn:codepoints-to-string. It builds an
 // xs:string from a sequence of integer code points.
 func fnCodepointsToString(c *Context, a []Object) (Object, error) {
+	if one, ok := arg(a, 0).(*Atomic); ok && one.T == XSinteger {
+		if n, ok := one.intFast(); ok && n >= ' ' && n < 0x7F {
+			return &asciiStrings[n], nil
+		}
+	}
 	items := Items(arg(a, 0))
 	var b strings.Builder
+	b.Grow(len(items))
 	for _, it := range items {
 		// $arg is xs:integer*: function conversion casts only untypedAtomic
 		// (and accepts integer-family values); any other atomic type is
@@ -112,7 +143,7 @@ func fnCodepointsToString(c *Context, a []Object) (Object, error) {
 		if at, ok := it.(*Atomic); ok && !at.IsNumeric() && at.T != XSuntypedAtomic {
 			return nil, fmt.Errorf("err:XPTY0004: codepoints-to-string expects xs:integer*, got %s", at.T)
 		}
-		cp := int64(itemNumber(it))
+		cp := sqToInt(it)
 		// FOCH0001: each code point must be a legal XML character per the
 		// Char production of the host's declared XML version
 		// (K-CodepointToStringFunc-8/8a/11/11b/12/12b, cbcl-codepoints-to-
@@ -147,8 +178,12 @@ func fnCodepointsToString(c *Context, a []Object) (Object, error) {
 func fnCompare(c *Context, a []Object) (Object, error) {
 	var cmpFn func(a, b string) int
 	if len(a) >= 3 {
-		var err error
-		if cmpFn, err = resolveCollator(ToString(arg(a, 2))); err != nil {
+		uri, err := collationURI(c, arg(a, 2))
+		if err == nil {
+			nc := namedCollation(c, uri)
+			cmpFn, err = nc.cmp, nc.err
+		}
+		if err != nil {
 			return nil, err
 		}
 	} else if coll := ctxCollation(c); coll != nil {
@@ -233,14 +268,23 @@ func fnNormalizeUnicode(c *Context, a []Object) (Object, error) {
 // byte equality/order mirrors the collation's.
 func fnCollationKey(c *Context, a []Object) (Object, error) {
 	coll := ""
+	if c != nil {
+		coll = c.DefaultCollationURI
+	}
 	if len(a) >= 2 {
-		coll = ToString(arg(a, 1))
+		var err error
+		if coll, err = collationURI(c, arg(a, 1)); err != nil {
+			return nil, err
+		}
 	}
-	keyer, err := resolveCollationKeyer(coll)
-	if err != nil {
-		return nil, err
+	nc := namedCollation(c, coll)
+	if nc.err == nil && nc.keyer == nil {
+		nc.keyer, nc.err = resolveCollationKeyer(coll)
 	}
-	return &Atomic{T: XSbase64Binary, ext: &atomExt{bin: keyer(ToString(arg(a, 0)))}}, nil
+	if nc.err != nil {
+		return nil, nc.err
+	}
+	return NewBinary(XSbase64Binary, nc.keyer(ToString(arg(a, 0)))), nil
 }
 
 // fnGenerateID implements fn:generate-id (XPath 3.0): a stable NCName-shaped
@@ -264,31 +308,10 @@ func fnGenerateID(c *Context, a []Object) (Object, error) {
 		}
 		n = nd
 	}
-	// n.Order() is assigned per-tree: xmltree.Parse numbers each parsed
-	// document from 0, and a constructed result-tree fragment (an xsl:variable
-	// holding element content, a document() call, xsl:copy's temp trees, …)
-	// is never renumbered at all, defaulting to 0 throughout. Order() alone
-	// therefore collides across trees — two nodes from different document()
-	// calls, or from different temporary trees, can share the same order
-	// (xslt30 key-042). Fold in the containing tree's identity (its root
-	// node's address, stable for the process's lifetime) so generate-id()
-	// stays unique across every tree reachable in one execution, not just
-	// within one.
-	//
-	// The id is "d", "t" and the root's address as fmt's %p writes it ("0x"
-	// and lowercase hex), "n" and the order — built in one buffer rather
-	// than through Sprintf and three concatenations.
+	// The order is that of the node within its tree, so the tree belongs to the id
+	// (key-042).
 	var buf [48]byte
-	b := append(buf[:0], "dt0x"...)
-	b = strconv.AppendUint(b, uint64(uintptr(unsafe.Pointer(n.Root()))), 16)
-	b = append(b, 'n')
-	b = strconv.AppendInt(b, int64(n.Order()), 10)
-	if n.Kind == xmltree.KindNamespace {
-		// An in-scope namespace node inherited from an ancestor shares its
-		// element's document-order slot (xmltree.NewInheritedNamespace), so the
-		// prefix is needed to keep IDs unique (generate-id-011).
-		b = append(append(b, "ns"...), n.Local()...)
-	}
+	b := c.treeIDs().appendNodeID(buf[:0], n)
 	// The id is returned as the plain string (an xs:string item, as
 	// fn:concat's and fn:string-join's results are), not boxed in an
 	// Atomic of its own.

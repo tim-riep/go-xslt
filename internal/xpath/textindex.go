@@ -55,7 +55,7 @@ func (s *ArgStack) textIndexOf(str string) (x *textIndex, at int) {
 			return nil, 0
 		}
 	}
-	if len(str) >= textIndexMax {
+	if int64(len(str)) >= textIndexMax {
 		return nil, 0
 	}
 	*x = textIndex{s: str}

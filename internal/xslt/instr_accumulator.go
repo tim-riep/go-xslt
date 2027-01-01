@@ -1,8 +1,7 @@
 package xslt
 
 import (
-	"fmt"
-	"strconv"
+	"slices"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -23,7 +22,7 @@ import (
 // ------------
 // The compiled definitions are Stylesheet.accumulators, complete before any
 // transform reads them. The per-run accumulator VALUES (the computed value at
-// every node) are memoized in eng.accCache, which is private engine state.
+// every node) are kept in eng.accs (accvalues.go), which is private engine state.
 
 // acc2Rule is one compiled xsl:accumulator-rule.
 type acc2Rule struct {
@@ -32,6 +31,14 @@ type acc2Rule struct {
 	sel   *xpath.Parsed  // @select expression (nil if a body is used)
 	body  []instruction  // sequence constructor (used when @select is absent)
 	el    *xmltree.Node  // the xsl:accumulator-rule element (namespace context)
+
+	// What prepare finds out about match: every node it matches has one of the
+	// names in last (named), it reads of a context only the default element
+	// namespace (ctxFree), which is dns.
+	last    []accLast
+	named   bool
+	ctxFree bool
+	dns     string
 }
 
 // acc2Def is one compiled xsl:accumulator declaration.
@@ -40,6 +47,7 @@ type acc2Def struct {
 	clarkN     string        // clark form of name (cache key prefix)
 	initial    *xpath.Parsed // @initial-value expression
 	rules      []*acc2Rule
+	start, end []*acc2Rule   // those of a phase, the last one first (it wins)
 	el         *xmltree.Node // the xsl:accumulator element (namespace context)
 	importPrec int
 	as         string // @as sequence type ("" = item()*), applied to the initial value and to every rule result
@@ -124,6 +132,11 @@ func acc2compile(c *compiler, el *xmltree.Node) (*acc2Def, error) {
 			return nil, err
 		}
 		def.rules = append(def.rules, rule)
+		if rule.end {
+			def.end = append([]*acc2Rule{rule}, def.end...)
+		} else {
+			def.start = append([]*acc2Rule{rule}, def.start...)
+		}
 	}
 	// The content model of xsl:accumulator is (xsl:accumulator-rule+) —
 	// at least one rule is required (accumulator-024).
@@ -153,6 +166,7 @@ func acc2compileRule(c *compiler, el *xmltree.Node) (*acc2Rule, error) {
 		return nil, errAt(el, "err:XPST0008: $value is not in scope in xsl:accumulator-rule/@match")
 	}
 	rule := &acc2Rule{match: pat, el: el}
+	rule.prepare()
 	if phase, ok := el.AttrLocal("phase"); ok {
 		switch phase {
 		case "start":
@@ -254,10 +268,12 @@ func acc2focus(ctx *xpath.Context) error {
 // the document, and returns the memoized value for the relevant node.
 func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xpath.Object, bool, error) {
 	nameStr := xpath.ToString(args[0])
-	name := resolveQName(env.el, nameStr)
-	clarkN := scopedName(eng.sheet.pkgKey(env.el), clark(name.Space, name.Local))
-
-	def := eng.acc2find(clarkN)
+	if strings.IndexByte(nameStr, ':') >= 0 {
+		if err := checkQNameArg(env, nameStr, "XTDE3340"); err != nil {
+			return nil, true, err
+		}
+	}
+	def := eng.accNamed(env.el, nameStr)
 	if def == nil {
 		return nil, true, errAt(nil, "err:XTDE3340: no xsl:accumulator named %q", nameStr)
 	}
@@ -302,8 +318,15 @@ func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xp
 	if set, restricted := eng.accApplicable[root]; restricted && !set[def.clarkN] {
 		return nil, true, errAt(nil, "err:XTDE3362: accumulator %q is not applicable to this document: it is not in the use-accumulators list of the instruction that read it, or of the initial mode", nameStr)
 	}
-	if err := eng.acc2ensure(def, root); err != nil {
-		return nil, false, err
+	var t *accTree
+	if ca, ok := root.Carried().(carriedAccs); ok {
+		if t = ca[def]; t == nil {
+			return nil, true, errAt(nil, "err:XTDE3362: accumulator %q is not applicable to the document this node was copied from", nameStr)
+		}
+	} else if t = eng.accTreeOf(accKey{def, root}); !t.done {
+		if err := eng.acc2ensure(def, root, t); err != nil {
+			return nil, false, err
+		}
 	}
 	// A lookup made from INSIDE this accumulator's own document-order walk
 	// (acc2ensure returned early on its busy marker) is answerable only from
@@ -315,23 +338,38 @@ func (eng *engine) acc2lookup(args []xpath.Object, env *evalEnv, after bool) (xp
 	// select="$value + accumulator-before('a')" asks for (error-3400a,
 	// error-3410a). Answering () there would silently invent a value the
 	// stylesheet has no definition for.
-	if eng.acc2walking(def, root) {
-		if _, ok := eng.accCache[acc2cacheKey(def.clarkN, node, after)]; !ok {
+	val, known := t.at(node, after)
+	if !known {
+		if t.walking {
 			return nil, true, errAt(def.el, "err:XTDE3400: accumulator %q depends on its own value at the node being processed", nameStr)
 		}
+		val = xpath.EmptySequence
 	}
-	val := eng.acc2valueFor(def, node, after)
+	if f, failed := val.(accFailure); failed {
+		return nil, true, f.err
+	}
 	return val, true, nil
 }
 
-// acc2walking reports whether this engine is currently inside acc2ensure's
-// document-order walk for (def, root) — see acc2ensure's busy marker.
-func (eng *engine) acc2walking(def *acc2Def, root *xmltree.Node) bool {
-	if eng.accCache == nil {
-		return false
+// accNamed is the accumulator that name means on the stylesheet element el, or nil.
+func (eng *engine) accNamed(el *xmltree.Node, name string) *acc2Def {
+	if eng.accs != nil {
+		for i := range eng.accs.asked {
+			if a := &eng.accs.asked[i]; a.el == el && a.name == name && a.def != nil {
+				return a.def
+			}
+		}
 	}
-	_, busy := eng.accCache[fmt.Sprintf("acc2-busy|%s|%p", def.clarkN, root)]
-	return busy
+	q := resolveQName(el, name)
+	def := eng.acc2find(scopedName(eng.sheet.pkgKey(el), clark(q.Space, q.Local)))
+	if def != nil {
+		if eng.accs == nil {
+			eng.accs = &accState{trees: map[accKey]*accTree{}}
+		}
+		eng.accs.asked[1] = eng.accs.asked[0]
+		eng.accs.asked[0] = accName{el, name, def}
+	}
+	return def
 }
 
 // restrictInitialAccumulators limits the accumulators of the documents holding
@@ -344,12 +382,11 @@ func (eng *engine) restrictInitialAccumulators(sel xpath.NodeSet, mode string) {
 	}
 	set := map[string]bool{}
 	if md := eng.sheet.modes[mode]; md != nil {
-		pk := eng.sheet.pkgKey(eng.sheet.principalRoot)
 		for _, tok := range xmltree.Fields(md.attrs["use-accumulators"]) {
 			if tok == "#all" {
 				return
 			}
-			set[scopedName(pk, tok)] = true
+			set[tok] = true
 		}
 	}
 	if eng.accApplicable == nil {
@@ -413,8 +450,33 @@ func checkAccumulatorConflicts(ss *Stylesheet) error {
 // behaves exactly as before — the accumulator is evaluated over the node's own
 // tree — so nothing that does not consult it can be affected.
 func (eng *engine) recordAccOrigin(copyNode, orig *xmltree.Node) {
-	if copyNode == nil || orig == nil {
+	if copyNode == nil || orig == nil || eng.sheet == nil || len(eng.sheet.accumulators) == 0 {
 		return
+	}
+	switch root := rootOfNode(orig); {
+	case strbStreaming(eng, root):
+		// The original is gone soon: the copy gets the values themselves.
+		if run := strbActiveRun(eng); run != nil && run.rd.Doc() == root && run.acc != nil {
+			for i, def := range run.acc.defs {
+				if set, limited := eng.accApplicable[root]; !limited || set[def.clarkN] {
+					carryAccs(copyNode, orig, def, run.acc.trees[i])
+				}
+			}
+		}
+		if rc := rootOfNode(copyNode); rc.Carried() == nil {
+			rc.SetCarried(carriedAccs{})
+		}
+		return
+	default:
+		if ca, ok := root.Carried().(carriedAccs); ok {
+			for def, t := range ca {
+				carryAccs(copyNode, orig, def, t)
+			}
+			if rc := rootOfNode(copyNode); rc.Carried() == nil {
+				rc.SetCarried(carriedAccs{})
+			}
+			return
+		}
 	}
 	if eng.accOrigin == nil {
 		eng.accOrigin = map[*xmltree.Node]*xmltree.Node{}
@@ -432,6 +494,39 @@ func (eng *engine) recordAccOrigin(copyNode, orig *xmltree.Node) {
 	}
 }
 
+// carriedAccs are the accumulators applicable to a tree of copies whose originals
+// are gone, on the root of the copy: they live as long as it does.
+type carriedAccs map[*acc2Def]*accTree
+
+// carryAccs gives the copy the values its original has.
+func carryAccs(copyNode, orig *xmltree.Node, def *acc2Def, from *accTree) {
+	root := rootOfNode(copyNode)
+	ca, _ := root.Carried().(carriedAccs)
+	if ca == nil {
+		ca = carriedAccs{}
+		root.SetCarried(ca)
+	}
+	t := ca[def]
+	if t == nil {
+		t = &accTree{byNode: map[*xmltree.Node]accPair{}, done: true}
+		ca[def] = t
+	}
+	handOnValues(t.byNode, from, copyNode, orig)
+}
+
+func handOnValues(to map[*xmltree.Node]accPair, from *accTree, copyNode, orig *xmltree.Node) {
+	if v, ok := from.at(orig, false); ok {
+		p := accPair{before: v}
+		p.after, p.left = from.at(orig, true)
+		to[copyNode] = p
+	}
+	for i, c := range copyNode.Children {
+		if i < len(orig.Children) {
+			handOnValues(to, from, c, orig.Children[i])
+		}
+	}
+}
+
 // accOriginOf follows a node back to the original it was copied from, if the
 // copy preserved accumulator values.
 func (eng *engine) accOriginOf(n *xmltree.Node) *xmltree.Node {
@@ -445,42 +540,9 @@ func (eng *engine) accOriginOf(n *xmltree.Node) *xmltree.Node {
 	return n
 }
 
-// acc2cacheKey builds the eng.accCache key for a (accumulator, node, phase).
-//
-// Node.Order() is a per-tree document-order index, which is exactly what
-// distinguishes the nodes of a STREAMED document too: the incremental reader
-// stamps order as it builds (xmltree.StreamReader.stamp), in the same sequence
-// a full parse would have, so no change is needed here — leaving order at its
-// zero value, on the other hand, would have collapsed every node of the
-// document onto one key.
-func acc2cacheKey(clarkN string, node *xmltree.Node, after bool) string {
-	phase := "b"
-	if after {
-		phase = "a"
-	}
-	return "acc2|" + clarkN + "|" + phase + "|" + strconv.Itoa(node.Order())
-}
-
-// acc2valueFor returns the memoized accumulator value at node for the given
-// phase. acc2ensure must have populated the cache first.
-func (eng *engine) acc2valueFor(def *acc2Def, node *xmltree.Node, after bool) xpath.Object {
-	eng.depth++
-	defer func() { eng.depth-- }()
-	if eng.tooDeep() {
-		return xpath.Sequence{} // break a circular accumulator/key dependency
-	}
-	if eng.accCache == nil {
-		return xpath.EmptySequence
-	}
-	if v, ok := eng.accCache[acc2cacheKey(def.clarkN, node, after)]; ok {
-		return v.(xpath.Object)
-	}
-	return xpath.EmptySequence
-}
-
 // acc2ensure evaluates the accumulator over the given tree's root (once per
 // root) and memoizes the before/after value at every node in it into
-// eng.accCache. root is whichever tree the queried node actually belongs to —
+// t. root is whichever tree the queried node actually belongs to —
 // the principal source document in the common case, but a node from a
 // constructed temporary tree is equally legitimate (result-document-1144's
 // "n": an initial-template entry point with no <source> at all, querying
@@ -498,14 +560,7 @@ func (eng *engine) acc2valueFor(def *acc2Def, node *xmltree.Node, after bool) xp
 //   - children are processed recursively;
 //   - end-phase rules apply on exit (post-order);
 //   - the "after" value of N is the running value on exit.
-func (eng *engine) acc2ensure(def *acc2Def, root *xmltree.Node) error {
-	if eng.accCache == nil {
-		eng.accCache = map[string]any{}
-	}
-	doneKey := fmt.Sprintf("acc2-done|%s|%p", def.clarkN, root)
-	if _, ok := eng.accCache[doneKey]; ok {
-		return nil
-	}
+func (eng *engine) acc2ensure(def *acc2Def, root *xmltree.Node, t *accTree) error {
 	// An accumulator RULE may legitimately call accumulator-before/after for
 	// the accumulator it belongs to: XSLT 3.0 §18.2's traversal has already
 	// determined the pre-descent value of the node a rule is firing on (it is
@@ -513,8 +568,8 @@ func (eng *engine) acc2ensure(def *acc2Def, root *xmltree.Node) error {
 	// end-phase rule runs), so reading it back is not the cyclic dependency
 	// XTDE3400 forbids — that rule is about a value depending on ITSELF.
 	//
-	// Without this marker the re-entrant lookup finds doneKey unset — it is
-	// only written once the whole walk returns — and starts the entire
+	// Without this mark the re-entrant lookup finds the walk not done — it is
+	// only once the whole walk returns — and starts the entire
 	// document-order walk again from the root, which re-enters at the same
 	// node, and so on until the XTDE0040 depth guard fires. evaluate-046's
 	// preprocessor accumulator (an xsl:evaluate whose with-params is
@@ -522,13 +577,10 @@ func (eng *engine) acc2ensure(def *acc2Def, root *xmltree.Node) error {
 	// shape. Marking the walk as in progress makes the re-entrant lookup a
 	// plain cache read of whatever the single pass has established so far,
 	// which is the value §18.2 defines for it.
-	busyKey := fmt.Sprintf("acc2-busy|%s|%p", def.clarkN, root)
-	if _, ok := eng.accCache[busyKey]; ok {
+	if t.walking {
 		return nil
 	}
-	eng.accCache[busyKey] = true
-	defer delete(eng.accCache, busyKey)
-	// acc2walk is an eager document-order walk of the WHOLE tree. That is the
+	// accWalk is an eager document-order walk of the WHOLE tree. That is the
 	// right shape for a streamed document — the traversal order is already the
 	// streaming one — but not the right time: run against a tree that is being
 	// read incrementally it would see only the record currently attached, and
@@ -536,8 +588,8 @@ func (eng *engine) acc2ensure(def *acc2Def, root *xmltree.Node) error {
 	// exists to avoid.
 	//
 	// A STREAMABLE accumulator therefore never gets here: stream_acc.go applies
-	// its rules as the reader advances and marks it done for this root (the
-	// doneKey above) before the body runs, so the lookup is a cache read. What
+	// its rules as the reader advances and marks it done for this root before
+	// the body runs, so the lookup is a cache read. What
 	// is left to refuse is a NON-streamable one, which XSLT 3.0 §18.2 forbids
 	// reading over a streamed document anyway — and which is also why the
 	// executor declines to stream a body that reads one at all, rather than
@@ -551,65 +603,75 @@ func (eng *engine) acc2ensure(def *acc2Def, root *xmltree.Node) error {
 		return errAt(def.el, "err:XTDE3362: accumulator %q cannot be evaluated over a document being streamed", name)
 	}
 
-	init, err := eng.eval(def.initial, def.el, rt{node: root, pos: 1, size: 1})
+	t.walking = true
+	last, count := 0, 0
+	if accNumbered(root, &last, &count) {
+		t.spans = make([]accSpan, 0, count)
+	} else {
+		t.byNode = map[*xmltree.Node]accPair{}
+	}
+	t.values = append(t.values, eng.acc2initial(def, root))
+	_, err := eng.accWalk(def, t, root, 0)
+	t.walking = false
 	if err != nil {
+		*t = accTree{} // (nothing of a walk that failed is kept)
 		return err
 	}
-	if init, err = def.coerce(init); err != nil {
-		return err
-	}
-	// A nil root (no principal source document AND no queried node) has
-	// nothing to walk; acc2valueFor's cache-miss already answers every lookup
-	// with () safely.
-	if root != nil {
-		if _, err := eng.acc2walk(def, root, init); err != nil {
-			return err
-		}
-	}
-	eng.accCache[doneKey] = true
+	t.done = true
 	return nil
 }
 
-// acc2walk recursively processes node with the incoming accumulator value and
-// returns the value after the node's subtree (including its end-phase rule).
-func (eng *engine) acc2walk(def *acc2Def, node *xmltree.Node, value xpath.Object) (xpath.Object, error) {
-	// start-phase rule (pre-order).
-	v, err := eng.acc2applyFirst(def, node, value, false)
-	if err != nil {
-		return nil, err
+// accFailure stands for the value of an accumulator where an error keeps it from
+// having one: the error of the rule or of the initial value, which every call for
+// a value that depends on it signals, and nothing else does (XSLT 3.0 §18.2.5).
+type accFailure struct{ err error }
+
+// unnamedMode is the key of the unnamed mode of the package def is declared in.
+func (def *acc2Def) unnamedMode() string {
+	if pk, _ := splitScoped(def.clarkN); pk != "" {
+		return scopedName(pk, "")
 	}
-	value = v
+	return ""
+}
 
-	// before(node) = the pre-descent value: AFTER node's own start-phase rule
-	// (accumulator-001: inside the template matching the first <fig>, with rule
-	// match="fig" select="$value + 1", accumulator-before('figNr') is 1).
-	eng.accCache[acc2cacheKey(def.clarkN, node, false)] = value
+// acc2initial is the initial value of def over the tree of root.
+func (eng *engine) acc2initial(def *acc2Def, root *xmltree.Node) xpath.Object {
+	st := eng.enterInitial(def.unnamedMode())
+	v, err := eng.eval(def.initial, def.el, rt{node: root, pos: 1, size: 1})
+	eng.leaveInitial(st)
+	if err == nil {
+		v, err = eng.accCoerce(def, v)
+	}
+	if err != nil {
+		return accFailure{err}
+	}
+	return v
+}
 
-	// ATTRIBUTE nodes are NOT visited by accumulator rules: XSLT 3.0 §18.2
-	// defines the accumulator traversal over the document, element, text,
-	// comment and processing-instruction nodes only, so an accumulator-rule
-	// whose pattern matches an attribute is legal but never fires
-	// (accumulator-026). accumulator-before/after over an attribute is
-	// XTTE3360 in any case, so no value needs caching for one.
-
-	for _, c := range node.Children {
-		v, err := eng.acc2walk(def, c, value)
-		if err != nil {
-			return nil, err
+// acc2step is the value of def after the rules of one phase at node, value being
+// the one before. A limit of the engine is an error at once, and so is an
+// accumulator that depends on itself (XTDE3400), whoever asks for its value.
+//
+// Without a rule that matches, changed is false and the value is the one before.
+func (eng *engine) acc2step(def *acc2Def, node *xmltree.Node, value xpath.Object, end bool) (v xpath.Object, changed bool, err error) {
+	rules := def.start
+	if end {
+		rules = def.end
+	}
+	if len(rules) == 0 {
+		return value, false, nil
+	}
+	if _, failed := value.(accFailure); failed {
+		return value, false, nil
+	}
+	v, changed, err = eng.acc2applyFirst(def, rules, node, value)
+	if err != nil {
+		if msg := err.Error(); strings.Contains(msg, "XPDY0130") || strings.Contains(msg, "XTDE3400") {
+			return nil, false, err
 		}
-		value = v
+		return accFailure{err}, true, nil
 	}
-
-	// end-phase rule (post-order).
-	v, err = eng.acc2applyFirst(def, node, value, true)
-	if err != nil {
-		return nil, err
-	}
-	value = v
-
-	// after(node) = value on exit.
-	eng.accCache[acc2cacheKey(def.clarkN, node, true)] = value
-	return value, nil
+	return v, changed, nil
 }
 
 // acc2applyFirst applies the accumulator-rule (of the requested phase) that
@@ -620,39 +682,36 @@ func (eng *engine) acc2walk(def *acc2Def, node *xmltree.Node, value xpath.Object
 // order" among those whose pattern matches — NOT the first, and not the
 // highest-priority one (accumulator-081 declares two rules both matching
 // `element` and expects the second to win).
-func (eng *engine) acc2applyFirst(def *acc2Def, node *xmltree.Node, value xpath.Object, end bool) (xpath.Object, error) {
-	var chosen *acc2Rule
-	for _, rule := range def.rules {
-		if rule.end != end {
+// rules are those of the phase, the last one first.
+func (eng *engine) acc2applyFirst(def *acc2Def, rules []*acc2Rule, node *xmltree.Node, value xpath.Object) (v xpath.Object, changed bool, err error) {
+	for _, rule := range rules {
+		if !rule.mayMatch(node) {
 			continue
 		}
 		ok, err := eng.acc2match(rule, node)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		if ok {
-			chosen = rule
+		if !ok {
+			continue
 		}
+		if v, err = eng.acc2eval(def, rule, node, value); err == nil {
+			v, err = eng.accCoerce(def, v)
+		}
+		return v, true, err
 	}
-	if chosen != nil {
-		v, err := eng.acc2eval(def, chosen, node, value)
-		if err != nil {
-			return nil, err
-		}
-		return def.coerce(v)
-	}
-	return value, nil
+	return value, false, nil
 }
 
-// coerce applies the accumulator's declared @as type to a computed value.
+// accCoerce applies the accumulator's declared @as type to a computed value.
 // XSLT 3.0 §18.2 requires the initial value and every rule result to conform
 // (accumulator-038: as="xs:integer*" with a rule yielding a string is
 // XPTY0004).
-func (def *acc2Def) coerce(v xpath.Object) (xpath.Object, error) {
+func (eng *engine) accCoerce(def *acc2Def, v xpath.Object) (xpath.Object, error) {
 	if def.as == "" {
 		return v, nil
 	}
-	cv, ok := coerceAs(def.as, v, def.el)
+	cv, ok := eng.coerceAs(def.as, v, def.el)
 	if !ok {
 		name, _ := def.el.AttrLocal("name")
 		return nil, errAt(def.el, "err:XPTY0004: accumulator %q value does not match declared type %q", name, def.as)
@@ -718,22 +777,47 @@ func (eng *engine) acc2pureValue(body []instruction, r rt) (xpath.Object, bool, 
 
 // acc2match reports whether the rule's pattern matches node.
 func (eng *engine) acc2match(rule *acc2Rule, node *xmltree.Node) (bool, error) {
-	env := &evalEnv{eng: eng, el: rule.el, current: node}
-	eng.patternDepth++
-	defer func() { eng.patternDepth-- }()
-	return patternAnswer(rule.match.Match(node, &xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: xpathDefaultNS(env.el), Now: eng.now, SchemaTypes: schemaTypesFor(rule.el), ArgStack: eng.patArgs()}))
+	if rule.ctxFree {
+		if mask, kindOnly := rule.match.KindMask(); kindOnly {
+			return mask&(1<<xpath.MatchKind(node)) != 0, nil
+		}
+		return patternAnswer(rule.match.Match(node, eng.staticMatchCtx(rule.dns)))
+	}
+	sc := eng.takePattern()
+	ok, err := eng.matchPattern(&sc, rule.match, node, realItemOf(node), rule.el)
+	eng.givePattern(sc)
+	return patternAnswer(ok, err)
 }
 
 // acc2eval computes a rule's new value with $value bound to the current value.
 // def is the owning declaration, whose @as decides how a body-valued rule's
 // result is collected (see the non-node branch below).
 func (eng *engine) acc2eval(def *acc2Def, rule *acc2Rule, node *xmltree.Node, value xpath.Object) (xpath.Object, error) {
+	st := eng.enterInitial(def.unnamedMode())
+	// One stack with one frame, for $value, serves every rule: a rule that asks for
+	// another accumulator takes another meanwhile, and a frame a function item may
+	// hold is not used again (recycleFrame).
+	eng.scopes, eng.accs.scopes = eng.accs.scopes, nil
+	gen := eng.captureGen
+	v, err := eng.acc2evalIn(def, rule, node, value)
+	if err == nil {
+		eng.recycleFrame(eng.scopes[0], gen)
+		clear(eng.scopes)
+		eng.accs.scopes = eng.scopes[:0]
+	}
+	eng.leaveInitial(st)
+	return v, err
+}
+
+func (eng *engine) acc2evalIn(def *acc2Def, rule *acc2Rule, node *xmltree.Node, value xpath.Object) (xpath.Object, error) {
 	eng.pushScope()
 	eng.bindVar(acc2valueVar, value)
-	defer eng.popScope()
 
 	r := rt{node: node, pos: 1, size: 1}
 	if rule.sel != nil {
+		if def.as != "" && eng.growInto(rule.sel, def.as, def.el) {
+			defer eng.argStack.GrowAs(nil, nil, nil, nil)
+		}
 		return eng.eval(rule.sel, rule.el, r)
 	}
 	// A body that is a pure VALUE (an xsl:sequence/@select, possibly wrapped in
@@ -764,4 +848,45 @@ func (eng *engine) acc2eval(def *acc2Def, rule *acc2Rule, node *xmltree.Node, va
 func constructedValue(frag *xmltree.Node) xpath.Object {
 	numberValue(frag)
 	return xpath.FromItems(xpath.RawResultItems(xpath.Items(fragAsSequence(frag))))
+}
+
+// checkUseAccumulators checks the use-accumulators attributes (XSLT 3.0 §18.2.2): the
+// names of accumulators the package has, each once, or #all alone (XTSE3300). That each
+// must be declared streamable is not asked: dozens of cases of the W3C suite, for a
+// streaming processor too, name others for documents that are not streamed
+// (accumulator-001, mode-1106a), and other processors take them.
+func (c *compiler) checkUseAccumulators(ss *Stylesheet) error {
+	for _, el := range c.accUsers {
+		if err := checkAccumulatorList(ss, el); err != nil && !c.found.add(el, err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkAccumulatorList(ss *Stylesheet, el *xmltree.Node) error {
+	v, _ := el.AttrLocal("use-accumulators")
+	toks := xmltree.Fields(v)
+	seen := make([]string, 0, len(toks))
+	for _, tok := range toks {
+		if tok == "#all" {
+			if len(toks) > 1 {
+				return errAt(el, "err:XTSE3300: use-accumulators=%q: #all must stand alone", v)
+			}
+			return nil
+		}
+		if !strings.HasPrefix(tok, "Q{") && !isLexicalQName(tok) {
+			return errAt(el, "err:XTSE3300: use-accumulators=%q: %q is not a name", v, tok)
+		}
+		qn := resolveQName(el, tok)
+		key := scopedName(ss.pkgKey(el), clark(qn.Space, qn.Local))
+		if slices.Contains(seen, key) {
+			return errAt(el, "err:XTSE3300: use-accumulators=%q names %s twice", v, tok)
+		}
+		seen = append(seen, key)
+		if !slices.ContainsFunc(ss.accumulators, func(d *acc2Def) bool { return d.clarkN == key }) {
+			return errAt(el, "err:XTSE3300: use-accumulators=%q: there is no accumulator %s", v, tok)
+		}
+	}
+	return nil
 }

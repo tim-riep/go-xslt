@@ -27,7 +27,7 @@ func TestAggregatePlainNodesMatchesGeneral(t *testing.T) {
 			return
 		}
 		xa, ya := x.(*Atomic), y.(*Atomic)
-		if xa.T != ya.T || xa.Lexical() != ya.Lexical() || math.IsNaN(xa.f) != math.IsNaN(ya.f) || math.Signbit(xa.f) != math.Signbit(ya.f) {
+		if xa.T != ya.T || xa.Lexical() != ya.Lexical() || math.IsNaN(xa.f) != math.IsNaN(ya.f) || !math.IsNaN(xa.f) && math.Signbit(xa.f) != math.Signbit(ya.f) {
 			t.Errorf("%s: %s %s vs %s %s", what, xa.T, xa.Lexical(), ya.T, ya.Lexical())
 		}
 	}

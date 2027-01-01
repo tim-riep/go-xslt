@@ -3,6 +3,7 @@ package xpath
 import (
 	"math"
 	"slices"
+	"strconv"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -170,6 +171,11 @@ func axisRange(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *pref
 	if err != nil {
 		return nil, err
 	}
+	if step.Axis == "descendant" && cn.Parent == nil && m.kind == testName && ctx != nil {
+		if ns, ok := ctx.ArgStack.below(cn, &m.pn); ok {
+			return append(dst, ns[min(lo-1, len(ns)):min(hi, len(ns))]...), nil
+		}
+	}
 	pos := 0
 	// list walks a list of candidates forward; the axes of one list are
 	// written without a visitor, being the common ones.
@@ -177,8 +183,11 @@ func axisRange(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *pref
 	switch step.Axis {
 	case "child":
 		list = cn.Children
-		if lo >= tableMin && ctx != nil {
+		if (lo >= tableMin || hi-lo >= tableMin) && ctx != nil {
 			if part, ok := ctx.ArgStack.childAt(step, cn, ctx, &m, lo, hi); ok {
+				if dst == nil && len(step.Preds) == 1 && len(part) >= tableMin {
+					return part, nil // (read only, like every set handed out)
+				}
 				return append(dst, part...), nil
 			}
 		}
@@ -340,7 +349,8 @@ func filteredRange(dst NodeSet, step *Step, cn *xmltree.Node, ctx *Context, pc *
 		pos++
 		if sub == nil || sub.captured {
 			sub = scratchCtx(ctx)
-			*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: c, Pos: pos, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+			sub.derive(ctx)
+			sub.Node, sub.Pos = c, pos
 		} else if test != nil && !test.dirty {
 			sub.Node, sub.Pos = c, pos
 		} else {
@@ -694,6 +704,10 @@ func isPlainCall(e Expr, name string) bool {
 // allPositions is predRange's upper bound for "no upper bound".
 const allPositions = math.MaxInt
 
+// farPosition is beyond every position there can be, and an int on every
+// platform: 1<<52, or 1<<30 where an int has 32 bits.
+const farPosition = 1 << (30 + 22*(strconv.IntSize/64))
+
 // predRange evaluates pred, whose shape is not predOther, once — in sub, a
 // context whose Size is the number of items when the shape reads it — and
 // returns the positions it selects, lo to hi: what evaluating it on every
@@ -702,10 +716,18 @@ const allPositions = math.MaxInt
 // one range of integers).
 func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, err error) {
 	if shape == predValue || shape == predLast {
-		v, err := evalExpr(pred, sub)
-		if err != nil {
+		var x number
+		if err := evalNumber(pred, sub, &x); err != nil {
 			return 0, 0, false, err
 		}
+		if x.kind == numInt {
+			at := -1
+			if x.n >= -farPosition && x.n <= farPosition {
+				at = int(x.n)
+			}
+			return at, at, true, nil
+		}
+		v := x.object()
 		if num, isNum := asPositionalInt(v); isNum {
 			return num, num, true, nil
 		}
@@ -751,7 +773,7 @@ func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, e
 			if !compact {
 				return 0, 0, false, nil
 			}
-			ends[i] = int(min(max(at, 0), 1<<52))
+			ends[i] = int(min(max(at, 0), farPosition))
 		}
 		return max(ends[0], 1), ends[1], true, nil
 	}
@@ -768,7 +790,7 @@ func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, e
 		f = a
 	case *Atomic:
 		if i, isInt := a.intFast(); isInt && a.T != XSdecimal && a.IsNumeric() {
-			if i > 1<<52 || i < -(1<<52) {
+			if i > farPosition || i < -farPosition {
 				return 0, 0, false, nil
 			}
 			f = float64(i)
@@ -797,7 +819,7 @@ func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, e
 	}
 	// A bound outside the positions there can be is as good as one at their
 	// end, and converts to an int without overflow.
-	f = min(max(f, -1), 1<<52)
+	f = min(max(f, -1), farPosition)
 	switch op {
 	case "=", "eq":
 		if f != math.Trunc(f) {
@@ -812,6 +834,16 @@ func predRange(pred Expr, shape predShape, sub *Context) (lo, hi int, ok bool, e
 		return int(math.Floor(f)) + 1, allPositions, true, nil
 	case ">=", "ge":
 		return int(math.Ceil(f)), allPositions, true, nil
+	case "!=", "ne":
+		// All but the first, all but the last ([position() != last()]), or all.
+		switch {
+		case f == 1:
+			return 2, allPositions, true, nil
+		case f < 1 || f != math.Trunc(f):
+			return 1, allPositions, true, nil
+		case shape == predPosLast && f == float64(sub.Size):
+			return 1, sub.Size - 1, true, nil
+		}
 	}
 	return 0, 0, false, nil
 }
@@ -944,7 +976,8 @@ func selectRange(pred Expr, ctx *Context, n int, first Item) (lo, hi int, ok boo
 			return n, n, true, nil
 		}
 		sub := scratchCtx(ctx)
-		*sub = Context{SchemaTypes: ctx.SchemaTypes, Pos: 1, Size: n, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DecimalFormats: ctx.DecimalFormats, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, RootlessTree: ctx.RootlessTree, nowCache: ctx.nowCache, Interrupt: ctx.Interrupt, locals: ctx.locals, BC10: ctx.BC10, ArgStack: ctx.ArgStack}
+		sub.derive(ctx)
+		sub.Pos, sub.Size = 1, n
 		if nd, isNode := first.(*xmltree.Node); isNode {
 			sub.Node = nd
 		} else {
@@ -963,6 +996,106 @@ func selectRange(pred Expr, ctx *Context, n int, first Item) (lo, hi int, ok boo
 		lo = 1
 	}
 	return lo, min(hi, n), true, nil
+}
+
+// wantedMin is the number of items from which on the next predicate is
+// looked at before one is applied.
+const wantedMin = 16
+
+// wantedOf says which of the items that predicate i selects from n the one
+// after it can select: 0 any, k > 0 the k-th only, -1 the last only. In
+// $rates[@from le $day][last()] the last one that qualifies is looked for from
+// the end. (An error that i would raise on an item that is not looked at is then
+// not raised, as XPath 3.1 §2.3.4 allows.)
+func wantedOf(preds []Expr, i, n int, ctx *Context) int {
+	if i+1 >= len(preds) || n < wantedMin {
+		return 0
+	}
+	return wantedBy(preds[i+1], ctx)
+}
+
+func wantedBy(next Expr, ctx *Context) int {
+	if disableLazy || ctx == nil {
+		return 0
+	}
+	switch p := next.(type) {
+	case *LiteralExpr:
+		if k, ok := asPositionalInt(p.Val); ok && k >= 1 {
+			return k
+		}
+		return 0
+	case *FuncCall:
+		if isPlainCall(p, "last") {
+			return -1
+		}
+	}
+	if predShapeOf(next, ctx) != predValue {
+		return 0
+	}
+	if v, err := evalExpr(next, ctx); err == nil {
+		if k, ok := asPositionalInt(v); ok && k >= 1 {
+			return k
+		}
+	}
+	return 0
+}
+
+// keepWanted is the loop of applyPredicateEach and applyPredicateToItems for
+// a next predicate that wants one of the survivors only (wantedOf): from the
+// first item on until there are want of them, or from the last until there is
+// one.
+func keepWanted[T comparable, S ~[]T](items S, pred Expr, ctx *Context, want int) (out S, err error) {
+	size := len(items)
+	i, step := 0, 1
+	if want < 0 {
+		i, step, want = size-1, -1, 1
+	}
+	test := newLoopTest(pred, ctx)
+	sub := scratchCtx(ctx)
+	fresh := true
+	for left := size; left > 0 && len(out) < want; left, i = left-1, i+step {
+		if err := ctx.poll(); err != nil {
+			return nil, err
+		}
+		if sub.captured {
+			sub, fresh = scratchCtx(ctx), true
+		}
+		if fresh {
+			sub.derive(ctx)
+			fresh = false
+		} else {
+			sub.reuseFrom(ctx)
+		}
+		var it Item = items[i]
+		sub.Node, sub.CtxItem, sub.Pos, sub.Size = nil, nil, i+1, size
+		if nd, isNode := it.(*xmltree.Node); isNode {
+			sub.Node = nd
+		} else {
+			sub.CtxItem = it
+		}
+		var keep bool
+		if test != nil && !(sub.Node != nil && isCarrier(sub.Node)) {
+			keep, err = test.holds(sub)
+		} else {
+			var v Object
+			if v, err = evalExpr(pred, sub); err == nil {
+				if num, ok := asPositionalInt(v); ok {
+					keep = num == i+1
+				} else {
+					keep, err = EffectiveBoolErr(v)
+				}
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			out = append(out, items[i])
+		}
+	}
+	ctx.ArgStack.giveLoop(test)
+	ctx.ArgStack.giveCtx(sub)
+	return out, nil
 }
 
 // Many context nodes ------------------------------------------------------------
@@ -1006,7 +1139,12 @@ func essentialContexts(axis string, ns NodeSet) NodeSet {
 		}
 		return out
 	case "descendant", "descendant-or-self":
-		return dropContexts(ns, func(kept, c *xmltree.Node) bool { return c.Parent != kept.Parent && isAncestorOf(kept, c) })
+		// An attribute or namespace node is no descendant of its element: it is
+		// its own result (…-or-self), or has none.
+		self := axis == "descendant-or-self"
+		return dropContexts(ns, func(kept, c *xmltree.Node) bool {
+			return c.Parent != kept.Parent && !(self && (c.Kind == xmltree.KindAttribute || c.Kind == xmltree.KindNamespace)) && isAncestorOf(kept, c)
+		})
 	case "following", "preceding":
 		// Within one tree the first context node that ends holds the
 		// following axis of all, and the last one that starts the preceding

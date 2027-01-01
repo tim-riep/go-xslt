@@ -1,5 +1,7 @@
 package xsd
 
+import "math/bits"
+
 import "github.com/tim-riep/go-xslt/internal/xmltree"
 
 // --- effective (post-derivation) content model and attributes ---------------
@@ -15,9 +17,15 @@ import "github.com/tim-riep/go-xslt/internal/xmltree"
 // (ctSeen), which lives on the caller's stack.
 
 // ctSeen is the set of complex types a derivation-chain walk has visited.
+// A long chain is no reason to search it for every type: each type of a chain has one
+// base, so from the 16th on the type met at the last power of two is enough to find a
+// cycle, a little later.
 type ctSeen []*ComplexType
 
 func (v ctSeen) has(ct *ComplexType) bool {
+	if n := len(v); n >= 16 {
+		return v[1<<(bits.Len(uint(n))-1)-1] == ct
+	}
 	for _, c := range v {
 		if c == ct {
 			return true
@@ -35,15 +43,27 @@ func (s *Schema) effectiveParticle(ct *ComplexType) *particle {
 }
 
 func (s *Schema) effParticle(ct *ComplexType, seen ctSeen) *particle {
+	if s.effParts == nil || ct.derivation != "extension" {
+		return s.extendedParticle(ct, seen)
+	}
+	p, ok := s.effParts[ct]
+	if !ok {
+		p = s.extendedParticle(ct, seen)
+		s.effParts[ct] = p
+	}
+	return p
+}
+
+func (s *Schema) extendedParticle(ct *ComplexType, seen ctSeen) *particle {
 	if ct.derivation == "extension" && !seen.has(ct) {
 		seen = append(seen, ct)
 		if base, ok := ct.baseType.(*ComplexType); ok {
 			bp := s.effParticle(base, seen)
 			switch {
-			case bp == nil:
+			case emptyAsWritten(bp):
 				return ct.particle
-			case ct.particle == nil:
-				return bp
+			case emptyAsWritten(ct.particle):
+				return bp // <all/> too: it adds nothing, its minOccurs says nothing (§3.4.2.3.3 clauses 2.1.2, 4.2.2)
 			default:
 				// XSD 1.1: extending an xs:all with an xs:all yields one all group
 				// holding the members of both, not a sequence of the two groups
@@ -118,6 +138,11 @@ func (s *Schema) effAttrs(ct *ComplexType, seen ctSeen) ([]*attrUse, *wildcard) 
 	if !ok || ct.derivation == "" || seen.has(ct) {
 		return ct.attrUses, ct.attrWildcard
 	}
+	if s.effMemo != nil {
+		if e, ok := s.effMemo[ct]; ok {
+			return e.uses, e.wc
+		}
+	}
 	seen = append(seen, ct)
 	bu, bw := s.effAttrs(base, seen)
 	merged := mergeAttrs(bu, ct.attrUses)
@@ -135,6 +160,9 @@ func (s *Schema) effAttrs(ct *ComplexType, seen ctSeen) ([]*attrUse, *wildcard) 
 		// and the extension's (Schema Component Constraint: "Attribute Wildcard
 		// Union"). A restriction, by contrast, replaces with its own (narrower) one.
 		wc = &wildcard{process: wc.process, parts: []*wildcard{wc, bw}}
+	}
+	if s.effMemo != nil {
+		s.effMemo[ct] = effAttrSet{merged, wc}
 	}
 	return merged, wc
 }
@@ -321,10 +349,18 @@ func allMembersSeen(mg *modelGroup, seen map[*modelGroup]bool) []*particle {
 	return out
 }
 
+// takesName reports whether a particle takes the elements that have d's name. An
+// abstract declaration takes none in XSD 1.0 (Part 1 §3.9.4 clause 2.3). In 1.1
+// it does (§3.9.4.3 clause 2.3), and the element is then not valid (cvc-elt.2):
+// no wildcard beside the particle gets it.
+func (s *Schema) takesName(d *ElementDecl) bool {
+	return !d.abstract || s.version == Version11
+}
+
 // matchesElementName reports whether an instance element named nn is governed by
 // element declaration decl — directly or via decl's substitution group.
 func (s *Schema) matchesElementName(decl *ElementDecl, nn xname) bool {
-	if nn == decl.name && !decl.abstract {
+	if nn == decl.name && s.takesName(decl) {
 		return true
 	}
 	// Substitution groups expand only from the GLOBAL head declaration — a
@@ -339,7 +375,7 @@ func (s *Schema) matchesElementName(decl *ElementDecl, nn xname) bool {
 	// From the element up to its heads, one or a few, not from the head down
 	// to all its members.
 	m := s.elements[nn]
-	return m != nil && !m.abstract && s.affiliated(m, decl.name, len(s.elements)) && s.substitutionAllowed(decl, m)
+	return m != nil && s.takesName(m) && s.affiliated(m, decl.name, len(s.elements)) && s.substitutionAllowed(decl, m)
 }
 
 // affiliated reports whether head is reached from m by substitution group
@@ -374,7 +410,7 @@ func (s *Schema) substitutionAllowed(head, m *ElementDecl) bool {
 		blocked = merged
 	}
 	if len(blocked) == 0 {
-		return true
+		return !blockedBetween(head, m)
 	}
 	if blocked["substitution"] {
 		return false
@@ -382,12 +418,41 @@ func (s *Schema) substitutionAllowed(head, m *ElementDecl) bool {
 	if head.typ == nil || m.typ == nil || m.typ == head.typ {
 		return true
 	}
-	for meth := range derivationMethodsTo(m.typ, head.typ) {
+	methods := derivationMethodsTo(m.typ, head.typ)
+	for meth := range methods {
 		if blocked[meth] {
 			return false
 		}
 	}
-	return true
+	return !blockedBetween(head, m)
+}
+
+// blockedBetween reports whether a type between that of m and that of head blocks a
+// method used in the derivation (Substitution Group OK (Transitive), clause 2.3).
+func blockedBetween(head, m *ElementDecl) bool {
+	if len(m.substGroups) == 0 || head.typ == nil {
+		return false
+	}
+	ct, _ := m.typ.(*ComplexType)
+	var methods map[string]bool
+	for n := 0; ct != nil && n < maxDerivation; n++ {
+		ct, _ = ct.baseType.(*ComplexType)
+		if ct == nil || typeIdentityEqual(ct, head.typ) {
+			break
+		}
+		if len(ct.block) == 0 {
+			continue
+		}
+		if methods == nil {
+			methods = derivationMethodsTo(m.typ, head.typ)
+		}
+		for meth := range ct.block {
+			if methods[meth] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func wildcardMatches(w *wildcard, nn xname) bool { return wildcardAdmits(w, nn, true) }

@@ -66,12 +66,19 @@ func normalizedExponentSep(df DecimalFormat) rune {
 func numFormatNumber(c *Context, a []Object) (Object, error) {
 	df := DefaultDecimalFormat()
 	name := ""
-	if len(a) > 2 {
+	if len(a) > 2 && !numIsEmpty(a[2]) {
 		// The decimal-format name is a QName resolved in the static context
 		// (leading/trailing whitespace stripped) and keyed by its expanded
 		// {uri}local form — so an alias prefix or a Q{uri}local literal reaches
 		// the same registered format (numberformat81/87).
-		name = expandDFName(xmltree.TrimSpace(ToString(a[2])), c)
+		written := ToString(a[2])
+		uri, local, ok := expandName(xmltree.TrimSpace(written), c)
+		if !ok {
+			return nil, fmt.Errorf("err:FODF1280: %q is not the name of a decimal format", written)
+		}
+		if name = local; uri != "" {
+			name = "{" + uri + "}" + local
+		}
 	}
 	if c != nil && c.DecimalFormats != nil {
 		if d, ok := c.DecimalFormats[name]; ok {
@@ -91,7 +98,7 @@ func numFormatNumber(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pic.format(fmtNumInput(arg(a, 0))), nil
+	return strResult(c, pic.format(fmtNumInput(arg(a, 0)))), nil
 }
 
 // numPicture is a valid picture of fn:format-number, taken apart.
@@ -133,37 +140,35 @@ func (st *ArgStack) picture(text string, df DecimalFormat) (*numPicture, error) 
 	return p, nil
 }
 
-// expandDFName resolves a decimal-format name (a lexical QName, a Q{uri}local
-// literal, or an unprefixed NCName) to its {uri}local expanded form using the
-// static namespace context. The unnamed default stays "".
-func expandDFName(name string, c *Context) string {
-	if name == "" {
-		return ""
-	}
-	clark := func(uri, local string) string {
-		if uri == "" {
-			return local
-		}
-		return "{" + uri + "}" + local
-	}
+// expandName expands an EQName given as a string, its white space trimmed: a
+// lexical QName by the statically known namespaces, no prefix meaning no
+// namespace, or Q{uri}local. ok is false for one that is neither or has a
+// prefix nothing declares.
+func expandName(name string, c *Context) (uri, local string, ok bool) {
 	if strings.HasPrefix(name, "Q{") {
-		if end := strings.IndexByte(name, '}'); end > 0 {
-			return clark(xmltree.TrimSpace(name[2:end]), name[end+1:])
+		end := strings.IndexByte(name, '}')
+		if end < 0 || strings.Contains(name[2:end], "{") {
+			return "", "", false
+		}
+		return strings.Join(xmltree.Fields(name[2:end]), " "), name[end+1:], xmltree.IsNCName(name[end+1:])
+	}
+	pre, local, ok := qnValidLexical(name)
+	if !ok || pre == "" {
+		return "", local, ok
+	}
+	uri, ok = c.prefixURI(pre)
+	return uri, local, ok
+}
+
+// prefixURI is the namespace prefix stands for: the one it is bound to, else
+// that of a conventional prefix.
+func (c *Context) prefixURI(prefix string) (string, bool) {
+	if c != nil && c.NS != nil {
+		if uri, ok := c.NS.ResolveNS(prefix); ok {
+			return uri, true
 		}
 	}
-	if i := strings.IndexByte(name, ':'); i >= 0 {
-		pre, local := name[:i], name[i+1:]
-		uri := ""
-		if n, ok := nsForKnownPrefix(pre); ok {
-			uri = n
-		} else if c != nil && c.NS != nil {
-			if n, ok := c.NS.ResolveNS(pre); ok {
-				uri = n
-			}
-		}
-		return clark(uri, local)
-	}
-	return name
+	return nsForKnownPrefix(prefix)
 }
 
 // fmtNum is a format-number input: an exact non-negative magnitude with its
@@ -249,31 +254,38 @@ func fmtNumInput(o Object) fmtNum {
 	if numIsEmpty(o) {
 		return fmtNum{nan: true}
 	}
-	if items, err := Atomize(o); err == nil && len(items) > 0 {
-		if at, ok := items[0].(*Atomic); ok {
-			switch {
-			case isIntegerType(at.T):
-				if m, ok := at.intFast(); ok {
-					if m < 0 {
-						return fmtNum{compact: true, cm: -uint64(m), neg: true}
-					}
-					return fmtNum{compact: true, cm: uint64(m)}
+	at, ok := o.(*Atomic) // (is its own typed value: no slice for it)
+	if !ok {
+		if _, plain := plainStringArg(o); plain {
+			return fmtNumFromFloat(ToNumber(o), 64)
+		}
+		if items, err := Atomize(o); err == nil && len(items) > 0 {
+			at, ok = items[0].(*Atomic)
+		}
+	}
+	if ok {
+		switch {
+		case isIntegerType(at.T):
+			if m, ok := at.intFast(); ok {
+				if m < 0 {
+					return fmtNum{compact: true, cm: -uint64(m), neg: true}
 				}
-				return fmtNum{abs: new(big.Rat).SetInt(new(big.Int).Abs(at.i)), neg: at.i.Sign() < 0}
-			case at.T == XSdecimal:
-				if m, s, ok := at.decFast(); ok {
-					if m < 0 {
-						return fmtNum{compact: true, cm: -uint64(m), cs: s, neg: true}
-					}
-					return fmtNum{compact: true, cm: uint64(m), cs: s}
-				}
-				r := at.rat()
-				return fmtNum{abs: new(big.Rat).Abs(r), neg: r.Sign() < 0}
-			case at.T == XSfloat:
-				return fmtNumFromFloat(at.f, 32)
-			case at.T == XSdouble:
-				return fmtNumFromFloat(at.f, 64)
+				return fmtNum{compact: true, cm: uint64(m)}
 			}
+			return fmtNum{abs: new(big.Rat).SetInt(new(big.Int).Abs(at.i)), neg: at.i.Sign() < 0}
+		case at.T == XSdecimal:
+			if m, s, ok := at.decFast(); ok {
+				if m < 0 {
+					return fmtNum{compact: true, cm: -uint64(m), cs: s, neg: true}
+				}
+				return fmtNum{compact: true, cm: uint64(m), cs: s}
+			}
+			r := at.rat()
+			return fmtNum{abs: new(big.Rat).Abs(r), neg: r.Sign() < 0}
+		case at.T == XSfloat:
+			return fmtNumFromFloat(at.f, 32)
+		case at.T == XSdouble:
+			return fmtNumFromFloat(at.f, 64)
 		}
 	}
 	return fmtNumFromFloat(ToNumber(o), 64)
@@ -1006,6 +1018,9 @@ func numFirstNumeric(ctx *Context, x Object) (*Atomic, bool, error) {
 	// applies the FULL number() conversion, where an empty node-set's
 	// string-value "" converts to NaN rather than passing through as empty
 	// (xpath-compat-0302: round(doc/none) with doc/none selecting no nodes).
+	if a, ok := x.(*Atomic); ok && a != nil && a.IsNumeric() {
+		return a, true, nil // (its own atomization, without a list for it)
+	}
 	bc10 := ctx != nil && ctx.BC10
 	if numIsEmpty(x) {
 		if bc10 {
@@ -1255,7 +1270,7 @@ func fnRoundT(c *Context, a []Object) (Object, error) {
 	p := 0
 	if pa := arg(a, 1); !numIsEmpty(pa) {
 		if pv, pok, _ := numFirstNumeric(c, pa); pok {
-			p = int(pv.Float())
+			p = sqToInt(pv)
 		}
 	}
 	// Clamp absurd precisions (the FOTS suite probes 2^32) so 10^p stays a cheap
@@ -1298,15 +1313,15 @@ func init() {
 	coreFuncs["round-half-to-even"] = numRoundHalfToEven
 	coreFuncs["format-integer"] = numFormatInteger
 
-	mathFuncs["tan"] = math1(math.Tan)
-	mathFuncs["asin"] = math1(math.Asin)
-	mathFuncs["acos"] = math1(math.Acos)
-	mathFuncs["atan"] = math1(math.Atan)
+	mathFuncs["tan"] = math1(tanOf)
+	mathFuncs["asin"] = math1(asinOf)
+	mathFuncs["acos"] = math1(acosOf)
+	mathFuncs["atan"] = math1(atanOf)
 	mathFuncs["atan2"] = func(c *Context, a []Object) (Object, error) {
 		// math:atan2($y as xs:double, $x as xs:double): neither parameter is
 		// optional; the function conversion rules reject an empty argument
 		// (XPTY0004, fn_argcheck.go) before this runs.
-		return NewDouble(math.Atan2(ToNumber(arg(a, 0)), ToNumber(arg(a, 1)))), nil
+		return NewDouble(atan2Of(ToNumber(arg(a, 0)), ToNumber(arg(a, 1)))), nil
 	}
 }
 
@@ -1541,8 +1556,6 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 		return "", nil
 	}
 
-	// Obtain the integer value as a big.Int where possible.
-	bi := numToBigInt(val)
 	picture := ToString(arg(a, 1))
 
 	if picture == "" {
@@ -1565,25 +1578,42 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 		return nil, err
 	}
 
-	neg := bi.Sign() < 0
-	abs := new(big.Int).Abs(bi)
-	sign := ""
-	if neg {
-		sign = "-"
+	// abs is the number without its sign where that is no int64.
+	var abs *big.Int
+	var n64 int64
+	sign, fits := "", false
+	if a, ok := val.(*Atomic); ok && isIntegerType(a.T) {
+		if n64, fits = a.intFast(); n64 < 0 {
+			sign, n64 = "-", -n64
+			fits = n64 > 0 // (the smallest one has no opposite)
+		}
+	}
+	if !fits {
+		bi := numToBigInt(val)
+		if sign = ""; bi.Sign() < 0 {
+			sign = "-"
+		}
+		abs = new(big.Int).Abs(bi)
+		n64, fits = numInt64(abs)
+	}
+	digitsOf := func() string {
+		if fits {
+			return strconv.FormatInt(n64, 10)
+		}
+		return abs.String()
 	}
 
 	// Sequences keyed by a single letter token (Roman / alphabetic / words) only
 	// make sense for values that fit an int64 and are non-zero; otherwise fall
 	// back to decimal.
-	n64, fits := numInt64(abs)
 	switch primary {
 	case "I", "i":
 		if fits && n64 > 0 && n64 < 5000 {
-			return sign + romanNumeral(n64, primary == "I"), nil
+			return strResult(c, sign+romanNumeral(n64, primary == "I")), nil
 		}
 	case "A", "a":
 		if fits && n64 > 0 {
-			return sign + alphaSequence(n64, primary == "A"), nil
+			return strResult(c, sign+alphaSequence(n64, primary == "A")), nil
 		}
 	case "w", "W", "Ww":
 		if fits {
@@ -1596,29 +1626,22 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 			} else if c != nil {
 				lang = c.DefaultLanguage
 			}
-			return sign + numberWordsLang(n64, primary, ordinal, lang, variant), nil
-		}
-	case "Α", "α": // Greek Α/α alphabetic sequence (format-integer-049/050)
-		if fits && n64 > 0 {
-			return sign + alphabetSequence(n64, greekAlphabet(primary == "Α")), nil
-		}
-	case "一": // Kanji 一 numerals (format-integer-052)
-		if fits && n64 > 0 && n64 < 10000 {
-			return sign + kanjiNumeral(n64), nil
+			return strResult(c, sign+numberWordsLang(n64, primary, ordinal, lang, variant)), nil
 		}
 	}
 
 	// A decimal-digit-pattern picture (App. §4.6.1): optional-digit-signs
 	// ('#'), mandatory digits of ONE family (ASCII or Thai/Arabic-Indic/
 	// Osmanya…), and arbitrary grouping-separator characters between them.
-	// A single-character token from a Unicode numbering sequence (circled
-	// ①-⑳, parenthesized ⑴-⒇, digit-period ⒈-⒛) produces the n-th member
-	// (format-integer-046/047/048).
-	if start, seqLen, ok := unicodeNumberSeq(primary); ok && fits && n64 >= 1 && n64 <= int64(seqLen) {
-		return sign + string(rune(start)+rune(n64-1)), nil
+	// A token of another numbering sequence comes first: ① is a digit
+	// (format-integer-046 to 052).
+	if fits {
+		if v, ok := NumberInSequence(n64, primary); ok {
+			return strResult(c, sign+v), nil
+		}
 	}
-	if dp, ok := parseDigitPattern(primary); ok {
-		digits := abs.String()
+	if dp, ok := digitPatternOf(c, primary); ok {
+		digits := digitsOf()
 		if len(digits) < dp.mandatory {
 			digits = strings.Repeat("0", dp.mandatory-len(digits)) + digits
 		}
@@ -1626,7 +1649,7 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 		if ordinal && fits {
 			out += ordinalSuffix(n64)
 		}
-		return sign + out, nil
+		return strResult(c, sign+out), nil
 	}
 	if isDigitPatternPicture(primary) {
 		// It contains a digit, so it IS a decimal-digit-pattern — a malformed
@@ -1635,11 +1658,11 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 	}
 	// Any other token is formatted as if the picture were "1" (bug 19004:
 	// '#a' → 1500000, '()Ww;o' → 1234th; format-integer-026/038).
-	out := abs.String()
+	out := digitsOf()
 	if ordinal && fits {
 		out += ordinalSuffix(n64)
 	}
-	return sign + out, nil
+	return strResult(c, sign+out), nil
 }
 
 // parseIntegerModifier validates a format-integer modifier against
@@ -1693,6 +1716,7 @@ type digitPattern struct {
 	mandatory int          // count of mandatory digit positions
 	zero      rune         // family zero ('0' for ASCII)
 	seps      map[int]rune // grouping separators keyed by position-from-right
+	picture   string       // it was made of (digitPatternOf)
 	regular   int          // regular grouping interval (0 = none)
 	regRune   rune         // the separator for a regular interval
 }
@@ -1832,6 +1856,23 @@ func parseDigitPattern(p string) (digitPattern, bool) {
 	return dp, true
 }
 
+// digitPatternOf is parseDigitPattern, which remembers the last picture that was one.
+func digitPatternOf(c *Context, p string) (digitPattern, bool) {
+	if c == nil || c.ArgStack == nil || asciiDigits(p) {
+		return parseDigitPattern(p)
+	}
+	s := c.ArgStack
+	if s.digits == nil || s.digits.picture != p {
+		dp, ok := parseDigitPattern(p)
+		if !ok {
+			return dp, false
+		}
+		dp.picture = p
+		s.digits = &dp
+	}
+	return *s.digits, true
+}
+
 // asciiDigits reports whether p is one or more ASCII digits and nothing else.
 func asciiDigits(p string) bool {
 	if p == "" {
@@ -1850,20 +1891,18 @@ func (dp digitPattern) render(ascii string) string {
 	if dp.zero == '0' && len(dp.seps) == 0 && dp.regular == 0 {
 		return ascii // nothing to insert or to map
 	}
-	fam := mapDigitsToFamily(ascii, dp.zero)
-	famRunes := []rune(fam)
-	n := len(famRunes)
-	var out []rune
-	for i, r := range famRunes {
-		posFromRight := n - i
+	var room [64]byte
+	out := room[:0]
+	for i := range len(ascii) {
+		posFromRight := len(ascii) - i
 		if i > 0 {
 			if sep, ok := dp.seps[posFromRight]; ok {
-				out = append(out, sep)
+				out = utf8.AppendRune(out, sep)
 			} else if dp.regular > 0 && posFromRight%dp.regular == 0 {
-				out = append(out, dp.regRune)
+				out = utf8.AppendRune(out, dp.regRune)
 			}
 		}
-		out = append(out, r)
+		out = utf8.AppendRune(out, dp.zero+rune(ascii[i]-'0'))
 	}
 	return string(out)
 }
@@ -1968,30 +2007,6 @@ func greekAlphabet(upper bool) []rune {
 		}
 	}
 	return out
-}
-
-// kanjiNumeral renders 1..9999 with the Japanese/Chinese numerals: a unit
-// (千 百 十) is written without a leading 一, and empty places are skipped
-// (151 → 百五十一, 302 → 三百二, 2025 → 二千二十五; format-integer-052).
-func kanjiNumeral(n int64) string {
-	digits := []rune("〇一二三四五六七八九")
-	var b strings.Builder
-	for _, u := range []struct {
-		v    int64
-		unit rune
-	}{{1000, '千'}, {100, '百'}, {10, '十'}} {
-		if d := n / u.v; d > 0 {
-			if d > 1 {
-				b.WriteRune(digits[d])
-			}
-			b.WriteRune(u.unit)
-		}
-		n %= u.v
-	}
-	if n > 0 {
-		b.WriteRune(digits[n])
-	}
-	return b.String()
 }
 
 func ordinalSuffix(n int64) string {

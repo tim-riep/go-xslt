@@ -171,7 +171,7 @@ func msgContent(eng *engine, el *xmltree.Node, sel *xpath.Parsed, body []instruc
 		if err != nil {
 			return "", err
 		}
-		if err := emitSequenceValue(v, frag); err != nil {
+		if err := eng.emitSequenceValue(v, frag); err != nil {
 			return "", err
 		}
 	}
@@ -180,6 +180,11 @@ func msgContent(eng *engine, el *xmltree.Node, sel *xpath.Parsed, body []instruc
 			return "", err
 		}
 	}
+	return msgText(frag), nil
+}
+
+// msgText is the message for its content, built in frag.
+func msgText(frag *xmltree.Node) string {
 	if len(frag.Attrs) > 0 {
 		// Constructing simple content (XSLT 3.0 §5.7.2): an attribute node in
 		// the result sequence is atomized like any other item — Serialize
@@ -192,48 +197,42 @@ func msgContent(eng *engine, el *xmltree.Node, sel *xpath.Parsed, body []instruc
 		frag.Attrs = nil
 	}
 	if fragIsTextOnly(frag) {
-		return frag.StringValue(), nil
+		return frag.StringValue()
 	}
-	return xmltree.Serialize(frag, xmltree.SerializeOptions{Method: "xml", OmitXMLDeclaration: true}), nil
+	return xmltree.Serialize(frag, xmltree.SerializeOptions{Method: "xml", OmitXMLDeclaration: true})
 }
 
-// msgContentNodes builds the same content msgContent does but hands back the
-// constructed fragment's items instead of their string form, for the
-// $err:value an xsl:message terminate="yes" makes available to xsl:catch
-// (message-0501).
-func msgContentNodes(eng *engine, el *xmltree.Node, sel *xpath.Parsed, body []instruction, r rt) xpath.Object {
+// msgFailed is the content of a message that ends the run: as a sequence, the $err:value
+// xsl:catch sees (message-0501), and as the text of the message made of that. An error
+// in it is the text.
+func msgFailed(eng *engine, el *xmltree.Node, sel *xpath.Parsed, body []instruction, r rt) (xpath.Object, string) {
 	frag := &xmltree.Node{Kind: xmltree.KindDocument}
 	frag.SetNoAtomicMerge(true)
 	frag.SetKeepDocItems(true)
 	if sel != nil {
-		if v, err := eng.eval(sel, el, r); err == nil {
-			_ = emitSequenceValue(v, frag)
+		v, err := eng.eval(sel, el, r)
+		if err == nil {
+			err = eng.emitSequenceValue(v, frag)
+		}
+		if err != nil {
+			return xpath.EmptySequence, err.Error()
 		}
 	}
 	if len(body) > 0 {
-		if err := eng.execSequence(body, r, frag); err != nil {
-			return xpath.EmptySequence
+		if err := eng.execOwn(body, r, frag); err != nil {
+			return xpath.EmptySequence, err.Error()
 		}
 	}
 	numberValue(frag)
-	return fragAsSequence(frag)
+	value := fragAsSequence(frag)
+	text := &xmltree.Node{Kind: xmltree.KindDocument}
+	if err := eng.emitSequenceValue(value, text); err != nil {
+		return value, err.Error()
+	}
+	return value, msgText(text)
 }
 
 func (n *msgMessage) exec(eng *engine, r rt, out *xmltree.Node) error {
-	msg, err := msgContent(eng, n.el, n.sel, n.body, r)
-	if err != nil {
-		// A dynamic error while building the message CONTENT does not fail
-		// the transformation: xsl:message is a diagnostic aside, and XSLT 3.0
-		// §12.2 leaves the effect of such an error implementation-defined
-		// (message-0404 divides by zero inside the message and still expects
-		// the result tree). The message is simply not emitted — unless
-		// @terminate says to stop, which is handled below.
-		if n.terminate == nil {
-			return nil
-		}
-		msg = err.Error()
-	}
-	eng.messages = append(eng.messages, msg)
 	if n.terminate != nil {
 		t, err := eng.evalAVT(n.terminate, n.el, r)
 		if err != nil {
@@ -241,19 +240,16 @@ func (n *msgMessage) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		switch xmltree.TrimSpace(t) {
 		case "yes", "true", "1":
-			// XSLT 3.0 §12.2: terminate="yes" raises the dynamic error
-			// XTMM9000, which xsl:try can catch like any other — $err:code
-			// must be err:XTMM9000, $err:description the message, and
-			// $err:value the message CONTENT as a node sequence
-			// (message-0501).
+			// XSLT 3.0 §12.2: terminate="yes" raises the dynamic error XTMM9000, which
+			// xsl:try can catch like any other. (The content is evaluated once: it may
+			// have messages in it.)
+			value, msg := msgFailed(eng, n.el, n.sel, n.body, r)
+			eng.messages = append(eng.messages, msg)
 			code, err := eng.msgErrorCode(n.errorCode, n.el, "XTMM9000", r)
 			if err != nil {
 				return err
 			}
-			return xpath.NewError(
-				code,
-				"xsl:message terminated: "+msg,
-				msgContentNodes(eng, n.el, n.sel, n.body, r))
+			return xpath.NewError(code, "xsl:message terminated: "+msg, value)
 		case "no", "false", "0":
 		default:
 			// An AVT in a position where only a fixed set of values is
@@ -262,12 +258,25 @@ func (n *msgMessage) exec(eng *engine, r rt, out *xmltree.Node) error {
 			return errAt(n.el, "err:XTDE0030: %q is not a permitted value for xsl:message/@terminate", t)
 		}
 	}
+	msg, err := msgContent(eng, n.el, n.sel, n.body, r)
+	if err != nil {
+		// A dynamic error while building the message CONTENT does not fail
+		// the transformation: xsl:message is a diagnostic aside, and XSLT 3.0
+		// §12.2 leaves the effect of such an error implementation-defined
+		// (message-0404 divides by zero inside the message and still expects
+		// the result tree). The message says what went wrong.
+		msg = err.Error()
+	}
+	eng.messages = append(eng.messages, msg)
 	return nil
 }
 
 // exec evaluates @test; a value that is false, or an error, makes the assertion
 // fail, which is what xsl:message terminate="yes" does (XSLT 3.0 §23.2).
 func (n *msgAssert) exec(eng *engine, r rt, out *xmltree.Node) error {
+	if eng.noAssertions {
+		return nil
+	}
 	v, err := eng.eval(n.test, n.el, r)
 	holds := false
 	if err == nil {
@@ -283,14 +292,11 @@ func (n *msgAssert) exec(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		desc = "xsl:assert failed, its test is an error (" + err.Error() + "): "
 	}
-	msg, err := msgContent(eng, n.el, n.sel, n.body, r)
-	if err != nil {
-		msg = err.Error()
-	}
+	value, msg := msgFailed(eng, n.el, n.sel, n.body, r)
 	eng.messages = append(eng.messages, msg)
 	code, err := eng.msgErrorCode(n.errorCode, n.el, "XTMM9001", r)
 	if err != nil {
 		return err
 	}
-	return xpath.NewError(code, desc+msg, msgContentNodes(eng, n.el, n.sel, n.body, r))
+	return xpath.NewError(code, desc+msg, value)
 }

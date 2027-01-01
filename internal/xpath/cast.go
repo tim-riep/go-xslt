@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -84,22 +83,13 @@ func toAtomic(it Item) (*Atomic, error) {
 		// (notation-0103/0201/0202/0501/0502), and building the value here
 		// leaves the cast path untouched.
 		if at, ok := nodeAnnotationType(v); ok && (at == XSqname || at == XSnotation) {
-			s := xmltree.TrimSpace(v.StringValue())
-			pre, local := "", s
-			if i := strings.IndexByte(s, ':'); i >= 0 {
-				pre, local = s[:i], s[i+1:]
-			}
-			if uri, ok := v.LookupPrefix(pre); ok || pre == "" {
-				// The prefix is kept: it is what the lexical form of the value
-				// is built from (notation-0303 asserts the written prefixes).
-				//
+			if qa, ok := qnameOfNode(v, xmltree.TrimSpace(v.StringValue()), at); ok {
 				// The node's USER-DEFINED type identity is carried across just
 				// as the general path below does it: a NOTATION is only ever
 				// usable through a named restriction of xs:NOTATION (XSD 1.0
 				// Part 2 §3.2.19), so `data(@a) instance of my:nota` — exactly
 				// what notation-0101/0102 ask — can only be answered from the
 				// annotation's own name, never from the primitive.
-				qa := &Atomic{T: at, ext: &atomExt{qn: xmltree.Name{Space: uri, Local: local, Prefix: pre}}}
 				return qa.withSchemaType(v.SchemaType()), nil
 			}
 		}
@@ -114,6 +104,22 @@ func toAtomic(it Item) (*Atomic, error) {
 		return NewUntyped(v.StringValue()), nil
 	}
 	return nil, fmt.Errorf("item of type %T is not atomizable", it)
+}
+
+// qnameOfNode is the value of type at (xs:QName or xs:NOTATION) that s is within the
+// namespaces of n; false for a prefix that is not bound there. The prefix is kept: it is
+// what the lexical form of the value is built from (notation-0303 asserts the written
+// prefixes).
+func qnameOfNode(n *xmltree.Node, s string, at AtomType) (*Atomic, bool) {
+	pre, local := "", s
+	if i := strings.IndexByte(s, ':'); i >= 0 {
+		pre, local = s[:i], s[i+1:]
+	}
+	uri, ok := n.LookupPrefix(pre)
+	if !ok && pre != "" {
+		return nil, false
+	}
+	return newAtomRest(at, atomRest{qn: xmltree.Name{Space: uri, Local: local, Prefix: pre}}), true
 }
 
 // Atomize implements fn:data: it converts a value to a sequence of atomic
@@ -296,16 +302,53 @@ func functionKind(it Item) string {
 	return "function"
 }
 
+// maxValueDepth bounds the arrays and maps that lie one in the other where a value is
+// walked to its end: fold-left(1 to 5000000, [], function($a, $b) { [$a] }).
+const maxValueDepth = 100000
+
+func errValueDepth() error {
+	return fmt.Errorf("err:XPDY0130: arrays or maps nested more than %d levels deep", maxValueDepth)
+}
+
+func atomizeArray(out []Item, a *Array, depth int) (_ []Item, err error) {
+	if depth > maxValueDepth {
+		return out, errValueDepth()
+	}
+	for _, m := range a.Members() {
+		if in := oneArray(m); in != nil {
+			out, err = atomizeArray(out, in, depth+1)
+		} else {
+			for _, it := range Items(m) {
+				if in, ok := it.(*Array); ok {
+					out, err = atomizeArray(out, in, depth+1)
+				} else {
+					out, err = atomizeItem(out, it)
+				}
+				if err != nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// oneArray is the array o is, or nil.
+func oneArray(o Object) *Array {
+	if s, ok := o.(Sequence); ok && len(s) == 1 {
+		o = s[0]
+	}
+	a, _ := o.(*Array)
+	return a
+}
+
 func atomizeItem(out []Item, it Item) ([]Item, error) {
 	switch v := it.(type) {
 	case *Array:
-		for _, m := range v.Members() {
-			sub, err := Atomize(m)
-			if err != nil {
-				return out, err
-			}
-			out = append(out, sub...)
-		}
+		return atomizeArray(out, v, 1)
 	case *Map, *Function:
 		return out, fmt.Errorf("err:FOTY0013: cannot atomize a %s", functionKind(it))
 	default:
@@ -478,12 +521,6 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 		if err != nil {
 			return nil, castFailed(err)
 		}
-		if target == XSyearMonthDuration && d.Secs != 0 {
-			return nil, fmt.Errorf("err:FORG0001: yearMonthDuration with time component")
-		}
-		if target == XSdayTimeDuration && d.Months != 0 {
-			return nil, fmt.Errorf("err:FORG0001: dayTimeDuration with year/month component")
-		}
 		return NewDuration(target, d), nil
 
 	case target == XShexBinary:
@@ -550,23 +587,35 @@ func CastTo(it Item, target AtomType) (*Atomic, error) {
 func derivedStringValid(target AtomType, s string) bool {
 	switch target {
 	case XSlanguage:
-		return reLangLex.MatchString(s)
+		return IsLanguage(s)
 	case XSname:
-		return reNameLex.MatchString(s)
+		return xmltree.IsName(s)
 	case XSncname, XSid, XSidref, XSentity:
-		return reNCNameLex.MatchString(s)
+		return xmltree.IsNCName(s)
 	case XSnmtoken:
-		return reNmtokenLex.MatchString(s)
+		return xmltree.IsNmtoken(s)
 	}
 	return true
 }
 
-var (
-	reLangLex    = regexp.MustCompile(`^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$`)
-	reNameLex    = regexp.MustCompile("^[" + NameStartClass + "][" + NameCharClass + "]*$")
-	reNCNameLex  = regexp.MustCompile("^[" + NCNameStartClass + "][" + NCNameCharClass + "]*$")
-	reNmtokenLex = regexp.MustCompile("^[" + NameCharClass + "]+$")
-)
+// IsLanguage reports whether s is in the lexical space of xs:language:
+// [a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*.
+func IsLanguage(s string) bool {
+	run, first := 0, true
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', !first && c >= '0' && c <= '9':
+			if run++; run > 8 {
+				return false
+			}
+		case c == '-' && run > 0:
+			run, first = 0, false
+		default:
+			return false
+		}
+	}
+	return run > 0
+}
 
 // whitespaceFacet applies the XSD whitespace facet implied by a derived string
 // type: "replace" (tab/newline/CR → space) for xs:normalizedString, "collapse"
@@ -728,8 +777,10 @@ func integerFromLexical(lex string, target AtomType) (*Atomic, error) {
 		}
 		z = big.NewInt(n)
 	} else {
-		var ok bool
-		z, ok = new(big.Int).SetString(s, 10)
+		ok, _ := castableLexical(s, XSinteger) // (big.Int makes much of what it refuses)
+		if ok = ok || len(s) > 18; ok {
+			z, ok = new(big.Int).SetString(s, 10)
+		}
 		if !ok {
 			return nil, fmt.Errorf("err:FORG0001: invalid integer %q", s)
 		}
@@ -892,18 +943,11 @@ func castToDecimal(a *Atomic) (*Atomic, error) {
 // form to xs:decimal.
 func decimalFromLexical(lex string) (*Atomic, error) {
 	s := xmltree.TrimSpace(lex)
-	if strings.ContainsAny(s, "eE") {
-		return nil, fmt.Errorf("err:FORG0001: decimal lexical may not use exponent %q", s)
-	}
-	if mant, scale, ok := plainDecimal(s); ok {
-		// The usual lexical ("12.5", "-3"): the compact form directly.
-		return newDecFast(mant, scale), nil
-	}
-	r, ok := new(big.Rat).SetString(s)
+	a, ok := NewDecimalFromString(s)
 	if !ok {
-		return nil, fmt.Errorf("err:FORG0001: invalid decimal %q", s)
+		return nil, fmt.Errorf("err:FORG0001: invalid xs:decimal %q", s)
 	}
-	return NewDecimal(r), nil
+	return a, nil
 }
 
 // pow10i64 holds the powers of ten an int64 mantissa can be scaled by.
@@ -991,27 +1035,8 @@ func doubleFromLexical(lex string, target AtomType) (*Atomic, error) {
 // xs:untypedAtomic lexical form denotes, or ok false where the cast is
 // FORG0001.
 func doubleOfLexical(lex string) (f float64, ok bool) {
-	s := xmltree.TrimSpace(lex)
-	switch s {
-	case "NaN":
-		return math.NaN(), true
-	case "INF", "+INF":
-		return math.Inf(1), true
-	case "-INF":
-		return math.Inf(-1), true
-	}
-	f = parseNumber(s)
-	if math.IsNaN(f) && s != "NaN" {
-		return 0, false
-	}
-	// Only the canonical INF forms are valid — Go's parser also accepts
-	// "Inf"/"Infinity", which XSD rejects (K2-SeqExprCast-215..218). "+INF"
-	// is valid in XSD 1.1 / XPath 3.1, so it is accepted (K2-SeqExprCast-231
-	// wants the 1.0 rejection, but the engine is 3.1 — net loser to strip).
-	if math.IsInf(f, 0) && s != "INF" && s != "+INF" && s != "-INF" {
-		return 0, false
-	}
-	return f, true
+	f = parseNumber(lex)
+	return f, f == f || xmltree.TrimSpace(lex) == "NaN"
 }
 
 // anyURIWellFormed applies the XPath-level xs:anyURI lexical check (F&O 19.2
@@ -1075,12 +1100,12 @@ func CallConstructor(local string, arg Object) (Object, bool, error) {
 		complexContent(nd) == xmltree.ContentEmpty || complexContent(nd) == xmltree.ContentElementOnly) {
 		return constructorOfMany(local, t, arg)
 	}
+	switch it.(type) {
+	case *Array, *Map, *Function: // (some casts take an array for its first value)
+		return constructorOfMany(local, t, arg)
+	}
 	res, err := CastTo(it, t)
 	if err != nil {
-		switch it.(type) {
-		case *Array, *Map, *Function:
-			return constructorOfMany(local, t, arg)
-		}
 		return nil, true, err
 	}
 	return res, true, nil

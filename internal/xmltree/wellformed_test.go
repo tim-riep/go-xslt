@@ -75,6 +75,11 @@ func TestNotWellFormed(t *testing.T) {
 		{`<?xml version="1.0" encoding="8bit"?><a/>`, `invalid encoding "8bit"`, 1, 1},
 
 		// §2.2, §2.5, §2.6: characters, and the space behind a target.
+		// §2.1 [1]: every element is closed, and in its place.
+		{"<a>\n  <p:b xmlns:p='p'>\n", "element <p:b> is not closed", 2, 3},
+		{"<a><b/>", "element <a> is not closed", 1, 1},
+		{"<a>\n<b></a></b>", "element <b> closed by </a>", 2, 4},
+
 		{"<a>\n<!-- \f --></a>", "illegal character code U+000C", 2, 1},
 		{"<a><!--\uFFFF--></a>", "illegal character code U+FFFF", 1, 4},
 		{"<a><!--\xff--></a>", "invalid UTF-8", 1, 4},

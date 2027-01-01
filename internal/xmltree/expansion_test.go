@@ -31,9 +31,11 @@ func TestEntityExpansionAllocationIsBounded(t *testing.T) {
 	var params strings.Builder
 	params.WriteString(`<!ENTITY % p0 "` + strings.Repeat("x", 100) + `">`)
 	for i := 1; i <= 4; i++ {
-		fmt.Fprintf(&params, `<!ENTITY %% p%d "%s">`, i, strings.Repeat(fmt.Sprintf("%%p%d;", i-1), 10))
+		fmt.Fprintf(&params, `<!ENTITY %% p%d "%s">`, i, strings.Repeat(fmt.Sprintf("&#37;p%d;", i-1), 10))
 	}
-	params.WriteString(`<!ENTITY g "` + strings.Repeat("%p4;", 2000) + `">`)
+	// (Within a declaration of the internal subset no reference to a parameter
+	// entity may stand, but in the text of one it may.)
+	params.WriteString(`<!ENTITY % d "<!ENTITY g '` + strings.Repeat("&#37;p4;", 2000) + `'>">%d;`)
 	for _, c := range []struct{ name, src string }{
 		{"one value, 100 references to a 10 MB entity", `<!DOCTYPE r [` + chain + `<!ENTITY z "` + strings.Repeat("&f;", 100) + `">]><r>&z;</r>`},
 		{"one value, 1000 references to a 10 MB entity", `<!DOCTYPE r [` + chain + `<!ENTITY z "` + strings.Repeat("&f;", 1000) + `">]><r>&z;</r>`},

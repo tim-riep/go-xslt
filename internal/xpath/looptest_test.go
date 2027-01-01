@@ -27,7 +27,7 @@ func TestLoopTestsMatchEvaluation(t *testing.T) {
 		case 1:
 			return fmt.Sprintf("%s(%s, %s)", []string{"contains", "starts-with", "ends-with"}[r.Intn(3)], o, k)
 		case 2:
-			return []string{"@zz", "@t", "a", "exists(@t)", "empty(a)", ". intersect $some", "exists(. intersect $some)", "empty(. intersect $some)", "not(@t)", "boolean(a)", "@t[. = '1']", "exists(?k)"}[r.Intn(12)]
+			return []string{"@zz", "@t", "a", "exists(@t)", "empty(a)", ". intersect $some", "exists(. intersect $some)", "empty(. intersect $some)", "not(@t)", "boolean(a)", "@t[. = '1']", "exists(?k)", ". is $x", "$x is .", ". is $some", ". is $x/@t", "$x/a[1] is .", ". is ()", "$zz is .", "self::node() is $x"}[r.Intn(20)]
 		case 3:
 			return fmt.Sprintf("%s %s %s", o, ops[r.Intn(len(ops))], k)
 		}
@@ -90,8 +90,9 @@ func TestLoopTestsMatchEvaluation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
+		bc := i%3 == 0
 		ev := func() string {
-			v, err := p.Eval(&Context{Node: root, CtxItem: root, Pos: 1, Size: 1, ArgStack: NewArgStack(), Vars: vars, NS: memoNS{}})
+			v, err := p.Eval(&Context{Node: root, CtxItem: root, BC10: bc, Pos: 1, Size: 1, ArgStack: NewArgStack(), Vars: vars, NS: memoNS{}})
 			return growErr(v, err)
 		}
 		got := ev()
@@ -102,7 +103,7 @@ func TestLoopTestsMatchEvaluation(t *testing.T) {
 			continue // the walk ended before the node with the error
 		}
 		if got != want {
-			t.Fatalf("%s: prepared %.300s, evaluated %.300s", src, got, want)
+			t.Fatalf("%s (1.0 %v): prepared %.300s, evaluated %.300s", src, bc, got, want)
 		}
 		if !strings.HasPrefix(want, "err:") {
 			compared[form]++

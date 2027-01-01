@@ -1,5 +1,7 @@
 package xmltree
 
+import "strings"
+
 // nodeExt holds every Node field that only a minority of nodes ever set:
 // schema-awareness annotations, RTF/sequence-construction bookkeeping, and a
 // handful of narrow one-off flags. Keeping them off the hot Node struct and
@@ -248,6 +250,28 @@ type rareExt struct {
 	// text is the growing buffer behind a long text value built from pieces
 	// (AppendText).
 	text *textBuf
+	// carried is what SetCarried put on carriedBy.
+	carried   any
+	carriedBy *Node
+}
+
+// Carried is what SetCarried gave this node, not one it was copied to.
+func (n *Node) Carried() any {
+	if n.extPtr == nil || n.extPtr.rare == nil || n.extPtr.rare.carriedBy != n {
+		return nil
+	}
+	return n.extPtr.rare.carried
+}
+
+// SetCarried lets the host keep something as long as the node lives.
+func (n *Node) SetCarried(v any) {
+	e := n.ext()
+	r := rareExt{}
+	if e.rare != nil {
+		r = *e.rare
+	}
+	r.carried, r.carriedBy = v, n
+	e.rare = &r
 }
 
 // textBuf is the buffer of rareExt.text and the node whose Value it is.
@@ -285,13 +309,96 @@ func NewItemText(value string, typeAnno int32, item interface{}, synth bool) *No
 	return &t.n
 }
 
+// ItemTexts makes nodes like NewItemText in blocks, for a list of items that is used as
+// one: a node of a block keeps all of it.
+type ItemTexts struct {
+	block []itemText
+	left  int // how many more are wanted
+}
+
+// NewItemTexts returns an ItemTexts for n nodes.
+func NewItemTexts(n int) ItemTexts { return ItemTexts{left: n} }
+
+const itemTextBlock = 34 // (8,160 bytes: with the allocator's header one of 8,192)
+
+// New is NewItemText, for a synthetic context item.
+func (b *ItemTexts) New(value string, typeAnno int32, item interface{}) *Node {
+	if len(b.block) == 0 {
+		b.block = make([]itemText, max(1, min(b.left, itemTextBlock)))
+	}
+	t := &b.block[0]
+	b.block = b.block[1:]
+	b.left--
+	t.n.Kind, t.n.Value, t.n.extPtr, t.n.flags = KindText, value, &t.e, nodeFlagAtomic
+	t.e.TypeAnno, t.e.RealItem, t.e.SynthCtx = typeAnno, item, true
+	return &t.n
+}
+
+// ResetItemText makes t, a node of NewItemText that nobody holds any more, the
+// one of another value.
+func ResetItemText(t *Node, value string, typeAnno int32, item interface{}) {
+	t.Value, t.extPtr.TypeAnno, t.extPtr.RealItem = value, typeAnno, item
+}
+
 // NewItemCollector returns the document node a sequence is built below, item by
 // item: nothing is merged and document nodes stay (NoAtomicMerge, KeepDocItems).
 func NewItemCollector() *Node {
-	t := &itemText{}
-	t.n.Kind, t.n.extPtr = KindDocument, &t.e
+	t := &struct {
+		n    Node
+		e    nodeExt
+		kids [2]*Node // 256 bytes, an allocation class
+	}{}
+	t.n.Kind, t.n.extPtr, t.n.Children = KindDocument, &t.e, t.kids[:0]
 	t.e.NoAtomicMerge, t.e.KeepDocItems, t.e.Ephemeral = true, true, true
 	return &t.n
+}
+
+// ResetItemCollector makes n, a NewItemCollector whose content has been moved
+// elsewhere and that nobody holds any more, as good as new.
+func ResetItemCollector(n *Node) {
+	kids := n.Children[:0]
+	clear(n.Children)
+	if cap(kids) > 64 {
+		kids = nil
+	}
+	e := n.extPtr
+	*e = nodeExt{NoAtomicMerge: true, KeepDocItems: true, Ephemeral: true}
+	*n = Node{Kind: KindDocument, extPtr: e, Children: kids}
+}
+
+// NewTempDocument returns the document node of a temporary tree with the base
+// URI base, and the set that holds it alone, to be handed out once.
+func NewTempDocument(base string) (doc *Node, set []*Node) {
+	t := &struct {
+		n         Node
+		e         nodeExt
+		set, kids [1]*Node
+	}{}
+	t.n.Kind, t.n.extPtr, t.n.Children = KindDocument, &t.e, t.kids[:0]
+	t.e.Base, t.e.Ephemeral = base, true
+	t.set[0] = &t.n
+	return &t.n, t.set[:]
+}
+
+// NewTempText is NewTempDocument of a document whose only content is text,
+// finished and in its order.
+func NewTempText(base, text string) (set []*Node) {
+	if text == "" { // (XSLT 3.0 §5.7.1: no zero-length text node)
+		n, set := NewTempDocument(base)
+		AssignOrder(n)
+		return set
+	}
+	t := &struct {
+		n, text   Node
+		e         nodeExt
+		set, kids [1]*Node
+	}{}
+	t.n.Kind, t.n.extPtr, t.n.Children = KindDocument, &t.e, t.kids[:]
+	t.e.Base, t.e.Ephemeral = base, true
+	t.text.Kind, t.text.Value, t.text.Parent = KindText, text, &t.n
+	t.set[0], t.kids[0] = &t.n, &t.text
+	AssignOrder(&t.n)
+	return t.set[:]
 }
 
 // NewCarrier returns the text node that holds item, a node by reference or a
@@ -352,7 +459,11 @@ func (n *Node) Base() string {
 	}
 	return n.extPtr.Base
 }
-func (n *Node) SetBase(v string) { n.ext().Base = v }
+func (n *Node) SetBase(v string) {
+	if v != "" || n.extPtr != nil {
+		n.ext().Base = v
+	}
+}
 
 func (n *Node) EntityBase() string {
 	if n.extPtr == nil {
@@ -368,7 +479,11 @@ func (n *Node) SeqIndex() int {
 	}
 	return n.extPtr.SeqIndex
 }
-func (n *Node) SetSeqIndex(v int) { n.ext().SeqIndex = v }
+func (n *Node) SetSeqIndex(v int) {
+	if v != 0 || n.extPtr != nil {
+		n.ext().SeqIndex = v
+	}
+}
 
 func (n *Node) Unparsed() map[string]UnparsedEntity {
 	if n.extPtr == nil || n.extPtr.rare == nil {
@@ -435,15 +550,19 @@ func (n *Node) Finished() bool {
 func finishContent(n *Node, at int) {
 	kept := n.Children[:at:at] // an append copies: the list may have been handed out
 	var last *Node             // the text node before, if the child before is one
+	var few [8]string
+	run := few[:0] // the texts that follow last and belong to it
 	if at > 0 && kept[at-1].Kind == KindText {
 		last = kept[at-1]
 	}
 	for i, c := range n.Children[at:] {
 		i += at
 		if c.Kind != KindText {
-			last = nil
+			last.appendRun(run)
+			last, run = nil, run[:0]
 		} else {
 			if c.Value == "" {
+				release(c, n)
 				continue
 			}
 			if c.flags &^= nodeFlagAtomic; c.extPtr != nil {
@@ -454,9 +573,12 @@ func finishContent(n *Node, at int) {
 				}
 			}
 			if last != nil && last.Raw() == c.Raw() {
-				last.AppendText(c.Value)
+				run = append(run, c.Value)
+				release(c, n)
 				continue
 			}
+			last.appendRun(run)
+			run = run[:0]
 			last = c
 		}
 		if len(kept) == i { // nothing left out so far
@@ -465,7 +587,32 @@ func finishContent(n *Node, at int) {
 		}
 		kept = append(kept, c)
 	}
+	last.appendRun(run)
 	n.Children = kept
+}
+
+// appendRun is AppendText of each of run, with one new string for all.
+func (n *Node) appendRun(run []string) {
+	if len(run) == 0 {
+		return
+	}
+	size := len(n.Value)
+	for _, s := range run {
+		size += len(s)
+	}
+	if len(run) == 1 || size >= 512 {
+		for _, s := range run {
+			n.AppendText(s)
+		}
+		return
+	}
+	var b strings.Builder
+	b.Grow(size)
+	b.WriteString(n.Value)
+	for _, s := range run {
+		b.WriteString(s)
+	}
+	n.Value = b.String()
 }
 
 func (n *Node) SynthCtx() bool {
@@ -476,11 +623,27 @@ func (n *Node) SynthCtx() bool {
 }
 func (n *Node) SetSynthCtx(v bool) { n.ext().SynthCtx = v }
 
+// Bare reports whether n has nothing but its kind, name, value, attributes and
+// children: no type, no namespace declarations, none of the marks behind extPtr.
+func (n *Node) Bare() bool { return n.extPtr == nil }
+
 func (n *Node) NoAtomicMerge() bool {
 	if n.extPtr == nil {
 		return false
 	}
 	return n.extPtr.NoAtomicMerge
+}
+
+// Collecting reports whether n is a collector items may still be put into.
+func (n *Node) Collecting() bool {
+	return n.extPtr != nil && n.extPtr.NoAtomicMerge && n.flags&nodeFlagFinished == 0
+}
+
+// FinishCollector says that nothing is put into the collector n any more.
+func (n *Node) FinishCollector() {
+	if n.extPtr != nil && n.extPtr.NoAtomicMerge && n.Tree() != 0 {
+		n.flags |= nodeFlagFinished
+	}
 }
 func (n *Node) SetNoAtomicMerge(v bool) { n.ext().NoAtomicMerge = v }
 
@@ -580,6 +743,16 @@ func (n *Node) AddNS(ns ...*Node) {
 	e.NS = append(e.NS, ns...)
 }
 
+// NewFixupNS returns the declaration that namespace fixup (XSLT 3.0 §5.7.3) gives
+// the element parent for one of its names. It gives way to one that the stylesheet
+// makes for the same prefix (IsFixup).
+func NewFixupNS(parent *Node, prefix, uri string) *Node {
+	return &Node{Kind: KindNamespace, NameRef: &Name{Local: prefix}, Value: uri, Parent: parent, flags: nodeFlagFixup}
+}
+
+// IsFixup reports whether the namespace node n was made by NewFixupNS.
+func (n *Node) IsFixup() bool { return n.flags&nodeFlagFixup != 0 }
+
 // SetNSDecls replaces this element's declared namespace nodes.
 func (n *Node) SetNSDecls(v []*Node) {
 	if v == nil && n.extPtr == nil {
@@ -600,3 +773,6 @@ func (n *Node) CloneExt() {
 	c.shared = false
 	n.extPtr = &c
 }
+
+// HasExt reports whether n has an extension.
+func (n *Node) HasExt() bool { return n.extPtr != nil }

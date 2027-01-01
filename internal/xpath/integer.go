@@ -28,6 +28,9 @@ func (a *Atomic) intFast() (int64, bool) {
 	return int64(math.Float64bits(a.f)), true
 }
 
+// Int64 is the value of an integer that fits.
+func (a *Atomic) Int64() (int64, bool) { return a.intFast() }
+
 // bigInt returns a's integer value: a's own *big.Int for the exact form,
 // which the caller must not change, or a new one for a compact value.
 func (a *Atomic) bigInt() *big.Int {
@@ -48,7 +51,7 @@ func (a *Atomic) intCopy() *big.Int {
 // newIntFast builds the compact xs:integer n (a cached one when small).
 func newIntFast(n int64) *Atomic {
 	if n >= -16 && n < 1024 {
-		return smallInts[n+16]
+		return &smallInts[n+16]
 	}
 	return &Atomic{T: XSinteger, f: math.Float64frombits(uint64(n))}
 }

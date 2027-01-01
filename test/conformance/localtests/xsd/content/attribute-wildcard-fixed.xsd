@@ -1,0 +1,7 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+<xs:attribute name="a" type="xs:decimal" fixed="1.0"/>
+<xs:attribute name="b" fixed="x y"/>
+<xs:element name="any"><xs:complexType><xs:anyAttribute processContents="lax"/></xs:complexType></xs:element>
+<xs:element name="skip"><xs:complexType><xs:anyAttribute processContents="skip"/></xs:complexType></xs:element>
+<xs:element name="untyped"/>
+</xs:schema>

@@ -19,6 +19,7 @@
 package xsd
 
 import (
+	"context"
 	"github.com/tim-riep/go-xslt/internal/engine"
 	"github.com/tim-riep/go-xslt/internal/xsd"
 )
@@ -155,7 +156,7 @@ func Compile(req Request) (schema *Schema, diags []Diagnostic) {
 	}
 	s, err := xsd.CompileWithDocsFS(req.Schemas, req.BaseDir, v, engine.FileGuard(req.Security, req.BaseDir))
 	if err != nil {
-		return nil, []Diagnostic{engine.SchemaDiagnostic(err)}
+		return nil, engine.SchemaDiagnostics(context.Background(), err, req.Schemas, req.BaseDir, req.Version == V11, req.Security)
 	}
 	view := s.View()
 	// A reference to a type the schema never defines is not a compile error here

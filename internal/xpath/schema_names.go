@@ -389,7 +389,7 @@ func notationAtomicFor(lex string, ctx *Context) (*Atomic, error) {
 	} else if prefix != "" {
 		return nil, fmt.Errorf("err:FONS0004: no namespace declaration for prefix %q", prefix)
 	}
-	return &Atomic{T: XSnotation, ext: &atomExt{qn: xmltree.Name{Space: uri, Local: local, Prefix: prefix}}}, nil
+	return newAtomRest(XSnotation, atomRest{qn: xmltree.Name{Space: uri, Local: local, Prefix: prefix}}), nil
 }
 
 // lookupSchemaSimpleType resolves an AtomicOrUnionType name against the
@@ -528,23 +528,24 @@ func lexicalNameOf(t NodeTest) string {
 // in-scope schema components but is deliberately withholding them —
 // xsl:evaluate without schema-aware="yes". It is exactly Parse, except that a
 // user type name it cannot resolve is XTDE3160 rather than the usual lenient
-// "treat an unknown prefixed name as xs:anyAtomicType".
-func ParseWithheldSchema(src string) (*Parsed, error) {
+// "treat an unknown prefixed name as xs:anyAtomicType". The names src uses are
+// added to u unless that is nil.
+func ParseWithheldSchema(src string, u *NameUses) (*Parsed, error) {
 	tp, err := lex(src)
 	if err != nil {
 		return nil, syntaxError(src, err)
 	}
 	defer releaseTokens(tp)
 	toks := *tp
-	p := &parser{toks: toks, schemaWithheld: true}
+	p := &parser{toks: toks, src: src, schemaWithheld: true, names: u}
 	e, err := p.parseExpr()
 	if err != nil {
 		return nil, syntaxError(src, err)
 	}
 	if p.cur().kind != tEOF {
-		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
+		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected %s behind the expression", src, p.found())
 	}
-	return &Parsed{root: e, text: src}, nil
+	return &Parsed{root: e, text: src, nesting: p.nesting()}, nil
 }
 
 // ParseSchemaAware compiles an XPath expression with schema component names

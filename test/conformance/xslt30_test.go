@@ -1160,6 +1160,7 @@ func runXSLTCase(tc xsltCase, set xsltSet, dir string, cache *ssCache) (string, 
 		if asDocuments && terr == nil {
 			checkResultDocument(tc.Name, rr.Root)
 			checkBothForms(tc.Name, ss, srcXML, e, dir, rr.Output)
+			checkReusedMemory(tc.Name, ss, srcXML, e, dir, rr.Output)
 		}
 		if terr != nil {
 			runErr = terr
@@ -1932,7 +1933,7 @@ func TestXSLT30(t *testing.T) {
 	defer reportDocuments(t)
 	// Headroom so the engine's depth guards (which error out) fire before a
 	// non-terminating stylesheet overflows the goroutine stack (unrecoverable).
-	debug.SetMaxStack(2 << 30)
+	debug.SetMaxStack(1<<31 - 1)
 	root := filepath.Join(repoRoot(), "test", "conformance", "xslt30-test")
 	catPath := filepath.Join(root, "catalog.xml")
 	data, err := os.ReadFile(catPath)

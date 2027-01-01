@@ -82,8 +82,17 @@ const maxExactInt = 1<<53 - 1
 // comparison must run. An operand whose set lives in a scratch array
 // (operand.scratch) has no identity and is never the long one.
 func (n *CompareExpr) fastGeneralEq(l, r *operand, ctx *Context) (result, ok bool) {
-	if disableEqIndex || (ctx != nil && (ctx.BC10 || ctx.DefaultCollation != nil)) {
+	if disableEqIndex || ctx != nil && ctx.DefaultCollation != nil {
 		return false, false
+	}
+	if ctx != nil && ctx.BC10 {
+		// = and != of what an index holds are the same under 1.0 behavior; an
+		// ordering is one of numbers there, and one xs:boolean makes the other
+		// side one (XPath 3.1 §3.7.2).
+		_, lb := bc10Boolean(l)
+		if _, rb := bc10Boolean(r); lb || rb || n.Op != "=" && n.Op != "!=" {
+			return false, false
+		}
 	}
 	ll, rl := l.longLen(), r.longLen()
 	small, long, op := l, r, n.Op

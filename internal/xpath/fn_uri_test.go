@@ -1,6 +1,9 @@
 package xpath
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestFnURI(t *testing.T) {
 	cases := []struct{ expr, want string }{
@@ -25,12 +28,30 @@ func TestFnURI(t *testing.T) {
 		{"fn:resolve-uri('b/c.txt', 'http://a/dir/file')", "http://a/dir/b/c.txt"},
 		{"fn:resolve-uri('http://x/y', 'http://a/b')", "http://x/y"},
 		{"fn:resolve-uri('../g', 'http://a/b/c/d')", "http://a/b/g"},
-		// single-arg form: no static base, empty sequence.
-		{"fn:resolve-uri('b/c.txt')", ""},
+		// single-arg form without a static base.
+		{"fn:resolve-uri('http://a/b')", "http://a/b"},
+		{"empty(fn:resolve-uri(()))", "true"},
 	}
 	for _, c := range cases {
 		if got := xpStr(t, c.expr); got != c.want {
 			t.Errorf("%s = %q, want %q", c.expr, got, c.want)
+		}
+	}
+	for expr, code := range map[string]string{
+		"fn:resolve-uri('b/c.txt')":        "FONS0005",
+		"fn:resolve-uri('b/c.txt', '')":    "FORG0002",
+		"fn:resolve-uri('b/c.txt', 'a/b')": "FORG0002",
+		"fn:compare('a', 'b', '')":         "FOCH0002",
+		"fn:contains('a', 'b', '')":        "FOCH0002",
+		"fn:collation-key('a', '')":        "FOCH0002",
+		"fn:max('a', '')":                  "FOCH0002",
+	} {
+		p, err := Parse(expr)
+		if err == nil {
+			_, err = p.Eval(&Context{Pos: 1, Size: 1})
+		}
+		if err == nil || !strings.Contains(err.Error(), code) {
+			t.Errorf("%s: %v, want %s", expr, err, code)
 		}
 	}
 }

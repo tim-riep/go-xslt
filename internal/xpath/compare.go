@@ -28,11 +28,21 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 			return v, err
 		}
 	}
+	var l, r operand
+	var err error
+	var scratch, lScratch bool
+	if n.numbers && ctx != nil && !ctx.BC10 {
+		var res, done bool
+		if res, done, l.v, r.v, err = n.compareNumbers(ctx); err != nil {
+			return nil, err
+		} else if done {
+			return res, nil
+		}
+		goto compare
+	}
 	// Each operand that is a path keeps its node set unboxed (operand.isNodes);
 	// written out for both sides rather than through a helper, since this is
 	// the hottest expression after the path itself.
-	var l, r operand
-	var err error
 	// An operand that is one predicate-free child or attribute step is
 	// built in the stack's scratch array (evalStepScratch): both operands
 	// are read within this call and nothing below keeps them (fastGeneralEq
@@ -40,8 +50,7 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 	// takes the array only when the right is a literal, which evaluates
 	// nothing while the left set is live; the right takes it when the left
 	// did not.
-	scratch := ctx != nil && ctx.ArgStack != nil
-	lScratch := false
+	scratch = ctx != nil && ctx.ArgStack != nil
 	if p, ok := n.L.(*PathExpr); ok {
 		if _, lit := n.R.(*LiteralExpr); lit && scratch {
 			if st := unionStep(p); st != nil {
@@ -72,6 +81,9 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		} else {
 			l.v, err = evalExpr(n.L, ctx)
 		}
+	} else if f := textCall(n.L); f != nil && scratch && isStringLiteral(n.R) && strFuncs[f.Local] {
+		// normalize-space(@a) = 'x': the string is read here and dropped.
+		l.v, err = f.evalToSlot(ctx, ctx.ArgStack.textSlot(len(ctx.ArgStack.buf)))
 	} else {
 		l.v, err = evalExpr(n.L, ctx)
 	}
@@ -105,17 +117,21 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+compare:
 	switch n.Kind {
 	case compNode:
 		return nodeComparison(n.Op, l.object(), r.object())
 	case compValue:
 		if n.Op == "eq" || n.Op == "ne" {
-			// @k eq 'x': one plain node and a string.
-			if l.isNodes && len(l.nodes) == 1 || r.isNodes && len(r.nodes) == 1 {
+			// @k eq 'x': one plain node and a string, or two strings.
+			if l.count() == 1 && r.count() == 1 {
 				if v, ok := plainStringGeneral(valueOpToSym(n.Op), &l, &r, ctx); ok {
 					return v, nil
 				}
 			}
+		}
+		if v, ok := typedNumbers(n.Op, &l, &r); ok {
+			return v, nil
 		}
 		n.literalAtoms(&l, &r)
 		var la, ra Item
@@ -144,13 +160,24 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 			}
 		}
 		if ctx != nil && ctx.BC10 {
-			return generalComparisonBC10Op(n.Op, &l, &r)
+			return generalComparisonBC10Op(n.Op, &l, &r, ctx)
 		}
 		if v, ok := plainStringGeneral(n.Op, &l, &r, ctx); ok {
 			return v, nil
 		}
+		if l.isNodes != r.isNodes {
+			if v, ok := plainNumberGeneral(n.Op, &l, &r); ok {
+				return v, nil
+			}
+			if v, ok := plainBoolGeneral(n.Op, &l, &r); ok {
+				return v, nil
+			}
+		}
 		n.literalAtoms(&l, &r)
 		if l.count() == 1 && r.count() == 1 {
+			if v, ok := typedNumbers(n.Op, &l, &r); ok {
+				return v, nil
+			}
 			// One item on either side: no lists of them.
 			var la, ra [1]Item
 			var ln, rn int
@@ -168,7 +195,7 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		if l.isNodes {
 			la, err = atomizeNodes(l.nodes)
 		} else {
-			la, err = Atomize(l.v)
+			la, err = atomsOf(l.v)
 		}
 		if err != nil {
 			return nil, err
@@ -176,7 +203,7 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 		if r.isNodes {
 			ra, err = atomizeNodes(r.nodes)
 		} else {
-			ra, err = Atomize(r.v)
+			ra, err = atomsOf(r.v)
 		}
 		if err != nil {
 			return nil, err
@@ -197,25 +224,58 @@ func evalCompareExpr(n *CompareExpr, ctx *Context) (Object, error) {
 // codepoint one being a plain comparison of the strings; an empty set makes
 // either operator false. The other operand is a string literal (a plain
 // string), an xs:string or xs:untypedAtomic atom (two untyped operands also
-// compare as strings), alone or as a sequence of one. ok is false for any
+// compare as strings), alone or as a sequence of one. Two such strings are
+// compared here as well. ok is false for any
 // other operands, which the general path then answers, errors included;
 // nothing here can raise one (TestPlainStringGeneralMatchesGeneral).
 func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
 	if op != "=" && op != "!=" {
 		return nil, false
 	}
-	var nodes NodeSet
-	var other Object
-	switch {
-	case l.isNodes && !r.isNodes:
-		nodes, other = l.nodes, r.v
-	case r.isNodes && !l.isNodes:
-		nodes, other = r.nodes, l.v
-	default:
-		return nil, false
+	nodes, lNodes := l.nodes, l.isNodes
+	if !lNodes { // a variable's nodes, a temporary tree above all
+		nodes, lNodes = l.v.(NodeSet)
 	}
-	s, ok := plainStringItem(other)
+	rs, rNodes := r.nodes, r.isNodes
+	if !rNodes {
+		rs, rNodes = r.v.(NodeSet)
+	}
+	var s string
+	var ok bool
+	switch {
+	case lNodes && !rNodes:
+		s, ok = plainStringItem(r.v)
+	case rNodes && !lNodes:
+		nodes = rs
+		s, ok = plainStringItem(l.v)
+	case lNodes:
+		// Two untyped values are compared as strings: one node is its string.
+		if len(nodes) == 1 {
+			nodes, rs = rs, nodes
+		}
+		if ok = len(rs) == 1 && rs[0] != nil && rs[0].Untyped(); ok {
+			s = rs[0].StringValue()
+		}
+	default:
+		// Two strings: name() = 'a'.
+		a, ok := plainStringItem(l.v)
+		if !ok {
+			return nil, false
+		}
+		b, ok := plainStringItem(r.v)
+		if !ok {
+			return plainStringList(op, nil, a, r.v, ctx)
+		}
+		same := a == b
+		if coll := ctxCollation(ctx); coll != nil {
+			same = coll(a, b) == 0
+		}
+		return same == (op == "="), true
+	}
 	if !ok {
+		if lNodes && !rNodes && len(nodes) > 0 {
+			return plainStringList(op, nodes, "", r.v, ctx)
+		}
 		return nil, false
 	}
 	for _, nd := range nodes {
@@ -236,6 +296,150 @@ func plainStringGeneral(op string, l, r *operand, ctx *Context) (Object, bool) {
 		}
 	}
 	return false, true
+}
+
+// plainStringList is plainStringGeneral for the nodes, or without any the string s,
+// and a list of strings: @code = ('a', 'b', 'c'). The pairs are taken in the order
+// of generalComparisonItems, up to the first that answers.
+func plainStringList(op string, nodes NodeSet, s string, list Object, ctx *Context) (Object, bool) {
+	seq, ok := list.(Sequence)
+	if !ok || len(seq) < 2 {
+		return nil, false
+	}
+	coll := ctxCollation(ctx)
+	eq := op == "="
+	for i := 0; i == 0 || i < len(nodes); i++ {
+		if len(nodes) > 0 {
+			nd := nodes[i]
+			if nd == nil || !nd.Untyped() {
+				return nil, false
+			}
+			s = nd.StringValue()
+		}
+		for _, it := range seq {
+			v, ok := plainStringItem(it)
+			if !ok {
+				return nil, false
+			}
+			same := v == s
+			if coll != nil {
+				same = coll(s, v) == 0
+			}
+			if same == eq {
+				return true, true
+			}
+		}
+	}
+	return false, true
+}
+
+// plainNumberGeneral answers a general comparison between a set of nodes that
+// atomize to untyped values and one number (@qty > 5) from their strings: each is
+// cast to xs:double (XPath 3.1 §3.7.2) and compared, up to the first that answers.
+// ok is false for other operands and once a string is no number, which the general
+// path then reports (TestPlainNumberGeneralMatchesGeneral).
+func plainNumberGeneral(op string, l, r *operand) (Object, bool) {
+	var nodes NodeSet
+	var f float64
+	var ok bool
+	swapped := false
+	switch {
+	case l.isNodes && !r.isNodes:
+		nodes = l.nodes
+		f, ok = plainNumber(r.v)
+	case r.isNodes && !l.isNodes:
+		nodes, swapped = r.nodes, true
+		f, ok = plainNumber(l.v)
+	}
+	if !ok {
+		return nil, false
+	}
+	for _, nd := range nodes {
+		if !NodeAtomizesUntyped(nd) {
+			return nil, false
+		}
+		a, ok := doubleOfLexical(nd.StringValue())
+		if !ok {
+			return nil, false
+		}
+		b := f
+		if swapped {
+			a, b = b, a
+		}
+		var yes bool
+		switch op {
+		case "=":
+			yes = a == b
+		case "!=":
+			yes = a != b
+		case "<":
+			yes = a < b
+		case "<=":
+			yes = a <= b
+		case ">":
+			yes = a > b
+		case ">=":
+			yes = a >= b
+		default:
+			return nil, false
+		}
+		if yes {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// plainBoolGeneral is plainNumberGeneral for a boolean and = or !=
+// (@charge = true()): the strings are cast to xs:boolean.
+func plainBoolGeneral(op string, l, r *operand) (Object, bool) {
+	nodes := l.nodes
+	b, ok := r.v.(bool)
+	if r.isNodes {
+		nodes = r.nodes
+		b, ok = l.v.(bool)
+	}
+	if !ok || l.isNodes == r.isNodes || op != "=" && op != "!=" {
+		return nil, false
+	}
+	for _, nd := range nodes {
+		if !NodeAtomizesUntyped(nd) {
+			return nil, false
+		}
+		var is bool
+		switch xmltree.TrimSpace(nd.StringValue()) {
+		case "true", "1":
+			is = true
+		case "false", "0":
+		default:
+			return nil, false
+		}
+		if (is == b) == (op == "=") {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+func isStringLiteral(e Expr) bool {
+	lit, ok := e.(*LiteralExpr)
+	if ok {
+		_, ok = lit.Val.(string)
+	}
+	return ok
+}
+
+// plainNumber is the double v, one number, is compared as with an untyped value.
+func plainNumber(v Object) (float64, bool) {
+	switch v := v.(type) {
+	case float64:
+		return v, true
+	case *Atomic:
+		if v.IsNumeric() {
+			return v.Float(), true
+		}
+	}
+	return 0, false
 }
 
 // literalAtoms puts the atom of a string literal in the place of the string,
@@ -264,6 +468,20 @@ func (l *LiteralExpr) stringAtom() Object {
 	return a
 }
 
+// atomsOf is Atomize for one who only reads the atoms: those of a sequence of atoms
+// are the sequence itself.
+func atomsOf(v Object) ([]Item, error) {
+	if seq, ok := v.(Sequence); ok {
+		for _, it := range seq {
+			if _, ok := it.(*Atomic); !ok {
+				return Atomize(v)
+			}
+		}
+		return seq, nil
+	}
+	return Atomize(v)
+}
+
 // atom is atomizeOperand of an operand.
 func (o *operand) atom() (Item, int, error) {
 	if o.isNodes {
@@ -280,7 +498,7 @@ func plainStringItem(o Object) (string, bool) {
 	case string:
 		return v, true
 	case *Atomic:
-		if v.T == XSstring || v.T == XSuntypedAtomic {
+		if isStringType(v.T) || v.T == XSuntypedAtomic {
 			return v.Lexical(), true
 		}
 	case Sequence:
@@ -327,14 +545,6 @@ func (o *operand) at(i int) Item {
 		return o.nodes[i]
 	}
 	return itemAt(o.v, i)
-}
-
-// nodeSet is ToNodeSet of the operand.
-func (o *operand) nodeSet() (NodeSet, bool) {
-	if o.isNodes {
-		return o.nodes, true
-	}
-	return ToNodeSet(o.v)
 }
 
 // rangeComparison evaluates a general comparison one of whose operands is a
@@ -386,7 +596,7 @@ func rangeComparison(n *CompareExpr, ctx *Context) (Object, bool, error) {
 		case a.T == XSuntypedAtomic:
 			c, cerr := CastTo(a, XSdouble)
 			if cerr != nil {
-				return nil, false, fmt.Errorf("err:FORG0001: %v", cerr)
+				return nil, false, castFailed(cerr)
 			}
 			vals = append(vals, c)
 		default:
@@ -548,7 +758,7 @@ func nodeComparison(op string, l, r Object) (Object, error) {
 	}
 	switch op {
 	case "is":
-		return a == b, nil
+		return sameNode(a, b), nil
 	case "<<":
 		return before(a, b), nil
 	case ">>":
@@ -564,11 +774,11 @@ func valueComparisonAtoms(op string, la Item, ln int, ra Item, rn int, ctx *Cont
 		return emptySeq, nil
 	}
 	if ln > 1 || rn > 1 {
-		return nil, fmt.Errorf("err:XPTY0004: value comparison operand is not a singleton")
+		return nil, fmt.Errorf("err:XPTY0004: an operand of %q is a sequence of %d items", op, max(ln, rn))
 	}
 	a0, b0 := la.(*Atomic), ra.(*Atomic)
 	if err := cmpTypeError(valueOpToSym(op), a0, b0); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("err:XPTY0004: %s and %s are not comparable with %s", a0.T, b0.T, op) // (as it is written)
 	}
 	cmp, ok := atomicCompareColl(a0, b0, ctxCollation(ctx))
 	if !ok {
@@ -755,13 +965,13 @@ func coerceGeneralErr(a, b *Atomic, ctx *Context) ([2]*Atomic, error) {
 	case au:
 		c, err := castUntyped(a, b)
 		if err != nil {
-			return [2]*Atomic{a, b}, fmt.Errorf("err:FORG0001: %v", err)
+			return [2]*Atomic{a, b}, castFailed(err)
 		}
 		return [2]*Atomic{c, b}, nil
 	case bu:
 		c, err := castUntyped(b, a)
 		if err != nil {
-			return [2]*Atomic{a, b}, fmt.Errorf("err:FORG0001: %v", err)
+			return [2]*Atomic{a, b}, castFailed(err)
 		}
 		return [2]*Atomic{a, c}, nil
 	}
@@ -999,127 +1209,193 @@ func applyCmpOp(op string, cmp int) Object {
 
 var _ = xmltree.KindElement
 
-// --- XSLT 1.0 backwards-compatible general comparison (XPath 1.0 §3.4) -----
+// --- general comparison in XPath 1.0 compatibility mode (XPath 3.1 §3.7.2) --
+
+// generalComparisonBC10Op is a general comparison under ctx.BC10 (an
+// [xsl:]version below 2.0, see internal/xslt's inBackwardsCompatScope), by the
+// rules of XPath 3.1 §3.7.2 in their order: a single xs:boolean makes the other
+// operand its effective boolean value; then both are atomized; <, <=, > and >=
+// compare every item as an xs:double (fn:number); and so do = and != where one
+// item of a pair is numeric. A string is compared with anything else as a
+// string, any other pair as without the mode.
 //
-// A general comparison under BC10 (XSLT's own [xsl:]version<2.0, wired
-// through xpath.Context.BC10 — see internal/xslt's inBackwardsCompatScope)
-// reverts to the exact XPath 1.0 rule table instead of XPath 2.0+'s typed
-// atomization/untypedAtomic-coercion rules, but keeps 1.0's own EXISTENTIAL
-// semantics over a multi-item operand (backwards-033: a 5-item integer
-// sequence general-compared against a 5-item string sequence still checks
-// every pair, not just the first of each) — so the top level is the same
-// nested loop generalComparisonItems uses, over the two operands'
-// unatomized items (a bare item may still be a node — an RTF/copied
-// fragment — which is why the PER-PAIR rule below is what actually branches
-// on kind, not a whole-operand classification).
-func generalComparisonBC10Op(op string, l, r *operand) (Object, error) {
-	// A node-set — EMPTY included — compared against a boolean is
-	// boolean(node-set) op otherBoolean, checked before the existential loop
-	// below because an empty node-set contributes no items to it at all, and
-	// existing over zero pairs would wrongly report "no match" instead of
-	// the definite value boolean(()) = false demands (backwards-045's own
-	// b1: $s/j, no "j" children anywhere, = false() is true).
-	if ln, ok := l.nodeSet(); ok && bc10OperandIsBoolean(r) {
-		return bc10BoolCompare(op, len(ln) > 0, ToBool(r.object())), nil
+// This is not quite XPath 1.0, and is not meant to be: true() > number('0.5')
+// is false (H.3.1).
+func generalComparisonBC10Op(op string, l, r *operand, ctx *Context) (Object, error) {
+	// One number against one item (below, without their atoms).
+	if x, ok := bc10Num(l); ok {
+		if y, ok := bc10One(r); ok {
+			return bc10NumCompare(op, x, y), nil
+		}
+	} else if y, ok := bc10Num(r); ok {
+		if x, ok := bc10One(l); ok {
+			return bc10NumCompare(op, x, y), nil
+		}
 	}
-	if rn, ok := r.nodeSet(); ok && bc10OperandIsBoolean(l) {
-		return bc10BoolCompare(bc10FlipOp(op), len(rn) > 0, ToBool(l.object())), nil
+	lb, lIsBool := bc10Boolean(l)
+	rb, rIsBool := bc10Boolean(r)
+	if lIsBool || rIsBool {
+		var err error
+		if !lIsBool {
+			lb, err = EffectiveBoolErr(l.object())
+		} else if !rIsBool {
+			rb, err = EffectiveBoolErr(r.object())
+		}
+		if err != nil {
+			return nil, err
+		}
+		return bc10BoolCompare(op, lb, rb), nil
 	}
-	nl, nr := l.count(), r.count()
-	for i := 0; i < nl; i++ {
-		li := l.at(i)
-		for j := 0; j < nr; j++ {
-			if bc10ItemCompare(op, li, r.at(j)) {
-				return true, nil
+	if v, ok := plainStringGeneral(op, l, r, ctx); ok {
+		return v, nil
+	}
+	equality := op == "=" || op == "!="
+	if (!equality || l.count() == 1 && bc10IsNumber(l.at(0)) || r.count() == 1 && bc10IsNumber(r.at(0))) && bc10Plain(l) && bc10Plain(r) {
+		return bc10AnyNumbers(op, l, r), nil // the usual operands, without their atoms
+	}
+	la, err := Atomize(l.object())
+	if err != nil {
+		return nil, err
+	}
+	ra, err := Atomize(r.object())
+	if err != nil {
+		return nil, err
+	}
+	for i := range la {
+		for j := range ra {
+			a, b := la[i:i+1], ra[j:j+1]
+			var hit bool
+			if !equality || a[0].(*Atomic).IsNumeric() || b[0].(*Atomic).IsNumeric() {
+				hit = bc10NumCompare(op, bc10Number(a[0]), bc10Number(b[0]))
+			} else {
+				// A string against anything else is a comparison of strings.
+				x, y := a[0].(*Atomic), b[0].(*Atomic)
+				if isStringType(x.T) && !isStringType(y.T) && y.T != XSuntypedAtomic {
+					b = Sequence{NewString(y.Lexical())}
+				} else if isStringType(y.T) && !isStringType(x.T) && x.T != XSuntypedAtomic {
+					a = Sequence{NewString(x.Lexical())}
+				}
+				var v Object
+				if v, err = generalComparisonItems(op, a, b, ctx); err == nil {
+					hit = v.(bool)
+				}
+			}
+			if err != nil || hit {
+				return hit, err
 			}
 		}
 	}
 	return false, nil
 }
 
-// bc10OperandIsBoolean reports whether o's first item (BC10's lenient,
-// first-item classification, matching every other conversion in this file)
-// is boolean-kind.
-func bc10OperandIsBoolean(o *operand) bool {
-	if o.count() == 0 {
-		return false
+// bc10Num returns the value of an operand that is one number.
+func bc10Num(o *operand) (float64, bool) {
+	switch v := o.v.(type) {
+	case float64:
+		return v, true
+	case *Atomic:
+		if v.IsNumeric() {
+			return v.Float(), true
+		}
 	}
-	return bc10ItemKind(o.at(0)) == "bool"
+	return 0, false
 }
 
-// bc10ItemCompare implements the XPath 1.0 rule table (§3.4) for one pair of
-// items: two nodes compare via their string-values (recursively — neither is
-// a node any more, so = /!= do string equality and the relational operators
-// number-convert, per the "otherwise" bucket below); a node paired with a
-// boolean/number/string scalar converts the node's string-value through
-// THAT scalar's own kind; two scalars apply boolean-priority for =/!=
-// (boolean beats number beats string: 'false' = true() converts BOTH SIDES
-// to boolean, giving true, since a non-empty string is always boolean-true)
-// and always-numeric comparison for the relational operators, unconditional
-// regardless of operand type ('10' > '2' is true: number('10')=10 >
-// number('2')=2).
-func bc10ItemCompare(op string, li, ri Item) bool {
-	ln, lIsNode := li.(*xmltree.Node)
-	rn, rIsNode := ri.(*xmltree.Node)
-	switch {
-	case lIsNode && rIsNode:
-		return bc10CompareStrings(op, nodeStringValue(ln), nodeStringValue(rn))
-	case lIsNode:
-		return bc10NodeVsItem(op, ln, ri)
-	case rIsNode:
-		return bc10NodeVsItem(bc10FlipOp(op), rn, li)
+// bc10One is bc10Number of an operand that is one number or one plain node.
+func bc10One(o *operand) (float64, bool) {
+	if !o.isNodes {
+		return bc10Num(o)
 	}
-	return bc10ScalarCompare(op, li, ri)
+	if len(o.nodes) != 1 || o.nodes[0] == nil || o.nodes[0].RealItem() != nil || !o.nodes[0].Untyped() {
+		return 0, false
+	}
+	return doubleOrNaN(o.nodes[0].StringValue()), true
 }
 
-// bc10NodeVsItem compares a single node against a non-node item, converting
-// the node's string-value through the OTHER item's own kind. A lone node is
-// always boolean-true (matching boolean(node-set) for any NON-EMPTY
-// node-set — an empty one never reaches here, since it contributes no items
-// to the existential loop above at all).
-func bc10NodeVsItem(op string, n *xmltree.Node, other Item) bool {
-	switch bc10ItemKind(other) {
-	case "bool":
-		return bc10BoolCompare(op, true, ToBool(other))
-	case "number":
-		return bc10NumCompare(op, ToNumber(nodeStringValue(n)), ToNumber(other))
-	default:
-		return bc10CompareStrings(op, nodeStringValue(n), ToString(other))
+// bc10Boolean returns the value of an operand that is a single xs:boolean.
+func bc10Boolean(o *operand) (value, ok bool) {
+	if o.isNodes || o.count() != 1 {
+		return false, false
 	}
+	switch v := o.at(0).(type) {
+	case bool:
+		return v, true
+	case *Atomic:
+		if v.T == XSboolean {
+			return ToBool(v), true
+		}
+	}
+	return false, false
 }
 
-// bc10ScalarCompare implements the "neither operand is a node" bucket for one
-// pair of items: boolean priority for =/!=, unconditional numeric comparison
-// otherwise.
-func bc10ScalarCompare(op string, li, ri Item) bool {
-	if op == "=" || op == "!=" {
-		lk, rk := bc10ItemKind(li), bc10ItemKind(ri)
+// bc10Number is fn:number of an atomic item or an untyped node.
+func bc10Number(it Item) float64 {
+	switch v := it.(type) {
+	case float64, bool:
+		return ToNumber(v)
+	case string:
+		return doubleOrNaN(v)
+	case *xmltree.Node:
+		return doubleOrNaN(v.StringValue())
+	case *Atomic:
 		switch {
-		case lk == "bool" || rk == "bool":
-			return bc10BoolCompare(op, ToBool(li), ToBool(ri))
-		case lk == "number" || rk == "number":
-			return bc10NumCompare(op, ToNumber(li), ToNumber(ri))
+		case v.IsNumeric():
+			return v.Float()
+		case v.T == XSboolean:
+			return ToNumber(ToBool(v))
+		case v.T == XSuntypedAtomic, isStringType(v.T):
+			return doubleOrNaN(v.Lexical())
 		}
-		ls, rs := ToString(li), ToString(ri)
-		if op == "=" {
-			return ls == rs
-		}
-		return ls != rs
 	}
-	return bc10NumCompare(op, ToNumber(li), ToNumber(ri))
+	return math.NaN()
 }
 
-// bc10CompareStrings compares two already-stringified operands: = and != as
-// strings, the relational operators numerically (both sides are plain
-// strings here, never boolean-typed, so no boolean priority applies).
-func bc10CompareStrings(op, a, b string) bool {
-	switch op {
-	case "=":
-		return a == b
-	case "!=":
-		return a != b
+func doubleOrNaN(s string) float64 {
+	if f, ok := doubleOfLexical(s); ok {
+		return f
 	}
-	return bc10NumCompare(op, ToNumber(a), ToNumber(b))
+	return math.NaN()
+}
+
+// bc10Plain reports whether bc10Number reads o's items as they are: atomic
+// items and nodes without a type.
+func bc10Plain(o *operand) bool {
+	for i, n := 0, o.count(); i < n; i++ {
+		switch v := o.at(i).(type) {
+		case *xmltree.Node:
+			if v == nil || !v.Untyped() {
+				return false
+			}
+		case *Atomic, string, float64, bool:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// bc10AnyNumbers compares as numbers every item of l with every item of r.
+func bc10AnyNumbers(op string, l, r *operand) bool {
+	nr := r.count()
+	for i, nl := 0, l.count(); i < nl && nr > 0; i++ {
+		x := bc10Number(l.at(i))
+		for j := 0; j < nr; j++ {
+			if bc10NumCompare(op, x, bc10Number(r.at(j))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func bc10IsNumber(it Item) bool {
+	switch v := it.(type) {
+	case float64:
+		return true
+	case *Atomic:
+		return v.IsNumeric()
+	}
+	return false
 }
 
 // bc10NumCompare compares two float64s per IEEE 754 — Go's own NaN semantics
@@ -1155,42 +1431,6 @@ func bc10BoolCompare(op string, a, b bool) bool {
 		bf = 1
 	}
 	return bc10NumCompare(op, af, bf)
-}
-
-// bc10FlipOp swaps the operand order for a relational operator (used when
-// the node-set operand is the RIGHT-hand side); = and != are symmetric.
-func bc10FlipOp(op string) string {
-	switch op {
-	case "<":
-		return ">"
-	case ">":
-		return "<"
-	case "<=":
-		return ">="
-	case ">=":
-		return "<="
-	}
-	return op
-}
-
-// bc10ItemKind classifies a single general-comparison item as "bool",
-// "number" or "string" per XPath 1.0's three-way object model (a node is
-// handled by the caller before this is ever consulted).
-func bc10ItemKind(it Item) string {
-	switch v := it.(type) {
-	case bool:
-		return "bool"
-	case float64:
-		return "number"
-	case *Atomic:
-		if v.T == XSboolean {
-			return "bool"
-		}
-		if v.IsNumeric() {
-			return "number"
-		}
-	}
-	return "string"
 }
 
 // generateIDComparison answers generate-id(A) = generate-id(B) (and !=, eq,
@@ -1234,7 +1474,7 @@ func generateIDComparison(n *CompareExpr, ctx *Context) (Object, bool) {
 // function would do anything else.
 func generateIDNode(fc *FuncCall, ctx *Context) (n *xmltree.Node, empty, ok bool) {
 	if len(fc.Args) == 0 {
-		if ctx.Node == nil {
+		if ctx.Node == nil || ctx.Node.SynthCtx() { // no node: the function's error
 			return nil, false, false
 		}
 		return ctx.Node, false, true
@@ -1282,4 +1522,68 @@ func sameGenerateID(a, b *xmltree.Node) bool {
 		return false
 	}
 	return !aNS || a.Local() == b.Local()
+}
+
+// typedNumbers answers a value or general comparison of one node that is annotated
+// as an xs:integer or xs:decimal with another such node or a number of these types,
+// @qty le 9 in a schema's assertion, from what is written: no atom is made. ok is
+// false for anything else, for errors too (TestTypedNumbersMatchAtoms).
+func typedNumbers(op string, l, r *operand) (Object, bool) {
+	if !l.isNodes && !r.isNodes {
+		return nil, false
+	}
+	lm, ls, ok := l.decimal()
+	if !ok {
+		return nil, false
+	}
+	rm, rs, ok := r.decimal()
+	if !ok {
+		return nil, false
+	}
+	if max(ls, rs) >= len(pow10i64) {
+		return nil, false
+	}
+	if ls < rs {
+		lm, ok = mulInt64(lm, pow10i64[rs-ls])
+	} else if rs < ls {
+		rm, ok = mulInt64(rm, pow10i64[ls-rs])
+	}
+	if !ok {
+		return nil, false
+	}
+	return compared(op, lm, rm), true
+}
+
+// decimal is the operand's one value, m / 10^s, if it is an integer or decimal.
+func (o *operand) decimal() (m int64, s int, ok bool) {
+	if !o.isNodes {
+		a, _ := o.v.(*Atomic)
+		if a == nil {
+			return 0, 0, false
+		}
+		if a.T == XSdecimal {
+			return a.decFast()
+		}
+		if a.T != XSinteger {
+			return 0, 0, false
+		}
+		m, ok = a.intFast()
+		return m, 0, ok
+	}
+	if len(o.nodes) != 1 {
+		return 0, 0, false
+	}
+	n := o.nodes[0]
+	if n == nil || n.TypeAnno() == 0 || n.RealItem() != nil || n.Nilled() || n.ListTyped() {
+		return 0, 0, false
+	}
+	t := AtomType(n.TypeAnno())
+	if t != XSdecimal && !isIntegerType(t) {
+		return 0, 0, false
+	}
+	m, s, ok = plainDecimal(xmltree.TrimSpace(n.StringValue()))
+	if ok && t != XSdecimal {
+		ok = s == 0 && (t == XSinteger || int64InRange(m, t))
+	}
+	return m, s, ok
 }

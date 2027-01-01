@@ -152,3 +152,99 @@ func (s *Schema) defaultedAttrs(ic *identityConstraint, a *fieldAttrs, target *x
 	}
 	return seen[0].u, len(seen), nil
 }
+
+// fieldStep is a field that is one name, an attribute or child element of the target:
+// what nearly every field is. Its nodes are found without evaluating an expression.
+type fieldStep struct {
+	kind xmltree.Kind // KindAttribute or KindElement; else the field is something else
+	name xname
+}
+
+// fieldStepOf reads a field's XPath, which validateIdentityXPath has accepted;
+// defNS is the namespace of an element name without a prefix.
+func fieldStepOf(expr string, node *xmltree.Node, defNS string) fieldStep {
+	p := strings.TrimPrefix(strings.Join(xmlFields(expr), ""), "./")
+	st := fieldStep{kind: xmltree.KindElement, name: xname{Space: defNS}}
+	name, attr := strings.CutPrefix(p, "@")
+	if !attr {
+		if name, attr = strings.CutPrefix(p, "attribute::"); !attr {
+			name = strings.TrimPrefix(p, "child::")
+		}
+	}
+	if attr {
+		st = fieldStep{kind: xmltree.KindAttribute}
+	}
+	if prefix, local, ok := strings.Cut(name, ":"); ok {
+		if !xmltree.IsNCName(prefix) { // .//p:a, a|p:b
+			return fieldStep{}
+		}
+		st.name.Space, _ = node.LookupPrefix(prefix)
+		name = local
+	}
+	if !xmltree.IsNCName(name) { // *, ., several steps or paths
+		return fieldStep{}
+	}
+	st.name.Local = name
+	return st
+}
+
+// fieldNodes gives the nodes field fi of ic selects from target, like evalNodes.
+func (s *Schema) fieldNodes(ic *identityConstraint, fi int, target *xmltree.Node) ([]*xmltree.Node, error) {
+	sc := s.scratchSpace()
+	st := &ic.steps[fi]
+	if sc == nil || st.kind != xmltree.KindAttribute && st.kind != xmltree.KindElement {
+		return s.evalNodes(ic, ic.fields[fi], target, ic.fieldNS[fi], true)
+	}
+	from := target.Attrs
+	if st.kind == xmltree.KindElement {
+		from = target.Children
+	}
+	out := sc.field[:0]
+	for _, n := range from {
+		if n.Kind == st.kind && n.Local() == st.name.Local && n.Space() == st.name.Space {
+			out = append(out, n)
+		}
+	}
+	sc.field = out
+	return out, nil
+}
+
+// childPathOf gives the names of a selector that is a path of child elements, a/b,
+// and nil for every other one.
+func childPathOf(expr string, node *xmltree.Node, defNS string) []xname {
+	p := strings.TrimPrefix(strings.Join(xmlFields(expr), ""), "./")
+	var out []xname
+	for step := range strings.SplitSeq(p, "/") {
+		st := fieldStepOf(step, node, defNS)
+		if st.kind != xmltree.KindElement {
+			return nil
+		}
+		out = append(out, st.name)
+	}
+	return out
+}
+
+// selected gives the targets of ic below el, in document order, in an array that the
+// next call uses again.
+func (s *Schema) selected(ic *identityConstraint, el *xmltree.Node) ([]*xmltree.Node, error) {
+	sc := s.scratchSpace()
+	if sc == nil || ic.path == nil {
+		return s.evalNodes(ic, ic.selector, el, ic.selNS, false)
+	}
+	sc.targets = appendPath(sc.targets[:0], el, ic.path)
+	return sc.targets, nil
+}
+
+func appendPath(out []*xmltree.Node, el *xmltree.Node, path []xname) []*xmltree.Node {
+	for _, n := range el.Children {
+		if n.Kind != xmltree.KindElement || n.Local() != path[0].Local || n.Space() != path[0].Space {
+			continue
+		}
+		if len(path) == 1 {
+			out = append(out, n)
+		} else {
+			out = appendPath(out, n, path[1:])
+		}
+	}
+	return out
+}

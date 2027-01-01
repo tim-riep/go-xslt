@@ -3,7 +3,6 @@ package xpath
 import (
 	"fmt"
 	"math"
-	"sort"
 )
 
 // This file implements the "maparray" family: additional map: and array:
@@ -77,12 +76,16 @@ func maMapFind(c *Context, a []Object) (Object, error) {
 // 1-based; $start in 1..size+1; $length defaults to size-start+1.
 func maArraySubarray(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
-	m := ar.Members()
-	start := int(maRound(ToNumber(arg(a, 1))))
-	length := len(m) - start + 1
+	size := ar.Size()
+	start := sqToInt(arg(a, 1))
+	length := size - start + 1
 	if arg(a, 2) != nil {
-		length = int(maRound(ToNumber(arg(a, 2))))
+		length = sqToInt(arg(a, 2))
 	}
+	if start == 1 && size >= arrayPutMin && length <= size && 2*length >= size {
+		return ar.first(length), nil
+	}
+	m := ar.Members()
 	if start < 1 || start > len(m)+1 {
 		return nil, fmt.Errorf("err:FOAY0001: subarray start %d out of bounds", start)
 	}
@@ -93,21 +96,44 @@ func maArraySubarray(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FOAY0001: subarray range out of bounds")
 	}
 	part := m[start-1 : start-1+length : start-1+length]
-	if 2*length < len(m) {
+	if length <= arrayShareMin || 8*length < len(m) {
 		// (A small part of a large array does not keep it alive.)
-		part = append([]Object{}, part...)
+		out := newArray(length)
+		copy(out.members, part)
+		return out, nil
 	}
 	return NewArray(part), nil
 }
+
+// arrayShareMin is the size up to which a part of an array is a copy.
+const arrayShareMin = 8
 
 // maArrayRemove implements array:remove($a, $positions). $positions may be a
 // sequence of integer positions to drop (1-based).
 func maArrayRemove(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
+	if one, ok := arg(a, 1).(*Atomic); ok && ar.Size() >= arrayPutMin && sqToInt(one) == ar.Size() {
+		return ar.first(ar.Size() - 1), nil
+	}
 	m := ar.Members()
 	drop := map[int]bool{}
+	if one, ok := arg(a, 1).(*Atomic); ok {
+		if p := sqToInt(one); p >= 1 && p <= len(m) {
+			switch {
+			case len(m) <= arrayShareMin:
+			case p == 1: // (as array:tail)
+				return NewArray(m[1:]), nil
+			case p == len(m):
+				return NewArray(m[: p-1 : p-1]), nil
+			}
+			out := newArray(len(m) - 1)
+			copy(out.members, m[:p-1])
+			copy(out.members[p-1:], m[p:])
+			return out, nil
+		}
+	}
 	for _, it := range Items(arg(a, 1)) {
-		p := int(maRound(itemNumber(it)))
+		p := sqToInt(it)
 		if p < 1 || p > len(m) {
 			return nil, fmt.Errorf("err:FOAY0001: remove position %d out of bounds", p)
 		}
@@ -127,34 +153,30 @@ func maArrayRemove(c *Context, a []Object) (Object, error) {
 // which may itself be a sequence). $position out of range is FOAY0001.
 func maArrayPut(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
-	m := ar.Members()
-	p := int(maRound(itemNumber(firstItem(arg(a, 1)))))
-	if p < 1 || p > len(m) {
-		return nil, fmt.Errorf("err:FOAY0001: put position %d out of bounds (1..%d)", p, len(m))
+	p := sqToInt(firstItem(arg(a, 1)))
+	if p < 1 || p > ar.Size() {
+		return nil, fmt.Errorf("err:FOAY0001: put position %d out of bounds (1..%d)", p, ar.Size())
 	}
-	out := make([]Object, len(m))
-	copy(out, m)
-	out[p-1] = arg(a, 2)
-	return NewArray(out), nil
+	return ar.Put(p, arg(a, 2)), nil
 }
 
 // maArrayInsertBefore implements array:insert-before($a, $position, $member).
 // $position in 1..size+1; the new member is inserted before that position.
 func maArrayInsertBefore(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
-	m := ar.Members()
-	pos := int(maRound(ToNumber(arg(a, 1))))
-	if pos < 1 || pos > len(m)+1 {
-		return nil, fmt.Errorf("err:FOAY0001: insert position %d out of bounds", pos)
-	}
-	if pos == len(m)+1 {
+	pos := sqToInt(arg(a, 1))
+	if pos == ar.Size()+1 {
 		return ar.Append(arg(a, 2)), nil
 	}
-	out := make([]Object, 0, len(m)+1)
-	out = append(out, m[:pos-1]...)
-	out = append(out, arg(a, 2))
-	out = append(out, m[pos-1:]...)
-	return NewArray(out), nil
+	m := ar.Members()
+	if pos < 1 || pos > len(m) {
+		return nil, fmt.Errorf("err:FOAY0001: insert position %d out of bounds", pos)
+	}
+	out := newArray(len(m) + 1)
+	copy(out.members, m[:pos-1])
+	out.members[pos-1] = arg(a, 2)
+	copy(out.members[pos:], m[pos-1:])
+	return out, nil
 }
 
 // maArrayHead implements array:head($a) -> the first member.
@@ -180,11 +202,11 @@ func maArrayTail(c *Context, a []Object) (Object, error) {
 func maArrayReverse(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
 	m := ar.Members()
-	out := make([]Object, len(m))
+	out := newArray(len(m))
 	for i := range m {
-		out[len(m)-1-i] = m[i]
+		out.members[len(m)-1-i] = m[i]
 	}
-	return NewArray(out), nil
+	return out, nil
 }
 
 // maArrayFilter implements array:filter($a, $f) keeping members for which the
@@ -207,7 +229,9 @@ func maArrayFilter(c *Context, a []Object) (Object, error) {
 		// returns a string).
 		b, ok := singleBoolean(r)
 		if !ok {
-			return nil, fmt.Errorf("err:XPTY0004: array:filter predicate must return xs:boolean")
+			if b, err = convertedBoolean(r, "array:filter"); err != nil {
+				return nil, err
+			}
 		}
 		if b {
 			out = append(out, m)
@@ -284,17 +308,20 @@ func maArraySort(c *Context, a []Object) (Object, error) {
 	ar := arrayParam(a, 0)
 	var keyFn *Function
 	if len(a) > 2 && arg(a, 2) != nil {
-		keyFn, _ = asFunc(a[2])
+		var err error
+		if keyFn, err = maFuncArg(a, 2, 1); err != nil {
+			return nil, err
+		}
 	}
 	// $collation (2nd argument) orders string-family keys; nil keeps the
 	// codepoint comparison (fn-function-lookup-800: array:sort#2 caseblind).
-	var coll func(x, y string) int
-	if len(a) > 1 && !numIsEmpty(arg(a, 1)) {
-		c, err := collationArg(arg(a, 1))
-		if err != nil {
-			return nil, err
-		}
-		coll = c
+	var uri Object
+	if len(a) > 1 {
+		uri = arg(a, 1)
+	}
+	coll, collKeys, err := sortCollation(c, uri)
+	if err != nil {
+		return nil, err
 	}
 	members := ar.Members()
 	// Precompute each member's atomized sort key, propagating any key-function
@@ -316,23 +343,9 @@ func maArraySort(c *Context, a []Object) (Object, error) {
 		}
 		keys[i] = atoms
 	}
-	idx := make([]int, len(members))
-	for i := range idx {
-		idx[i] = i
-	}
-	var sortErr error
-	sort.SliceStable(idx, func(i, j int) bool {
-		cmp, err := maKeySeqCompareColl(keys[idx[i]], keys[idx[j]], coll)
-		if err != nil {
-			if sortErr == nil {
-				sortErr = err
-			}
-			return false
-		}
-		return cmp < 0
-	})
-	if sortErr != nil {
-		return nil, sortErr
+	idx, err := sortedPlaces(keys, coll, collKeys)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]Object, len(members))
 	for i, k := range idx {
@@ -375,16 +388,16 @@ func maKeySeqCompareColl(a, b []Item, coll func(x, y string) int) (int, error) {
 
 // maKeyCompare orders two atomic sort-key items with fn:sort semantics: NaN
 // (and the empty sequence, handled by the caller) sorts least, numeric keys
-// compare numerically, string-family keys by codepoint, and a mixed numeric/
-// non-numeric pair is XPTY0004.
+// compare numerically, string-family keys by codepoint, and a pair the
+// operator lt does not compare is XPTY0004.
 func maKeyCompare(x, y Item) (int, error) {
 	ax, okx := x.(*Atomic)
 	ay, oky := y.(*Atomic)
 	if !okx || !oky {
 		return 0, fmt.Errorf("err:XPTY0004: sort key must be atomic")
 	}
-	xn := ax.IsNumeric() && math.IsNaN(ax.Float())
-	yn := ay.IsNumeric() && math.IsNaN(ay.Float())
+	xn := (ax.T == XSdouble || ax.T == XSfloat) && math.IsNaN(ax.Float())
+	yn := (ay.T == XSdouble || ay.T == XSfloat) && math.IsNaN(ay.Float())
 	if xn || yn {
 		switch {
 		case xn && yn:
@@ -395,7 +408,7 @@ func maKeyCompare(x, y Item) (int, error) {
 			return 1, nil
 		}
 	}
-	if ax.IsNumeric() != ay.IsNumeric() {
+	if same := ax.T == ay.T && (ax.T == XSstring || ax.T == XSuntypedAtomic || ax.T == XSinteger); !same && cmpTypeError("<", ax, ay) != nil {
 		return 0, fmt.Errorf("err:XPTY0004: incomparable sort keys")
 	}
 	cmp, ok := atomicCompare(ax, ay)
@@ -403,12 +416,4 @@ func maKeyCompare(x, y Item) (int, error) {
 		return 0, fmt.Errorf("err:XPTY0004: incomparable sort keys")
 	}
 	return cmp, nil
-}
-
-// maRound rounds half away from zero, matching xs:integer coercion of a number.
-func maRound(f float64) float64 {
-	if f < 0 {
-		return math.Ceil(f - 0.5)
-	}
-	return math.Floor(f + 0.5)
 }

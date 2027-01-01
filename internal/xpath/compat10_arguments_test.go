@@ -43,7 +43,7 @@ func TestCompat10Arguments(t *testing.T) {
 		{"substring('abc', (2, 9), ('1', '7'))", "xs:string b|"},
 		{"substring('abc', ())", "xs:string |"},
 		{"math:pow('2', (3, 4))", "xs:double 8|"},
-		{"math:sqrt(())", "xs:double NaN|"},
+		{"math:sqrt(())", ""},
 		{"math:sqrt('x')", "xs:double NaN|"},
 		{"matches('a', ())", "xs:boolean true|"},
 		{"replace('a', 'a', ())", "xs:string |"},
@@ -63,7 +63,7 @@ func TestCompat10Arguments(t *testing.T) {
 		{"translate(123, 2, 4)", "xs:string 143|"},
 		{"string-length(1234)", "xs:integer 4|"},
 		{"compare(12, '12')", "xs:integer 0|"},
-		{"compare((), '12')", "xs:integer -1|"},
+		{"compare((), '12')", ""},
 		{"matches(12, 2)", "xs:boolean true|"},
 		{"replace(121, 1, 3)", "xs:string 323|"},
 		{"string-join(('a', 'b'), 1)", "xs:string a1b|"},
@@ -99,30 +99,37 @@ func TestCompat10StaticCallsOnly(t *testing.T) {
 		{"concat(//a, ?)('z')", "!XPTY0004"},
 		{"math:sqrt('4')", "xs:double 2|"},
 		{"math:sqrt#1('4')", "!XPTY0004"},
-		{"compare((), '12')", "xs:integer -1|"},
-		{"compare#2((), '12')", ""},
+		{"compare((12, 'x'), '12')", "xs:integer 0|"},
+		{"compare#2((12, 'x'), '12')", "!XPTY0004"},
 		{"upper-case#1('a')", "xs:string A|"},
 	})
 }
 
-// TestCompat10EmptyArguments: where xs:string or xs:string? is expected the
-// value V is "effectively replaced by fn:string(V)", which is "" for the empty
-// sequence, and where xs:double? is, by fn:number(V), which is NaN.
+// TestCompat10EmptyArguments: only "an argument that is not of the expected
+// type" is converted (XPath 3.1 §3.1.5.2), and the empty sequence is of the
+// type xs:string? or xs:double?. Where exactly one string or number is asked
+// for, it becomes fn:string(()) or fn:number(()).
 func TestCompat10EmptyArguments(t *testing.T) {
-	specCheck(t, true, []specCase{
-		{"resolve-uri((), 'http://a/b')", "xs:anyURI http://a/b|"},
-		{"parse-xml(())", "!FODC0006"},
-		{"parse-json(())", "!FOJS0001"},
-		{"codepoint-equal((), '')", "xs:boolean true|"},
-		{"upper-case(())", "xs:string |"},
-		{"concat((), 'a')", "xs:string a|"},
-		{"math:exp(())", "xs:double NaN|"},
-		{"count(node-name(()))", "xs:integer 0|"},
-	})
-	specCheck(t, false, []specCase{
+	both := []specCase{
 		{"resolve-uri((), 'http://a/b')", ""},
 		{"parse-xml(())", ""},
+		{"codepoint-equal((), '')", ""},
 		{"math:exp(())", ""},
+		{"upper-case(())", "xs:string |"},
+		{"concat((), 'a')", "xs:string a|"},
+		{"count(node-name(()))", "xs:integer 0|"},
+		{"format-date(xs:date('2006-03-01'), '[MNn]', 'en', (), ())", "xs:string March|"},
+	}
+	specCheck(t, true, both)
+	specCheck(t, false, both)
+	specCheck(t, true, []specCase{
+		{"translate('abc', (), 'x')", "xs:string abc|"},
+		{"tokenize('a b', (), '')", "!FORX0003"},
+		{"substring('abc', ())", "xs:string |"},
+	})
+	specCheck(t, false, []specCase{
+		{"translate('abc', (), 'x')", "!XPTY0004"},
+		{"substring('abc', ())", "!XPTY0004"},
 	})
 }
 

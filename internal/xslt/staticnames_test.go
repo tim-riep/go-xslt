@@ -30,7 +30,11 @@ func TestUndeclaredNamesAreStaticErrors(t *testing.T) {
 		{"(function($a) { 1 }, $a)", "XPST0008"}, {"(function($a) { }, $a)", "XPST0008"},
 		{"p:x", "XPST0081"}, {"p:x()", "XPST0081"}, {"$p:x", "XPST0081"}, {"*[p:x]", "XPST0081"}, {"@p:*", "XPST0081"}, {"self::p:*", "XPST0081"},
 		{"element(p:x)", "XPST0081"}, {"1 instance of p:t", "XPST0081"}, {"1 instance of math:t", "XPST0051"},
+		{"element(*, t)", "XPST0008"}, {"attribute(a, f:t)", "XPST0008"}, {"document-node(element(a, f:t?))", "XPST0008"},
+		{"element(, xs:string)", "XPST0003"}, {". instance of element(*, xs:untyped), attribute(*, xs:anySimpleType)", ""},
 		{"f:one(1), f:one#1, g:one(1), Q{urn:f}one(1), 1 => f:one(), $v, $f:p, $g:p, $Q{urn:f}p, $later", ""},
+		{"let $Q{}b := 1 return ($b, $Q{ }b)", ""}, {"let $b := 1 return $Q{}b", ""}, {"for $Q{}b in 1 return $b + $Q{}v", ""}, {"(function($Q{}b) { $b })(1)", ""},
+		{"some $Q{}b in 1 satisfies $b", ""}, {"let $Q{urn:q}b := 1 return $b", "XPST0008"}, {"let $b := 1 return $Q{urn:q}b", "XPST0008"},
 		{"for $a in 1, $b in $a return $b", ""}, {"let $f:a := 1, $b := $g:a return $b", ""}, {"some $a in 1 satisfies $a", ""},
 		{"function($a, $b) { $a + $b + (for $c in 1 return $c + $a) }", ""},
 		{"current-group(), current(), key('k', 1), math:pi(), xs:date('x'), concat(1, 2, 3, 4, 5), 1 instance of xs:date", ""},
@@ -53,6 +57,8 @@ func TestUndeclaredNamesAreStaticErrors(t *testing.T) {
 		{"an attribute value template", "3.0", "", `<xsl:if test="false()"><a b="{$c}"/></xsl:if>`, "XPST0008"},
 		{"a text value template", "3.0", "", `<xsl:if test="false()" expand-text="yes">{nope()}</xsl:if>`, "XPST0017"},
 		{"a pattern", "3.0", `<xsl:template match="a[$x]"/>`, "", "XPST0008"},
+		{"a type in a pattern", "3.0", `<xsl:template match="element(*, t)"/>`, "", "XPST0008"},
+		{"a type of the default namespace", "3.0", `<xsl:template match="element(*, untyped)" xpath-default-namespace="http://www.w3.org/2001/XMLSchema"/>`, "", ""},
 		{"a prefix in a pattern", "3.0", `<xsl:template match="p:a"/>`, "", "XPST0081"},
 		{"a prefix bound further in", "3.0", "", `<xsl:if test="false()" xmlns:p="urn:p"><xsl:sequence select="p:a"/></xsl:if>`, ""},
 		{"a later version", "4.0", "", dead("nope(), $x, true(1), f:two()"), ""},
@@ -97,11 +103,11 @@ func TestSeesLocalMatchesWalk(t *testing.T) {
 				m.addLocal(d, resolveQName(d, name))
 			}
 		}
-		want := declaredAround(el, uri, local)
+		want := declAround(el, uri, local) != nil
 		if want {
 			found++
 		}
-		if got := m.seesLocal(el, uri, local); got != want && !(local == "value" && want) {
+		if got := m.seesLocal(el, uri, local) != nil; got != want && !(local == "value" && want) {
 			t.Fatalf("$%s at line %d col %d <%s>: %v, want %v", local, el.Line, el.Col, el.Local(), got, want)
 		}
 	}

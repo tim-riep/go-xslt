@@ -30,7 +30,10 @@ const (
 )
 
 // xmlDecl holds what the readers need of an XML declaration.
-type xmlDecl struct{ version, encoding string }
+type xmlDecl struct {
+	version, encoding string
+	standalone        bool
+}
 
 // parseXMLDecl takes the text between "<?xml" and "?>" apart, by productions
 // [23] to [26], [32] and [80], [81] of XML 1.0. bad says what is wrong with it.
@@ -83,7 +86,7 @@ func parseXMLDecl(s string) (d xmlDecl, bad string) {
 		case 1:
 			d.encoding, ok = v, isEncName(v)
 		case 2:
-			ok = v == "yes" || v == "no"
+			d.standalone, ok = v == "yes", v == "yes" || v == "no"
 		}
 		if !ok {
 			return d, fmt.Sprintf("invalid %s %q in the XML declaration", name, v)
@@ -245,6 +248,10 @@ func (t *tokenizer) checkDirective(start int) bool {
 		t.err = t.syntaxError(bad)
 		return false
 	}
+	if !t.checkLong(t.s[start:t.pos]) { // (data has lost its comments)
+		t.pos = start
+		return false
+	}
 	before := t.s[:start]
 	t.doctype = [2]int{1 + t.lineBase + strings.Count(before, "\n"), start - strings.LastIndexByte(before, '\n')}
 	return true
@@ -276,42 +283,14 @@ func checkTop(doc *Node, doctype [2]int) error {
 	return nil
 }
 
-// illegalCharRef returns the first character reference of the internal subset
-// of src that names no character, "" if there is none.
-func illegalCharRef(src string) string {
-	sub, ok := internalSubset(src)
-	if !ok || !strings.Contains(sub, "&#") {
-		return ""
-	}
-	xml11 := declaresXML11(src)
-	for sub = declText(sub); ; sub = sub[2:] {
-		i := strings.Index(sub, "&#")
-		if i < 0 {
-			return ""
-		}
-		sub = sub[i:]
-		end := strings.IndexByte(sub, ';')
-		if end < 0 {
-			return ""
-		}
-		digits, base, set := sub[2:end], 10, "0123456789"
-		if strings.HasPrefix(digits, "x") {
-			digits, base, set = digits[1:], 16, "0123456789abcdefABCDEF"
-		}
-		if digits != "" && strings.Trim(digits, set) == "" {
-			r, ok := charRefValue(digits, base)
-			if xml11 && r > 0 && r < 0x20 {
-				continue // a character of XML 1.1, if only by reference
-			}
-			if !ok || !isXMLChar(r) {
-				return sub[:end+1]
-			}
-		}
-	}
-}
-
 // isXMLChar is production [2], Char.
 func isXMLChar(r rune) bool {
 	return r >= 0x20 && r <= 0xD7FF || r == '\t' || r == '\n' || r == '\r' ||
 		r >= 0xE000 && r <= 0xFFFD || r >= 0x10000 && r <= 0x10FFFF
+}
+
+// unclosed is the message about a document that ends within the element written
+// as raw, whose start tag is where the error is.
+func unclosed(raw string) string {
+	return "unexpected end of document: element <" + raw + "> is not closed"
 }

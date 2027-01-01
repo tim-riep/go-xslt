@@ -18,8 +18,8 @@ func TestGuardOpenAndReadDir(t *testing.T) {
 		}
 	}
 	g := New("", " ", root) // empty entries allow nothing
-	if len(g.roots) != 1 {
-		t.Fatalf("roots %q", g.roots)
+	if len(g.roots.resolved()) != 1 {
+		t.Fatalf("roots %q", g.roots.resolved())
 	}
 	if _, err := g.Open(filepath.Join(outside, "a.xml")); !errors.Is(err, ErrOutsideRoots) {
 		t.Errorf("Open outside: %v", err)
@@ -61,7 +61,7 @@ func TestGuardWithoutWorkingDirectory(t *testing.T) {
 	if err := all.Check("a.xml"); !errors.Is(err, ErrOutsideRoots) {
 		t.Errorf("Check: %v", err)
 	}
-	if g := New("."); len(g.roots) != 0 {
-		t.Errorf("roots %q", g.roots)
+	if g := New("."); len(g.roots.resolved()) != 0 {
+		t.Errorf("roots %q", g.roots.resolved())
 	}
 }

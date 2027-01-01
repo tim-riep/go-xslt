@@ -180,6 +180,9 @@ func mrgCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 }
 
 func mrgCompileSource(c *compiler, el *xmltree.Node) (*mrgSource, error) {
+	if _, ok := el.AttrLocal("use-accumulators"); ok {
+		c.accUsers = append(c.accUsers, el)
+	}
 	_, hasItem := el.AttrLocal("for-each-item")
 	_, hasSrc := el.AttrLocal("for-each-source")
 	if hasItem && hasSrc {
@@ -278,6 +281,9 @@ func mrgCompileKey(c *compiler, el *xmltree.Node) (*mrgKey, error) {
 		k.order = v
 	}
 	if v, ok := el.AttrLocal("lang"); ok {
+		if v != "" && !strings.Contains(v, "{") && !isValidLangLiteral(v) {
+			return nil, errAt(el, "err:XTSE0020: invalid value %q for xsl:merge-key/@lang", v)
+		}
 		k.lang, k.hasLang = v, true
 	}
 	if v, ok := el.AttrLocal("collation"); ok {
@@ -344,7 +350,7 @@ type mrgKeyVal struct {
 
 func (k *mrgKeyVal) num() float64 {
 	if !k.hasNum {
-		k.n, k.hasNum = xpath.ToNumber(k.s), true
+		k.n, k.hasNum = sortNumber(k.item, k.s), true
 	}
 	return k.n
 }
@@ -372,6 +378,7 @@ var noItems xpath.Object = xpath.Sequence{}
 type mrgOrder struct {
 	dataType   string
 	descending bool
+	typed      bool // there is no data-type, which would convert every key
 	coll       func(a, b string) int
 	caseOrder  string
 }
@@ -395,40 +402,49 @@ func (eng *engine) mrgKeyValueOf(k *mrgKey, node *xmltree.Node, orig xpath.Item)
 		if isNodes {
 			kv = ns
 		}
-		// A merge key must be a SINGLETON (XSLT 3.0 §15.1): xsl:merge-key's
-		// declared type is xs:anyAtomicType?, so a multi-item selection is a
-		// type error rather than silently taking the first item (merge-038's
-		// select="country" picks five elements).
-		if a, ok := kv.(*xpath.Atomic); ok && a != nil {
-			return mrgItemKey(a, xpath.ToString(a))
-		}
-		its := xpath.Items(kv)
-		if n := len(its); n > 1 {
-			return mrgKeyVal{}, errAt(k.el, "err:XTTE2230: xsl:merge-key selects %d items, but a merge key must be a single atomic value", n)
-		}
-		if len(its) == 0 {
-			return mrgKeyVal{s: xpath.ToString(kv)}, nil
-		}
-		if nd, ok := its[0].(*xmltree.Node); ok {
-			return mrgNodeKey(nd, node, orig)
-		}
-		return mrgItemKey(its[0], xpath.ToString(kv))
+		return eng.mrgValueKey(k, kv, node, orig)
 	case k.body != nil:
-		// No @select: the key value is "constructed simple content" from the
-		// xsl:merge-key body — XSLT 3.0 "temporary output state" (5.7.1)
-		// forbids xsl:result-document there (err:XTDE1480 —
-		// result-document-1143).
-		frag := &xmltree.Node{Kind: xmltree.KindDocument}
-		eng.tempOutputDepth++
-		err := eng.execSequence(k.body, r, frag)
-		eng.tempOutputDepth--
+		kv, err := eng.keyBody(k.body, k.el, r)
 		if err != nil {
 			return mrgKeyVal{}, err
 		}
-		return mrgKeyVal{s: frag.StringValue(), text: true}, nil
+		return eng.mrgValueKey(k, kv, node, orig)
 	default:
 		return mrgNodeKey(node, node, orig)
 	}
+}
+
+// mrgValueKey is the merge key a value gives. The rules are those of xsl:sort
+// (XSLT 3.0 §15.5, §13.1.2): several values, counted after atomization, are a type
+// error (merge-038's select="country" picks five elements), but with 1.0 behavior
+// the first of them is the key.
+func (eng *engine) mrgValueKey(k *mrgKey, kv xpath.Object, node *xmltree.Node, orig xpath.Item) (mrgKeyVal, error) {
+	if a, ok := kv.(*xpath.Atomic); ok && a != nil {
+		return mrgItemKey(a, xpath.ToString(a))
+	}
+	its := xpath.Items(kv)
+	if len(its) > 1 && eng.bc10At(k.el) {
+		its = its[:1]
+		kv = xpath.FromItems(its)
+	}
+	if len(its) > 1 {
+		atoms, err := xpath.Atomize(kv)
+		if err != nil {
+			return mrgKeyVal{}, err
+		}
+		if len(atoms) > 1 {
+			return mrgKeyVal{}, errAt(k.el, "err:XTTE1020: xsl:merge-key selects %d values, but a merge key must be a single one", len(atoms))
+		}
+		its = atoms // ([], 1)
+		kv = xpath.FromItems(its)
+	}
+	if len(its) == 0 {
+		return mrgKeyVal{s: xpath.ToString(kv)}, nil
+	}
+	if nd, ok := its[0].(*xmltree.Node); ok {
+		return mrgNodeKey(nd, node, orig)
+	}
+	return mrgItemKey(its[0], xpath.ToString(kv))
 }
 
 // mrgNodeKey is the merge key a node gives. The item itself, when it is a
@@ -458,7 +474,7 @@ func mrgItemKey(it xpath.Item, s string) (mrgKeyVal, error) {
 			return mrgKeyVal{s: s}, nil
 		}
 		if len(atoms) > 1 {
-			return mrgKeyVal{}, errAt(nil, "err:XTTE2230: xsl:merge-key selects an item of %d atomic values, but a merge key must be a single one", len(atoms))
+			return mrgKeyVal{}, errAt(nil, "err:XTTE1020: xsl:merge-key selects an item of %d atomic values, but a merge key must be a single one", len(atoms))
 		}
 		if a, err = xpath.AtomicFromItem(atoms[0]); err != nil {
 			return mrgKeyVal{}, err
@@ -478,6 +494,14 @@ func mrgItemKey(it xpath.Item, s string) (mrgKeyVal, error) {
 }
 
 func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
+	rule := eng.applyStack // no current template rule in here (§6.7)
+	eng.applyStack = nil
+	err := m.run(eng, r, out)
+	eng.applyStack = rule
+	return err
+}
+
+func (m *mrgInstr) run(eng *engine, r rt, out *xmltree.Node) error {
 	// Documents read via for-each-source carry their merge-source's
 	// use-accumulators restriction only while this merge runs.
 	mark := len(eng.mrgUndo)
@@ -570,6 +594,8 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 		o := &orders[ki]
 		o.descending = specs[ki].order == "descending"
+		_, converted := k.el.AttrLocal("data-type")
+		o.typed = !converted
 		o.dataType = mrgEffectiveDataType(items, ki, k)
 		if strings.Contains(k.dataType, "{") {
 			o.dataType = specs[ki].dataType
@@ -598,7 +624,7 @@ func (m *mrgInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 	}
 
-	if err := mrgCheckComparable(items); err != nil {
+	if err := mrgCheckComparable(items, orders); err != nil {
 		return err
 	}
 
@@ -758,9 +784,10 @@ func (eng *engine) mrgAnchors(src *mrgSource, r rt) ([]rt, error) {
 			if eng.resolver == nil {
 				return nil, errAt(src.el, "err:FODC0002: cannot retrieve document %q", href)
 			}
-			doc, ok := eng.resolverAt(src.el).ResolveDoc(href)
+			res := eng.resolverAt(src.el)
+			doc, ok := res.ResolveDoc(href)
 			if !ok {
-				return nil, errAt(src.el, "err:FODC0002: cannot retrieve document %q", href)
+				return nil, errAt(src.el, "err:FODC0002: cannot retrieve document %q%s", href, xpath.WhyMissing(res))
 			}
 			if verr := eng.applyValidation(src.val, doc); verr != nil {
 				return nil, verr
@@ -845,7 +872,7 @@ func (s mrgKeySpec) differsIn(o mrgKeySpec) string {
 // since a real collator already fixes case ordering itself.
 func mrgCollatorFor(k *mrgKey, spec mrgKeySpec) (coll func(a, b string) int, caseOrder string, err error) {
 	if k.hasCollation && spec.collation != "" {
-		if coll, err = xpath.ResolveCollator(spec.collation); err != nil {
+		if coll, err = xpath.ResolveCollator(absCollation(k.el, spec.collation)); err != nil {
 			return nil, "", errAt(k.el, "err:XTDE1035: unsupported collation %q", spec.collation)
 		}
 	}
@@ -868,9 +895,9 @@ func mrgCollatorFor(k *mrgKey, spec mrgKeySpec) (coll func(a, b string) int, cas
 // the merge itself never touches xs:sort's shared string-comparison path.
 //
 // Values fall into classes comparable within themselves only
-// (xpath.ComparableClass), so it is enough to know which classes each source
+// (xpath.OrderClass), so it is enough to know which classes each source
 // has at each key: comparing every two items was quadratic.
-func mrgCheckComparable(items []*mrgItem) error {
+func mrgCheckComparable(items []*mrgItem, orders []mrgOrder) error {
 	type at struct {
 		source *mrgSource
 		key    int
@@ -879,18 +906,18 @@ func mrgCheckComparable(items []*mrgItem) error {
 		class byte
 		ok    bool
 	}
-	if mrgOneClass(items) {
+	if mrgOneClass(items, orders) {
 		return nil
 	}
 	classes := map[at][]found{} // at most a handful each
 	for _, it := range items {
 		for ki := range it.keys {
 			a, ok := it.keys[ki].value().(*xpath.Atomic)
-			if !ok {
+			if !ok || !orders[ki].typed {
 				continue
 			}
 			var f found
-			f.class, f.ok = xpath.ComparableClass(a)
+			f.class, f.ok = xpath.OrderClass(a)
 			p := at{it.source, ki}
 			if !slices.Contains(classes[p], f) {
 				classes[p] = append(classes[p], f)
@@ -915,15 +942,18 @@ func mrgCheckComparable(items []*mrgItem) error {
 }
 
 // mrgOneClass reports that every two values of each key position can be compared.
-func mrgOneClass(items []*mrgItem) bool {
+func mrgOneClass(items []*mrgItem, orders []mrgOrder) bool {
 	if len(items) == 0 {
 		return true
 	}
 	for ki := range items[0].keys {
+		if !orders[ki].typed {
+			continue // converted by its data-type, as for xsl:sort (§13.1.2)
+		}
 		var class byte
 		for _, it := range items {
 			k := &it.keys[ki]
-			c, ok := byte('s'), true // text, as ComparableClass has it
+			c, ok := byte('s'), true // text, as OrderClass has it
 			if !k.text {
 				if k.item == nil {
 					continue
@@ -932,7 +962,7 @@ func mrgOneClass(items []*mrgItem) bool {
 				if !isAtomic {
 					return false
 				}
-				c, ok = xpath.ComparableClass(a)
+				c, ok = xpath.OrderClass(a)
 			}
 			if !ok || class != 0 && c != class {
 				return false
@@ -1009,6 +1039,17 @@ func mrgCompare(a, b *mrgItem, orders []mrgOrder) int {
 	for ki := range orders {
 		o, x, y := &orders[ki], &a.keys[ki], &b.keys[ki]
 		var cmp int
+		none := !x.text && x.item == nil
+		switch other := !y.text && y.item == nil; {
+		case !o.typed: // converted to a string or a number
+		case none && other:
+			continue
+		case none != other: // the empty sequence comes first (§13.1.2)
+			if none != o.descending {
+				return -1
+			}
+			return 1
+		}
 		switch o.dataType {
 		case sortValueDataType:
 			cmp = compareAtomicKey(x.value(), y.value())
@@ -1036,15 +1077,13 @@ func mrgCompare(a, b *mrgItem, orders []mrgOrder) int {
 // gives no data-type. Sort keys are then "compared using the rules appropriate
 // to their datatype" after xs:untypedAtomic is cast to xs:string (XSLT 3.0
 // §13.1.2, which §15.5 makes the merge-key rule), so the decision rests on the
-// keys' TYPES, as in sortNodes: "number" when every non-empty key is numeric,
-// value comparison when every one is a date/time/duration, otherwise text. A
-// numeric-looking string or untyped key ("10", "9") is text.
+// keys' types, as in sortOrder (sortColumnTypes). A numeric-looking string or
+// untyped key ("10", "9") is text.
 func mrgEffectiveDataType(items []*mrgItem, ki int, k *mrgKey) string {
 	if _, ok := k.el.AttrLocal("data-type"); ok {
 		return "" // explicit (including AVT) — leave as-is
 	}
-	allNum, allOrd, anySeen := true, true, false
-	allDecimal, allExact := true, true
+	var col sortColumnTypes
 	for _, it := range items {
 		key := &it.keys[ki]
 		if key.text {
@@ -1053,22 +1092,20 @@ func mrgEffectiveDataType(items []*mrgItem, ki int, k *mrgKey) string {
 		if key.item == nil {
 			continue
 		}
-		anySeen = true
 		a, ok := key.item.(*xpath.Atomic)
-		if !ok || !a.IsNumeric() {
-			allNum = false
-		} else if decimal, exact := xpath.DecimalKey(a); !decimal || !exact {
-			allDecimal, allExact = allDecimal && decimal, false
+		if !ok {
+			return ""
 		}
-		if !ok || !a.IsOrderableNonString() {
-			allOrd = false
+		col.add(a)
+	}
+	dt := col.dataType()
+	if dt == "number" && col.float && !col.double {
+		// The least common type of floats and decimals, as in sortOrder.
+		for _, it := range items {
+			if key := &it.keys[ki]; key.item != nil {
+				key.n, key.hasNum = float64(float32(sortNumber(key.item, key.s))), true
+			}
 		}
 	}
-	switch {
-	case anySeen && allNum:
-		return inferredNumeric(allDecimal, allExact)
-	case anySeen && allOrd:
-		return sortValueDataType
-	}
-	return ""
+	return dt
 }

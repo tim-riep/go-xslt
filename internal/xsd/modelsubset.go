@@ -30,7 +30,7 @@ const (
 
 // contentSubset compares the model r with the open content ro of a restriction
 // with b and bo of its base. After subsetNo, rc.refused is a shortest sequence that
-// the base refuses.
+// the base refuses. Clause 2 is left out with rc.sequences.
 func (rc *restrictionChecker) contentSubset(r *particle, ro *openContent, b *particle, bo *openContent) subsetAnswer {
 	names, ok := rc.subsetNames(r, ro, b, bo)
 	if !ok {
@@ -66,7 +66,10 @@ func (rc *restrictionChecker) contentSubset(r *particle, ro *openContent, b *par
 	}
 	pairs := []pair{{r: rr.start(), b: br.start()}}
 	known := map[string]int{string(key(key(nil, pairs[0].r), pairs[0].b)): 0}
-	type binding struct{ at, to int }
+	type binding struct {
+		at, to int
+		plain  bool // a wildcard that is not skip against a declaration that does not subsume
+	}
 	var doubtful []binding // steps that clause 2 may not allow
 	steps := 0
 	var kb []byte
@@ -100,8 +103,8 @@ func (rc *restrictionChecker) contentSubset(r *particle, ro *openContent, b *par
 				pairs = append(pairs, pair{r: nr, b: nb, by: nn})
 			}
 			pairs[to].from = append(pairs[to].from, i)
-			if !nb.dead() && !rc.bindingSubsumes(bby, rby, nn) {
-				doubtful = append(doubtful, binding{i, to})
+			if !rc.sequences && !nb.dead() && !rc.bindingSubsumes(bby, rby, nn) {
+				doubtful = append(doubtful, binding{i, to, rc.breaksGlobal(bby, rby, nn)})
 			}
 		}
 	}
@@ -131,10 +134,17 @@ func (rc *restrictionChecker) contentSubset(r *particle, ro *openContent, b *par
 			}
 		}
 	}
+	unknown := false
 	for _, d := range doubtful {
 		if pairs[d.to].live {
-			return subsetUnknown
+			if d.plain {
+				return subsetNo
+			}
+			unknown = true
 		}
+	}
+	if unknown {
+		return subsetUnknown
 	}
 	return subsetYes
 }
@@ -161,6 +171,15 @@ func (rc *restrictionChecker) bindingSubsumes(b, r term, nn xname) bool {
 		return ok && rc.declSubsumes(bt, re, nn)
 	}
 	return false
+}
+
+// breaksGlobal reports whether the base takes nn with a wildcard for which its global
+// declaration counts, and the derived model with a declaration that this one does not
+// subsume (§3.4.6.4, clause 4 of "subsumes").
+func (rc *restrictionChecker) breaksGlobal(b, r term, nn xname) bool {
+	w, ok := b.(*wildcard)
+	d, isDecl := r.(*ElementDecl)
+	return ok && isDecl && w.process != "skip" && rc.sch.elements[nn] != nil && !typeRestrictsFromStrict(d.typ, rc.sch.elements[nn].typ)
 }
 
 // declSubsumes compares the declarations that govern an element named nn: for a

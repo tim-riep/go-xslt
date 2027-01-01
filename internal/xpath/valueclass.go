@@ -55,31 +55,18 @@ func appendInstant(b []byte, t time.Time) []byte {
 	return binary.BigEndian.AppendUint32(b, uint32(t.Nanosecond()))
 }
 
-// ComparableClass is a class of values CompareAtomic finds comparable with
-// one another and with no value of another class; ok is false for a value it
-// finds comparable with none (NaN).
-func ComparableClass(x *Atomic) (class byte, ok bool) {
+// OrderClass is a class of values that the operator lt compares with one another,
+// and with no value of another class; ok is false for one that has no order (a
+// QName, a gYear, an xs:duration). An untyped value counts as a string, as for
+// xsl:sort (XSLT 3.0 §13.1.2).
+func OrderClass(x *Atomic) (class byte, ok bool) {
 	switch {
 	case x.IsNumeric():
-		return 'n', !math.IsNaN(x.Float())
-	case x.T == XSboolean:
-		return 'b', true
-	case isDateTimeType(x.T):
-		return 'd', true
-	case isDurationType(x.T):
-		return 'p', true
-	case x.T == XSqname:
-		return 'q', true
-	case x.T == XSnotation:
-		return 'o', true
-	case x.T == XShexBinary:
-		return 'x', true
-	case x.T == XSbase64Binary:
-		return 'y', true
+		return 'n', true
 	case isComparableAsString(x):
 		return 's', true
 	}
-	return 0, false
+	return byte(dtPrim(x.T)) | 0x80, cmpTypeError("<", x, x) == nil
 }
 
 // CollatedIndex files values by strings that a collation compares: the

@@ -21,16 +21,12 @@ import (
 // name URI and package-version; xsl:use-package selects one of them by name
 // plus a package-version-ranges expression.
 //
-// This processor implements the "flattened" model: a used package's modules
-// are spliced into the module list at LOWER import precedence than the using
-// module, exactly as xsl:import does, and an xsl:override child's declarations
-// join the USING module at its own precedence. That reproduces the observable
-// semantics the spec prescribes for the features tested here — an overriding
-// template rule beats the overridden one, xsl:next-match/xsl:apply-imports
-// walk from the overriding rule down through the used package's rules, and a
-// component declared in both packages resolves to the using package's — while
-// leaving the one aspect this model cannot express (visibility hiding a
-// PRIVATE component of a used package from the using package) unenforced.
+// The modules of a used package are compiled with those of the using one, at
+// LOWER import precedence, exactly as xsl:import does, and an xsl:override
+// child's declarations join the USING module at its own precedence: an
+// overriding template rule beats the overridden one, and xsl:next-match and
+// xsl:apply-imports walk from it down through the used package's rules. Which
+// component a name means, and which are hidden, is settled in link.go.
 // ---------------------------------------------------------------------------
 
 // PackageSource describes one library package the host makes available to
@@ -76,7 +72,7 @@ func parsePkgVersion(s string) (pkgVersion, bool) {
 		}
 		v.parts = append(v.parts, n)
 	}
-	if named && !reXMLNCName.MatchString(suffix) {
+	if named && !isNCName(suffix) {
 		return v, false
 	}
 	v.suffix = suffix
@@ -152,8 +148,12 @@ func parsePkgRanges(s string) ([]pkgRange, error) {
 		return nil, fmt.Errorf("err:XTSE0020: package-version is empty")
 	}
 	var out []pkgRange
-	for _, tok := range strings.Split(s, ",") {
+	toks := strings.Split(s, ",")
+	for _, tok := range toks {
 		tok = xmltree.TrimSpace(tok)
+		if tok == "*" && len(toks) > 1 {
+			return nil, fmt.Errorf("err:XTSE0020: %q is not a valid package-version range: * stands alone", s)
+		}
 		r, err := parsePkgRange(tok)
 		if err != nil {
 			return nil, err
@@ -196,14 +196,13 @@ func parsePkgRange(tok string) (pkgRange, error) {
 		}
 		hi := fields[i+1]
 		// XSLT 3.0 §3.5.1: VersionTo ::= "to" S (PackageVersion |
-		// VersionPrefix), and the same for VersionFromTo. A prefix with an
-		// NCName part is refused here as it is on its own (below).
+		// VersionPrefix), and the same for VersionFromTo.
 		if strings.HasSuffix(hi, ".*") {
 			v, ok := parsePkgVersion(strings.TrimSuffix(hi, ".*"))
-			if !ok || v.suffix != "" {
+			if !ok {
 				return bad()
 			}
-			r.hi, r.hiPrefix = &v, true
+			r.hi, r.hiPrefix = &v, v.suffix == ""
 		} else {
 			v, ok := parsePkgVersion(hi)
 			if !ok {
@@ -230,8 +229,13 @@ func parsePkgRange(tok string) (pkgRange, error) {
 	if strings.HasSuffix(tok, ".*") {
 		head := strings.TrimSuffix(tok, ".*")
 		v, ok := parsePkgVersion(head)
-		if !ok || v.suffix != "" {
+		if !ok {
 			return bad()
+		}
+		if v.suffix != "" {
+			// Nothing can follow a name: 3.3-beta.* matches 3.3-beta alone (§3.5.1, note).
+			r.exact = &v
+			return r, nil
 		}
 		r.prefix = v.parts
 		return r, nil
@@ -392,6 +396,12 @@ func resolvePackageIn(registry []PackageSource, name, verSpec string) (PackageSo
 		}
 	}
 	if len(cands) == 0 {
+		// Perhaps it is one of those that say nothing of themselves.
+		for _, p := range registry {
+			if _, _, ok := pkgIdentity(p.Path); !ok && (p.Name == "" || p.Name == name) {
+				return PackageSource{}, fmt.Errorf("err:XTSE3000: no package named %q with version matching %q is available; no xsl:package can be read from %s", name, verSpec, p.Path)
+			}
+		}
 		return PackageSource{}, fmt.Errorf("err:XTSE3000: no package named %q with version matching %q is available", name, verSpec)
 	}
 	sort.SliceStable(cands, func(i, j int) bool {

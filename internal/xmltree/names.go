@@ -93,24 +93,64 @@ func IsNCName(s string) bool {
 	if s == "" {
 		return false
 	}
-	for i := 0; i < len(s); {
-		r, n := rune(s[i]), 1
-		if r >= utf8.RuneSelf {
-			r, n = utf8.DecodeRuneInString(s[i:])
-			if r == utf8.RuneError && n == 1 {
-				return false
-			}
+	if b := s[0]; b < utf8.RuneSelf && ncNameASCII[b]&ncNameStart == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if b := s[i]; b >= utf8.RuneSelf {
+			return isNCNameFrom(s, i)
+		} else if ncNameASCII[b]&ncNamePart == 0 {
+			return false
 		}
-		if i == 0 {
-			if !IsNCNameStartChar(r) {
-				return false
-			}
-		} else if !IsNCNameChar(r) {
+	}
+	return true
+}
+
+// isNCNameFrom is IsNCName for what is behind s[:i], which is found correct.
+func isNCNameFrom(s string, i int) bool {
+	for i < len(s) {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && n == 1 || i == 0 && !IsNCNameStartChar(r) || !IsNCNameChar(r) {
 			return false
 		}
 		i += n
 	}
 	return true
+}
+
+const (
+	ncNameStart = 1 << iota
+	ncNamePart
+)
+
+// ncNameASCII holds for an ASCII character whether an NCName may begin with it
+// and whether it may stand behind the first, as the functions above say.
+var ncNameASCII = func() (t [utf8.RuneSelf]uint8) {
+	for r := range t {
+		if IsNCNameStartChar(rune(r)) {
+			t[r] |= ncNameStart
+		}
+		if IsNCNameChar(rune(r)) {
+			t[r] |= ncNamePart
+		}
+	}
+	return t
+}()
+
+// IsNmtoken reports whether s is an Nmtoken: NameChars, colons included, and at
+// least one of them.
+func IsNmtoken(s string) bool {
+	for i := 0; i < len(s); {
+		r, n := rune(s[i]), 1
+		if r >= utf8.RuneSelf {
+			r, n = utf8.DecodeRuneInString(s[i:])
+		}
+		if r == utf8.RuneError && n == 1 || !IsNameChar(r) {
+			return false
+		}
+		i += n
+	}
+	return s != ""
 }
 
 // IsName reports whether s is a Name (colons allowed anywhere, as in the XML
@@ -137,4 +177,30 @@ func IsName(s string) bool {
 		i += n
 	}
 	return true
+}
+
+// QNames remembers the written form prefix:local of the names used last, which is
+// a string of its own for every request otherwise. It keeps the names themselves
+// (a Name never changes), so it must not outlive the documents whose names it was
+// asked for (ParseMemory).
+type QNames struct {
+	at [64]struct {
+		name *Name
+		text string
+	}
+}
+
+// Of returns n.Prefix + ":" + n.Local; the local part is not empty.
+func (c *QNames) Of(n *Name) string {
+	l := n.Local
+	e := &c.at[(uint(len(l))*7+uint(l[0])+uint(l[len(l)/2])*5+uint(l[len(l)-1])*3)&63]
+	if e.name != n {
+		// (Another Name for the same name: every literal result element of a
+		// stylesheet has its own.)
+		if e.name == nil || e.name.Local != l || e.name.Prefix != n.Prefix {
+			e.text = n.Prefix + ":" + l
+		}
+		e.name = n
+	}
+	return e.text
 }

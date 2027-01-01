@@ -38,7 +38,7 @@ func TestIdentityDefinitionRules(t *testing.T) {
 			`+<t:s><t:i>a</t:i><t:i>b</t:i></t:s>`, `-cvc-identity-constraint.4 <t:s><t:i>a</t:i><t:i>a</t:i></t:s>`}},
 		{"ref-twice", ver11, str(key) + `<element name="s"><complexType/><key ref="t:k"/></element><element name="q"><complexType/><key ref="t:k"/></element>`, "", nil},
 		{"ref-of-a-keyref", ver11, str(key+ruleKey("keyref", `name="a" refer="t:k"`, "t:i", ".")) + `<element name="s"><complexType><sequence><any processContents="lax" maxOccurs="9"/></sequence></complexType><keyref ref="t:a"/></element>`, "", []string{
-			`-cvc-identity-constraint.4.3 <t:s><t:i>a</t:i></t:s>`, `+<t:s><t:r><t:i>a</t:i></t:r></t:s>`}},
+			`-cvc-identity-constraint.4.3 <t:s><t:i xsi:type="xs:string">a</t:i></t:s>`, `-cvc-identity-constraint.3 <t:s><t:i>a</t:i></t:s>`, `+<t:s><t:r><t:i>a</t:i></t:r></t:s>`}},
 		{"ref-and-name", ver11, str(key) + `<element name="s"><complexType/><key name="l" ref="t:k"/></element>`, "src-identity-constraint", nil},
 		{"ref-and-refer", ver11, str(key) + `<element name="s"><complexType/><keyref ref="t:k" refer="t:k"/></element>`, "src-identity-constraint", nil},
 		{"ref-and-content", ver11, str(key) + `<element name="s"><complexType/><key ref="t:k"><selector xpath="*"/></key></element>`, "!", nil},

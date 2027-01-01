@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
 // Regex is a compiled regular expression of the XPath functions: an RE2
@@ -20,6 +22,30 @@ type Regex struct {
 	// lets both. Only a match that reaches the end of such a string can have
 	// used one of them there; it is looked for again.
 	lineEnds func() *backtracker
+	// text is what the pattern matches if that is one string and nothing else, as in
+	// replace($s, '_', '-') or tokenize($s, ','); "" for any other.
+	text string
+	one  *setPattern  // nil for a pattern that is more than a set of characters
+	any  *searchTable // for MatchString, nil where RE2 may answer wrongly
+	// row is the pattern as a row of sets of characters, if it is one.
+	row *rowPattern
+}
+
+// findText sets text. (LiteralPrefix would not do: "^b$" is complete to it.)
+func (r *Regex) findText() {
+	p, err := syntax.Parse(r.re.String(), syntax.Perl)
+	if err != nil || r.lineEnds != nil {
+		return
+	}
+	if p.Op == syntax.OpLiteral && p.Flags&syntax.FoldCase == 0 {
+		if t := string(p.Rune); !strings.ContainsRune(t, utf8.RuneError) {
+			r.text = t
+			return
+		}
+	} else {
+		r.one = findSetPattern(p)
+	}
+	r.row = newRowPattern(p)
 }
 
 // backrefRegex compiles a translated pattern that RE2 does not take.
@@ -70,9 +96,26 @@ func (r *Regex) NumSubexp() int {
 
 // MatchString reports whether s holds a match.
 func (r *Regex) MatchString(s string) (bool, error) {
+	if r.text != "" {
+		return strings.Contains(s, r.text), nil
+	}
+	if r.one != nil {
+		from, _ := r.one.next(s, 0)
+		return from >= 0, nil
+	}
+	if r.row != nil {
+		if found, known := r.row.match(s); known {
+			return found, nil
+		}
+	}
 	if r.re == nil {
 		m, err := r.bt.find(s, 0, 1)
 		return len(m) > 0, err
+	}
+	if r.any != nil {
+		if ok, known := r.any.match(s); known {
+			return ok, nil
+		}
 	}
 	bt := r.strict(s)
 	if bt == nil {
@@ -92,6 +135,11 @@ func (r *Regex) FindAll(s string) ([][]int, error) {
 	if r.re == nil {
 		return r.bt.find(s, 0, -1)
 	}
+	if r.row != nil {
+		if m, known := r.row.all(s); known {
+			return m, nil
+		}
+	}
 	m := r.re.FindAllStringSubmatchIndex(s, -1)
 	last := len(m) - 1
 	if last < 0 || m[last][1] < len(s) {
@@ -107,6 +155,12 @@ func (r *Regex) FindAll(s string) ([][]int, error) {
 
 // Split returns the parts of s between the matches, none of them empty.
 func (r *Regex) Split(s string) ([]string, error) {
+	if r.text != "" {
+		return strings.Split(s, r.text), nil
+	}
+	if r.one != nil {
+		return r.one.split(s), nil
+	}
 	if r.re != nil && r.strict(s) == nil {
 		return r.re.Split(s, -1), nil
 	}
@@ -124,22 +178,48 @@ func (r *Regex) Split(s string) ([]string, error) {
 }
 
 // replaceAll replaces the matches in s by repl, written as RE2 wants it.
-func (r *Regex) replaceAll(s, repl string) (Object, error) {
+func (r *Regex) replaceAll(s, repl string) (string, error) {
+	// No result is longer than this: one that may be too long is put together
+	// below, where the length is looked at.
+	most := float64(len(s))*float64(1+strings.Count(repl, "$")) + float64(len(s)+1)*float64(len(repl))
+	if most > float64(xmltree.MaxString) {
+		return r.replaceFound(s, repl)
+	}
+	if r.text != "" {
+		if strings.Contains(repl, "$") {
+			repl = expandRepl(repl, r.text, []int{0, len(r.text)})
+		}
+		return strings.ReplaceAll(s, r.text, repl), nil
+	}
+	if r.one != nil {
+		return r.one.replaceAll(s, repl), nil
+	}
+	if r.row != nil {
+		if out, known := r.row.replace(s, repl); known {
+			return out, nil
+		}
+	}
 	if r.re != nil && r.strict(s) == nil {
 		return r.re.ReplaceAllString(s, repl), nil
 	}
+	return r.replaceFound(s, repl)
+}
+
+// replaceFound is replaceAll by the list of the matches.
+func (r *Regex) replaceFound(s, repl string) (string, error) {
 	ms, err := r.FindAll(s)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if len(ms) == 0 {
 		return s, nil
 	}
 	var b strings.Builder
-	prev := 0
+	prev, refs := 0, strings.Count(repl, "$")
 	for _, m := range ms {
+		growString(&b, m[0]-prev+len(repl)+refs*(m[1]-m[0]))
 		b.WriteString(s[prev:m[0]])
-		b.WriteString(expandRepl(repl, s, m))
+		writeRepl(&b, repl, s, m)
 		prev = m[1]
 	}
 	b.WriteString(s[prev:])

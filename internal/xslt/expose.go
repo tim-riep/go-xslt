@@ -71,15 +71,15 @@ func classifyExposeToken(tok string) exposeToken {
 }
 
 // packageExposure computes the effective visibility of every named component
-// declared directly in the package manifest root, as a map keyed by the
-// declaration element. It returns nil (no override: declared visibility, else
+// among the declarations decls of a package, those in an xsl:override (which
+// overrides holds) apart, as a map keyed by the declaration element. It returns nil (no override: declared visibility, else
 // private, stands) when the package has no xsl:expose. xsl:param components and
 // the unnamed mode are never touched by an xsl:expose.
-func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]string, error) {
+func packageExposure(decls []*xmltree.Node, overrides map[*xmltree.Node]bool) (map[*xmltree.Node]string, map[string]string, error) {
 	var exposes []*xmltree.Node
 	var comps []pkgComponent
-	for _, ch := range elementChildren(root) {
-		if ch.Space() != NS {
+	for _, ch := range decls {
+		if ch.Space() != NS || overrides[ch] {
 			continue
 		}
 		if ch.Local() == "expose" {
@@ -110,8 +110,8 @@ func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]s
 	}
 	var implicit []pkgComponent
 	seenImplicit := map[string]bool{}
-	for _, ch := range elementChildren(root) {
-		if ch.Space() != NS || ch.Local() != "template" {
+	for _, ch := range decls {
+		if ch.Space() != NS || ch.Local() != "template" || overrides[ch] {
 			continue
 		}
 		m, ok := ch.AttrLocal("mode")
@@ -182,6 +182,24 @@ func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]s
 		return acceptTokenMatches(r.el, t.text, comp)
 	}
 
+	names := byLocal(comps)
+	// What names no wildcard, by the local part of the name; in document order.
+	type namedRule struct {
+		r rule
+		t exposeToken
+	}
+	named, wild := map[string][]namedRule{}, []namedRule(nil)
+	for _, r := range rules {
+		for _, t := range r.tokens {
+			if t.wildcard != 0 {
+				wild = append(wild, namedRule{r, t})
+			} else {
+				k := tokenLocal(t.text)
+				named[k] = append(named[k], namedRule{r, t})
+			}
+		}
+	}
+
 	// XTSE3020: every explicit token must select at least one component.
 	for _, r := range rules {
 		for _, t := range r.tokens {
@@ -189,8 +207,8 @@ func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]s
 				continue
 			}
 			found := false
-			for _, comp := range comps {
-				if matches(r, t, comp) {
+			for _, comp := range names[tokenLocal(t.text)] {
+				if matches(r, t, *comp) {
 					found = true
 					break
 				}
@@ -205,19 +223,19 @@ func packageExposure(root *xmltree.Node) (map[*xmltree.Node]string, map[string]s
 	implicitOut := map[string]string{}
 	for _, comp := range comps {
 		var explicit, partial, all string
-		for _, r := range rules { // document order: the last match wins
-			for _, t := range r.tokens {
-				if !matches(r, t, comp) {
-					continue
-				}
-				switch t.wildcard {
-				case 0:
-					explicit = r.vis
-				case 1:
-					partial = r.vis
-				default:
-					all = r.vis
-				}
+		// Document order: the last match wins.
+		for _, n := range named[comp.local()] {
+			if matches(n.r, n.t, comp) {
+				explicit = n.r.vis
+			}
+		}
+		for _, n := range wild {
+			switch {
+			case !matches(n.r, n.t, comp):
+			case n.t.wildcard == 1:
+				partial = n.r.vis
+			default:
+				all = n.r.vis
 			}
 		}
 		declared := ""
@@ -260,8 +278,8 @@ func kindLabel(kind string) string {
 // applyExposure writes the effective visibilities packageExposure computed
 // onto the compiled templates, functions and modes, which is where the
 // entry-point checks (initial template, initial mode, xsl:evaluate) read them.
-func applyExposure(ss *Stylesheet, root *xmltree.Node) error {
-	vis, implicit, err := packageExposure(root)
+func applyExposure(ss *Stylesheet, decls []*xmltree.Node, overrides map[*xmltree.Node]bool) error {
+	vis, implicit, err := packageExposure(decls, overrides)
 	if err != nil || vis == nil {
 		return err
 	}
@@ -291,275 +309,6 @@ func applyExposure(ss *Stylesheet, root *xmltree.Node) error {
 	return nil
 }
 
-// ---------------------------------------------------------------------------
-// Hiding. Execution flattens a used package's modules into the using
-// package's module list, so every component of the used package would be
-// reachable by name. What the used package does NOT make visible — its private
-// and hidden components, and anything the using package's xsl:accept lowers to
-// hidden — must still be unreachable from the using package's own code
-// (XSLT 3.0 §3.5.3): the reference is to an undeclared component, i.e. the same
-// static/dynamic error as for any other undeclared name (XPST0017 function,
-// XPST0008 variable, XTSE0650 template, XTSE0710 attribute set).
-//
-// hiddenAt records, per package manifest root, the symbolic names (see
-// pkgComponent.symbolic) hidden from code written in that package; the check
-// sits at the points where a name is resolved (hiddenRef).
-// ---------------------------------------------------------------------------
-
-// usedVisibility is what one xsl:use-package element exposes to its using
-// package, as symbolic-name sets.
-type usedVisibility struct {
-	hidden, visible map[string]bool
-	// abstract: components accepted AS abstract (an explicit accept said so);
-	// explicit: components some xsl:accept names explicitly or by a wildcard
-	// that applies, i.e. whose visibility here was stated rather than defaulted.
-	abstract, explicit map[string]bool
-	// root is the used package's root element.
-	root *xmltree.Node
-}
-
-// noteUsedVisibility records the hidden/visible split of the package usedRoot
-// as seen through the xsl:use-package element use (whose exports are exports,
-// after the used package's own xsl:expose rules).
-func (c *compiler) noteUsedVisibility(use, usedRoot *xmltree.Node, exports []pkgComponent) {
-	using := use.Parent
-	if using == nil {
-		return
-	}
-	if c.usesOf == nil {
-		c.usesOf = map[*xmltree.Node][]*xmltree.Node{}
-	}
-	c.usesOf[using] = append(c.usesOf[using], usedRoot)
-	uv := usedVisibility{hidden: map[string]bool{}, visible: map[string]bool{}, abstract: map[string]bool{}, explicit: map[string]bool{}, root: usedRoot}
-	exported := map[string]bool{}
-	for _, comp := range exports {
-		exported[comp.symbolic()] = true
-		uv.visible[comp.symbolic()] = true
-	}
-	// An xsl:accept that lowers an exported component to hidden removes it.
-	for _, comp := range exports {
-		final, stated := acceptFinal(use, comp)
-		if stated {
-			uv.explicit[comp.symbolic()] = true
-		}
-		if final == "abstract" {
-			uv.abstract[comp.symbolic()] = true
-		}
-		if final == "hidden" {
-			delete(uv.visible, comp.symbolic())
-			uv.hidden[comp.symbolic()] = true
-		}
-	}
-	// Everything the used package declares but does not export is hidden.
-	for _, ch := range elementChildren(usedRoot) {
-		if ch.Space() != NS || ch.Local() == "param" {
-			continue
-		}
-		comp, ok := componentOf(ch)
-		if !ok || (comp.kind == "mode" && comp.name == "") {
-			continue
-		}
-		if !exported[comp.symbolic()] {
-			uv.hidden[comp.symbolic()] = true
-		}
-	}
-	// So is what the used package itself accepts from the packages IT uses
-	// without re-exposing it: a component accepted as private (or hidden) is
-	// not in its manifest (§3.5.3.2), so the using package cannot see it. A
-	// component the used package redeclares in an xsl:override is its own
-	// declaration, left to its own visibility.
-	overridden := map[string]bool{}
-	for _, up := range elementChildren(usedRoot) {
-		if up.Space() != NS || up.Local() != "use-package" {
-			continue
-		}
-		for _, ov := range elementChildren(up) {
-			if ov.Space() != NS || ov.Local() != "override" {
-				continue
-			}
-			for _, d := range elementChildren(ov) {
-				if comp, ok := componentOf(d); ok {
-					overridden[comp.symbolic()] = true
-				}
-			}
-		}
-	}
-	for _, inner := range c.useVis[usedRoot] {
-		for _, set := range []map[string]bool{inner.visible, inner.hidden} {
-			for sym := range set {
-				if !exported[sym] && !overridden[sym] {
-					uv.hidden[sym] = true
-				}
-			}
-		}
-	}
-	if c.useVis == nil {
-		c.useVis = map[*xmltree.Node][]usedVisibility{}
-	}
-	c.useVis[using] = append(c.useVis[using], uv)
-}
-
-// finishHidden turns the per-use-package sets recorded for root into the final
-// hidden set: a name is hidden unless some used package makes it visible or the
-// using package declares a component of that name itself (then the reference
-// means that one).
-func (c *compiler) finishHidden(root *xmltree.Node, own, incRoots []*xmltree.Node) error {
-	infos := c.useVis[root]
-	if len(infos) == 0 {
-		return nil
-	}
-	ownDeclared := map[string]bool{}
-	for _, ch := range own {
-		if comp, ok := componentOf(ch); ok {
-			ownDeclared[comp.symbolic()] = true
-		}
-	}
-	visible := map[string]bool{}
-	for _, uv := range infos {
-		for sym := range uv.visible {
-			visible[sym] = true
-		}
-	}
-	// XTSE3080: a top-level package may not contain an abstract component,
-	// referenced or not: neither one accepted as abstract and left unoverridden
-	// nor one it declares abstract itself.
-	if root == c.principalRoot {
-		for _, uv := range infos {
-			for sym := range uv.abstract {
-				if !ownDeclared[sym] {
-					return errAt(root, "err:XTSE3080: a top-level package cannot contain the abstract component %s", sym)
-				}
-			}
-		}
-	}
-	if root == c.principalRoot {
-		c.acceptedExplicit = map[string]bool{}
-		for _, uv := range infos {
-			for sym := range uv.explicit {
-				c.acceptedExplicit[sym] = true
-			}
-		}
-	}
-	// XTSE3050: a component this package declares OUTSIDE xsl:override may not
-	// have the symbolic name of a component it accepts from a used package —
-	// overriding is only done with xsl:override. A template rule joins a mode
-	// the same way (override-m-018).
-	if err := c.checkOverridesAlone(own, incRoots); err != nil {
-		return err
-	}
-	for _, ch := range own {
-		if c.overrideNodes[ch] {
-			continue
-		}
-		if comp, ok := componentOf(ch); ok && ch.Local() != "param" && visible[comp.symbolic()] {
-			return errAt(ch, "err:XTSE3050: %s %q is accepted from a used package and cannot be redeclared outside xsl:override", comp.kind, comp.name)
-		}
-		if ch.Space() == NS && ch.Local() == "template" {
-			if _, hasMatch := ch.AttrLocal("match"); hasMatch {
-				for _, tok := range xmltree.Fields(attrOr(ch, "mode", "")) {
-					if tok == "#all" || tok == "#default" || tok == "#unnamed" || tok == "#current" {
-						continue
-					}
-					if visible["mode#"+clarkName(resolveQName(ch, tok))] {
-						return errAt(ch, "err:XTSE3050: mode %q comes from a used package; template rules are added to it with xsl:override", tok)
-					}
-				}
-			}
-		}
-	}
-	// A name hidden from one used package but made visible by another, or
-	// declared by this package, means that one; the hidden declaration must not
-	// take the flattened slot (see shadowedByVisibleHomonym).
-	for _, uv := range infos {
-		for sym := range uv.hidden {
-			if (visible[sym] || ownDeclared[sym]) && uv.root != nil {
-				if c.loseHomonym == nil {
-					c.loseHomonym = map[*xmltree.Node]map[string]bool{}
-				}
-				if c.loseHomonym[uv.root] == nil {
-					c.loseHomonym[uv.root] = map[string]bool{}
-				}
-				c.loseHomonym[uv.root][sym] = true
-			}
-		}
-	}
-	final := map[string]bool{}
-	for _, uv := range infos {
-		for sym := range uv.hidden {
-			if !visible[sym] && !ownDeclared[sym] {
-				final[sym] = true
-			}
-		}
-	}
-	if len(final) == 0 {
-		// Nothing hidden for the whole package: drop what the nested
-		// modules' own (partial) passes recorded.
-		delete(c.hiddenAt, root)
-		for _, r := range incRoots {
-			delete(c.hiddenAt, r)
-		}
-		return nil
-	}
-	if c.hiddenAt == nil {
-		c.hiddenAt = map[*xmltree.Node]map[string]bool{}
-	}
-	c.hiddenAt[root] = final
-	for _, r := range incRoots {
-		c.hiddenAt[r] = final
-	}
-	return nil
-}
-
-// checkOverridesAlone is XTSE3055: a component declared in an xsl:override has
-// the name of no other declaration in the package, whatever its import
-// precedence, another override included. own are the declarations of the
-// module that uses the package, incRoots the roots of the other modules.
-func (c *compiler) checkOverridesAlone(own, incRoots []*xmltree.Node) error {
-	overriding := map[string]*xmltree.Node{}
-	for _, ch := range own {
-		if !c.overrideNodes[ch] {
-			continue
-		}
-		if comp, ok := componentOf(ch); ok {
-			sym := comp.symbolic()
-			if overriding[sym] != nil {
-				return errAt(ch, "err:XTSE3055: %s %q is overridden twice", comp.kind, comp.name)
-			}
-			overriding[sym] = ch
-		}
-	}
-	if len(overriding) == 0 {
-		return nil
-	}
-	check := func(decls []*xmltree.Node) error {
-		for _, ch := range decls {
-			if comp, ok := componentOf(ch); ok && !c.overrideNodes[ch] && overriding[comp.symbolic()] != nil {
-				return errAt(ch, "err:XTSE3055: %s %q is also declared in an xsl:override", comp.kind, comp.name)
-			}
-		}
-		return nil
-	}
-	if err := check(own); err != nil {
-		return err
-	}
-	for _, r := range incRoots {
-		if err := check(elementChildren(r)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// mergeUseVis folds the per-use-package visibility recorded for an included or
-// imported module into its including package's.
-func mergeUseVis(m map[*xmltree.Node][]usedVisibility, root, sub *xmltree.Node) map[*xmltree.Node][]usedVisibility {
-	if len(m[sub]) == 0 {
-		return m
-	}
-	m[root] = append(m[root], m[sub]...)
-	return m
-}
-
 // pkgRootOf returns the root of the package el is written in.
 func pkgRootOf(pkgOf map[*xmltree.Node]*xmltree.Node, el *xmltree.Node) *xmltree.Node {
 	top := topElement(el)
@@ -569,81 +318,36 @@ func pkgRootOf(pkgOf map[*xmltree.Node]*xmltree.Node, el *xmltree.Node) *xmltree
 	return top
 }
 
-// shadowedByVisibleHomonym decides the flattened function slot key when two
-// used packages declare homonymous functions and the using package hides one
-// of them (xsl:accept visibility="hidden") while accepting the other: a
-// reference from the using package means the visible one (§3.5.3.2, a hidden
-// component "cannot be referenced"), whatever the packages' order. The
-// losing declaration is kept in ss.pkgFuncs for its own package's code. It
-// reports true when fd itself loses (and must not be stored).
-func (c *compiler) shadowedByVisibleHomonym(ss *Stylesheet, key string, fd *FuncDef, el *xmltree.Node) bool {
-	prev := ss.functions[key]
-	if prev == nil || c.overrideNodes[el] {
-		return false
-	}
-	if c.losesSlot(el, "function#"+key) {
-		stashFor(&ss.pkgFuncs, pkgRootOf(c.pkgOf, el))[key] = fd
-		return true
-	}
-	if c.losesSlot(prev.el, "function#"+key) {
-		stashFor(&ss.pkgFuncs, pkgRootOf(c.pkgOf, prev.el))[key] = prev
-	}
-	return false
-}
-
-// losesSlot reports whether the component sym declared at el gives way to
-// another of its name (loseHomonym).
-func (c *compiler) losesSlot(el *xmltree.Node, sym string) bool {
-	return len(c.loseHomonym) > 0 && el != nil && c.loseHomonym[pkgRootOf(c.pkgOf, el)][sym]
-}
-
-// stashFor is the table of the package pkg in m, made if there is none.
-func stashFor[T any](m *map[*xmltree.Node]map[string]T, pkg *xmltree.Node) map[string]T {
-	if *m == nil {
-		*m = map[*xmltree.Node]map[string]T{}
-	}
-	if (*m)[pkg] == nil {
-		(*m)[pkg] = map[string]T{}
-	}
-	return (*m)[pkg]
-}
-
 // templateFor resolves the expanded name key of a named template for code
-// written at el, like funcFor; nil if there is none.
+// written at el; nil if there is none.
 func (ss *Stylesheet) templateFor(el *xmltree.Node, key string) *Template {
-	if len(ss.pkgNamed) > 0 && el != nil {
-		if t := ss.pkgNamed[pkgRootOf(ss.pkgOf, el)][key]; t != nil {
-			return t
+	if ss.pkgs != nil {
+		var ok bool
+		if key == clark(NS, "original") {
+			key, ok = ss.original(el, "template")
+		} else {
+			key, ok = ss.refKey(el, "template", key)
+		}
+		if !ok {
+			return nil
 		}
 	}
 	return ss.named[key]
 }
 
-// funcFor resolves the function key for code written at el: its own
-// package's declaration when that one lost the flattened slot to a visible
-// homonym (pkgFuncs), otherwise ss.functions.
-func (ss *Stylesheet) funcFor(el *xmltree.Node, key string) (*FuncDef, bool) {
-	if len(ss.pkgFuncs) > 0 && el != nil {
-		if fd, ok := ss.pkgFuncs[pkgRootOf(ss.pkgOf, el)][key]; ok {
-			return fd, true
+// funcFor resolves a call of a stylesheet function written at el.
+func (ss *Stylesheet) funcFor(el *xmltree.Node, uri, local string, arity int) (*FuncDef, bool) {
+	if p := ss.pkgAt(el); p != nil {
+		if uri == NS && local == "original" {
+			if fd := ss.originalFunc(el, arity); fd != nil {
+				return fd, true
+			}
 		}
+		fd := p.funcs[funcRef{uri, local, arity}]
+		return fd, fd != nil
 	}
-	fd, ok := ss.functions[key]
+	fd, ok := ss.functions[funcKey(uri, local, arity)]
 	return fd, ok
-}
-
-// hiddenRef reports whether the symbolic name sym is hidden from code written
-// at el, i.e. el sits in a package that uses another package which keeps that
-// component to itself.
-func (ss *Stylesheet) hiddenRef(el *xmltree.Node, sym string) bool {
-	if len(ss.hiddenAt) == 0 || el == nil {
-		return false
-	}
-	root := el
-	for root.Parent != nil && root.Parent.Kind == xmltree.KindElement {
-		root = root.Parent
-	}
-	return ss.hiddenAt[root][sym]
 }
 
 // globalCtxDecl is one xsl:global-context-item seen while compiling the
@@ -653,80 +357,12 @@ type globalCtxDecl struct {
 	use, as string
 }
 
-// inPrincipalPackage reports whether the module whose root element is top is
-// part of the principal package (the root module or one it includes/imports),
-// as opposed to a used library package.
-func (c *compiler) inPrincipalPackage(top *xmltree.Node) bool {
-	if c.principalRoot == nil || top == c.principalRoot {
-		return true
-	}
-	for _, r := range c.incRoots[c.principalRoot] {
-		if r == top {
-			return true
-		}
-	}
-	return false
-}
-
 // originalFunc resolves xsl:original(...) written at el: the function that the
 // enclosing overriding xsl:function replaces, or nil when el is not inside one.
 func (ss *Stylesheet) originalFunc(el *xmltree.Node, arity int) *FuncDef {
-	if len(ss.originalFuncs) == 0 {
-		return nil
-	}
-	for n := el; n != nil; n = n.Parent {
-		if n.Kind == xmltree.KindElement && n.Space() == NS && n.Local() == "function" {
-			if fd := ss.originalFuncs[n]; fd != nil && len(fd.params) == arity {
-				return fd
-			}
-			return nil
-		}
-	}
-	return nil
-}
-
-// noteOriginalVar records, for an xsl:override of a global variable/param, the
-// declaration it replaces (the latest earlier one of the same name).
-func (c *compiler) noteOriginalVar(ss *Stylesheet, vd *VarDef, el *xmltree.Node) {
-	if !c.overrideNodes[el] {
-		return
-	}
-	// A package that overrides a variable sees ITS override from its own code
-	// even when another package's override of the same variable ends up the
-	// global winner (the diamond case: two packages each override one used
-	// package differently). Only consulted when it is not the winner.
-	if c.multiPkg {
-		if ss.overrideVars == nil {
-			ss.overrideVars = map[string]map[string]*VarDef{}
-		}
-		pk := c.pkgKey(el)
-		if ss.overrideVars[pk] == nil {
-			ss.overrideVars[pk] = map[string]*VarDef{}
-		}
-		ss.overrideVars[pk][clark(vd.name.Space, vd.name.Local)] = vd
-	}
-	for i := len(ss.globals) - 1; i >= 0; i-- {
-		if p := ss.globals[i]; p.name == vd.name {
-			if ss.originalVars == nil {
-				ss.originalVars = map[*xmltree.Node]*VarDef{}
-			}
-			ss.originalVars[el] = p
-			return
-		}
-	}
-}
-
-// originalVar resolves $xsl:original written at el: the global variable the
-// enclosing overriding declaration replaces.
-func (ss *Stylesheet) originalVar(el *xmltree.Node) *VarDef {
-	if len(ss.originalVars) == 0 {
-		return nil
-	}
-	for n := el; n != nil; n = n.Parent {
-		if n.Kind == xmltree.KindElement && n.Space() == NS && (n.Local() == "variable" || n.Local() == "param") {
-			if vd := ss.originalVars[n]; vd != nil {
-				return vd
-			}
+	if key, ok := ss.original(el, "function"); ok {
+		if fd := ss.functions[key]; fd != nil && len(fd.params) == arity {
+			return fd
 		}
 	}
 	return nil
@@ -754,39 +390,23 @@ func checkOwnAbstract(roots []*xmltree.Node) error {
 // abstract — any other accepted visibility is an invalid combination that
 // counts as no match (accept-911) — and with no usable accept it becomes
 // hidden (accept-910). stated reports whether an accept applied.
-func acceptFinal(use *xmltree.Node, comp pkgComponent) (final string, stated bool) {
+func acceptFinal(rules *acceptRules, comp pkgComponent) (final string, stated bool) {
 	explicit, partial, all := "", "", ""
-	for _, ac := range elementChildren(use) {
-		if ac.Space() != NS || ac.Local() != "accept" {
+	for _, t := range rules.named[comp.local()] {
+		if acceptKindMatches(t.ac, comp) && acceptTokenMatches(t.ac, t.tok, comp) {
+			explicit = t.vis
+		}
+	}
+	for _, t := range rules.wild {
+		// (a wildcard that would give a visibility the component cannot have is
+		// taken not to match, XTSE3040)
+		if !acceptKindMatches(t.ac, comp) || !acceptTokenMatches(t.ac, t.tok, comp) || !visibilityCompatible(comp.visibility, t.vis) {
 			continue
 		}
-		vis := xmltree.TrimSpace(attrOr(ac, "visibility", ""))
-		if !acceptMatches(ac, comp) {
-			continue
-		}
-		// The most specific token of this accept that matches decides its class.
-		class := 2
-		for _, tok := range xmltree.Fields(attrOr(ac, "names", "")) {
-			if !acceptTokenMatches(ac, tok, comp) {
-				continue
-			}
-			switch {
-			case tok == "*":
-			case isWildcardToken(tok):
-				if class > 1 {
-					class = 1
-				}
-			default:
-				class = 0
-			}
-		}
-		switch class {
-		case 0:
-			explicit = vis
-		case 1:
-			partial = vis
-		default:
-			all = vis
+		if t.tok == "*" {
+			all = t.vis
+		} else {
+			partial = t.vis
 		}
 	}
 	final = explicit

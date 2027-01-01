@@ -51,11 +51,11 @@ func TestRulesMatchApart(t *testing.T) {
 		var walk func(n *xmltree.Node)
 		walk = func(n *xmltree.Node) {
 			var got, want []string
-			for _, m := range all.matchingTemplatesWalk(n, all.sheet.templates) {
+			for _, m := range all.matchingTemplatesWalk(n, all.sheet.templates, false) {
 				got = append(got, rules[100-int(m.priority)])
 			}
 			for i, e := range alone {
-				if len(e.matchingTemplatesWalk(n, e.sheet.templates)) > 0 {
+				if len(e.matchingTemplatesWalk(n, e.sheet.templates, false)) > 0 {
 					want = append(want, rules[i])
 				}
 			}

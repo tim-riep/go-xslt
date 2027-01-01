@@ -32,6 +32,15 @@ func focusNode(c *Context) (*xmltree.Node, error) {
 	return firstNodeOrContextErr(c, nil)
 }
 
+// FocusNode is focusNode for the functions of a host: a node, or an error.
+func FocusNode(c *Context) (*xmltree.Node, error) {
+	n, err := focusNode(c)
+	if n == nil && err == nil {
+		err = fmt.Errorf("err:XPDY0002: the context item is absent")
+	}
+	return n, err
+}
+
 // ndNodes flattens an Object argument into the list of *xmltree.Node items it
 // contains, preserving order. Non-node items are skipped.
 func ndNodes(o Object) []*xmltree.Node {
@@ -47,11 +56,10 @@ func ndNodes(o Object) []*xmltree.Node {
 // ndSortDocOrder sorts nodes into document order, removing duplicates by
 // identity.
 func ndSortDocOrder(nodes []*xmltree.Node) []*xmltree.Node {
-	seen := map[*xmltree.Node]bool{}
+	seen := newNodeSet(len(nodes))
 	uniq := make([]*xmltree.Node, 0, len(nodes))
 	for _, n := range nodes {
-		if !seen[n] {
-			seen[n] = true
+		if seen.add(n) {
 			uniq = append(uniq, n)
 		}
 	}

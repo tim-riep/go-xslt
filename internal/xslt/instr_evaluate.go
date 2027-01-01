@@ -1,6 +1,7 @@
 package xslt
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -17,7 +18,6 @@ import (
 type evEvaluate struct {
 	xpath  *xpath.Parsed // expression yielding the XPath string
 	ctx    *xpath.Parsed // optional context-item expression
-	hasCtx bool          // @context-item was present (an EMPTY result then means "no context item", not "inherit")
 	params []*VarDef     // xsl:with-param children
 	el     *xmltree.Node // for namespace context + diagnostics
 	// nsCtx is @namespace-context: an expression yielding a NODE whose
@@ -27,9 +27,10 @@ type evEvaluate struct {
 	// withParams is @with-params: an expression yielding a map from xs:QName
 	// to value, binding additional variables for the dynamic expression
 	// (evaluate-018a/b/c). It is merged with the xsl:with-param children.
-	withParams *xpath.Parsed
-	baseURI    *avt   // @base-uri (an AVT): the static base URI of the dynamic expression
-	as         string // @as: sequence type the result is checked/converted against
+	withParams  *xpath.Parsed
+	baseURI     *avt   // @base-uri (an AVT): the static base URI of the dynamic expression
+	schemaAware *avt   // @schema-aware (an AVT)
+	as          string // @as: sequence type the result is checked/converted against
 }
 
 func (*evEvaluate) instr() {}
@@ -49,7 +50,7 @@ func evCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 		if perr != nil {
 			return nil, errAt(el, "bad context-item %q: %v", v, perr)
 		}
-		n.ctx, n.hasCtx = p, true
+		n.ctx = p
 	}
 	if v, ok := el.AttrLocal("namespace-context"); ok {
 		p, perr := c.parseXPathFor(el, v)
@@ -72,6 +73,13 @@ func evCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 		}
 		n.baseURI = a
 	}
+	if v, ok := el.AttrLocal("schema-aware"); ok {
+		a, perr := c.parseAVTFor(el, v)
+		if perr != nil {
+			return nil, errAt(el, "bad schema-aware %q: %v", v, perr)
+		}
+		n.schemaAware = a
+	}
 	if v, ok := el.AttrLocal("as"); ok {
 		if err := c.checkAs(el, v); err != nil {
 			return nil, err
@@ -91,30 +99,7 @@ func (n *evEvaluate) exec(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return err
 	}
-	// Append the result exactly as xsl:sequence would: the dynamic expression
-	// yields a real SEQUENCE, so atomic items stay atomic (evaluate-005 —
-	// stringifying the whole value would collapse a multi-item result).
-	//
-	// An ATTRIBUTE or NAMESPACE node attaches to the element being constructed,
-	// as it would from xsl:sequence (evaluate-004 wraps xsl:evaluate xpath="'@id'"
-	// in an <item> element and expects <item id="..."/>). Only when there is no
-	// element to attach to — the result becomes the content of a document node —
-	// does it fall back to contributing its
-	// string value, which is this instruction's long-standing behavior and what
-	// the common "use xsl:evaluate to fetch an attribute's value" idiom relies on.
-	if out.NoAtomicMerge() || out.KeepDocItems() || out.Kind == xmltree.KindElement {
-		return emitSequenceValueRef(v, out)
-	}
-	for _, it := range xpath.Flatten(xpath.Items(v)) {
-		if nd, ok := it.(*xmltree.Node); ok && (nd.Kind == xmltree.KindAttribute || nd.Kind == xmltree.KindNamespace) {
-			out.Append(xmltree.NewText(nd.Value))
-			continue
-		}
-		if err := emitSequenceValueRef(xpath.FromItems([]xpath.Item{it}), out); err != nil {
-			return err
-		}
-	}
-	return nil
+	return eng.emitSequenceValueRef(v, out) // as xsl:sequence would
 }
 
 // value computes the sequence xsl:evaluate produces, without appending it.
@@ -123,139 +108,133 @@ func (n *evEvaluate) exec(eng *engine, r rt, out *xmltree.Node) error {
 // projection (evaluate-028/029: a boolean false must stay a boolean, not
 // become a truthy text node).
 func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
-	// 1. Evaluate @xpath to obtain the expression string, then compile it.
-	exprStr, err := eng.evalString(n.xpath, n.el, r)
+	// 1. The target expression: the value of @xpath under the function
+	// conversion rules for xs:string.
+	xv, err := eng.eval(n.xpath, n.el, r)
 	if err != nil {
 		return nil, err
 	}
-	// XSLT 3.0 §10.4: the evaluated expression gets the stylesheet's in-scope
-	// SCHEMA COMPONENTS only when this instruction declares
-	// schema-aware="yes". Without it, a type name from an imported schema
-	// resolves to nothing — parse-time (element(N,T), instance of my:T) and
-	// run-time (the my:T() constructor) alike, which is why the lookup is
-	// withheld from both (evaluate-012/013/014).
-	schemaAware := false
-	if v, ok := n.el.AttrLocal("schema-aware"); ok {
-		schemaAware = isXSLTTrue(xmltree.TrimSpace(v))
+	xv, ok := eng.coerceAs("xs:string", xv, n.el)
+	if !ok {
+		return nil, errAt(n.el, "err:XPTY0004: the value of xsl:evaluate/@xpath is not a single string")
 	}
-	var parsed *xpath.Parsed
-	if schemaAware {
-		parsed, err = parseXPathFor(n.el, exprStr)
-	} else if n.nsCtx != nil {
-		// (What an expression remembers of itself depends on the namespaces
-		// it was evaluated with first.)
-		parsed, err = xpath.ParseWithheldSchema(exprStr)
-	} else {
-		parsed, err = eng.evParse(n, exprStr)
+	exprStr := xpath.ToString(xv)
+
+	// 2. The context item, position and size are absent without @context-item
+	// and for an empty sequence (§10.4.2): nothing is inherited.
+	er := rt{noFocus: true}
+	if n.ctx != nil {
+		cv, err := eng.eval(n.ctx, n.el, r)
+		if err != nil {
+			return nil, err
+		}
+		switch items := xpath.Items(cv); len(items) {
+		case 0:
+		case 1:
+			er = rt{node: evContextNode(items[0]), pos: 1, size: 1}
+		default:
+			return nil, errAt(n.el, "err:XTTE3210: xsl:evaluate/@context-item selects %d items", len(items))
+		}
 	}
+
+	// 3. The static context (§10.4.1): the namespaces are those of the
+	// xsl:evaluate element unless @namespace-context names a node, whose
+	// default namespace is then also the one for elements and types.
+	nsEl := n.el
+	ov := evalOverride{dynamic: true}
+	if n.nsCtx != nil {
+		nv, err := eng.eval(n.nsCtx, n.el, r)
+		if err != nil {
+			return nil, err
+		}
+		nitems := xpath.Items(nv)
+		if len(nitems) == 1 {
+			nsEl, ok = nitems[0].(*xmltree.Node)
+		}
+		if len(nitems) != 1 || !ok {
+			return nil, errAt(n.el, "err:XTTE3170: the value of xsl:evaluate/@namespace-context is not a single node")
+		}
+		ov.dns, _ = nsEl.LookupPrefix("")
+		ov.hasDNS = true
+	}
+	if n.baseURI != nil {
+		base, err := eng.evalAVT(n.baseURI, n.el, r)
+		if err != nil {
+			return nil, err
+		}
+		ov.base, ov.hasBase = base, true
+	}
+	ov.noSchema = true
+	if n.schemaAware != nil {
+		v, err := eng.evalAVT(n.schemaAware, n.el, r)
+		if err != nil {
+			return nil, err
+		}
+		switch v = xmltree.TrimSpace(v); v {
+		case "yes", "true", "1":
+			// (Without an imported schema there is nothing more to see.)
+			ov.noSchema = schemaForElement(n.el) == nil
+		case "no", "false", "0":
+		default:
+			return nil, errAt(n.el, "err:XTDE0030: %q is not a permitted value of xsl:evaluate/@schema-aware", v)
+		}
+	}
+
+	// 4. The variables. All of them are evaluated before the first is bound,
+	// for they are none of the stylesheet's.
+	vals := make([]xpath.Object, len(n.params))
+	for i, p := range n.params {
+		if vals[i], err = eng.evalVarDef(p, r); err != nil {
+			return nil, err
+		}
+	}
+	var dyn []xmltree.Name
+	var withParams *xpath.Map
+	if n.withParams != nil {
+		wv, err := eng.eval(n.withParams, n.el, r)
+		if err != nil {
+			return nil, err
+		}
+		if items := xpath.Items(wv); len(items) == 1 {
+			withParams, _ = items[0].(*xpath.Map)
+		}
+		if withParams == nil {
+			return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate/@with-params must be a map")
+		}
+		for _, k := range withParams.Keys() {
+			a, isAtomic := k.(*xpath.Atomic)
+			if isAtomic {
+				var qn xmltree.Name
+				if qn, isAtomic = a.QNameValue(); isAtomic {
+					dyn = append(dyn, qn)
+				}
+			}
+			if !isAtomic {
+				return nil, errAt(n.el, "err:XTTE3165: the keys of xsl:evaluate/@with-params must be xs:QName values")
+			}
+		}
+	}
+
+	parsed, err := eng.evParse(n, exprStr, nsEl, dyn, !ov.noSchema)
 	if err != nil {
 		return nil, evStaticError(n.el, err)
 	}
 
-	// 2. Determine the context item for the evaluated expression: a node is
-	// used directly, an atomic value is modelled as a synthetic text node
-	// (same technique as xsl:for-each) so "." yields it (collations-0128:
-	// context-item="$x" with $x an xs:string). @context-item="()" means there
-	// is NO context item at all (evaluate-025), and more than one item is
-	// XTTE3210 (evaluate-026).
-	// With NO @context-item the evaluated expression has no context item,
-	// position or size at all — it does NOT inherit the containing focus
-	// (XSLT 3.0 §10.4.2), so fn:position() there is XPDY0002 (evaluate-024).
-	er := rt{noFocus: true}
-	if n.hasCtx {
-		cv, cerr := eng.eval(n.ctx, n.el, r)
-		if cerr != nil {
-			return nil, cerr
-		}
-		items := xpath.Items(cv)
-		switch {
-		case len(items) == 0:
-			er = rt{noFocus: true}
-		case len(items) > 1:
-			return nil, errAt(n.el, "err:XTTE3210: xsl:evaluate/@context-item selects %d items", len(items))
-		default:
-			er = rt{node: evContextNode(cv, r.node), pos: 1, size: 1}
-		}
-	}
-
-	// 3. The namespace context (and hence the element whose in-scope prefixes
-	// resolve names in the dynamic expression) is the xsl:evaluate element,
-	// unless @namespace-context names a node.
-	nsEl := n.el
-	ov := evalOverride{dynamic: true}
-	if n.nsCtx != nil {
-		nv, nerr := eng.eval(n.nsCtx, n.el, r)
-		if nerr != nil {
-			return nil, nerr
-		}
-		nitems := xpath.Items(nv)
-		if len(nitems) > 1 {
-			return nil, errAt(n.el, "err:XTTE3170: xsl:evaluate/@namespace-context selects %d items, not a single node", len(nitems))
-		}
-		if ns, ok := xpath.ToNodeSet(nv); ok && len(ns) > 0 {
-			nsEl = ns[0]
-			// The default namespace for element/type names in the dynamic
-			// expression is the DEFAULT NAMESPACE of the namespace-context
-			// node — never the stylesheet's xpath-default-namespace
-			// (evaluate-027 deliberately sets a bogus one).
-			dns, _ := nsEl.LookupPrefix("")
-			ov.dns, ov.hasDNS = dns, true
-		}
-	}
-
-	if n.baseURI != nil {
-		base, berr := eng.evalAVT(n.baseURI, n.el, r)
-		if berr != nil {
-			return nil, berr
-		}
-		ov.base, ov.hasBase = base, true
-	}
-
-	// 4. Bind xsl:with-param values, and any @with-params map entries, in a
-	// fresh scope.
+	// 5. Evaluation.
 	eng.pushScope()
 	defer eng.popScope()
-	for _, p := range n.params {
-		val, verr := eng.evalVarDef(p, r)
-		if verr != nil {
-			return nil, verr
-		}
-		eng.bindVar(p.name, val)
+	for i, p := range n.params {
+		eng.bindVar(p.name, vals[i])
 	}
-	if n.withParams != nil {
-		wv, werr := eng.eval(n.withParams, n.el, r)
-		if werr != nil {
-			return nil, werr
-		}
-		wits := xpath.Items(wv)
-		var m *xpath.Map
-		if len(wits) == 1 {
-			m, _ = wits[0].(*xpath.Map)
-		}
-		if m == nil {
-			return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate/@with-params must be a map")
-		}
-		for _, k := range m.Keys() {
-			a, aerr := xpath.AtomicFromItem(k)
-			if aerr != nil {
-				return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate/@with-params keys must be xs:QName values")
-			}
-			qn, qok := a.QNameValue()
-			if !qok {
-				return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate/@with-params keys must be xs:QName values")
-			}
-			v := m.Get(k)
-			eng.bindVar(qn, v)
+	if withParams != nil {
+		for i, k := range withParams.Keys() {
+			eng.bindVar(dyn[i], withParams.Get(k))
 		}
 	}
-
-	// 5. Evaluate the dynamically-compiled expression. Its static context
-	//    excludes the XSLT functions that depend on the evaluation context of
-	//    the containing stylesheet (XSLT 3.0 §10.3) — see evNotAvailable.
-	eng.evaluateDepth++
-	ov.noSchema = !schemaAware
+	home := eng.evalHome
+	eng.evalHome = n.el
 	v, err := eng.evalWith(parsed, nsEl, er, ov)
-	eng.evaluateDepth--
+	eng.evalHome = home
 	if err != nil {
 		if strings.HasPrefix(tcExtractCode(err.Error()), "XPST") {
 			// A name that means nothing is found out only now.
@@ -264,11 +243,9 @@ func (n *evEvaluate) value(eng *engine, r rt) (xpath.Object, error) {
 		return nil, err
 	}
 	if n.as != "" {
-		cv, ok := eng.coerceAs(n.as, v, n.el)
-		if !ok {
-			return nil, errAt(n.el, "err:XTTE3165: xsl:evaluate result does not match declared type %q", n.as)
+		if v, ok = eng.coerceAs(n.as, v, n.el); !ok {
+			return nil, errAt(n.el, "err:XPTY0004: the result of xsl:evaluate does not match its type %q", n.as)
 		}
-		v = cv
 	}
 	return v, nil
 }
@@ -283,67 +260,171 @@ func evStaticError(el *xmltree.Node, err error) error {
 // maxEvParsed bounds the expressions kept for one instruction.
 const maxEvParsed = 256
 
-// evParse parses text for instruction n, or returns what it parsed before: a
-// loop mostly evaluates a few expressions over and over.
-func (eng *engine) evParse(n *evEvaluate, text string) (*xpath.Parsed, error) {
-	const key = "evaluate-parsed"
-	all, _ := eng.scratch[key].(map[*evEvaluate]map[string]*xpath.Parsed)
-	if p := all[n][text]; p != nil {
-		return p, nil
+// evText is the text of a target expression with the element of
+// @namespace-context whose namespaces it is read with (nil: those of the
+// instruction): what an expression remembers of itself depends on them.
+type evText struct {
+	text  string
+	scope *xmltree.Node
+	dns   string // the default namespace, which an element without one ends
+}
+
+// evScope returns the element el has its namespaces from: the nearest one that
+// declares any, or el itself where that does not say it all (NSBarrier).
+func evScope(el *xmltree.Node) *xmltree.Node {
+	for n := el; n != nil && n.Kind == xmltree.KindElement; n = n.Parent {
+		switch {
+		case n.NSBarrier():
+			return el
+		case len(n.NSDecls()) > 0:
+			return n
+		}
 	}
-	p, err := xpath.ParseWithheldSchema(text)
+	return el
+}
+
+// evParsed is a target expression an instruction has parsed.
+type evParsed struct {
+	p       *xpath.Parsed
+	uses    []xpath.NameUse
+	checked bool // the names mean something in the context of the instruction alone
+}
+
+// evParse parses text for instruction n, or returns what it parsed before (a
+// loop mostly evaluates a few expressions over and over), and reports the static
+// errors of its names, with the namespaces of nsEl and the variables dyn besides
+// those of the xsl:with-param children.
+func (eng *engine) evParse(n *evEvaluate, text string, nsEl *xmltree.Node, dyn []xmltree.Name, schemaAware bool) (*xpath.Parsed, error) {
+	const key = "evaluate-parsed"
+	all, _ := eng.scratch[key].(map[*evEvaluate]map[evText]*evParsed)
+	own := nsEl == n.el
+	at := evText{text: text}
+	if !own {
+		at.scope = evScope(nsEl)
+		at.dns, _ = nsEl.LookupPrefix("")
+	}
+	if e := all[n][at]; e != nil && !schemaAware {
+		if !e.checked || dyn != nil {
+			return e.p, eng.evCheckNames(n, e.uses, nsEl, dyn, false)
+		}
+		return e.p, nil
+	}
+	var u xpath.NameUses
+	var p *xpath.Parsed
+	var err error
+	if schemaAware {
+		p, err = xpath.ParseNames(text, schemaLookupFor(n.el), &u)
+	} else {
+		p, err = xpath.ParseWithheldSchema(text, &u)
+	}
 	if err != nil {
 		return nil, err
 	}
+	err = eng.evCheckNames(n, u.List, nsEl, dyn, schemaAware)
+	if schemaAware || !own && nsEl.Root().Streamed() {
+		return p, err // (the memo would keep a streamed record)
+	}
 	if all == nil {
-		all = map[*evEvaluate]map[string]*xpath.Parsed{}
+		all = map[*evEvaluate]map[evText]*evParsed{}
 		if eng.scratch == nil {
 			eng.scratch = map[string]any{}
 		}
 		eng.scratch[key] = all
 	}
 	if len(all[n]) >= maxEvParsed || all[n] == nil {
-		all[n] = map[string]*xpath.Parsed{}
+		all[n] = map[evText]*evParsed{}
 	}
-	all[n][text] = p
-	return p, nil
+	all[n][at] = &evParsed{p: p, uses: u.List, checked: err == nil && dyn == nil}
+	return p, err
 }
 
-// evContextNode extracts a context node from the value of @context-item: a
-// node is used directly; a non-node (atomic) item is modelled as a
-// synthetic, parentless text node — exactly xsl:for-each's technique for an
-// atomic context item — stamped with its original atomic type so "." keeps
-// numeric/typed comparisons correct, not just its string value. The empty
-// sequence falls back to def (the current context node).
-func evContextNode(v xpath.Object, def *xmltree.Node) *xmltree.Node {
-	items := xpath.Items(v)
-	if len(items) == 0 {
-		return def
+// evCheckNames reports the first name of a target expression that is not in its
+// static context (XSLT 3.0 §10.4.1): a variable that is no parameter of the
+// instruction, whatever the stylesheet declares, a function that is neither a
+// standard one nor a public one of the containing package, an unbound prefix.
+func (eng *engine) evCheckNames(n *evEvaluate, uses []xpath.NameUse, nsEl *xmltree.Node, dyn []xmltree.Name, schemaAware bool) error {
+	for _, u := range uses {
+		uri := ""
+		switch {
+		case u.Prefix == "":
+			if u.Kind == xpath.UseFunc {
+				uri = xpathFunctionsNS
+			}
+		case strings.HasPrefix(u.Prefix, "Q{"):
+			uri = u.Prefix[2 : len(u.Prefix)-1]
+		default:
+			var ok bool
+			if uri, ok = nsEl.LookupPrefix(u.Prefix); ok || u.Prefix == "xml" {
+				break
+			}
+			if u.Kind == xpath.UseFunc || u.Kind == xpath.UseType || u.Kind == xpath.UseNodeType {
+				uri, ok = xpath.FunctionNamespace(u.Prefix)
+			}
+			if !ok {
+				return errAt(n.el, "err:XPST0081: the prefix %q has no namespace binding", u.Prefix)
+			}
+		}
+		switch u.Kind {
+		case xpath.UseNodeType:
+			if u.Prefix == "" {
+				uri = xpathDefaultNS(nsEl)
+			}
+			if err := xpath.NodeTypeError(u, uri); err != nil && !schemaAware {
+				return errAt(n.el, "%v", err)
+			}
+		case xpath.UseType:
+			if uri != xsNS && !schemaAware {
+				return errAt(n.el, "err:XPST0051: there is no type %s", u)
+			}
+		case xpath.UseVar:
+			is := func(name xmltree.Name) bool { return name.Space == uri && name.Local == u.Local }
+			if !slices.ContainsFunc(dyn, is) && !slices.ContainsFunc(n.params, func(p *VarDef) bool { return is(p.name) }) {
+				return errAt(n.el, "err:XPST0008: $%s is no parameter of the xsl:evaluate instruction", u)
+			}
+		case xpath.UseFunc:
+			u.Rebind(uri)
+			if standard, _, ok := xpath.StandardFunction(uri, u.Local, u.Arity); standard {
+				if !ok || uri == xpathFunctionsNS && evNotAvailable[u.Local] {
+					return errAt(n.el, "err:XPST0017: there is no function %s#%d in the static context of xsl:evaluate", u, u.Arity)
+				}
+				continue
+			}
+			fd, ok := eng.userFunc(n.el, uri, u.Local, u.Arity)
+			if !ok && schemaAware {
+				continue // perhaps the constructor function of an imported type
+			}
+			visible := ok && funcPubliclyVisible(fd)
+			if p := eng.sheet.pkgAt(n.el); ok && p != nil {
+				// An accepted function has the visibility the package gave it.
+				visible = p.shows("function#" + clark(uri, u.Local) + "#" + itoa(u.Arity))
+			}
+			if !visible {
+				return errAt(n.el, "err:XPST0017: there is no public function %s#%d", u, u.Arity)
+			}
+		}
 	}
-	if nd, ok := items[0].(*xmltree.Node); ok {
+	return nil
+}
+
+// evContextNode is the node that stands for an item given as @context-item: the
+// node itself, or a text node standing for another item, as in xsl:for-each.
+func evContextNode(it xpath.Item) *xmltree.Node {
+	if nd, ok := it.(*xmltree.Node); ok {
 		return nd
 	}
-	// Atomic: true, matching xsl:for-each's own identical wrapper — the same
-	// "modeled as text but is really an atomic value" marker
-	// simpleContentJoin's doc comment documents (seqtor-007 was xsl:for-
-	// each's version of the bug omitting this causes: a re-emitted "."
-	// silently losing its single-space join with an adjacent atomic value).
-	return itemText(items[0], false)
+	return itemText(it, true)
 }
 
-// evNotAvailable lists the XSLT-defined functions whose meaning depends on the
-// containing stylesheet's evaluation context; XSLT 3.0 §10.3 removes them from
-// the static context of the expression xsl:evaluate compiles, so calling one
-// there is XTDE3160 (evaluate-007, system-property-022).
+// evNotAvailable lists the functions XSLT defines itself, those that XPath 3.1
+// has as well left out: the static context of a target expression does not have
+// them (XSLT 3.0 §10.4.1, §G.2).
 var evNotAvailable = map[string]bool{
-	"current": true, "current-group": true, "current-grouping-key": true,
-	"current-merge-group": true, "current-merge-key": true, "regex-group": true,
-	"system-property": true, "element-available": true, "function-available": true,
-	"type-available": true, "unparsed-entity-uri": true, "unparsed-entity-public-id": true,
-	// fn:current-output-uri depends on which result document is being written,
-	// which is part of the dynamic context xsl:evaluate does not inherit
-	// (current-output-uri-902).
-	"current-output-uri": true,
+	"accumulator-after": true, "accumulator-before": true, "available-system-properties": true,
+	"copy-of": true, "current": true, "current-group": true, "current-grouping-key": true,
+	"current-merge-group": true, "current-merge-key": true, "current-output-uri": true,
+	"document": true, "element-available": true, "function-available": true, "key": true,
+	"regex-group": true, "snapshot": true, "stream-available": true, "system-property": true,
+	"type-available": true, "unparsed-entity-public-id": true, "unparsed-entity-uri": true,
 }
 
 // funcPubliclyVisible reports whether a stylesheet function's visibility makes
@@ -357,16 +438,4 @@ func funcPubliclyVisible(fd *FuncDef) bool {
 		return true
 	}
 	return false
-}
-
-// checkEvaluateVisibility reports XTDE3160 when an expression compiled by
-// xsl:evaluate calls a stylesheet function that is not public or final: XSLT
-// 3.0 §10.4.1 puts only the public/final functions of the containing package
-// into that expression's static context (evaluate-045).
-func (eng *engine) checkEvaluateVisibility(fd *FuncDef) error {
-	if eng.evaluateDepth == 0 || funcPubliclyVisible(fd) {
-		return nil
-	}
-	return errAt(fd.el, "err:XTDE3160: %s() has visibility %q and is not in the static context of xsl:evaluate",
-		fd.name.Local, declVisibility(fd.el))
 }

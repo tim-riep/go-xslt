@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
 func init() {
@@ -353,26 +351,15 @@ func dtSecondsFromDuration(c *Context, a []Object) (Object, error) {
 	})(c, a)
 }
 
-// nowBox lazily pins the evaluation's current instant: XPath's fn:current-*
-// are deterministic within one evaluation — current-dateTime() must equal
-// dateTime(current-date(), current-time()) (fn-for-each-pair-031).
-type nowBox struct {
-	t time.Time
-	// nsScope caches the synthesized in-scope namespace nodes per element for
-	// the duration of one evaluation (see namespaceNodes / ctxNSScope).
-	nsScope map[*xmltree.Node][]*xmltree.Node
-}
-
+// ctxNow is the current instant of c: what the host set (Context.Now), or the
+// time of the first call, kept for the whole evaluation.
 func ctxNow(c *Context) time.Time {
 	if c == nil {
 		return time.Now().UTC()
 	}
-	if c.nowCache == nil {
-		t := c.Now
-		if t.IsZero() {
-			t = time.Now().UTC()
-		}
-		c.nowCache = &nowBox{t: t}
+	c.pin()
+	if c.nowCache.IsZero() {
+		*c.nowCache = time.Now().UTC()
 	}
-	return c.nowCache.t
+	return *c.nowCache
 }

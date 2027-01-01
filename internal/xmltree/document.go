@@ -221,10 +221,11 @@ func (c *treeCopier) children(dst, src *Node, depth int) {
 		case KindElement:
 			dst.Children = append(dst.Children, c.element(ch, dst, depth+1))
 		case KindComment:
-			c.bad = c.bad || strings.Contains(ch.Value, "--") || strings.HasSuffix(ch.Value, "-")
+			// (No reference can stand here, so parsing makes a line feed of a CR.)
+			c.bad = c.bad || strings.Contains(ch.Value, "--") || strings.HasSuffix(ch.Value, "-") || strings.Contains(ch.Value, "\r")
 			dst.Children = append(dst.Children, c.node(ch, dst))
 		case KindPI:
-			c.bad = c.bad || strings.Contains(ch.Value, "?>")
+			c.bad = c.bad || strings.Contains(ch.Value, "?>") || strings.Contains(ch.Value, "\r")
 			dst.Children = append(dst.Children, c.node(ch, dst))
 		default:
 			c.bad = true

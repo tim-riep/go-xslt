@@ -9,7 +9,7 @@ import (
 // TestNodeExtSizeStaysInItsAllocatorClass pins the side struct at 128 bytes,
 // the end of its allocation class.
 func TestNodeExtSizeStaysInItsAllocatorClass(t *testing.T) {
-	if s := unsafe.Sizeof(nodeExt{}); s != 128 {
+	if s := unsafe.Sizeof(nodeExt{}); s != 128 && unsafe.Sizeof(uintptr(0)) == 8 {
 		t.Errorf("nodeExt is %d bytes, want 128", s)
 	}
 }

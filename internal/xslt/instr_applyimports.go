@@ -37,6 +37,12 @@ func (n *nextMatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		return errAt(n.el, "err:XTDE0560: xsl:%s used where the current template rule is absent", instrName(n))
 	}
 	f := eng.applyStack[len(eng.applyStack)-1]
+	var ws withParams
+	var w *withParams
+	if len(n.params) > 0 {
+		ws.defs, ws.r = n.params, r
+		w = &ws
+	}
 	start := f.idx + 1
 	if n.importsOnly {
 		// XSLT §6.7: the rules xsl:apply-imports considers are those that were
@@ -54,13 +60,16 @@ func (n *nextMatch) exec(eng *engine, r rt, out *xmltree.Node) error {
 		}
 	}
 	if start >= len(f.cands) {
-		return eng.builtinTemplate(f.node, f.mode, out, n.params, r)
+		return eng.builtinTemplate(f.node, f.mode, out, w)
 	}
-	tunnelIn, err := eng.tunnelFrom(n.params, r)
+	if err := eng.ambiguous(f.cands[start:], f.mode); err != nil {
+		return err
+	}
+	tunnelIn, err := eng.tunnelFrom(w)
 	if err != nil {
 		return err
 	}
-	return eng.invokeRule(f.cands, start, f.node, f.mode, r, out, n.params, tunnelIn, r)
+	return eng.invokeRule(f.cands, start, f.node, f.mode, r, out, w, tunnelIn)
 }
 
 func instrName(n *nextMatch) string {

@@ -99,3 +99,32 @@ func TestCoreCollectionMembers(t *testing.T) {
 		t.Errorf("%+v, %v", rr, err)
 	}
 }
+
+// So is a ">" in a processing instruction under the html method (SERE0015).
+func TestHTMLProcessingInstructionInEveryResult(t *testing.T) {
+	pi := `<p><b><xsl:processing-instruction name="p">a` + "%s" + `b</xsl:processing-instruction></b></p>`
+	for _, body := range []string{pi, `<xsl:result-document href="o.html" method="html">` + pi + `</xsl:result-document>`} {
+		for _, bad := range []bool{false, true} {
+			c := "-"
+			if bad {
+				c = "&gt;"
+			}
+			ss, err := CompileFrom(`<xsl:stylesheet version="3.0" `+specNS+`><xsl:output method="html"/><xsl:template match="/">`+strings.Replace(body, "%s", c, 1)+`</xsl:template></xsl:stylesheet>`, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(how string, err error) {
+				if got := err != nil && strings.Contains(err.Error(), "SERE0015"); got != bad || err != nil && !bad {
+					t.Errorf("%s, %s: %v", how, body, err)
+				}
+			}
+			_, err = ss.TransformFull("<r/>", nil, "")
+			check("text", err)
+			for _, inc := range []bool{false, true} {
+				var b strings.Builder
+				_, err = ss.TransformFullTo(&b, "<r/>", nil, "", inc)
+				check("writer", err)
+			}
+		}
+	}
+}

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/tim-riep/go-xslt/desktop/internal/project"
+	"github.com/tim-riep/go-xslt/desktop/internal/runs"
 	"github.com/tim-riep/go-xslt/engine"
 )
 
@@ -12,24 +12,19 @@ type XsltService struct{}
 
 // RunTransform compiles and executes an XSLT transformation and returns the
 // serialized output together with any diagnostics. req.BaseDir is the project
-// directory; the frontend puts the source file's project-relative path in
-// req.SourceURI, which is resolved here (inside the project, symlinks checked)
-// to the file's absolute path, so the source document's URI is that file.
+// directory; the frontend puts the project-relative paths of the two files in
+// req.StylesheetURI and req.SourceURI, which are resolved here (inside the project,
+// symlinks checked): relative references start at the file they are written in.
 func (s *XsltService) RunTransform(req engine.Request) engine.Result {
-	if req.SourceURI != "" {
-		abs, err := project.Resolve(req.BaseDir, req.SourceURI)
-		if err != nil {
-			return engine.Result{Diagnostics: []engine.Diagnostic{{Severity: engine.SeverityError, Phase: "parse", Message: "source file: " + err.Error()}}}
-		}
-		req.SourceURI = abs
-	}
-	return engine.Transform(req)
+	return runs.Transform(req)
 }
 
 // RunValidate validates an XML instance against one or more XSD schemas
 // (version "1.0" or "1.1") and returns the validity plus any diagnostics.
+// req.BaseDir is the directory of the first schema file, the first of
+// req.Security.AllowedDirs the project directory.
 func (s *XsltService) RunValidate(req engine.ValidateRequest) engine.ValidateResult {
-	return engine.Validate(req)
+	return runs.Validate(req)
 }
 
 // RunXPath evaluates a standalone XPath 3.1 expression, optionally against a

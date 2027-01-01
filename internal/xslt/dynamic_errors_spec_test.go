@@ -45,7 +45,7 @@ func TestSpecDynamicErrors(t *testing.T) {
 		{name: "apply-templates on an atomic context", code: "XTTE0510", sheet: `
 <xsl:template match="/"><xsl:for-each select="1"><xsl:apply-templates/></xsl:for-each></xsl:template>`},
 		// XTTE3100: a typed="yes" mode applied to an untyped node.
-		{name: "typed mode on an untyped node", code: "XTTE3100", sheet: `
+		{name: "typed mode without schema awareness", code: "XTSE1660", sheet: `
 <xsl:mode name="t" typed="yes"/>
 <xsl:template match="/"><xsl:apply-templates select="*" mode="t"/></xsl:template>
 <xsl:template match="*" mode="t">x</xsl:template>`},

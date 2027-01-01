@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +19,7 @@ import (
 
 // evalFunc evaluates a function call. If any argument is an ArgumentPlaceholder
 // "?", it produces a partially-applied function instead of calling.
-func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
+func evalFunc(n *FuncCall, ctx *Context, slot *Atomic) (Object, error) {
 	// A LEXICAL fn: prefix (this is the only place one is spelled by the
 	// expression author; dynamic lookups synthesize the prefix from a URI)
 	// must be bound by the host when it predeclares none (namespace-6202).
@@ -44,22 +45,10 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		}
 		prefix, local := n.Prefix, n.Local
 		ctx.capture() // the partial application keeps ctx (its focus)
-		held := ctx.forItem()
-		return &Function{Arity: holes, Name: "", Call: func(supplied []Object) (Object, error) {
-			filled := make([]Object, len(template))
-			si := 0
-			for i := range template {
-				if isHole[i] {
-					if si < len(supplied) {
-						filled[i] = supplied[si]
-						si++
-					}
-				} else {
-					filled[i] = template[i]
-				}
-			}
+		held := ctx.forItem(local)
+		return partialFunc(calledFunc(prefix, local, len(template), ctx), template, isHole, holes, ctx, func(filled []Object) (Object, error) {
 			return dispatchFunc(prefix, local, filled, held)
-		}}, nil
+		})
 	}
 
 	// A built-in's argument written as a path expression is evaluated to its
@@ -82,14 +71,25 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		if plan&planSetFunc != 0 {
 			return fusedSetFunc(n.Prefix, n.Local, n.Args[0], ctx)
 		}
-		if plan&planMemoCall != 0 {
-			if v, ok, err := n.evalMemoCall(ctx, plan&planStackArgs != 0); ok {
-				return v, err
+		if plan&(planJoin|planMemoCall|planBareArg|planKeyCall|planMade) != 0 {
+			if plan&planMade != 0 && ctx != nil && ctx.XSDVersion != "1.0" {
+				return n.evalMade(ctx)
 			}
-		}
-		if plan&planBareArg != 0 {
-			if v, ok, err := n.evalBareArgCall(ctx); ok {
-				return v, err
+			if plan&(planJoin|planMemoCall) == planJoin && ctx != nil && ctx.ArgStack != nil && !bc {
+				return n.evalJoin(ctx, slot)
+			}
+			if plan&planMemoCall != 0 {
+				if v, ok, err := n.evalMemoCall(ctx, plan&planStackArgs != 0, plan>>planArgShift&1 != 0, slot); ok {
+					return v, err
+				}
+			}
+			if plan&planBareArg != 0 {
+				if v, ok, err := n.evalBareArgCall(ctx, slot); ok {
+					return v, err
+				}
+			}
+			if plan&planKeyCall != 0 && ctx != nil && ctx.ArgStack != nil {
+				return n.evalKeyCall(ctx)
 			}
 		}
 		if plan&planFuseArgs != 0 {
@@ -101,10 +101,7 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 			stack = ctx.ArgStack
 			args = stack.push(len(n.Args))
 		} else if plan&planHostArgs != 0 && hostArgsOnStack(n, ctx) {
-			// A call of a stylesheet function: its arguments live on
-			// the stack too.
-			stack = ctx.ArgStack
-			args = stack.push(len(n.Args))
+			return n.evalHostCall(ctx)
 		}
 	}
 	if stack == nil {
@@ -154,18 +151,22 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 		// pass too, but reporting that from evalFusedArg — a result more,
 		// a word carried across the loop — cost every call more than the
 		// test it saved: sort read 0.25 % more.) Under 1.0 compatibility
-		// checkSig has rules of its own (compat10): argsPass10 is the test
-		// for them.
-		if f := sig.form(len(n.Args)); f != nil && bc {
-			if !(f.self10 || f.allSkip || len(args) == 0 || f.argsPass10(args, n.pass.Load())) {
-				args, err = checkSig(sig, nsFn, n.Local, args, ctx)
-			}
-		} else if f == nil || !(f.allSkip || len(args) == 0 || f.argsPass(args, n.pass.Load())) {
+		// checkSig has rules of its own (compat10), for an argument that
+		// does not pass.
+		if f := sig.form(len(n.Args)); f == nil || !(f.allSkip || len(args) == 0 || bc && f.self10 || f.argsPass(args, n.pass.Load())) {
 			args, err = checkSig(sig, nsFn, n.Local, args, ctx)
 		}
 		if err == nil {
-			v, err = sig.fn(ctx, args)
+			if slot == nil || !sig.str {
+				v, err = sig.fn(ctx, args)
+			} else {
+				v, err = sig.callToSlot(ctx, args, slot)
+			}
 		}
+	} else if slot != nil && n.Prefix == "" && n.Local == "regex-group" {
+		ctx.ArgStack.out = slot // (it evaluates nothing before it takes the slot)
+		v, err = dispatchFunc("", n.Local, args, ctx)
+		ctx.ArgStack.out = nil
 	} else {
 		v, err = dispatchFunc(n.Prefix, n.Local, args, ctx)
 	}
@@ -182,6 +183,13 @@ func evalFunc(n *FuncCall, ctx *Context) (Object, error) {
 // scratch): converted or taken as the bare node, the set is dropped right
 // here; passed on as a set, it is detached first.
 func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, error) {
+	if f, ok := a.(*FuncCall); ok { // (nested)
+		s := ctx.ArgStack
+		if s == nil {
+			return evalExpr(a, ctx)
+		}
+		return f.evalToSlot(ctx, s.textSlot(len(s.buf)-len(n.Args)+i))
+	}
 	p := n.form.Load().spec(i)
 	var ns NodeSet
 	var v Object
@@ -236,7 +244,7 @@ func (n *FuncCall) evalFusedArg(i int, a Expr, ctx *Context, bc bool) (Object, e
 		return ns[0], nil
 	}
 	if inBuf {
-		return detachNodes(ns), nil
+		return detached(ns), nil
 	}
 	return ns, nil
 }
@@ -259,7 +267,7 @@ func (p *argSpec) fusedSelf(a Expr, ctx *Context, bc bool) (Object, error) {
 		}
 		return ns[0], nil
 	}
-	return detachNodes(ns), nil
+	return detached(ns), nil
 }
 
 // evalBareArgCall is the call of a bareArgCall (planBareArg) when the
@@ -269,7 +277,7 @@ func (p *argSpec) fusedSelf(a Expr, ctx *Context, bc bool) (Object, error) {
 // (argStackSafe) and the constructors read it during the call only
 // (CallConstructor and castInContext take the Object). ok is false, and
 // nothing has been evaluated, when the step's fast path steps aside.
-func (n *FuncCall) evalBareArgCall(ctx *Context) (Object, bool, error) {
+func (n *FuncCall) evalBareArgCall(ctx *Context, slot *Atomic) (Object, bool, error) {
 	if ctx == nil || ctx.ArgStack == nil {
 		return nil, false, nil
 	}
@@ -313,9 +321,11 @@ func (n *FuncCall) evalBareArgCall(ctx *Context) (Object, bool, error) {
 	if len(ns) == 1 && plainNode(ns[0]) && ns[0].RealItem() == nil {
 		args[0] = ns[0]
 	} else {
-		args[0] = detachNodes(ns)
+		args[0] = detached(ns)
 	}
+	ctx.ArgStack.out = slot // (nil for a constructor: only a string function is given one)
 	v, err := dispatchFunc(n.Prefix, n.Local, args, ctx)
+	ctx.ArgStack.out = nil
 	ctx.ArgStack.pop(1)
 	return v, true, err
 }
@@ -372,6 +382,17 @@ var argStackSafe = map[string]bool{
 	"hours-from-time": true, "minutes-from-time": true, "seconds-from-time": true,
 	"local-name": true, "name": true, "namespace-uri": true, "generate-id": true,
 	"position": true, "last": true,
+	"root": true, "base-uri": true, "document-uri": true, "path": true, "node-name": true, "has-children": true,
+}
+
+// argStackSafeOf is argStackSafe for the functions of map: and array:, by the usual prefix;
+// all of math: are.
+var argStackSafeOf = map[string]bool{
+	"map:get": true, "map:contains": true, "map:size": true, "map:keys": true, "map:put": true,
+	"map:remove": true, "map:entry": true, "map:merge": true,
+	"array:size": true, "array:get": true, "array:append": true, "array:flatten": true, "array:join": true,
+	"array:put": true, "array:head": true, "array:tail": true, "array:subarray": true, "array:remove": true,
+	"array:insert-before": true, "array:reverse": true,
 }
 
 // The bits of FuncCall.plan.
@@ -381,10 +402,13 @@ const (
 	planFuseArgs                     // some argument bit is set
 	planStackArgs                    // the arguments may live on the Context's ArgStack (argStackSafe)
 	planHostArgs                     // a prefixed call outside the conventional prefixes: the arguments live on the stack when the prefix resolves to a host namespace (hostArgsOnStack)
+	planKeyCall                      // key() of two arguments (evalKeyCall)
 	planBareArg                      // the one argument is a one-step path passed as its bare node (bareArgCall)
 	planMemoCall                     // a call whose result may be remembered (evalMemoCall)
+	planJoin                         // string-join of parts evaluated one by one (evalJoin), with planMemoCall of a path (joinSet)
+	planMade                         // an atomic type's constructor called with a literal (evalMade)
 	// bit planArgShift+i: argument i is a path for an atomic parameter.
-	planArgShift = 8
+	planArgShift = 10
 	planMaxArgs  = 32 - planArgShift
 )
 
@@ -403,9 +427,17 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 		// prefix is bound to (dispatchFunc), so its plan is kept.
 		if n.Prefix == "xs" && n.bareArgCall() {
 			plan |= planBareArg
+		} else if n.Prefix == "xs" && n.madeOfLiteral() {
+			plan |= planMade
 		}
 		switch n.Prefix {
-		case "xs", "map", "array", "math":
+		case "map", "array", "math":
+			// (Bound to another namespace, the arguments go to a function of the
+			// host, which reads them during the call only: hostArgsOnStack.)
+			if len(n.Args) > 0 && (n.Prefix == "math" || argStackSafeOf[n.Prefix+":"+n.Local]) {
+				plan |= planStackArgs
+			}
+		case "xs":
 			// The conventional prefixes, as written: bound to their own
 			// namespaces, the resolution would say no; bound to another,
 			// the call keeps its heap slice. (Deciding this per call cost
@@ -421,6 +453,11 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 	sig := n.fnSig(ctx)
 	if sig == nil {
 		if n.Prefix == "" {
+			if n.Local == "key" && len(n.Args) == 2 {
+				plan |= planKeyCall
+			} else if n.Local == "regex-group" && len(n.Args) == 1 {
+				plan |= planStackArgs // XSLT's; it reads the number and that is all
+			}
 			n.plan.Store(plan)
 		}
 		return plan
@@ -436,6 +473,12 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 		if n.memoCall(ctx) {
 			plan |= planMemoCall
 		}
+		if n.joinCall() {
+			plan |= planJoin
+			if _, isPath := n.Args[0].(*PathExpr); !isPath {
+				plan &^= planMemoCall
+			}
+		}
 		var scratch, pass uint32
 		for i, a := range n.Args {
 			_, isPath := a.(*PathExpr)
@@ -447,6 +490,8 @@ func (n *FuncCall) fnPlan(ctx *Context) (plan uint32) {
 						scratch |= 1 << i
 					}
 				}
+			} else if plan&planStackArgs != 0 && n.nested(a, f.spec(i)) {
+				plan |= planFuseArgs | 1<<(planArgShift+i)
 			} else if lit, isLit := a.(*LiteralExpr); isLit {
 				// A literal evaluates to its one value: tested now, as
 				// argsPass would test it on every call.
@@ -490,6 +535,33 @@ func (n *FuncCall) bareArgCall() bool {
 	return n.Local == "string"
 }
 
+// madeOfLiteral reports a constructor call such as xs:date('2024-12-31'): the
+// one argument is a literal, and the value the same whenever it is asked for.
+// (A QName would depend on the namespaces in scope.)
+func (n *FuncCall) madeOfLiteral() bool {
+	if len(n.Args) != 1 || n.Local == "QName" {
+		return false
+	}
+	_, isLit := n.Args[0].(*LiteralExpr)
+	_, isType := constructorType(n.Local)
+	return isLit && isType
+}
+
+// evalMade is a call of madeOfLiteral, made once and shared by every run, like
+// the literal itself: an *Atomic is never changed. An error is not kept. The
+// lexical rules of XSD 1.0 for a few types are a host's choice per run, whose
+// values are made each time.
+func (n *FuncCall) evalMade(ctx *Context) (Object, error) {
+	if a := n.made.Load(); a != nil {
+		return a, nil
+	}
+	v, err := dispatchFunc(n.Prefix, n.Local, []Object{n.Args[0].(*LiteralExpr).Val}, ctx)
+	if a, ok := v.(*Atomic); ok && err == nil {
+		n.made.Store(a)
+	}
+	return v, err
+}
+
 // noFnSig marks a FuncCall looked up in the fn: catalogue without result.
 var noFnSig builtinSig
 
@@ -529,6 +601,28 @@ func isSetFunc(local string) bool {
 	return false
 }
 
+// countsBy sets s.counting to the plan of the lookup that e's value is, when
+// that can say how many nodes it finds without finding them.
+func (s *ArgStack) countsBy(e Expr) bool {
+	var p *lookupPlan
+	switch e := e.(type) {
+	case *PathExpr:
+		if e.memo.use.Load()&^memoPrefix != memoLookup {
+			return false
+		}
+		if p = e.memo.look.Load(); p != nil && p.at != len(e.Steps)-1 {
+			return false
+		}
+	case *FilterExpr:
+		p = e.look.Load()
+	}
+	if p == nil || !p.countable() {
+		return false
+	}
+	s.counting = p
+	return true
+}
+
 // fusedSetFunc answers fn:count, exists, empty, boolean and not of the
 // argument e when that evaluates to a node set — unboxed for a path, or as
 // a NodeSet value — as the implementations do (count counts the items of
@@ -543,7 +637,13 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 	lim := pathExists
 	if local == "count" {
 		lim = 0
+		if p, ok := e.(*PathExpr); ok && p.memo.use.Load() == memoRuns && ctx != nil && ctx.ArgStack != nil {
+			if n, ok := ctx.ArgStack.countPreceding(p, ctx); ok {
+				return NewInteger(int64(n)), nil
+			}
+		}
 	}
+	counting := ctx != nil && ctx.ArgStack != nil && len(ctx.ArgStack.lookups) > 0 && ctx.ArgStack.countsBy(e)
 	// A single predicate-free step is built in the stack's scratch array:
 	// the set is only counted or tested here.
 	if ctx != nil && ctx.ArgStack != nil {
@@ -568,12 +668,29 @@ func fusedSetFunc(prefix, local string, e Expr, ctx *Context) (Object, error) {
 	if !isPath {
 		v, err = evalExpr(e, ctx)
 	}
+	if counting {
+		ctx.ArgStack.counting = nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	if !isPath || v != nil {
 		set, isSet := v.(NodeSet)
 		if !isSet {
+			if b, ok := v.(bool); ok && (local == "not" || local == "boolean") {
+				return b != (local == "not"), nil
+			}
+			switch v.(type) {
+			case Sequence, *Atomic: // (only counted: the call would look at every item)
+				switch local {
+				case "count":
+					return NewInteger(int64(itemCount(v))), nil
+				case "exists":
+					return itemCount(v) > 0, nil
+				case "empty":
+					return itemCount(v) == 0, nil
+				}
+			}
 			return dispatchFunc(prefix, local, []Object{v}, ctx)
 		}
 		ns = set
@@ -655,33 +772,20 @@ func dispatchFunc(prefix, local string, args []Object, ctx *Context) (Object, er
 		if local == "QName" {
 			return constructQName(ctx, firstArgOrEmpty(args))
 		}
-		if local == "anyURI" {
-			// The constructor applies the XPath-level URI well-formedness
-			// check that the shared CastTo (XSD-lenient) does not.
+		// These have rules of the context: the version of XSD (+INF, years of
+		// zeros), and the form of a URI, which the shared CastTo leaves alone.
+		if t, ok := AtomTypeByName(local); ok && (t == XSdouble || t == XSfloat || t == XSgYear || t == XSgYearMonth || t == XSanyURI) {
 			items, err := Atomize(firstArgOrEmpty(args))
 			if err != nil {
 				return nil, err
 			}
-			if len(items) == 0 {
+			switch len(items) {
+			case 0:
 				return emptySeq, nil
+			case 1:
+				return castInContext(items[0], t, ctx)
 			}
-			return castInContext(items[0], XSanyURI, ctx)
-		}
-		// double/float/gYear/gYearMonth go through castInContext too, for the
-		// same reason anyURI does: the XSD-version-specific "+INF"/all-zero-
-		// year checks live there, not in the shared (XSD-1.1-lenient) CastTo
-		// (K2-SeqExprCast-231/232, xs-double-004, xs-float-004,
-		// cbcl-cast-gYear-002/003, cbcl-cast-gYearMonth-003 — all use the
-		// xs:T(...) constructor-function spelling, not "cast as").
-		if t, ok := AtomTypeByName(local); ok && (t == XSdouble || t == XSfloat || t == XSgYear || t == XSgYearMonth) {
-			items, err := Atomize(firstArgOrEmpty(args))
-			if err != nil {
-				return nil, err
-			}
-			if len(items) == 0 {
-				return emptySeq, nil
-			}
-			return castInContext(items[0], t, ctx)
+			return nil, fmt.Errorf("err:XPTY0004: %s() requires a single atomic value, got %d items", local, len(items))
 		}
 		if v, ok, err := CallConstructor(local, firstArgOrEmpty(args)); ok {
 			return v, err
@@ -759,7 +863,12 @@ func schemaTypeConstructor(prefix, local string, args []Object, ctx *Context) (O
 		return nil, false, nil
 	}
 	lex := local
-	if prefix != "" {
+	switch {
+	case prefix == "Q{}":
+		lex = "Q{}" + local
+	case prefix != "" && !xmltree.IsNCName(prefix): // Q{uri}local, see bracedPrefixForURI
+		lex = "Q{" + prefix + "}" + local
+	case prefix != "":
 		lex = prefix + ":" + local
 	}
 	t, ok := sn.LookupSchemaType(lex)
@@ -885,15 +994,7 @@ func constructQName(ctx *Context, a Object) (Object, error) {
 	}
 	space := ""
 	if prefix != "" {
-		if n, ok := nsForKnownPrefix(prefix); ok {
-			space = n
-		} else if ctx != nil && ctx.NS != nil {
-			if n, ok := ctx.NS.ResolveNS(prefix); ok {
-				space = n
-			} else {
-				return nil, fmt.Errorf("err:FONS0004: no namespace declared for prefix %q", prefix)
-			}
-		} else {
+		if space, ok = ctx.prefixURI(prefix); !ok {
 			return nil, fmt.Errorf("err:FONS0004: no namespace declared for prefix %q", prefix)
 		}
 	} else if ctx != nil {
@@ -979,11 +1080,11 @@ var coreFuncs = func() map[string]coreFunc {
 		// array-for-each-007).
 		"upper-case": func(c *Context, a []Object) (Object, error) {
 			s := stringParam(a, 0)
-			return upperCaseFull(s), nil
+			return strResult(c, upperCaseFull(s)), nil
 		},
 		"lower-case": func(c *Context, a []Object) (Object, error) {
 			s := stringParam(a, 0)
-			return lowerCaseFull(s), nil
+			return strResult(c, lowerCaseFull(s)), nil
 		},
 		"matches":     fnMatches,
 		"replace":     fnReplace,
@@ -1022,7 +1123,7 @@ var coreFuncs = func() map[string]coreFunc {
 				// regular expression, without compiling or matching one.
 				return splitToSeq(input, pat), nil
 			}
-			re, matchesEmpty, err := compileRegexEmpty(ToString(a[1]), flags)
+			re, matchesEmpty, err := compileRegexEmpty(c, ToString(a[1]), flags)
 			if err != nil {
 				return nil, err
 			}
@@ -1030,6 +1131,11 @@ var coreFuncs = func() map[string]coreFunc {
 			// fn:tokenize (fn-tokenize-1/36/37/38 — '.?', '^'/'$'/'^[\s]*$' m).
 			if matchesEmpty {
 				return nil, fmt.Errorf("err:FORX0003: the pattern matches a zero-length string")
+			}
+			if re.row != nil {
+				if v := re.row.tokens(input); v != nil {
+					return v, nil
+				}
 			}
 			parts, err := re.Split(input)
 			if err != nil {
@@ -1102,7 +1208,7 @@ func argOrContext(c *Context, a []Object) Object {
 		return a[0]
 	}
 	if c.Node != nil {
-		return NodeSet{c.Node}
+		return c.Node
 	}
 	if c.CtxItem != nil {
 		return FromItems([]Item{c.CtxItem})
@@ -1140,9 +1246,18 @@ func stringOrContextArg(c *Context, a []Object) (string, error) {
 		return "", err
 	}
 	if len(a) == 0 {
-		return ToString(o), nil
+		return contextString(o)
 	}
 	return stringParam(a, 0), nil
+}
+
+// contextString is string(.) for the context item o.
+func contextString(o Object) (string, error) {
+	switch firstItem(o).(type) {
+	case *Map, *Array, *Function:
+		return "", errors.New("err:FOTY0014: a map/array/function has no string value")
+	}
+	return ToString(o), nil
 }
 
 // plainStringArg is the string an xs:string argument of the common shapes
@@ -1194,6 +1309,12 @@ func fnNumber(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s, ok := plainStringArg(o); ok { // (its cast, without the atoms and the slice)
+		if f, ok := doubleOfLexical(s); ok {
+			return NewDouble(f), nil
+		}
+		return NewDouble(math.NaN()), nil
+	}
 	items, err := Atomize(o)
 	if err != nil {
 		return nil, err
@@ -1217,6 +1338,19 @@ func fnNumber(c *Context, a []Object) (Object, error) {
 // K-NodeRootFunc-2); an absent focus is XPDY0002.
 func firstNodeOrContextErr(c *Context, a []Object) (*xmltree.Node, error) {
 	if len(a) > 0 {
+		switch v := a[0].(type) {
+		case *xmltree.Node:
+			if v != nil && v.RealItem() == nil {
+				return v, nil
+			}
+		case NodeSet:
+			if len(v) == 0 {
+				return nil, nil
+			}
+			if v[0] != nil && v[0].RealItem() == nil {
+				return v[0], nil
+			}
+		}
 		items := Items(a[0])
 		if len(items) == 0 {
 			return nil, nil
@@ -1227,10 +1361,14 @@ func firstNodeOrContextErr(c *Context, a []Object) (*xmltree.Node, error) {
 		}
 		return nd, nil
 	}
-	if c.Node != nil {
-		return c.Node, nil
+	n := c.Node
+	if n == nil {
+		n, _ = c.CtxItem.(*xmltree.Node)
 	}
-	if c.CtxItem != nil {
+	if n != nil && !n.SynthCtx() {
+		return n, nil
+	}
+	if n != nil || c.CtxItem != nil {
 		return nil, fmt.Errorf("err:XPTY0004: the context item is not a node")
 	}
 	if c.NoFocus {
@@ -1247,7 +1385,7 @@ func fnLocalName(c *Context, a []Object) (Object, error) {
 	if n == nil {
 		return "", nil
 	}
-	return n.Local(), nil
+	return nameResult(c, n.NameRef, n.Local()), nil
 }
 
 func fnName(c *Context, a []Object) (Object, error) {
@@ -1278,13 +1416,19 @@ func fnName(c *Context, a []Object) (Object, error) {
 				}
 			}
 			if best == "" {
-				return n.Local(), nil
+				return strResult(c, n.Local()), nil
 			}
-			return best + ":" + n.Local(), nil
+			return strResult(c, best+":"+n.Local()), nil
 		}
-		return n.Prefix() + ":" + n.Local(), nil
+		if c.ArgStack == nil || n.Local() == "" {
+			return strResult(c, n.Prefix()+":"+n.Local()), nil
+		}
+		if c.ArgStack.qnames == nil {
+			c.ArgStack.qnames = new(xmltree.QNames)
+		}
+		return nameResult(c, n.NameRef, c.ArgStack.qnames.Of(n.NameRef)), nil
 	}
-	return n.Local(), nil
+	return nameResult(c, n.NameRef, n.Local()), nil
 }
 
 // literalPattern reports whether a regular expression is a non-empty string
@@ -1373,7 +1517,7 @@ func fnConcat(c *Context, a []Object) (Object, error) {
 	if len(parts) > 1 && len(parts[0]) >= growMinStr && c != nil {
 		return c.ArgStack.appendString(parts[0], joinParts(parts[1:], total-len(parts[0]), "")), nil
 	}
-	return joinParts(parts, total, ""), nil
+	return strResult(c, joinParts(parts, total, "")), nil
 }
 
 // joinParts concatenates parts, whose lengths add up to total, with sep
@@ -1385,8 +1529,11 @@ func joinParts(parts []string, total int, sep string) string {
 	case 1:
 		return parts[0]
 	}
+	checkString(total)
+	total += len(sep) * (len(parts) - 1)
+	checkString(total)
 	var b strings.Builder
-	b.Grow(total + len(sep)*(len(parts)-1))
+	b.Grow(total)
 	for i, p := range parts {
 		if i > 0 {
 			b.WriteString(sep)
@@ -1435,7 +1582,7 @@ func fnSubstringBefore(c *Context, a []Object) (Object, error) {
 	}
 	s, sep := stringParam(a, 0), stringParam(a, 1)
 	if i, _, ok := m.find(s, sep); ok {
-		return s[:i], nil
+		return strResult(c, s[:i]), nil
 	}
 	return "", nil
 }
@@ -1447,7 +1594,7 @@ func fnSubstringAfter(c *Context, a []Object) (Object, error) {
 	}
 	s, sep := stringParam(a, 0), stringParam(a, 1)
 	if _, j, ok := m.find(s, sep); ok {
-		return s[j:], nil
+		return strResult(c, s[j:]), nil
 	}
 	return "", nil
 }
@@ -1490,9 +1637,8 @@ func fnSubstring(c *Context, a []Object) (Object, error) {
 		if from >= to {
 			return "", nil
 		}
-		return str[from:to], nil
+		return strResult(c, str[from:to]), nil
 	}
-	s := []rune(str)
 	// F&O 3.1 §5.4.3: the characters at the 1-based positions p with
 	// start <= p < end. A NaN bound (and -INF + INF) compares false with
 	// every p, so nothing is selected. The bounds are clamped to the string
@@ -1502,6 +1648,31 @@ func fnSubstring(c *Context, a []Object) (Object, error) {
 	if math.IsNaN(start) || math.IsNaN(end) {
 		return "", nil
 	}
+	if utf8.ValidString(str) {
+		// The result is a part of the string (see textIndexOf): no character past
+		// it is looked at.
+		if !(start < end) || end <= 1 {
+			return "", nil
+		}
+		from, at := -1, 1.0
+		for i := range str {
+			if from < 0 && at >= start {
+				from = i
+			}
+			if at >= end {
+				if from < 0 || from == i {
+					return "", nil
+				}
+				return strResult(c, str[from:i]), nil
+			}
+			at++
+		}
+		if from < 0 {
+			return "", nil
+		}
+		return strResult(c, str[from:]), nil
+	}
+	s := []rune(str) // (every byte that is none becomes U+FFFD)
 	n := float64(len(s))
 	lo := math.Min(math.Max(start, 1), n+1)
 	hi := math.Min(math.Max(end, 1), n+1)
@@ -1509,7 +1680,7 @@ func fnSubstring(c *Context, a []Object) (Object, error) {
 	if from >= to {
 		return "", nil
 	}
-	return string(s[from:to]), nil
+	return strResult(c, string(s[from:to])), nil
 }
 
 func fnStringLength(c *Context, a []Object) (Object, error) {
@@ -1534,8 +1705,11 @@ func fnNormalizeSpace(c *Context, a []Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	return normalizeSpace(s), nil
+	return strResult(c, normalizeSpace(s)), nil
 }
+
+// NormalizeSpace is what fn:normalize-space makes of s.
+func NormalizeSpace(s string) string { return normalizeSpace(s) }
 
 // normalizeSpace is s with its runs of XML white space (xmltree.IsSpace: F&O
 // 3.1 §5.4.5 names the production S, so a no-break space stays) made one space
@@ -1642,7 +1816,7 @@ func fnTranslate(c *Context, a []Object) (Object, error) {
 				b.WriteByte(toS[idx])
 			}
 		}
-		return b.String(), nil
+		return strResult(c, b.String()), nil
 	}
 	from, to := []rune(fromS), []rune(toS)
 	lookup := func(r rune) int { return indexRune(from, r) }
@@ -1671,7 +1845,7 @@ func fnTranslate(c *Context, a []Object) (Object, error) {
 			b.WriteRune(to[idx])
 		}
 	}
-	return b.String(), nil
+	return strResult(c, b.String()), nil
 }
 
 func indexRune(rs []rune, r rune) int {
@@ -1689,7 +1863,16 @@ func fnSum(c *Context, a []Object) (Object, error) {
 			return NewDouble(sum), nil
 		}
 	}
-	return aggregate(arg(a, 0), "sum", arg(a, 1), nil)
+	zero := arg(a, 1)
+	if zero != nil && itemCount(arg(a, 0)) == 0 {
+		// $zero is an xs:anyAtomicType: a node stands for its typed value.
+		atoms, err := Atomize(zero)
+		if err != nil {
+			return nil, err
+		}
+		zero = FromItems(atoms)
+	}
+	return aggregate(arg(a, 0), "sum", zero, nil)
 }
 
 func roundHalfUp(f float64) float64 {
@@ -1727,16 +1910,14 @@ func idSearchRoot(c *Context, a []Object) (*xmltree.Node, error) {
 		}
 		return n.Root(), nil
 	}
-	if c.Node != nil {
-		return c.Node.Root(), nil
+	n, err := focusNode(c)
+	if err != nil {
+		return nil, err
 	}
-	if n, ok := c.CtxItem.(*xmltree.Node); ok {
-		return n.Root(), nil
+	if n == nil {
+		return nil, fmt.Errorf("err:XPDY0002: fn:id/idref has no context node")
 	}
-	if c.CtxItem != nil {
-		return nil, fmt.Errorf("err:XPTY0004: fn:id/idref context item is not a node")
-	}
-	return nil, fmt.Errorf("err:XPDY0002: fn:id/idref has no context node")
+	return n.Root(), nil
 }
 
 // idTokenSet collects the whitespace-separated candidate id values from every
@@ -1752,21 +1933,18 @@ func idTokenSet(a []Object) map[string]bool {
 }
 
 // isIDAttr reports whether an attribute is of type ID: declared ID in the DTD,
-// annotated xs:ID by schema validation, the reserved xml:id, or (as a lenient
-// fallback for schema-less documents) an unprefixed attribute literally named
-// "id".
+// annotated xs:ID by schema validation, or the reserved xml:id (XDM 3.1 §5.5,
+// §6.3.3). An attribute that is only called "id" is none.
 func isIDAttr(at *xmltree.Node) bool {
 	return at.IDKind() == xmltree.IDKindID || isIDTyped(at) ||
-		(at.Space() == "http://www.w3.org/XML/1998/namespace" && at.Local() == "id") ||
-		(at.Space() == "" && at.Local() == "id")
+		(at.Space() == "http://www.w3.org/XML/1998/namespace" && at.Local() == "id")
 }
 
 // isIDTyped reports whether schema validation annotated this node with xs:ID
 // (or a type derived from it). XSD gives an ID value to an ELEMENT as readily
 // as to an attribute — `<xs:element name="id-elem-only" type="xs:ID"/>` — and
 // only a type annotation can say so, since nothing in the node's name or the
-// DTD marks it (match-212's my:id attribute is namespaced, so even the lenient
-// "an attribute called id" fallback above cannot see it).
+// DTD marks it (match-212).
 //
 // Inert without an annotation, which is every node in a non-schema-aware run.
 func isIDTyped(n *xmltree.Node) bool {
@@ -1897,7 +2075,12 @@ func fnMatches(c *Context, a []Object) (Object, error) {
 		xsdVersion = c.XSDVersion
 	}
 	input := ToString(arg(a, 0))
-	re, err := compileRegexForXSDVersion(pattern, flags, xsdVersion)
+	g := GrammarXPath
+	if xsdVersion == "1.0" {
+		g = GrammarXSD10
+	}
+	r := c.regex(regexKey{pattern, flags, true, true, g})
+	re, err := r.re, r.err
 	if err != nil {
 		return nil, err
 	}
@@ -1939,11 +2122,15 @@ func fnReplace(c *Context, a []Object) (Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			return re.replaceAll(in, strings.ReplaceAll(replStr, "$", "$$"))
+			out, err := re.replaceAll(in, strings.ReplaceAll(replStr, "$", "$$"))
+			if err != nil {
+				return nil, err
+			}
+			return strResult(c, out), nil
 		}
-		return strings.ReplaceAll(in, pat, replStr), nil
+		return strResult(c, strings.ReplaceAll(in, pat, replStr)), nil
 	}
-	re, matchesEmpty, err := compileRegexEmpty(ToString(arg(a, 1)), flags)
+	re, matchesEmpty, err := compileRegexEmpty(c, ToString(arg(a, 1)), flags)
 	if err != nil {
 		return nil, err
 	}
@@ -1953,7 +2140,11 @@ func fnReplace(c *Context, a []Object) (Object, error) {
 		return nil, fmt.Errorf("err:FORX0003: the pattern matches a zero-length string")
 	}
 	repl := xpathReplToGo(replStr, re.NumSubexp())
-	return re.replaceAll(ToString(arg(a, 0)), repl)
+	out, err := re.replaceAll(ToString(arg(a, 0)), repl)
+	if err != nil {
+		return nil, err
+	}
+	return strResult(c, out), nil
 }
 
 // fnStringJoin implements string-join(seq [, sep]).
@@ -1976,7 +2167,11 @@ func fnStringJoin(c *Context, a []Object) (Object, error) {
 	switch v := arg(a, 0).(type) {
 	case *xmltree.Node:
 		if plainNode(v) {
-			return v.StringValue(), nil // joinNodeStrings of the one node
+			return strResult(c, v.StringValue()), nil // joinNodeStrings of the one node
+		}
+	case *Atomic:
+		if v != nil {
+			return strResult(c, v.Lexical()), nil
 		}
 	case NodeSet:
 		plain := true
@@ -1987,7 +2182,7 @@ func fnStringJoin(c *Context, a []Object) (Object, error) {
 			}
 		}
 		if plain {
-			return joinNodeStrings(v, sep), nil
+			return strResult(c, joinNodeStrings(v, sep)), nil
 		}
 	case Sequence:
 		// Typed atomic values, and plain Go strings (fn:tokenize's items),
@@ -2005,14 +2200,14 @@ func fnStringJoin(c *Context, a []Object) (Object, error) {
 			}
 		}
 		if atomic {
-			return seqAsString(v, sep), nil
+			return strResult(c, seqAsString(v, sep)), nil
 		}
 	}
 	items, err := Atomize(arg(a, 0))
 	if err != nil {
 		return nil, err
 	}
-	return seqAsString(items, sep), nil
+	return strResult(c, seqAsString(items, sep)), nil
 }
 
 // joinNodeStrings joins the string values of ordinary (untyped) nodes.
@@ -2069,21 +2264,6 @@ func CompileRegexStrict(pattern, flags string) (*Regex, error) {
 // CompileRegex stays lenient: XSD 1.0 patterns may still use them literally.
 func compileRegex(pattern, flags string) (*Regex, error) {
 	return compileRegexOpts(pattern, flags, true, true, GrammarXPath)
-}
-
-// compileRegexForXSDVersion is compileRegex, but selecting the STRICT XSD 1.0
-// character-class grammar instead of this engine's default XSD-1.1-lenient
-// one when the caller has explicitly declared xsd-version 1.0 in force
-// (re00056/re00086/re00102a: a chained range like [a-d-b-c] is FORX0002
-// under 1.0, but legal under 1.1's rewritten charGroupPart production — see
-// RegexGrammar's own doc comment for why the engine defaults to the lenient
-// 1.1 reading absent this signal).
-func compileRegexForXSDVersion(pattern, flags, xsdVersion string) (*Regex, error) {
-	g := GrammarXPath
-	if xsdVersion == "1.0" {
-		g = GrammarXSD10
-	}
-	return compileRegexOpts(pattern, flags, true, true, g)
 }
 
 // checkRegexBraces rejects an unescaped '{' or '}' outside a character class
@@ -2145,8 +2325,8 @@ func compileRegexOpts(pattern, flags string, strictBraces, allowBackref bool, gr
 // matches a zero-length string (FORX0003 for fn:tokenize, fn:replace and
 // fn:analyze-string), which is decided once per cached pattern rather than
 // by a match per call.
-func compileRegexEmpty(pattern, flags string) (*Regex, bool, error) {
-	r := compileRegexCached(pattern, flags, true, true, GrammarXPath)
+func compileRegexEmpty(c *Context, pattern, flags string) (*Regex, bool, error) {
+	r := c.regex(regexKey{pattern, flags, true, true, GrammarXPath})
 	if r.err != nil {
 		return nil, false, r.err
 	}
@@ -2286,8 +2466,20 @@ func compileRegexUncached(pattern, flags string, strictBraces, allowBackref bool
 			return b
 		})
 	}
+	r.findText()
+	if goFlags == "" && !literal && r.text == "" && r.one == nil {
+		r.any = &searchTable{src: pattern}
+	}
 	return r, nil
 }
+
+// classText is a class expression of a pattern and what RE2 is given for it.
+type classText struct {
+	expr []rune
+	re2  string
+}
+
+const maxClasses = 7
 
 // xsdRegexToGo translates the XSD-regex-specific constructs our RE2 engine does
 // not understand natively: the multi-character escapes \i \I \c \C, and (under
@@ -2310,21 +2502,39 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 	rs := []rune(p)
 	// The escapes for a set of characters are "unaffected by the i flag"
 	// (F&O 3.1 §5.6.2).
+	afterSet := -1 // the place behind an escape for a set of characters, in a class
 	exact, exactEnd := "", ""
+	var classes []classText
 	if caseInsensitive {
 		exact, exactEnd = "(?-i:", ")"
 	}
 	for i := 0; i < len(rs); i++ {
 		r := rs[i]
 		if r == '[' && !inClass && (caseInsensitive || hasSubtraction(rs, i)) {
-			if set, end, ok := classSet(rs, i, caseInsensitive); ok {
-				b.WriteString(setToGo(set, caseInsensitive))
-				i = end
+			// (A class written twice is worked out once.)
+			k := slices.IndexFunc(classes, func(c classText) bool {
+				return len(c.expr) <= len(rs)-i && slices.Equal(c.expr, rs[i:i+len(c.expr)])
+			})
+			if k < 0 {
+				if set, end, ok := classSet(rs, i, caseInsensitive); ok {
+					k = min(len(classes), maxClasses)
+					classes = append(classes[:k], classText{rs[i : end+1], setToGo(set, caseInsensitive)})
+				}
+			}
+			if k >= 0 {
+				b.WriteString(classes[k].re2)
+				i += len(classes[k].expr) - 1
 				continue
 			}
 		}
 		if r == '\\' && i+1 < len(rs) {
 			n := rs[i+1]
+			if inClass && strings.ContainsRune("iIcCdDwWsSpP", n) {
+				afterSet = i + 2
+				for (n == 'p' || n == 'P') && afterSet < len(rs) && rs[afterSet-1] != '}' {
+					afterSet++
+				}
+			}
 			switch n {
 			case 'i', 'I', 'c', 'C':
 				cls := iClass
@@ -2513,6 +2723,13 @@ func xsdRegexToGo(p string, ignoreWS, dotAll, caseInsensitive, allowBackref bool
 			inClass = true
 		case ']':
 			inClass = false
+		case '-':
+			if i == afterSet {
+				// A "-" behind such an escape is itself: the set is written
+				// out, and RE2 would take its last character for the start of
+				// a range ("[\\s-.]").
+				b.WriteByte('\\')
+			}
 		case '(':
 			// XSD allows only "(" and "(?:"; inline-flag groups "(?i)", named
 			// groups "(?<n>", and look-around "(?=" are not part of the grammar.
@@ -2566,7 +2783,11 @@ func validQuantifierAt(rs []rune, i int) bool {
 // fn-replace-41/42). A single digit beyond the group count expands to "".
 // s has passed validReplacement.
 func xpathReplToGo(s string, ngroups int) string {
+	if !strings.ContainsAny(s, `\$`) {
+		return s
+	}
 	var b strings.Builder
+	b.Grow(len(s) + 8)
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '\\':
@@ -2590,7 +2811,14 @@ func xpathReplToGo(s string, ngroups int) string {
 				}
 				k--
 			}
-			b.WriteString("${" + digits[:k] + "}")
+			// regexp takes a number with a leading zero for a group's name.
+			n := strings.TrimLeft(digits[:k], "0")
+			if n == "" {
+				n = "0"
+			}
+			b.WriteString("${")
+			b.WriteString(n)
+			b.WriteByte('}')
 			i += k
 		default:
 			b.WriteByte(s[i])
@@ -2610,14 +2838,15 @@ func fnLang(c *Context, a []Object) (Object, error) {
 			return nil, fmt.Errorf("err:XPTY0004: fn:lang second argument must be a node")
 		}
 		node = n
-	} else if c.Node != nil {
-		node = c.Node
-	} else if n, ok := c.CtxItem.(*xmltree.Node); ok {
-		node = n
-	} else if c.CtxItem != nil {
-		return nil, fmt.Errorf("err:XPTY0004: fn:lang context item is not a node")
 	} else {
-		return nil, fmt.Errorf("err:XPDY0002: fn:lang has no context node")
+		n, err := focusNode(c)
+		if err != nil {
+			return nil, err
+		}
+		if n == nil {
+			return nil, fmt.Errorf("err:XPDY0002: fn:lang has no context node")
+		}
+		node = n
 	}
 	for n := node; n != nil; n = n.Parent {
 		if v, ok := n.Attr("http://www.w3.org/XML/1998/namespace", "lang"); ok {
@@ -2635,7 +2864,11 @@ func fnString(c *Context, a []Object) (Object, error) {
 		if c.Node == nil && c.CtxItem == nil {
 			return nil, fmt.Errorf("err:XPDY0002: fn:string() has no context item")
 		}
-		return ToString(argOrContext(c, a)), nil
+		s, err := contextString(argOrContext(c, a))
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
 	}
 	// One node without a typed value, most often.
 	var n *xmltree.Node
@@ -2651,7 +2884,7 @@ func fnString(c *Context, a []Object) (Object, error) {
 		if c != nil && longText(n) {
 			return c.ArgStack.textOf(n), nil
 		}
-		return n.StringValue(), nil
+		return strResult(c, n.StringValue()), nil
 	}
 	switch firstItem(a[0]).(type) {
 	case *Map, *Array, *Function:
@@ -2662,7 +2895,7 @@ func fnString(c *Context, a []Object) (Object, error) {
 	if n := itemCount(a[0]); n > 1 {
 		return nil, fmt.Errorf("err:XPTY0004: fn:string requires at most one item, got %d", n)
 	}
-	return ToString(a[0]), nil
+	return strResult(c, ToString(a[0])), nil
 }
 
 // validReplacement reports whether an fn:replace replacement string is
@@ -2687,7 +2920,7 @@ func validReplacement(s string) bool {
 
 // wordComplementC is the explicit class body of XSD's \p{C} (surrogates left
 // out, a Go string cannot contain one), for the \W escape.
-func wordComplementC() string {
+var wordComplementC = sync.OnceValue(func() string {
 	set, _ := categoryRanges("C")
 	return classBody(clipSurrogates(set))
-}
+})

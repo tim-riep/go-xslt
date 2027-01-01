@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"math"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -92,19 +90,14 @@ func adjustTZ(tm time.Time, hasTZ, hasTarget bool, off int) (time.Time, bool) {
 
 // --- parse-ietf-date --------------------------------------------------------
 
-var ietfMonths = map[string]time.Month{
-	"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-	"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
-}
-var ietfWeekdays = map[string]bool{
-	"mon": true, "tue": true, "wed": true, "thu": true, "fri": true, "sat": true, "sun": true,
-	"monday": true, "tuesday": true, "wednesday": true, "thursday": true,
-	"friday": true, "saturday": true, "sunday": true,
-}
+const (
+	ietfMonths = "jan feb mar apr may jun jul aug sep oct nov dec "
+	ietfDays   = " mon tue wed thu fri sat sun monday tuesday wednesday thursday friday saturday sunday "
+)
+
+// ietfZones are the zones with a name, in hours from UTC.
 var ietfZones = map[string]int{
-	"gmt": 0, "ut": 0, "utc": 0, "z": 0,
-	"est": -5 * 3600, "edt": -4 * 3600, "cst": -6 * 3600, "cdt": -5 * 3600,
-	"mst": -7 * 3600, "mdt": -6 * 3600, "pst": -8 * 3600, "pdt": -7 * 3600,
+	"gmt": 0, "ut": 0, "utc": 0, "est": -5, "edt": -4, "cst": -6, "cdt": -5, "mst": -7, "mdt": -6, "pst": -8, "pdt": -7,
 }
 
 func fnParseIetfDate(c *Context, a []Object) (Object, error) {
@@ -119,248 +112,192 @@ func fnParseIetfDate(c *Context, a []Object) (Object, error) {
 	return NewDateTime(XSdateTime, tm, true), nil
 }
 
-// parseIETF parses an RFC 5322 / IETF date such as
-// "Wed, 20 Aug 2014 19:36:01 GMT" or "20 Aug 2014 19:36 -0500".
+// parseIETF reads the grammar of fn:parse-ietf-date (F&O 3.1 §9.9.1), such as
+// "Wed, 20 Aug 2014 19:36:01 GMT" or "Aug 20 19:36 -0500 2014":
+//
+//	input    ::= S? (dayname ","? S)? ((datespec S time) | asctime) S?
+//	datespec ::= daynum dsep monthname dsep year
+//	asctime  ::= monthname dsep daynum S time S year
+//	dsep     ::= S | (S? "-" S?)
 func parseIETF(s string) (time.Time, error) {
-	// A parenthesised zone name is only permitted right after a numeric
-	// offset — timezone ::= tzname | tzoffset (S? "(" S? tzname S? ")")? — so
-	// "()" / "(CET)" (not a tzname) and "19:36(EST)" (no offset) are errors
-	// (parse-ietf-date-errs30/31/33).
-	for {
-		i := strings.IndexByte(s, '(')
-		if i < 0 {
-			break
-		}
-		j := strings.IndexByte(s[i:], ')')
-		if j < 0 {
-			return time.Time{}, fmt.Errorf("unterminated comment in %q", s)
-		}
-		j += i
-		name := strings.ToLower(xmltree.TrimSpace(s[i+1 : j]))
-		if _, ok := ietfZones[name]; !ok || name == "z" {
-			return time.Time{}, fmt.Errorf("invalid timezone comment %q", s[i:j+1])
-		}
-		if !reIETFOffsetTail.MatchString(strings.TrimRight(s[:i], " \t")) {
-			return time.Time{}, fmt.Errorf("timezone comment %q must follow a numeric offset", s[i:j+1])
-		}
-		s = s[:i] + " " + s[j+1:]
+	p := &ietfScanner{s: strings.ToLower(s)}
+	p.space()
+	w := p.word()
+	if w != "" && strings.Contains(ietfDays, " "+w+" ") {
+		p.take(',')
+		p.need(p.space())
+		w = p.word()
 	}
-	// A comma is only permitted directly after a leading day name, and must
-	// be followed by whitespace: input ::= S? (dayname ","? S)? …
-	// ("Wed,20 Aug" / "Aug,20" are errors: parse-ietf-date-errs13/15).
-	if c := strings.IndexByte(s, ','); c >= 0 {
-		head := strings.ToLower(strings.TrimRight(strings.TrimLeft(s[:c], " \t"), "."))
-		if !ietfWeekdays[head] || c+1 >= len(s) || (s[c+1] != ' ' && s[c+1] != '\t') ||
-			strings.IndexByte(s[c+1:], ',') >= 0 {
-			return time.Time{}, fmt.Errorf("misplaced comma in %q", s)
-		}
-		s = s[:c] + " " + s[c+1:]
-	}
-	// A hyphen is a permitted date-part separator (Aug-20, 20 - Aug - 2014).
-	// Only the date part — everything before the time's first ':' — is
-	// affected; a hyphen in a timezone offset comes after the time and is
-	// preserved (parse-ietf-date-19/21/22/23).
-	if c := strings.IndexByte(s, ':'); c >= 0 {
-		s = strings.ReplaceAll(s[:c], "-", " ") + s[c:]
+	month, day, year := 0, 0, 0
+	if w == "" {
+		day = p.number(1, 2)
+		p.dsep()
+		month = p.month(p.word())
+		p.dsep()
+		year = p.year()
+		p.need(p.space())
 	} else {
-		s = strings.ReplaceAll(s, "-", " ")
+		month = p.month(w)
+		p.dsep()
+		day = p.number(1, 2)
+		p.need(p.space())
 	}
-	fields := xmltree.Fields(s)
-	if len(fields) == 0 {
-		return time.Time{}, fmt.Errorf("empty IETF date")
-	}
-	// An optional leading day-of-week name; any other non-numeric leading token
-	// that is not a month name is invalid.
-	if !isAllDigits(fields[0]) {
-		w := strings.ToLower(strings.TrimRight(fields[0], "."))
-		if ietfWeekdays[w] {
-			fields = fields[1:]
-		} else if _, isMonth := ietfMonths[w]; !isMonth {
-			return time.Time{}, fmt.Errorf("invalid leading token %q", fields[0])
+	// time ::= hours ":" minutes (":" seconds)? (S? timezone)?
+	hour := p.number(1, 2)
+	p.need(p.take(':'))
+	minute, sec, nsec := p.number(2, 2), 0, 0
+	if p.take(':') {
+		sec = p.number(2, 2)
+		if p.take('.') {
+			at := p.i
+			p.digits()
+			p.need(p.i > at)
+			_, nsec = parseSecFraction("0." + p.s[at:p.i])
 		}
 	}
-	// Locate the month-name field.
-	monIdx := -1
-	for i, f := range fields {
-		if _, ok := ietfMonths[strings.ToLower(f)]; ok {
-			monIdx = i
-			break
-		}
+	off := p.zone()
+	if w != "" {
+		p.need(p.space())
+		year = p.year()
 	}
-	if monIdx < 0 {
-		return time.Time{}, fmt.Errorf("no month in %q", s)
+	p.space()
+	if p.bad || p.i < len(p.s) {
+		return time.Time{}, fmt.Errorf("%q is no date and time in IETF format", s)
 	}
-	month := ietfMonths[strings.ToLower(fields[monIdx])]
+	// 24:00:00 is the end of the day, as for xs:dateTime.
+	if day < 1 || day > daysInMonth(year, month) || hour > 24 || hour == 24 && minute+sec+nsec > 0 || minute > 59 || sec > 59 || off > 14*60 || off < -14*60 {
+		return time.Time{}, fmt.Errorf("%q is no valid date and time", s)
+	}
+	return time.Date(year, time.Month(month), day, hour, minute, sec, nsec, time.FixedZone("", off*60)), nil
+}
 
-	var dayStr, yearStr, timeStr, tzStr string
-	var err error
-	if monIdx >= 1 && isAllDigits(fields[monIdx-1]) {
-		// Standard: DD Mon YYYY ...
-		dayStr = fields[monIdx-1]
-		yearStr, timeStr, tzStr, err = pickYearTimeTZ(fields[monIdx+1:])
+// An ietfScanner reads s from i on; bad once something was not there.
+type ietfScanner struct {
+	s   string
+	i   int
+	bad bool
+}
+
+func (p *ietfScanner) need(ok bool) { p.bad = p.bad || !ok }
+
+func (p *ietfScanner) take(c byte) bool {
+	if p.i < len(p.s) && p.s[p.i] == c {
+		p.i++
+		return true
+	}
+	return false
+}
+
+func (p *ietfScanner) space() bool {
+	at := p.i
+	for p.i < len(p.s) && xmltree.IsSpace(p.s[p.i]) {
+		p.i++
+	}
+	return p.i > at
+}
+
+func (p *ietfScanner) dsep() {
+	space := p.space()
+	if p.take('-') {
+		p.space()
 	} else {
-		// asctime: Mon DD HH:MM:SS YYYY — no timezone in this layout, so a
-		// stray offset is junk (parse-ietf-date-errs30/31).
-		rest := fields[monIdx+1:]
-		if len(rest) >= 1 {
-			dayStr = rest[0]
-			rest = rest[1:]
-		}
-		yearStr, timeStr, tzStr, err = pickYearTimeTZ(rest)
+		p.need(space)
 	}
-	if err != nil {
-		return time.Time{}, err
-	}
-
-	// daynum is 1-2 digits in 1..31.
-	if len(dayStr) < 1 || len(dayStr) > 2 || !isAllDigits(dayStr) {
-		return time.Time{}, fmt.Errorf("invalid day %q", dayStr)
-	}
-	day, _ := strconv.Atoi(dayStr)
-	if day < 1 || day > 31 {
-		return time.Time{}, fmt.Errorf("day out of range: %d", day)
-	}
-	// year is 2 or 4 digits (never 1 or 3).
-	if len(yearStr) != 2 && len(yearStr) != 4 {
-		return time.Time{}, fmt.Errorf("invalid year %q", yearStr)
-	}
-	year, _ := strconv.Atoi(yearStr)
-	if len(yearStr) == 2 {
-		// A two-digit year is 19xx (F&O 3.1 §9.8.4.4; parse-ietf-date-41/58).
-		year += 1900
-	}
-	hh, mm, ss := 0, 0, 0
-	nanos := 0
-	endOfDay := false // 24:00(:00) is midnight at the END of the day
-	if timeStr != "" {
-		// A zone may be glued to the time with no space: 19:36:01GMT,
-		// 14:36:01-05:00, 14:36:01-05 (parse-ietf-date-12/13/45/46). Split
-		// the leading HH:MM(:SS(.frac)?)? off, the remainder is the zone.
-		m := reIETFTime.FindStringSubmatch(timeStr)
-		if m == nil {
-			return time.Time{}, fmt.Errorf("invalid time %q", timeStr)
-		}
-		hh, _ = strconv.Atoi(m[1])
-		mm, _ = strconv.Atoi(m[2])
-		if m[3] != "" {
-			ss, _ = strconv.Atoi(m[3])
-		}
-		if m[4] != "" { // fractional seconds -> nanoseconds
-			frac := m[4]
-			for len(frac) < 9 {
-				frac += "0"
-			}
-			nanos, _ = strconv.Atoi(frac[:9])
-		}
-		if glued := m[5]; glued != "" {
-			if tzStr != "" {
-				return time.Time{}, fmt.Errorf("duplicate timezone")
-			}
-			tzStr = glued
-		}
-		if hh == 24 && mm == 0 && ss == 0 && nanos == 0 {
-			// As for xs:dateTime, 24:00:00 denotes the end of the day
-			// (parse-ietf-date-63/64).
-			hh, endOfDay = 0, true
-		}
-		if hh > 23 || mm > 59 || ss > 60 {
-			return time.Time{}, fmt.Errorf("time out of range in %q", timeStr)
-		}
-	}
-	off, ok := parseIETFZone(tzStr)
-	if !ok {
-		return time.Time{}, fmt.Errorf("unrecognized timezone %q", tzStr)
-	}
-	loc := time.FixedZone("", off)
-	tm := time.Date(year, month, day, hh, mm, ss, nanos, loc)
-	// Reject days that don't exist in the month (e.g. 29 Feb in a non-leap year):
-	// time.Date normalises overflow, so the components must round-trip.
-	if tm.Day() != day || tm.Month() != month {
-		return time.Time{}, fmt.Errorf("invalid date: %d %s %d", day, month, year)
-	}
-	if endOfDay {
-		tm = tm.AddDate(0, 0, 1)
-	}
-	return tm, nil
 }
 
-// pickYearTimeTZ classifies the post-month fields into year / time / timezone,
-// rejecting an unrecognized or duplicated field as junk.
-func pickYearTimeTZ(fields []string) (year, tm, tz string, err error) {
-	for _, f := range fields {
-		switch {
-		case len(f) > 0 && f[0] >= '0' && f[0] <= '9' && strings.Contains(f, ":"):
-			if tm != "" {
-				return "", "", "", fmt.Errorf("duplicate time field %q", f)
-			}
-			tm = f
-		case isAllDigits(f):
-			if year != "" {
-				return "", "", "", fmt.Errorf("duplicate year field %q", f)
-			}
-			year = f
-		default:
-			if tz != "" {
-				return "", "", "", fmt.Errorf("unexpected token %q", f)
-			}
-			tz = f
-		}
+func (p *ietfScanner) digits() {
+	for p.i < len(p.s) && isDigit(p.s[p.i]) {
+		p.i++
 	}
-	return year, tm, tz, nil
 }
 
-// parseIETFZone resolves an IETF timezone token to an offset in seconds. It
-// reports ok=false for an unrecognized zone (so the caller can reject it).
-func parseIETFZone(tz string) (int, bool) {
-	tz = xmltree.TrimSpace(tz)
-	if tz == "" {
-		return 0, true // no zone → UTC
+// number reads all digits that follow, from least to most of them.
+func (p *ietfScanner) number(least, most int) int {
+	at := p.i
+	p.digits()
+	if n := p.i - at; n < least || n > most {
+		p.bad = true
+		return 0
 	}
-	if off, ok := ietfZones[strings.ToLower(tz)]; ok {
-		return off, true
-	}
-	// tzoffset ::= ("+"|"-") hours ":"? minutes? with hours = 1-2 digits, so
-	// -5, -500, -5:00, -05, -05:, -0500 and -05:00 are all valid
-	// (parse-ietf-date-61/62/errs28) while -05:0 is not.
-	if m := reIETFOffset.FindStringSubmatch(tz); m != nil {
-		sign := 1
-		if m[1] == "-" {
-			sign = -1
-		}
-		h, _ := strconv.Atoi(m[2])
-		min := 0
-		if m[3] != "" {
-			min, _ = strconv.Atoi(m[3])
-		}
-		// FODT0003: minutes 0-59 and total offset within ±14:00
-		// (parse-ietf-date-errs38 -15:00, errs39 -05:60).
-		if min > 59 || h*3600+min*60 > 14*3600 {
-			return 0, false
-		}
-		return sign * (h*3600 + min*60), true
-	}
-	return 0, false
+	return atoiDigits(p.s[at:p.i])
 }
 
-// reIETFOffset matches a complete tzoffset; reIETFOffsetTail matches text that
-// ends with one (what a parenthesised zone name must follow).
-var (
-	reIETFOffset     = regexp.MustCompile(`^([+-])(\d{1,2}):?(\d{2})?$`)
-	reIETFOffsetTail = regexp.MustCompile(`[+-]\d{1,2}:?(\d{2})?$`)
-)
-
-func isAllDigits(s string) bool {
-	if s == "" {
-		return false
+// year ::= digit digit (digit digit)?, one of two digits in the 20th century.
+func (p *ietfScanner) year() int {
+	at := p.i
+	y := p.number(2, 4)
+	switch p.i - at {
+	case 2:
+		return 1900 + y
+	case 3:
+		p.bad = true
 	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
+	return y
 }
 
-// reIETFTime matches HH:MM(:SS(.frac)?)? with an optional glued zone tail
-// (GMT / UT / a named zone / a numeric offset with no separating space).
-var reIETFTime = regexp.MustCompile(`^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?(.*)$`)
+func (p *ietfScanner) word() string {
+	at := p.i
+	for p.i < len(p.s) && p.s[p.i] >= 'a' && p.s[p.i] <= 'z' {
+		p.i++
+	}
+	return p.s[at:p.i]
+}
+
+// month is the number of the month w names, 1 if there is none.
+func (p *ietfScanner) month(w string) int {
+	i := strings.Index(ietfMonths, w+" ")
+	p.need(len(w) == 3 && i >= 0)
+	return i/4 + 1
+}
+
+// zone reads (S? timezone)? and gives the minutes from UTC.
+//
+//	timezone ::= tzname | tzoffset (S? "(" S? tzname S? ")")?
+//	tzoffset ::= ("+"|"-") hours ":"? minutes?
+func (p *ietfScanner) zone() int {
+	at := p.i
+	p.space()
+	if w := p.word(); w != "" {
+		h, ok := ietfZones[w]
+		p.need(ok)
+		return h * 60
+	}
+	minus := p.take('-')
+	if !minus && !p.take('+') {
+		p.i = at // no zone: UTC
+		return 0
+	}
+	from := p.i
+	p.digits()
+	d := p.s[from:p.i]
+	off := 0
+	switch len(d) {
+	case 1, 2:
+		off = atoiDigits(d) * 60
+		if p.take(':') && p.i < len(p.s) && isDigit(p.s[p.i]) {
+			m := p.number(2, 2)
+			p.need(m < 60)
+			off += m
+		}
+	case 3, 4: // HMM, HHMM
+		m := atoiDigits(d[len(d)-2:])
+		p.need(m < 60)
+		off = atoiDigits(d[:len(d)-2])*60 + m
+	default:
+		p.bad = true
+	}
+	if minus {
+		off = -off
+	}
+	at = p.i
+	p.space()
+	if !p.take('(') {
+		p.i = at
+		return off
+	}
+	p.space()
+	_, ok := ietfZones[p.word()]
+	p.space()
+	p.need(ok && p.take(')'))
+	return off
+}

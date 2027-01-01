@@ -7,7 +7,6 @@ import (
 	"regexp/syntax"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // This file reads the patterns RE2 cannot run — those with a back-reference
@@ -408,44 +407,48 @@ func scanClass(rs []rune, i int) (int, error) {
 // string against one match's capture vector.
 func expandRepl(repl, src string, m []int) string {
 	var b strings.Builder
-	for i := 0; i < len(repl); {
-		r, sz := utf8.DecodeRuneInString(repl[i:])
-		if r != '$' {
-			b.WriteRune(r)
-			i += sz
-			continue
+	writeRepl(&b, repl, src, m)
+	return b.String()
+}
+
+// writeRepl is expandRepl into b.
+func writeRepl(b *strings.Builder, repl, src string, m []int) {
+	for {
+		i := strings.IndexByte(repl, '$')
+		if i < 0 {
+			b.WriteString(repl)
+			return
 		}
-		i += sz
-		if i < len(repl) && repl[i] == '$' {
+		b.WriteString(repl[:i])
+		repl = repl[i+1:]
+		if repl != "" && repl[0] == '$' {
 			b.WriteByte('$')
-			i++
+			repl = repl[1:]
 			continue
 		}
-		braced := false
-		if i < len(repl) && repl[i] == '{' {
-			braced = true
-			i++
+		braced := repl != "" && repl[0] == '{'
+		if braced {
+			repl = repl[1:]
 		}
-		start := i
-		for i < len(repl) && repl[i] >= '0' && repl[i] <= '9' {
-			i++
+		num, n := 0, 0
+		for ; n < len(repl) && repl[n] >= '0' && repl[n] <= '9'; n++ {
+			num = min(10*num+int(repl[n]-'0'), 1<<24) // (no pattern has so many groups)
 		}
-		if start == i {
+		if n == 0 {
 			b.WriteByte('$')
 			if braced {
 				b.WriteByte('{')
 			}
 			continue
 		}
-		num, _ := strconv.Atoi(repl[start:i])
-		if braced && i < len(repl) && repl[i] == '}' {
-			i++
+		repl = repl[n:]
+		if braced && repl != "" && repl[0] == '}' {
+			repl = repl[1:]
 		}
 		if 2*num+1 < len(m) && m[2*num] >= 0 {
 			b.WriteString(src[m[2*num]:m[2*num+1]])
 		}
 	}
-	return b.String()
 }
 
 // countCaptureGroups counts the capturing groups in a translated pattern:

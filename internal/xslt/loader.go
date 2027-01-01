@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
+	"github.com/tim-riep/go-xslt/internal/lazyre"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -36,20 +38,6 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 	var mods []modChildren
 	var own []*xmltree.Node
 	var incRoots []*xmltree.Node
-	// Components accepted by the xsl:use-package elements of THIS package
-	// manifest, for XTSE3050: symbolic name -> the abs path of the used
-	// package it came from. Keyed by PACKAGE IDENTITY rather than by which
-	// xsl:use-package element did the accepting, because the same package can
-	// legitimately be named by two separate xsl:use-package elements of one
-	// manifest (package-017/018, "a package using a package twice" — WG bug
-	// 29233): that is one logical import, not a homonym collision, even
-	// though it is two distinct xsl:use-package AST nodes. It must not be
-	// shared across DIFFERENT package manifests: two different packages each
-	// using the same library package is normal (use-package-160's diamond),
-	// only two use-package elements of the SAME manifest accepting a homonym
-	// FROM DIFFERENT PACKAGES is an error.
-	accepted := map[string]string{}
-
 	if v, ok := root.AttrLocal("input-type-annotations"); ok && v != "unspecified" {
 		if c.inputTypeAnn == "" {
 			c.inputTypeAnn = v
@@ -60,7 +48,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 
 	for _, child := range elementChildren(root) {
 		if child.Space() == NS && child.Local() == "use-package" {
-			sub, overrides, err := c.gatherUsedPackage(child, seen, accepted)
+			sub, overrides, err := c.gatherUsedPackage(child, seen)
 			if err != nil {
 				return nil, err
 			}
@@ -81,7 +69,7 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 		if child.Space() == NS && (child.Local() == "import" || child.Local() == "include") {
 			// The include/import element is consumed here, so validate it now
 			// (empty content, no stray attributes — XTSE0260/XTSE0090).
-			if err := validateXSLTElement(child); err != nil {
+			if err := validateAlone(child); err != nil {
 				return nil, err
 			}
 			href, _ := child.AttrLocal("href")
@@ -101,9 +89,15 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 				// directory, not the enclosing module's (include-0101:
 				// xinc01c.xsl's own <xsl:import href="xinc01d.xsl"/> must find
 				// x/xinc01d.xsl, not a sibling of the outer include-0101b.xsl).
-				hrefBase = filepath.Dir(fileuri.StripFile(ownBase))
+				hrefBase = fileuri.Dir(fileuri.StripFile(ownBase))
+			}
+			if hrefBase != "" || c.files.Network() != nil {
+				hrefBase = embeddedBaseDir(child, hrefBase, c.files.Network() != nil) // (include-0103)
 			}
 			subRoot, subBase, abs, err := c.loadFile(href, hrefBase, seen)
+			if ce, ok := err.(*CompileError); ok && ce.module != "" {
+				return nil, err
+			}
 			if err != nil {
 				return nil, errAt(child, "err:%s: %s", moduleErrCode(child, err), strings.TrimPrefix(err.Error(), "err:XTSE0165: "))
 			}
@@ -136,7 +130,9 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 			}
 			incRoots = append(incRoots, subRoot)
 			incRoots = append(incRoots, c.incRoots[subRoot]...)
-			c.useVis = mergeUseVis(c.useVis, root, subRoot)
+			if u := c.uses[subRoot]; len(u) > 0 {
+				c.uses[root] = append(c.uses[root], u...)
+			}
 			// Un-mark abs once this subtree is fully gathered: "seen" guards
 			// against a TRUE cycle (a module transitively importing/including
 			// itself, still on the current load stack), not against the same
@@ -174,16 +170,21 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 	if c.pkgOf == nil {
 		c.pkgOf = map[*xmltree.Node]*xmltree.Node{}
 	}
-	c.pkgOf[root] = root
+	// The top element of an embedded module is another one, and so is that of
+	// a simplified stylesheet, which keeps its place in its document.
+	c.pkgOf[root], c.pkgOf[topElement(root)] = root, root
 	for _, r := range incRoots {
-		c.pkgOf[r] = root
-	}
-	if err := c.finishHidden(root, own, incRoots); err != nil {
-		return nil, err
+		c.pkgOf[r], c.pkgOf[topElement(r)] = root, root
+		if len(r.Children) == 1 && len(r.Children[0].Children) == 1 {
+			if lit := r.Children[0].Children[0]; lit.Parent != r.Children[0] {
+				c.pkgOf[topElement(lit)] = root // simplifiedModuleRoot's
+			}
+		}
 	}
 	// This module sits above everything gathered so far, all of which it
 	// imported (directly, or indirectly through an xsl:include).
 	mods = append(mods, modChildren{children: own, baseDir: baseDir, importLo: 0})
+	c.moduleRoots = append(c.moduleRoots, root)
 	return mods, nil
 }
 
@@ -193,11 +194,9 @@ func (c *compiler) gatherModules(root *xmltree.Node, baseDir string, seen map[st
 // packages works), and returns them lowest-precedence-first together with the
 // declarations contributed by any xsl:override children.
 //
-// Every component of the used package is made visible to the using module.
-// This processor does not enforce the @visibility hiding rules across a
-// package boundary — see the note in packages.go.
-func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, accepted map[string]string) ([]modChildren, []*xmltree.Node, error) {
-	if err := validateXSLTElement(el); err != nil {
+// What a name means across the boundary is settled in link.go.
+func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool) ([]modChildren, []*xmltree.Node, error) {
+	if err := validateAlone(el); err != nil {
 		return nil, nil, err
 	}
 	name, _ := el.AttrLocal("name")
@@ -220,25 +219,25 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 	}
 	seen[abs] = true
 	defer delete(seen, abs)
-	root, err := c.loadPackageRoot(abs)
-	if err != nil {
-		return nil, nil, errAt(el, "%v", err)
+	var root *xmltree.Node
+	var sub []modChildren
+	if err := c.ownStatics(func() (err error) {
+		if root, err = c.loadPackageRoot(abs); err != nil {
+			return errAt(el, "%v", err)
+		}
+		sub, err = c.gatherModules(root, filepath.Dir(abs), seen)
+		return err
+	}); err != nil {
+		return nil, nil, err
 	}
-	sub, err := c.gatherModules(root, filepath.Dir(abs), seen)
+	child, err := c.newPackage(abs, root, sub)
 	if err != nil {
 		return nil, nil, err
 	}
-	// The static rules on xsl:accept / xsl:override need the used package's
-	// COMPONENT MANIFEST, which the flattened module list above deliberately
-	// does not preserve; build it separately (pkgcheck.go).
-	exports, err := c.packageExports(abs, root, map[string]bool{})
-	if err != nil {
+	if err := checkUsePackage(el, child.exports, child.private); err != nil {
 		return nil, nil, err
 	}
-	if err := checkUsePackage(el, abs, exports, c.pkgPrivate[abs], accepted); err != nil {
-		return nil, nil, err
-	}
-	c.noteUsedVisibility(el, root, exports)
+	c.newUsedPkg(el, child)
 	var overrides []*xmltree.Node
 	for _, ch := range elementChildren(el) {
 		switch ch.Local() { // no other child: validateXSLTElement
@@ -255,7 +254,7 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 			// xsl:accept only adjusts the visibility a component is accepted
 			// with; since every component of a used package is already
 			// visible here, there is nothing to do beyond validating it.
-			if err := validateXSLTElement(ch); err != nil {
+			if err := validateAlone(ch); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -267,7 +266,7 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool, acc
 // xsl:package root with static parameters bound and use-when subtrees pruned
 // (the same preparation loadFile does for an imported module).
 func (c *compiler) loadPackageRoot(abs string) (*xmltree.Node, error) {
-	data, err := c.files.ReadFile(abs)
+	data, err := os.ReadFile(abs) // a file the host named
 	if err != nil {
 		return nil, errAt(nil, "err:XTSE3000: package module %q cannot be read: %v", abs, err)
 	}
@@ -275,7 +274,7 @@ func (c *compiler) loadPackageRoot(abs string) (*xmltree.Node, error) {
 	if err != nil {
 		return nil, errAt(nil, "err:XTSE3000: package module %q cannot be read: %v", abs, err)
 	}
-	registerFeatures(doc, c.feat)
+	registerModule(doc, c.feat, abs)
 	doc.SetBase(fileURI(abs))
 	root := xmltree.RootElement(doc)
 	if root == nil {
@@ -283,6 +282,11 @@ func (c *compiler) loadPackageRoot(abs string) (*xmltree.Node, error) {
 	}
 	if root.Space() != NS || root.Local() != "package" {
 		return nil, errAt(root, "err:XTSE0165: %q is not an xsl:package module", abs)
+	}
+	if hasSecondaryModules(root) {
+		if err := c.collectStaticsTreeOrder(root, filepath.Dir(abs)); err != nil {
+			return nil, err
+		}
 	}
 	if err := c.applyStatic(root, false); err != nil {
 		return nil, err
@@ -341,15 +345,25 @@ func findEmbeddedModule(n *xmltree.Node, id string) *xmltree.Node {
 	return nil
 }
 
-// embeddedBaseDir applies the xml:base attributes in scope on an embedded
-// stylesheet module (outermost first) to the containing document's directory,
+// otherScheme reports whether the URI reference u has a scheme other than file.
+func otherScheme(u string) bool {
+	i := strings.IndexByte(u, ':')
+	return i > 1 && !strings.EqualFold(u[:i], "file") && strings.IndexByte(u[:i], '/') < 0
+}
+
+// embeddedBaseDir applies the xml:base attributes in scope on an element of a
+// stylesheet module (outermost first) to the directory of the document,
 // following relative-reference semantics: a base that does not end in "/"
-// contributes only its directory part.
-func embeddedBaseDir(el *xmltree.Node, dir string) string {
+// contributes only its directory part. A base on the network counts if remote says that
+// it can be read.
+func embeddedBaseDir(el *xmltree.Node, dir string, remote bool) string {
 	var chain []string
 	for cur := el; cur != nil; cur = cur.Parent {
 		if cur.Kind != xmltree.KindElement {
 			continue
+		}
+		if cur.EntityBase() != el.EntityBase() {
+			break // outside of the entity el is written in
 		}
 		if v, ok := cur.Attr(xmlURI, "base"); ok {
 			chain = append(chain, v)
@@ -357,18 +371,20 @@ func embeddedBaseDir(el *xmltree.Node, dir string) string {
 	}
 	for i := len(chain) - 1; i >= 0; i-- {
 		b := chain[i]
+		if remote && (fileuri.IsRemote(b) || fileuri.IsRemote(dir) && !otherScheme(b)) {
+			dir = fileuri.Dir(fileuri.Join(dir, b))
+			continue
+		}
 		if j := strings.LastIndexByte(b, '/'); j >= 0 {
 			b = b[:j]
 		} else {
 			b = ""
 		}
-		if b == "" {
-			continue
+		if b == "" || otherScheme(b) {
+			continue // (what is read is a file)
 		}
-		if p := filepath.FromSlash(b); filepath.IsAbs(p) {
-			dir = p
-		} else {
-			dir = filepath.Join(dir, p)
+		if b = fileuri.Join(dir, b); dir != "" || filepath.IsAbs(b) {
+			dir = b
 		}
 	}
 	return dir
@@ -377,11 +393,16 @@ func embeddedBaseDir(el *xmltree.Node, dir string) string {
 // errModuleCycle is loadFile's error for a module that is being loaded already.
 var errModuleCycle = errors.New("import/include cycle")
 
+var staticErrCode = lazyre.New(`err:((?:XPST|XPTY|XPDY|XTSE|XTTE|XTDE|FO[A-Z]{2})\d{4})`)
+
 // moduleErrCode is the code of the error err of loading the module the
 // xsl:include or xsl:import child names (XSLT 3.0 §3.11).
 func moduleErrCode(child *xmltree.Node, err error) string {
 	switch {
 	case !errors.Is(err, errModuleCycle):
+		if m := staticErrCode().FindStringSubmatch(err.Error()); m != nil {
+			return m[1] // an error in the module's own static expressions
+		}
 		return "XTSE0165"
 	case child.Local() == "import":
 		return "XTSE0210"
@@ -389,14 +410,32 @@ func moduleErrCode(child *xmltree.Node, err error) string {
 	return "XTSE0180"
 }
 
+// moduleError is the error err of a module that is no well-formed document: its place is
+// in that file, not at the xsl:include that names it.
+func moduleError(err error, path string) error {
+	pe, ok := err.(*xmltree.ParseError)
+	if !ok {
+		return err
+	}
+	return &CompileError{Line: pe.Line, Col: pe.Col, module: path,
+		Msg: "err:XTSE0165: the module is not well-formed: " + pe.Msg}
+}
+
+// parseModule parses the module at path. One from the network reads no DTD or entity
+// (an empty base directory), as every document from there.
+func (c *compiler) parseModule(text, path string) (*xmltree.Node, error) {
+	dir := ""
+	if !fileuri.IsRemote(path) {
+		dir = filepath.Dir(path)
+	}
+	return xmltree.ParseLenient11WithBaseFS(text, dir, c.files)
+}
+
 // loadFile resolves href against baseDir, reads + parses the stylesheet, and
 // returns its root element, the directory to resolve nested references, and
 // its own resolved absolute path (for the caller to un-mark in seen once the
 // subtree rooted at it has been fully gathered — see gatherModules).
 func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltree.Node, string, string, error) {
-	if baseDir == "" {
-		return nil, "", "", errAt(nil, "cannot resolve %q: no workspace directory", href)
-	}
 	// An href of the form "doc.xml#id" selects an EMBEDDED stylesheet module:
 	// the element in that document whose ID-typed attribute has that value
 	// (XSLT §3.10 — include-0102/0103).
@@ -404,10 +443,14 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 	if i := strings.IndexByte(path, '#'); i >= 0 {
 		path, fragment = path[:i], path[i+1:]
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(baseDir, path)
+	if baseDir == "" && c.files.NoFile(path) {
+		return nil, "", "", errAt(nil, "cannot resolve %q: no workspace directory", href)
 	}
-	abs, err := filepath.Abs(path)
+	path = c.files.Resolve(baseDir, xmltree.TrimSpace(path))
+	if c.files.Unread(path) {
+		return nil, "", "", fmt.Errorf("cannot read %s: %w", path, c.files.Remote())
+	}
+	abs, err := fileuri.Abs(path)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -421,16 +464,16 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 		// tree instead of reading and parsing the file a second time.
 		doc, c.staticParsed[abs] = q[0], q[1:]
 	} else {
-		data, err := c.files.ReadFile(abs)
+		data, err := c.files.ReadText(abs)
 		if err != nil {
 			return nil, "", "", err
 		}
-		doc, err = xmltree.ParseLenient11WithBaseFS(string(data), filepath.Dir(abs), c.files)
+		doc, err = c.parseModule(data, abs)
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", "", moduleError(err, abs)
 		}
 	}
-	registerFeatures(doc, c.feat)
+	registerModule(doc, c.feat, abs)
 	// This module's own retrieval location (its exact file, known here unlike
 	// the primary module's) becomes its intrinsic base-uri: document()/doc()
 	// calls with a relative href in THIS module resolve against ITS OWN
@@ -447,9 +490,8 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 		if err := c.applyStatic(el, false); err != nil {
 			return nil, "", "", err
 		}
-		// An embedded module may carry xml:base (include-0103), which governs
-		// how ITS own xsl:include/import hrefs resolve.
-		return el, embeddedBaseDir(el, filepath.Dir(abs)), abs, nil
+		c.exclSeen = true // the module's root lies deeper than elsewhere
+		return el, fileuri.Dir(abs), abs, nil
 	}
 	root := xmltree.RootElement(doc)
 	if root == nil {
@@ -467,5 +509,5 @@ func (c *compiler) loadFile(href, baseDir string, seen map[string]bool) (*xmltre
 	if err := c.applyStatic(root, false); err != nil {
 		return nil, "", "", err
 	}
-	return root, filepath.Dir(abs), abs, nil
+	return root, fileuri.Dir(abs), abs, nil
 }

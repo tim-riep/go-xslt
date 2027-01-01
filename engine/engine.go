@@ -27,6 +27,9 @@ type (
 	// Features turns on optional XSLT 3.0 capabilities (schema awareness,
 	// XSLT 1.0 backwards compatibility, strict streaming) per stylesheet.
 	Features = engine.Features
+	// Package is a library package that xsl:use-package can find
+	// (Request.Packages).
+	Package = engine.Package
 	// Limits bounds what a run may execute (instruction steps, nesting depth).
 	Limits = engine.Limits
 	// Stylesheet is a stylesheet compiled once by Compile and run many times.
@@ -144,6 +147,12 @@ func TransformFromReader(src io.Reader, req Request) Result {
 	return engine.TransformFromReader(src, req)
 }
 
+// TransformFromReaderContext is TransformFromReader that stops when ctx is done. A
+// read that blocks is not interrupted: that is up to src.
+func TransformFromReaderContext(ctx context.Context, src io.Reader, req Request) Result {
+	return engine.TransformFromReaderContext(ctx, src, req)
+}
+
 // Validate validates an XML instance against XSD 1.0/1.1 schemas. It never
 // panics; errors are reported as Diagnostics with Valid=false.
 func Validate(req ValidateRequest) ValidateResult { return engine.Validate(req) }
@@ -171,6 +180,12 @@ func ValidateContext(ctx context.Context, req ValidateRequest) ValidateResult {
 // line and column in the schema document, where known. It never panics.
 func CompileSchema(req ValidateRequest) (*Schema, []Diagnostic) { return engine.CompileSchema(req) }
 
+// CompileSchemaContext is CompileSchema that stops when ctx is done while a schema
+// document is retrieved from the network (Security.AllowNetwork).
+func CompileSchemaContext(ctx context.Context, req ValidateRequest) (*Schema, []Diagnostic) {
+	return engine.CompileSchemaContext(ctx, req)
+}
+
 // EvalXPath evaluates a standalone XPath 3.1 expression, optionally against an
 // XML context document (req.Source). It never panics; errors are reported as
 // Diagnostics.
@@ -186,10 +201,16 @@ func EvalXPathContext(ctx context.Context, req XPathRequest) XPathResult {
 // req.BaseDir) without running it, so the same stylesheet can then be run many
 // times against changing data — Stylesheet.Transform, TransformTo and
 // TransformFromReader. A *Stylesheet is immutable and safe for concurrent use.
-// Source, Params and InitialTemplate of req are ignored; they belong to each
-// run (TransformRequest). On failure the Stylesheet is nil and the diagnostics
+// Source and InitialTemplate of req are ignored, and of Params and ParamExprs all
+// but static parameters; they belong to each run (TransformRequest). On failure the Stylesheet is nil and the diagnostics
 // carry the error with its line and column in the stylesheet. It never panics.
 func Compile(req Request) (*Stylesheet, []Diagnostic) { return engine.Compile(req) }
+
+// CompileContext is Compile that stops when ctx is done: a static variable, a
+// use-when condition or a shadow attribute can take as long as any expression.
+func CompileContext(ctx context.Context, req Request) (*Stylesheet, []Diagnostic) {
+	return engine.CompileContext(ctx, req)
+}
 
 // ParseDocument parses a document for repeated use, also by concurrent runs:
 // as the source or a parameter of transformations and as the instance of

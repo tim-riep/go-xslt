@@ -33,6 +33,11 @@ type strbGrpState struct {
 	// point — the record is dropped from the tree while the group still hands
 	// it to the body through current-group().
 	release func(*xmltree.Node)
+
+	// For group-adjacent: the key of the open group, and the records read.
+	key  []*xpath.Atomic
+	recs int
+	coll func(a, b string) int
 }
 
 func strbNewGrpState(feg *fegInstr) *strbGrpState {
@@ -44,6 +49,9 @@ func strbNewGrpState(feg *fegInstr) *strbGrpState {
 // group-ending-with, which is exactly fegFormStartingWith/fegFormEndingWith's
 // logic re-expressed one item at a time.
 func (s *strbGrpState) step(eng *engine, rec, out *xmltree.Node) error {
+	if s.feg.mode == fegGroupAdjacent {
+		return s.adjacent(eng, rec, out)
+	}
 	match, err := s.feg.fegMatches(eng, rec)
 	if err != nil {
 		return err
@@ -61,6 +69,34 @@ func (s *strbGrpState) step(eng *engine, rec, out *xmltree.Node) error {
 	if match {
 		return s.close(eng, out)
 	}
+	return nil
+}
+
+// adjacent is step for group-adjacent (fegFormAdjacent, one item at a time).
+func (s *strbGrpState) adjacent(eng *engine, rec, out *xmltree.Node) error {
+	if s.recs++; s.recs == 1 {
+		s.coll = eng.ambientDefaultCollation(s.feg.el)
+	}
+	v, err := eng.eval(s.feg.key, s.feg.el, rt{node: rec, pos: s.recs, size: s.recs})
+	if err != nil {
+		return err
+	}
+	atoms, err := atomsOf(v)
+	if err != nil {
+		return err
+	}
+	if !s.feg.composite && len(atoms) != 1 {
+		return errAt(s.feg.el, "err:XTTE1100: group-adjacent key must be a single item (got %d)", len(atoms))
+	}
+	if len(s.open) > 0 && !sameFegKey(atoms, s.key, s.coll) {
+		if err := s.close(eng, out); err != nil {
+			return err
+		}
+	}
+	if len(s.open) == 0 {
+		s.key = atoms
+	}
+	s.open = append(s.open, rec)
 	return nil
 }
 
@@ -86,10 +122,13 @@ func (s *strbGrpState) close(eng *engine, out *xmltree.Node) error {
 	// current-grouping-key() stays absent (XSLT 3.0 §14.3) — the same thing
 	// fegGroup.hasKey==false expresses on the buffered path.
 	eng.curKey, eng.curKeyOK = nil, false
+	if s.feg.mode == fegGroupAdjacent {
+		eng.curKey, eng.curKeyOK = fegKeyObject(s.key, s.feg.composite), true
+	}
 	// size is the number of groups closed SO FAR, never the real total: how
 	// many groups a forward-only stream still holds is unknowable. It is
 	// unobservable because strbExprSafe rejects last().
-	err := eng.forEachIteration(s.feg.body, rt{node: group[0], pos: s.idx, size: s.idx}, out)
+	err := eng.forEachIteration(s.feg.body, rt{node: group[0], pos: s.idx, size: s.idx}, out, nil)
 	eng.curGroup, eng.curGroupOK, eng.curKey, eng.curKeyOK = prevGroup, prevOK, prevKey, prevKeyOK
 	if s.release != nil {
 		for _, n := range group {
@@ -106,6 +145,11 @@ func (s *strbGrpState) close(eng *engine, out *xmltree.Node) error {
 func strbGrpStreamable(feg *fegInstr) (patSrc string, ok bool) {
 	switch feg.mode {
 	case fegGroupStartingWith, fegGroupEndingWith:
+	case fegGroupAdjacent:
+		if len(feg.sorts) > 0 || feg.collation != nil {
+			return "", false
+		}
+		return feg.key.Text(), true
 	default:
 		// group-by / group-adjacent cannot close a group before the end of the
 		// stream (see the file comment).

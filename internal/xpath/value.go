@@ -153,13 +153,32 @@ func ToNumber(o Object) float64 {
 	return math.NaN()
 }
 
+// parseNumber gives the xs:double a string denotes, NaN for one that denotes
+// none. strconv reads more than the lexical space of xs:double, all of it with
+// a letter or an underscore: 0x1p3, 1_000, Infinity. A number beyond the largest
+// double is an infinity (XSD 1.1 Part 2 §3.3.5.2, floatingPointRound).
 func parseNumber(s string) float64 {
 	t := xmltree.TrimSpace(s)
-	if t == "" {
-		return math.NaN()
+	// Up to 15 digits: both numbers are exact, so the quotient is rounded once.
+	if m, scale, ok := plainDecimal(t); ok && m < 1e15 && m > -1e15 && (m != 0 || t[0] != '-') {
+		if scale == 0 {
+			return float64(m)
+		}
+		return float64(m) / float64(pow10i64[scale])
+	}
+	for i := 0; i < len(t); i++ {
+		if c := t[i]; c > '9' && c|0x20 != 'e' {
+			switch t {
+			case "INF", "+INF":
+				return math.Inf(1)
+			case "-INF":
+				return math.Inf(-1)
+			}
+			return math.NaN()
+		}
 	}
 	f, err := strconv.ParseFloat(t, 64)
-	if err != nil {
+	if err != nil && !math.IsInf(f, 0) {
 		return math.NaN()
 	}
 	return f
@@ -197,7 +216,7 @@ func ToString(o Object) string {
 }
 
 // NodeSetString is ToString of a node set: the string value of its first
-// node in document order, or "" for an empty set.
+// node, or "" for an empty set.
 func NodeSetString(ns NodeSet) string {
 	if len(ns) == 0 {
 		return ""
@@ -230,6 +249,11 @@ func ToNodeSet(o Object) (NodeSet, bool) {
 	case *xmltree.Node:
 		return NodeSet{v}, true
 	case Sequence:
+		if len(v) > 0 {
+			if _, ok := v[0].(*xmltree.Node); !ok {
+				return nil, false
+			}
+		}
 		ns := make(NodeSet, 0, len(v))
 		for _, it := range v {
 			n, ok := it.(*xmltree.Node)
@@ -256,18 +280,15 @@ func NormalizeNodes(ns []*xmltree.Node) []*xmltree.Node { return NodeSet(ns).nor
 // set holding just that node (a typed node's value normalized by its type).
 func NodeString(n *xmltree.Node) string { return nodeStringValue(n) }
 
-// first returns the node first in document order.
+// first returns the first node of the sequence. That is the first one in
+// document order only for what a path gives: reverse($n) and sort($n) are
+// node sets in an order of their own, and XPath 3.1 speaks of the first item
+// (§3.1.5.2 for 1.0 compatibility; XSLT 3.0 §5.6.1, §11.4.3).
 func (ns NodeSet) first() *xmltree.Node {
 	if len(ns) == 0 {
 		return nil
 	}
-	best := ns[0]
-	for _, n := range ns[1:] {
-		if docOrderBefore(n, best) {
-			best = n
-		}
-	}
-	return best
+	return ns[0]
 }
 
 // Detach returns ns as a set of its own: a copy, when ns may alias a scratch
@@ -301,10 +322,9 @@ func (ns NodeSet) normalize() NodeSet {
 	// duplicates num1/num4/num5 (present in both operands) at non-adjacent
 	// positions; comparing only to the previous element let every one of
 	// them through twice.
-	seen := make(map[*xmltree.Node]bool, len(ns))
+	seen := newNodeSet(len(ns))
 	for _, n := range ns {
-		if !seen[n] {
-			seen[n] = true
+		if seen.add(n) {
 			out = append(out, n)
 		}
 	}
@@ -368,11 +388,10 @@ func hasDistinctRoots(ns NodeSet) bool {
 // dedupByIdentity removes repeated node pointers, preserving first-occurrence
 // order.
 func dedupByIdentity(ns NodeSet) NodeSet {
-	seen := make(map[*xmltree.Node]bool, len(ns))
+	seen := newNodeSet(len(ns))
 	out := ns[:0]
 	for _, n := range ns {
-		if !seen[n] {
-			seen[n] = true
+		if seen.add(n) {
 			out = append(out, n)
 		}
 	}
@@ -397,6 +416,9 @@ func docOrderBefore(a, b *xmltree.Node) bool {
 	}
 	if oa, ob := a.Order(), b.Order(); oa != ob {
 		return oa < ob
+	}
+	if a.Kind == xmltree.KindNamespace && b.Kind == xmltree.KindNamespace && a.Parent == b.Parent && a.Parent != nil {
+		return nsBefore(a, b)
 	}
 	pa, pb := ancestorPath(a), ancestorPath(b)
 	for i := 0; i < len(pa) && i < len(pb); i++ {

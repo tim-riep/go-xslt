@@ -204,10 +204,59 @@ func (n *FuncCall) memoCall(ctx *Context) bool {
 	return true
 }
 
+func pathExpr(e Expr) bool {
+	_, is := e.(*PathExpr)
+	return is
+}
+
+// pickOfTwo is max((A, B)), or min, where both parts are one integer or one double;
+// otherwise done is false and arg the value of the sequence.
+func (n *SequenceExpr) pickOfTwo(greater bool, ctx *Context) (arg Object, done bool, err error) {
+	v, err := evalExpr(n.Items[0], ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	a, ok := v.(*Atomic)
+	if !ok {
+		arg, err = evalSequenceFrom(n, 0, nil, v, ctx)
+		return arg, false, err
+	}
+	if v, err = evalExpr(n.Items[1], ctx); err != nil {
+		return nil, false, err
+	}
+	b, ok := v.(*Atomic)
+	if ok && a.T == b.T && a.st == nil && b.st == nil {
+		switch a.T {
+		case XSinteger:
+			x, small := a.intFast()
+			y, small2 := b.intFast()
+			if small && small2 {
+				if x != y && (y > x) == greater {
+					return b, true, nil
+				}
+				return a, true, nil
+			}
+		case XSdouble:
+			if a.f < b.f || a.f > b.f { // (neither is NaN, nor both zeros)
+				if (b.f > a.f) == greater {
+					return b, true, nil
+				}
+				return a, true, nil
+			}
+		}
+	}
+	return ctx.ArgStack.Join([]Item{a}, v, nil), false, nil
+}
+
+func isContextItem(e Expr) bool {
+	_, is := e.(*ContextItemExpr)
+	return is
+}
+
 // evalMemoCall is evalFunc for a memoCall: the first argument is evaluated as
 // evalFusedArg does, and where it is a long value the result is looked up
 // (unconverted) before the function is called. ok is false when nothing was evaluated.
-func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, err error) {
+func (n *FuncCall) evalMemoCall(ctx *Context, onStack, nested bool, slot *Atomic) (v Object, ok bool, err error) {
 	if !remembers(ctx) {
 		return nil, false, nil
 	}
@@ -223,6 +272,11 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 				return nil, true, err
 			}
 			if arg == nil && len(ns) < callMemoMin {
+				if n.plan.Load()&planJoin != 0 {
+					if v, ok := n.joinSet(ns, ctx, slot); ok {
+						return v, true, nil
+					}
+				}
 				if c, ok := p.convertNodes(ns, ctx); ok {
 					arg = c
 				} else if len(ns) == 1 && p.stringy && plainNode(ns[0]) && ns[0].RealItem() == nil {
@@ -237,6 +291,10 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 				ns = detachNodes(ns)
 			}
 			arg = ns
+		}
+	} else if p := f.spec(0); p != nil && p.kind == akAtomic && isContextItem(n.Args[0]) {
+		if arg, err = p.fusedSelf(n.Args[0], ctx, false); err != nil {
+			return nil, true, err
 		}
 	} else if seq, isSeq := n.Args[0].(*SequenceExpr); isSeq && (n.Local == "min" || n.Local == "max") && s.runs != nil {
 		// max((0, preceding-sibling::x/@n)): what the run knows of the path
@@ -254,6 +312,15 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 			all = appendItems(all, arg)
 		}
 		arg = all
+	} else if isSeq && (n.Local == "min" || n.Local == "max") && len(seq.Items) == 2 && len(n.Args) == 1 && !pathExpr(seq.Items[0]) {
+		var done bool
+		if arg, done, err = seq.pickOfTwo(n.Local == "max", ctx); done || err != nil {
+			return arg, true, err
+		}
+	} else if inner, isCall := n.Args[0].(*FuncCall); isCall && nested {
+		if arg, err = inner.evalToSlot(ctx, s.textSlot(len(s.buf))); err != nil {
+			return nil, true, err
+		}
 	} else if arg, err = evalExpr(n.Args[0], ctx); err != nil {
 		return nil, true, err
 	}
@@ -263,7 +330,7 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 	if ns, isNodes := arg.(NodeSet); !isNodes || len(ns) >= callMemoMin {
 		id = longID(arg)
 	}
-	if id.at != nil && s.runs != nil {
+	if id.at != nil && (s.runs != nil || s.cut.kept()) {
 		sep, known := "", len(n.Args) == 1
 		if !known && len(n.Args) == 2 && n.Local == "string-join" {
 			if lit, isLit := n.Args[1].(*LiteralExpr); isLit {
@@ -308,7 +375,11 @@ func (n *FuncCall) evalMemoCall(ctx *Context, onStack bool) (v Object, ok bool, 
 		args, err = checkSig(sig, nsFn, n.Local, args, ctx)
 	}
 	if err == nil {
-		v, err = sig.fn(ctx, args)
+		if slot == nil || !sig.str || m != nil {
+			v, err = sig.fn(ctx, args)
+		} else {
+			v, err = sig.callToSlot(ctx, args, slot)
+		}
 	}
 	if onStack {
 		s.pop(len(n.Args))
@@ -552,6 +623,9 @@ func evalForExpr(n *ForExpr, ctx *Context) (Object, error) {
 	if !remembers(ctx) {
 		return evalFor(n.Binds, 0, ctx, n.Body)
 	}
+	if alt := n.alternative(ctx); alt != nil {
+		return n.evalJoin(alt, ctx)
+	}
 	d := n.depsOf(ctx, n.Binds, n.Body, nil)
 	if !d.closed {
 		return evalFor(n.Binds, 0, ctx, n.Body)
@@ -560,11 +634,17 @@ func evalForExpr(n *ForExpr, ctx *Context) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	return n.evalOver(d, over, ctx)
+}
+
+// evalOver is evalForExpr of a closed loop over the value of its first sequence.
+func (n *ForExpr) evalOver(d *loopDeps, over Object, ctx *Context) (Object, error) {
 	v, m, done := loopMemo(n, d, over, ctx)
 	if done {
 		return v, nil
 	}
-	if v, err = evalForOver(n.Binds, 0, over, ctx, n.Body); err == nil && m != nil {
+	v, err := evalForOver(n.Binds, 0, over, ctx, n.Body)
+	if err == nil && m != nil {
 		ctx.ArgStack.keep(m, v)
 	}
 	return v, err
@@ -654,16 +734,11 @@ func (s *ArgStack) rangeOf(lo int64, n int) Sequence {
 			if n > cap(r.items) {
 				r.items = append(make(Sequence, 0, min(n+n/2, rangeMemoMax)), r.items...)
 			}
-			for k := size; k < int64(n); k++ {
-				r.items = append(r.items, NewInteger(lo+k))
-			}
+			r.items = appendIntegers(r.items, lo+size, n-int(size))
 			return r.items[:n:n]
 		}
 	}
-	items := make(Sequence, 0, n)
-	for k := range int64(n) {
-		items = append(items, NewInteger(lo+k))
-	}
+	items := Sequence(appendIntegers(make([]Item, 0, n), lo, n))
 	r.from, r.items = lo, items
 	return items[:n:n]
 }
@@ -753,6 +828,11 @@ func (n *FuncCall) evalIndexOf(sig *builtinSig, seq Object, m *callMemo, again b
 					return FromItems(at[:len(at):len(at)]), nil
 				}
 			}
+		}
+	}
+	if ctxCollation(ctx) == nil {
+		if v, ok := indexOfString(seq, search); ok {
+			return v, nil
 		}
 	}
 	args, err := checkSig(sig, nsFn, n.Local, []Object{seq, search}, ctx)

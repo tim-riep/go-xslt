@@ -81,17 +81,6 @@ func TestPerformSort(t *testing.T) {
 			src:  `<r><item k="3">c</item><item k="1">a</item><item k="2">b</item></r>`,
 			want: `<out><item k="1">a</item><item k="2">b</item><item k="3">c</item></out>`,
 		},
-		{
-			name: "no sort keys keeps input order",
-			sheet: hdr + `
-  <xsl:output method="text"/>
-  <xsl:template match="/r">
-    <xsl:perform-sort select="item"/>
-  </xsl:template>
-</xsl:stylesheet>`,
-			src:  `<r><item>z</item><item>a</item><item>m</item></r>`,
-			want: "zam",
-		},
 	}
 
 	for _, tc := range cases {

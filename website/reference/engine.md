@@ -23,7 +23,7 @@ Full generated documentation:
 | `Validate(ValidateRequest) ValidateResult` | Validates an XML document against XSD schemas. |
 | `CompileSchema(ValidateRequest) (*Schema, []Diagnostic)` | Compiles XSD schemas for repeated use. |
 | `ParseDocument(DocumentRequest) (*Document, []Diagnostic)` | Parses a document for repeated use. |
-| `TransformContext`, `TransformToContext`, `EvalXPathContext`, `ValidateContext` | The same, taking a `context.Context` first: the run stops when it is done. See [Time](/guide/security#time-cancel-with-a-context). |
+| `TransformContext`, `TransformToContext`, `TransformFromReaderContext`, `CompileContext`, `EvalXPathContext`, `ValidateContext`, `CompileSchemaContext` | The same, taking a `context.Context` first: the run stops when it is done. See [Time](/guide/security#time-cancel-with-a-context). |
 
 ## Stylesheet
 
@@ -56,11 +56,19 @@ type Request struct {
 	ParamExprs      map[string]string // … or as the value of an XPath expression
 	InitialTemplate string            // named template to start with
 	BaseDir         string            // resolves relative URIs; empty = no file reads
+	StylesheetURI   string            // where Stylesheet was read from (static-base-uri); empty = BaseDir
 	SourceURI       string            // where Source was read from; empty = parsed against BaseDir
 	Security        Security
 	Features        Features          // optional XSLT 3.0 features; zero = all off
 	Limits          Limits            // instruction steps and nesting depth; zero = defaults
 	EncodeOutput    bool              // TransformTo writes the encoding xsl:output names, not UTF-8
+	Packages        []Package         // library packages for xsl:use-package
+}
+
+type Package struct {
+	Path    string // the file of the xsl:package
+	Name    string // empty = its name attribute
+	Version string // empty = its package-version attribute
 }
 ```
 
@@ -121,7 +129,7 @@ type Result struct {
 	Output           string            // principal result, serialized
 	Diagnostics      []Diagnostic
 	DurationMs       int64
-	Method           string            // "xml", "html", "text" or "json"
+	Method           string            // "xml", "xhtml", "html", "text", "json" or "adaptive"
 	Encoding         string            // the output encoding; see EncodeText
 	Messages         []string          // xsl:message output
 	SecondaryOutputs []SecondaryOutput // xsl:result-document output
@@ -211,7 +219,7 @@ type ValidateRequest struct {
 	BaseDir   string
 	Language  string     // xml:lang of assertion messages
 	MaxErrors int        // 0 = no limit
-	Security  Security   // file access only; no network
+	Security  Security   // files, and http(s) with AllowNetwork, that includes, imports and hints name
 }
 
 type ValidateResult struct {
@@ -260,6 +268,7 @@ type Security struct {
 	AllowAllFiles bool     // lift the file restriction (trusted input only)
 	AllowNetwork  bool     // allow http and https
 	AllowedHosts  []string // limit network access; ".example.com" admits subdomains
+	Catalogs      []string // XML catalogs: local files for URIs, schemas and DTDs
 }
 ```
 
@@ -303,11 +312,12 @@ type Diagnostic struct {
 	Col      int
 	Code     string // W3C error code
 	Message  string
-	Phase    string // "parse", "compile" or "run"
+	Phase    string // "parse", "compile", "run", "validate" or "read" (the reader failed)
 	Rule     string // XSD assertion rule
 	Path     string // XSD element path
 	Particle string // XSD content-model particle
 	Kind     string // "missing", "too-many", "unexpected" or "order"
+	Document string // schema document of Line and Col, if not the first one
 }
 ```
 

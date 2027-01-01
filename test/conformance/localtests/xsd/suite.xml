@@ -10,6 +10,10 @@
   <testSetRef xlink:type="simple" xlink:href="identity/key-tables.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="content/validation-path.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="content/restriction.testSet"/>
+  <testSetRef xlink:type="simple" xlink:href="content/abstract.testSet"/>
+  <testSetRef xlink:type="simple" xlink:href="content/alternative.testSet"/>
+  <testSetRef xlink:type="simple" xlink:href="content/attribute-wildcard.testSet"/>
+  <testSetRef xlink:type="simple" xlink:href="content/mixed.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="datatypes/facet-values.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="datatypes/instance-type.testSet"/>
   <testSetRef xlink:type="simple" xlink:href="datatypes/pattern.testSet"/>

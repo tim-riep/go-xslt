@@ -4,6 +4,7 @@ import (
 	"hash/maphash"
 	"math/bits"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 )
@@ -490,13 +491,17 @@ func (m *Map) With(key Item, val Object) *Map {
 
 // behind is front with the entries of m, the larger map, whose keys front has
 // not: map:merge((front, m)). m is frozen from now on.
-func (m *Map) behind(front *Map) *Map {
+func (m *Map) behind(front *Map, own bool) *Map {
 	nm := m.share()
 	nm.log = &mapLog{}
 	nm.order = make([]mapSlot, 0, len(m.order)+len(front.order))
 	nm.order = append(nm.order, front.order...)
 	replaced := false
 	for _, s := range front.order {
+		if own && m.root.find(s.h, s.k) != nil {
+			replaced = true
+			continue
+		}
 		e := front.root.find(s.h, s.k)
 		var old *hentry
 		nm.root, old = nm.root.assoc(nm, 0, &hentry{h: e.h, k: e.k, key: e.key, val: e.val})
@@ -623,9 +628,31 @@ func (n *hnode) dissoc(own *Map, shift uint, h uint64, k mkey) *hnode {
 	return nn
 }
 
+// smallKey is the value of an integer key: its canonical form (mapKey) are the digits.
+func smallKey(key Item) (int64, bool) {
+	if a, ok := key.(*Atomic); ok {
+		return a.intFast()
+	}
+	return 0, false
+}
+
 // Get returns the value for key (empty sequence if absent).
 func (m *Map) Get(key Item) Object {
+	if n, ok := smallKey(key); ok {
+		return m.getInt(n)
+	}
 	k := mapKey(key)
+	if e := m.root.find(mapHash(k), k); e != nil {
+		return e.val
+	}
+	return emptySeq
+}
+
+// getInt is Get for the xs:integer n.
+func (m *Map) getInt(n int64) Object {
+	var room [20]byte
+	// (A string that does not escape: no allocation.)
+	k := mkey{'n', string(strconv.AppendInt(room[:0], n, 10))}
 	if e := m.root.find(mapHash(k), k); e != nil {
 		return e.val
 	}
@@ -641,6 +668,11 @@ func (m *Map) hasStringKey(s string) bool {
 
 // Contains reports whether key is present.
 func (m *Map) Contains(key Item) bool {
+	if n, ok := smallKey(key); ok {
+		var room [20]byte
+		k := mkey{'n', string(strconv.AppendInt(room[:0], n, 10))}
+		return m.root.find(mapHash(k), k) != nil
+	}
 	k := mapKey(key)
 	return m.root.find(mapHash(k), k) != nil
 }
@@ -669,3 +701,9 @@ func (m *Map) Range(f func(key Item, val Object) bool) {
 
 // Size returns the number of entries.
 func (m *Map) Size() int { return len(m.order) }
+
+// stringKeys reports whether every key is a string, an xs:anyURI or untyped, so
+// that no two of them have the same string.
+func (m *Map) stringKeys() bool {
+	return m.keysOne && (m.kt == XSuntypedAtomic || m.kt == XSanyURI || isStringType(m.kt))
+}

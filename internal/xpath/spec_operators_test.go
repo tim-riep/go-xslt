@@ -67,7 +67,7 @@ func TestCastTable(t *testing.T) {
 		{"xs:boolean('yes')", "!FORG0001"},
 		{"xs:boolean(' 1 ')", "xs:boolean true|"},
 		{"xs:float('1e40')", "xs:float INF|"},
-		{"xs:float('+INF')", "!FORG0001"},
+		{"xs:float('+INF')", "xs:float INF|"},
 		{"xs:date('2024-02-30')", "!FORG0001"},
 		{"xs:date(xs:dateTime('2024-02-03T01:02:03Z'))", "xs:date 2024-02-03Z|"},
 		{"xs:time(xs:dateTime('2024-02-03T01:02:03Z'))", "xs:time 01:02:03Z|"},

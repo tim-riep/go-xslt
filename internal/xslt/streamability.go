@@ -1103,7 +1103,7 @@ func (a *strmAnalyzer) StreamFunc(prefix, local string, arity int) (xpath.Stream
 	if !ok {
 		uri = prefix
 	}
-	fd := a.ss.functions[funcKey(uri, local, arity)]
+	fd, _ := a.ss.funcFor(a.el, uri, local, arity)
 	if fd == nil {
 		return xpath.StreamFuncSig{}, false
 	}
@@ -1469,15 +1469,7 @@ func strmCheckStreamableModes(ss *Stylesheet) error {
 	if !ss.feat.StrictStreaming {
 		return nil
 	}
-	names := map[string]bool{}
-	for name, md := range ss.modes {
-		// streamable is an ordinary XSLT boolean attribute, so "true" and "1"
-		// declare streamability just as "yes" does — and a shadow attribute
-		// (_streamable="{$STREAMABLE}") normally expands to "true".
-		if md != nil && isXSLTTrue(xmltree.TrimSpace(md.attrs["streamable"])) {
-			names[name] = true
-		}
-	}
+	names := strmStreamableModes(ss)
 	if err := strmCheckModeRules(ss, names); err != nil {
 		return err
 	}
@@ -1491,6 +1483,20 @@ func strmCheckStreamableModes(ss *Stylesheet) error {
 		return err
 	}
 	return strmCheckStreamableSourceDocs(ss, names)
+}
+
+// strmStreamableModes names the modes a stylesheet declares streamable.
+func strmStreamableModes(ss *Stylesheet) map[string]bool {
+	names := map[string]bool{}
+	for name, md := range ss.modes {
+		// streamable is an ordinary XSLT boolean attribute, so "true" and "1"
+		// declare streamability just as "yes" does — and a shadow attribute
+		// (_streamable="{$STREAMABLE}") normally expands to "true".
+		if md != nil && isXSLTTrue(xmltree.TrimSpace(md.attrs["streamable"])) {
+			names[name] = true
+		}
+	}
+	return names
 }
 
 // strmCheckStreamableMergeSources enforces XTSE3430 on every xsl:merge-source
@@ -1718,66 +1724,76 @@ func strmCheckStreamableAccumulators(ss *Stylesheet, modes map[string]bool) erro
 		if def == nil || !def.streamable {
 			continue
 		}
-		// The initial value is evaluated with no context item at all, so a
-		// roaming context posture rejects any use of the focus.
-		isc := xpath.StreamContext{ContextPosture: xpath.PostureRoaming}
-		if p, s := def.initial.Streamability(isc); p != xpath.PostureGrounded || s != xpath.SweepMotionless {
-			return errAt(def.el, "err:XTSE3430: xsl:accumulator %s is declared streamable but its initial-value is %s and %s",
-				clarkName(def.name), strmPostureName(p), strmSweepName(s))
+		if err := strmCheckAccumulator(ss, def, modes); err != nil {
+			return err
 		}
-		for _, r := range def.rules {
-			if r == nil {
-				continue
-			}
-			psc := xpath.StreamContext{ContextPosture: xpath.PostureStriding}
-			if p, s := r.match.Streamability(psc); !xpath.Streamable(p, s) {
-				return errAt(r.el, "err:XTSE3430: xsl:accumulator %s is declared streamable but the match pattern %q of one of its rules is not motionless",
-					clarkName(def.name), r.match.Src())
-			}
-			// The rule's value is evaluated with the matched node as its
-			// focus, so a pattern that can only match childless nodes is what
-			// lets select="string(.)" stay motionless.
-			sc := xpath.StreamContext{
-				ContextPosture:   xpath.PostureStriding,
-				ContextChildless: r.match.StreamChildless(),
-				// current() in a rule's value is the matched node, which is the
-				// same node the focus is on here.
-				CurrentChildless: r.match.StreamChildless(),
-				AccPhase:         xpath.AccPhaseStart,
-			}
-			if r.end {
-				sc.AccPhase = xpath.AccPhaseEnd
-			}
-			// $value holds the accumulator's value so far, so the
-			// accumulator's own @as IS its declared type. When that type is a
-			// map or array, §19.8.8.11's Note applies to a lookup written as
-			// $value(@type) exactly as it would to any other variable of that
-			// type (accumulator-053).
-			if strmTypeIsMapOrArray(def.as) {
-				sc.MapArrayVars = strmWithMapArrayVar(sc.MapArrayVars, ":value")
-			}
-			a := &strmAnalyzer{ss: ss, el: r.el, streamableModes: modes, knowModes: true}
-			sc.Funcs = a
-			var p xpath.Posture
-			var s xpath.Sweep
-			var childless bool
-			if r.sel != nil {
-				p, s = r.sel.Streamability(sc)
-				childless = r.sel.StreamChildlessIn(sc)
-			} else {
-				p, s = a.strmBody(r.body, sc)
-			}
-			// The accumulator's @as applies the function conversion rules to
-			// every rule result, so the value the accumulator actually holds is
-			// the type-adjusted one: select="@amount" on an xs:double
-			// accumulator atomizes the attribute and is grounded.
-			p, s = xpath.StreamGeneralRules([]xpath.StreamOperand{
-				{P: p, S: s, U: strmTypeAdjustUsage(def.as), Childless: childless},
-			})
-			if p != xpath.PostureGrounded || s != xpath.SweepMotionless {
-				return errAt(r.el, "err:XTSE3430: xsl:accumulator %s is declared streamable but one of its rules computes a value that is %s and %s",
-					clarkName(def.name), strmPostureName(p), strmSweepName(s))
-			}
+	}
+	return nil
+}
+
+// strmCheckAccumulator is strmCheckStreamableAccumulators for one of them. The
+// streaming executor asks it too: a rule that reads more than the start or end of
+// the node it matches finds the children of that node dropped.
+func strmCheckAccumulator(ss *Stylesheet, def *acc2Def, modes map[string]bool) error {
+	// The initial value is evaluated with no context item at all, so a
+	// roaming context posture rejects any use of the focus.
+	isc := xpath.StreamContext{ContextPosture: xpath.PostureRoaming}
+	if p, s := def.initial.Streamability(isc); p != xpath.PostureGrounded || s != xpath.SweepMotionless {
+		return errAt(def.el, "err:XTSE3430: xsl:accumulator %s is declared streamable but its initial-value is %s and %s",
+			clarkName(def.name), strmPostureName(p), strmSweepName(s))
+	}
+	for _, r := range def.rules {
+		if r == nil {
+			continue
+		}
+		psc := xpath.StreamContext{ContextPosture: xpath.PostureStriding}
+		if p, s := r.match.Streamability(psc); !xpath.Streamable(p, s) {
+			return errAt(r.el, "err:XTSE3430: xsl:accumulator %s is declared streamable but the match pattern %q of one of its rules is not motionless",
+				clarkName(def.name), r.match.Src())
+		}
+		// The rule's value is evaluated with the matched node as its
+		// focus, so a pattern that can only match childless nodes is what
+		// lets select="string(.)" stay motionless.
+		sc := xpath.StreamContext{
+			ContextPosture:   xpath.PostureStriding,
+			ContextChildless: r.match.StreamChildless(),
+			// current() in a rule's value is the matched node, which is the
+			// same node the focus is on here.
+			CurrentChildless: r.match.StreamChildless(),
+			AccPhase:         xpath.AccPhaseStart,
+		}
+		if r.end {
+			sc.AccPhase = xpath.AccPhaseEnd
+		}
+		// $value holds the accumulator's value so far, so the
+		// accumulator's own @as IS its declared type. When that type is a
+		// map or array, §19.8.8.11's Note applies to a lookup written as
+		// $value(@type) exactly as it would to any other variable of that
+		// type (accumulator-053).
+		if strmTypeIsMapOrArray(def.as) {
+			sc.MapArrayVars = strmWithMapArrayVar(sc.MapArrayVars, ":value")
+		}
+		a := &strmAnalyzer{ss: ss, el: r.el, streamableModes: modes, knowModes: true}
+		sc.Funcs = a
+		var p xpath.Posture
+		var s xpath.Sweep
+		var childless bool
+		if r.sel != nil {
+			p, s = r.sel.Streamability(sc)
+			childless = r.sel.StreamChildlessIn(sc)
+		} else {
+			p, s = a.strmBody(r.body, sc)
+		}
+		// The accumulator's @as applies the function conversion rules to
+		// every rule result, so the value the accumulator actually holds is
+		// the type-adjusted one: select="@amount" on an xs:double
+		// accumulator atomizes the attribute and is grounded.
+		p, s = xpath.StreamGeneralRules([]xpath.StreamOperand{
+			{P: p, S: s, U: strmTypeAdjustUsage(def.as), Childless: childless},
+		})
+		if p != xpath.PostureGrounded || s != xpath.SweepMotionless {
+			return errAt(r.el, "err:XTSE3430: xsl:accumulator %s is declared streamable but one of its rules computes a value that is %s and %s",
+				clarkName(def.name), strmPostureName(p), strmSweepName(s))
 		}
 	}
 	return nil
@@ -2072,6 +2088,7 @@ func strmTemplateModes(t *Template) []string {
 }
 
 func strmModeName(name string) string {
+	name = showName(name)
 	if name == "" {
 		return "#unnamed"
 	}
@@ -2361,6 +2378,7 @@ func (n *evEvaluate) strmShape() strmShape {
 			{expr: n.withParams, usage: xpath.UsageNavigation},
 			{expr: n.nsCtx, usage: xpath.UsageInspection},
 			{avt: n.baseURI, usage: xpath.UsageAbsorption},
+			{avt: n.schemaAware, usage: xpath.UsageAbsorption},
 			{params: n.params},
 		}}
 }

@@ -12,8 +12,8 @@ import (
 // document that breaks them (XDM 3.1 §5.1: names are expanded QNames), so both
 // readers refuse it:
 //
-//   - every prefix is declared (§5, NSC: Prefix Declared), "a:" and ":a" are no
-//     names (§3), and a processing instruction's target has no colon (§7);
+//   - every prefix is declared (§5, NSC: Prefix Declared), "a:", ":a" and "a:-b"
+//     are no names (§4), and a processing instruction's target has no colon (§7);
 //   - no tag has two attributes of one name (XML 1.0 §3.1, WFC: Unique Att
 //     Spec), nor two whose prefixes stand for one namespace (NSC: Attributes
 //     Unique, §6.3);
@@ -134,6 +134,8 @@ func checkDecl(decls []*Node, prefix, uri string, xml10 bool) string {
 	switch {
 	case prefix == "xmlns":
 		return "the prefix xmlns must not be declared"
+	case prefix != "" && !startsName(prefix):
+		return "the name " + declName(prefix) + " is no qualified name"
 	case (prefix == "xml") != (uri == xmlNS):
 		if prefix == "xml" {
 			return "the prefix xml must not be bound to another namespace"

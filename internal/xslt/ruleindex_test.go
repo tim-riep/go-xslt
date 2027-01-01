@@ -18,7 +18,7 @@ func TestRuleIndexMatchesWalk(t *testing.T) {
 	patterns := []string{"a[b='1']", "a[p:b='1' and c='2']", "*['2'=b]", "b[contains(b, '1')]", "*[starts-with(*:b, ' ')]", "a[b!='1']", "a[Q{}b='']", "p:a[b='1'][1]", "a[b/c='1']", "a[b=1]", "a[child::b='1']", "a[descendant::b='1']", "a[b[1]='1']",
 		"a", "b", "c", "p:a", "*:b", "p:*", "*", "node()", "@x", "@*", "@p:x", "text()", "/", "/r", "r/a", "a//b", "a|b", "b|@x|text()", "a|*[@x='1']", "comment()", "processing-instruction('q')", "processing-instruction()",
 		"a[@x='1']", "a[@x='2']", "*[@x='1']", "*['2'=@x]", "a[@x='1' and @y='2']", "a[@y='1'][@x='3']", "*[contains(@y, 'to')]", "*[contains(@y, ' topic/p ')]", "b[contains(@y, 'x')][1]", "*[starts-with(@x, '1')]", "a[starts-with(@y,' t')]",
-		"b[@x!='1']", "a[@x='1' or @y='2']", "a[not(@x='1')]", "*[@p:x='1']", "a[contains(@y, '')]", "*[@x=1]", "a[@x='1']/b", "a[2]", "b[@x]", "a[@x=('1','2')]", "*[last()]", "key('k','1')", "key('k','1')/b", "$v", "$v/a", "id('i')", "(a|b)[@x='1']", "a except b", "r/@x", "a[@x='']", ".[. instance of element(b)]", "element(a)", "element()", "attribute(x)", "a[*]", "document-node()", "Q{}a", "Q{u}a", "a[current()/@x='1']", "descendant::a", "a/descendant::b"}
+		"b[@x!='1']", "a[@x='1' or @y='2']", "a[not(@x='1')]", "*[@p:x='1']", "a[contains(@y, '')]", "*[@x=1]", "a[@x='1']/b", "a[2]", "b[@x]", "a[@x=('1','2')]", "*[last()]", "key('k','1')", "key('k','1')/b", "$v", "$v/a", "id('i')", "(a|b)[@x='1']", "a except b", "r/@x", "a[@x='']", ".[. instance of element(b)]", "element(a)", "element()", "attribute(x)", "a[*]", "document-node()", "Q{}a", "Q{u}a", "(/r|/q)/a", "(a|b)/b", "(r/a|r/b)[@x=1]/b", "($v|c)/b", "(r/a union /r/c)/@x", "(b|c) intersect r/*", "(/r[$v]/a|/q/b)/b", "a[current()/@x='1']", "descendant::a", "a/descendant::b"}
 	var nodes []*xmltree.Node
 	var b strings.Builder
 	b.WriteString(`<r xmlns:p="u" x="1">`)
@@ -80,8 +80,14 @@ func TestRuleIndexMatchesWalk(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v\n%s", err, s.String())
 		}
+		// (Without xsl:next-match only the winning rule is looked for, and
+		// must be the first of all that match.)
+		ss.NoNextMatch = round%2 == 0
 		list := func(ts []*Template) string {
 			var o []string
+			if ss.NoNextMatch && len(ts) > 1 {
+				ts = ts[:1]
+			}
 			for _, t := range ts {
 				o = append(o, fmt.Sprint(t.order))
 			}
@@ -94,7 +100,7 @@ func TestRuleIndexMatchesWalk(t *testing.T) {
 				for i, n := range nodes {
 					got := list(eng.matchingTemplates(n, mode))
 					disableRuleIndex = true
-					want := list(plain.matchingTemplates(n, mode))
+					want := list(plain.matchingTemplatesWalk(n, ss.modeRules.of(mode).rules, false))
 					disableRuleIndex = false
 					if got != want {
 						t.Fatalf("mode %q node %d <%s>: indexed %s, walked %s\n%s", mode, i, n.Local(), got, want, s.String())

@@ -353,13 +353,25 @@ func TestCompileSchemaErrors(t *testing.T) {
 		t.Fatalf("got %v %+v", schema, diags)
 	}
 	d := diags[0]
-	if d.Phase != "compile" || d.Severity != engine.SeverityError || d.Line != 2 || d.Col != 3 {
+	if d.Phase != "compile" || d.Severity != engine.SeverityError || d.Line != 3 || d.Col != 5 {
 		t.Errorf("got %+v", d)
 	}
 	// engine.Validate says the same, with the position in the text.
 	r := engine.Validate(engine.ValidateRequest{Schemas: []string{bad}, Instance: "<a/>"})
 	if want := fmt.Sprintf("schema line %d, column %d: %s", d.Line, d.Col, d.Message); len(r.Diagnostics) != 1 || r.Diagnostics[0].Message != want || r.Diagnostics[0].Code != d.Code {
 		t.Errorf("got %+v, want %s", r.Diagnostics, want)
+	}
+	// An error in an included document says which one it is in.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "types.xsd"), []byte("<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\n<xs:element name=\"b\" type=\"xs:none\"/></xs:schema>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set := engine.ValidateRequest{BaseDir: dir, Instance: "<b/>", Schemas: []string{`<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="types.xsd"/></xs:schema>`}}
+	if _, m := engine.CompileSchema(set); len(m) != 1 || m[0].Document != "types.xsd" || m[0].Line != 2 || m[0].Col != 1 || m[0].Code != "src-resolve" {
+		t.Errorf("included document: %+v", m)
+	}
+	if r := engine.Validate(set); len(r.Diagnostics) != 1 || !strings.HasPrefix(r.Diagnostics[0].Message, "schema types.xsd line 2, column 1: ") || r.Diagnostics[0].Document != "types.xsd" {
+		t.Errorf("included document: %+v", r.Diagnostics)
 	}
 	// And so does the component model's Compile.
 	if _, m := xsd.Compile(xsd.Request{Schemas: []string{bad}}); len(m) != 1 || m[0] != d {

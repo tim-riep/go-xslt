@@ -1,8 +1,8 @@
 package xslt
 
 import (
+	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
-	"path/filepath"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -35,7 +35,60 @@ import (
 // is what makes importing the SAME module twice with different static values a
 // conflict — use-when-0137, W3C bug 24478). xsl:include contributes no slot of
 // its own: the included module's declarations belong to the includer.
-type staticModule struct{ prec int }
+type staticModule struct {
+	prec int
+	done bool // numbered: a module still open imports the one being read
+}
+
+// pkgStatics is what the static variables and parameters of ONE package are: their scope
+// is the package (XSLT 3.0 §9.7, "static variables and parameters are private").
+type pkgStatics struct {
+	// staticDecls records the effective binding of each static variable/param
+	// established by the cross-module tree-order pass (staticdecl.go), with
+	// the import precedence that set it. A name present here is already
+	// settled: applyStatic must not overwrite it while walking one module.
+	staticDecls map[string]staticDecl
+	// staticRecs is every static declaration the cross-module pass met, in
+	// stylesheet tree order.
+	staticRecs []staticDeclRec
+	staticBy   map[string]*staticModule // whose declaration of a static name is in scope during that pass
+	// staticUnset names static parameters that were declared with neither a
+	// @select default nor a host-supplied value. Their value is genuinely
+	// UNKNOWN; use-when keeps the historical "" behaviour, but shadow-
+	// attribute expansion (expandShadowAttrs) leaves the written attribute
+	// alone rather than substituting an empty string.
+	staticUnset  map[string]bool
+	staticParams map[string]xpath.Object // static="yes" parameters, for use-when (clark name -> value)
+}
+
+// ownStatics runs load, which reads the modules of a used package, with static names of
+// their own.
+func (c *compiler) ownStatics(load func() error) error {
+	outer, first := c.pkgStatics, len(c.moduleRoots)
+	c.pkgStatics = pkgStatics{}
+	err := load()
+	own := c.pkgStatics
+	c.pkgStatics = outer
+	if c.pkgStaticsOf == nil {
+		c.pkgStaticsOf = map[*xmltree.Node]*pkgStatics{}
+	}
+	for _, r := range c.moduleRoots[first:] {
+		if top := topElement(r); c.pkgStaticsOf[top] == nil { // (else one of a package it uses itself)
+			c.pkgStaticsOf[top] = &own
+		}
+	}
+	return err
+}
+
+// staticsOf gives the static names of the package el is written in.
+func (c *compiler) staticsOf(el *xmltree.Node) *pkgStatics {
+	if c.pkgStaticsOf != nil {
+		if s := c.pkgStaticsOf[topElement(el)]; s != nil {
+			return s
+		}
+	}
+	return &c.pkgStatics
+}
 
 // staticDeclRec is one static variable/parameter declaration, in the order the
 // cross-module walk met it.
@@ -57,6 +110,7 @@ func (c *compiler) collectStaticsTreeOrder(root *xmltree.Node, baseDir string) e
 		c.staticParams = map[string]xpath.Object{}
 	}
 	counter := 0
+	c.staticBy = map[string]*staticModule{}
 	principal := &staticModule{}
 	if err := c.walkStatics(root, baseDir, principal, true, &counter, map[string]bool{}, true); err != nil {
 		return err
@@ -77,14 +131,14 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 	// excludes all its children too, see applyStatic).
 	{
 		if uw, ok := useWhenAttr(root); ok {
-			env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver()}
+			env := &staticEnv{el: root, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 			use, err := env.evalBool(uw)
 			if err != nil {
 				return errAt(root, "use-when: %v", err)
 			}
 			if !use {
 				if owns {
-					owner.prec = *counter
+					owner.prec, owner.done = *counter, true
 					*counter++
 				}
 				return nil
@@ -100,6 +154,16 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 		}
 		switch ch.Local() {
 		case "include", "import":
+			if uw, ok := useWhenAttr(ch); ok {
+				env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
+				use, err := env.evalBool(uw)
+				if err != nil {
+					return errAt(ch, "use-when: %v", err)
+				}
+				if !use {
+					continue // as if it were not there (§3.13.1)
+				}
+			}
 			sub, subBase, abs, ok := c.loadStaticModule(ch, baseDir, seen)
 			if !ok {
 				// Unloadable/embedded/cyclic: gatherModules produces the real
@@ -124,7 +188,7 @@ func (c *compiler) walkStatics(root *xmltree.Node, baseDir string, owner *static
 		}
 	}
 	if owns {
-		owner.prec = *counter
+		owner.prec, owner.done = *counter, true
 		*counter++
 	}
 	return nil
@@ -141,7 +205,7 @@ func (c *compiler) recordStaticDecl(ch *xmltree.Node, owner *staticModule) error
 		return nil
 	}
 	if uw, ok := useWhenAttr(ch); ok {
-		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 		use, err := env.evalBool(uw)
 		if err != nil {
 			return errAt(ch, "use-when: %v", err)
@@ -156,14 +220,14 @@ func (c *compiler) recordStaticDecl(ch *xmltree.Node, owner *staticModule) error
 
 	rec := staticDeclRec{key: key, mod: owner, el: ch, kind: ch.Local(), name: name}
 	if sel, ok := c.hostStaticSelect(ch, key); ok {
-		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 		v, err := env.eval(sel)
 		if err != nil {
 			return errAt(ch, "static param %s: %v", name, err)
 		}
 		rec.value = v
 	} else if sel, ok := ch.AttrLocal("select"); ok {
-		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver()}
+		env := &staticEnv{el: ch, params: c.staticParams, resolver: c.staticResolver(), interrupt: c.interrupt, now: c.now()}
 		v, err := env.eval(sel)
 		if err != nil {
 			return errAt(ch, "static %s %s: %v", ch.Local(), name, err)
@@ -174,7 +238,13 @@ func (c *compiler) recordStaticDecl(ch *xmltree.Node, owner *staticModule) error
 		rec.value = ""
 	}
 	c.staticRecs = append(c.staticRecs, rec)
-	c.staticParams[key] = rec.value
+	// The declaration of the highest import precedence so far is the one in
+	// scope (XSLT 3.0 §9.6): one before an xsl:import stays it after the
+	// declarations of the imported module, whose precedence is lower.
+	if by := c.staticBy[key]; by == nil || by == owner || by.done {
+		c.staticBy[key] = owner
+		c.staticParams[key] = rec.value
+	}
 	return nil
 }
 
@@ -239,7 +309,66 @@ func sameStaticValue(a, b staticDeclRec) bool {
 	if a.unset {
 		return true
 	}
-	return xpath.ToString(a.value) == xpath.ToString(b.value)
+	return identicalValues(a.value, b.value)
+}
+
+// identicalValues reports whether two values are the same items (F&O's
+// "identical": of the same type too, so that 1 and '1' are not), function items
+// apart, which never are.
+func identicalValues(a, b xpath.Object) bool {
+	x, y := xpath.Items(a), xpath.Items(b)
+	if len(x) != len(y) {
+		return false
+	}
+	for i := range x {
+		if !identicalItems(x[i], y[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func identicalItems(a, b xpath.Item) bool {
+	switch v := a.(type) {
+	case *xmltree.Node:
+		return a == b
+	case *xpath.Function:
+		return false
+	case *xpath.Array:
+		w, ok := b.(*xpath.Array)
+		if !ok || len(v.Members()) != len(w.Members()) {
+			return false
+		}
+		for i, m := range v.Members() {
+			if !identicalValues(m, w.Members()[i]) {
+				return false
+			}
+		}
+		return true
+	case *xpath.Map:
+		w, ok := b.(*xpath.Map)
+		if !ok || v.Size() != w.Size() {
+			return false
+		}
+		same := true
+		v.Range(func(k xpath.Item, m xpath.Object) bool {
+			o := w.Get(k)
+			same = o != nil && identicalValues(m, o)
+			return same
+		})
+		return same
+	}
+	x, errX := xpath.Atomize(a)
+	y, errY := xpath.Atomize(b)
+	if errX != nil || errY != nil || len(x) != 1 || len(y) != 1 {
+		return false
+	}
+	p, okP := x[0].(*xpath.Atomic)
+	q, okQ := y[0].(*xpath.Atomic)
+	if !okP || !okQ {
+		return fmt.Sprintf("%T%v", x[0], x[0]) == fmt.Sprintf("%T%v", y[0], y[0])
+	}
+	return p.T == q.T && p.Lexical() == q.Lexical()
 }
 
 // loadStaticModule parses the module an xsl:include/xsl:import names, without
@@ -252,35 +381,39 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 	}
 	hrefBase := baseDir
 	if ent := el.EntityBase(); ent != "" { // as gatherModules
-		hrefBase = filepath.Dir(fileuri.StripFile(ent))
+		hrefBase = fileuri.Dir(fileuri.StripFile(ent))
 	}
 	path := href
 	if strings.IndexByte(path, '#') >= 0 {
 		// An embedded module addressed by fragment; left to loadFile.
 		return nil, "", "", false
 	}
-	if hrefBase == "" {
+	if hrefBase != "" || c.files.Network() != nil {
+		hrefBase = embeddedBaseDir(el, hrefBase, c.files.Network() != nil)
+	}
+	if hrefBase == "" && c.files.NoFile(path) {
 		return nil, "", "", false
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(hrefBase, path)
+	path = c.files.Resolve(hrefBase, xmltree.TrimSpace(path))
+	if c.files.Unread(path) {
+		return nil, "", "", false // loadFile reports it
 	}
-	abs, err := filepath.Abs(path)
+	abs, err := fileuri.Abs(path)
 	if err != nil {
 		return nil, "", "", false
 	}
 	if seen[abs] {
 		return nil, "", "", false
 	}
-	data, err := c.files.ReadFile(abs)
+	data, err := c.files.ReadText(abs)
 	if err != nil {
 		return nil, "", "", false
 	}
-	doc, err := xmltree.ParseLenient11WithBaseFS(string(data), filepath.Dir(abs), c.files)
+	doc, err := c.parseModule(data, abs)
 	if err != nil {
 		return nil, "", "", false
 	}
-	registerFeatures(doc, c.feat)
+	registerModule(doc, c.feat, abs)
 	doc.SetBase(fileURI(abs))
 	sub := xmltree.RootElement(doc)
 	if sub == nil || sub.Space() != NS {
@@ -296,7 +429,7 @@ func (c *compiler) loadStaticModule(el *xmltree.Node, baseDir string, seen map[s
 		c.staticParsed = map[string][]*xmltree.Node{}
 	}
 	c.staticParsed[abs] = append(c.staticParsed[abs], doc)
-	return sub, filepath.Dir(abs), abs, true
+	return sub, fileuri.Dir(abs), abs, true
 }
 
 // hasSecondaryModules reports whether root has any xsl:include/xsl:import

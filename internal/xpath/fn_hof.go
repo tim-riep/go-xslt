@@ -105,6 +105,19 @@ func registryHas(ns, local string) bool {
 // name is not a known built-in. Arity is recorded on the item; we do not (yet)
 // reject a known name with an out-of-range arity.
 func lookupFunction(ctx *Context, ns, local string, arity int) (*Function, bool) {
+	if arity == 1 && ns != nsXS && ns != nsFn {
+		// The constructor function of an imported simple type (§3.18.5, in no namespace too).
+		if sn := schemaLookupOf(ctx); sn != nil {
+			if t, ok := sn.LookupSchemaType("Q{" + ns + "}" + local); ok && !t.Complex {
+				ctx.capture()
+				captured := ctx.forItem(local)
+				return &Function{Arity: 1, NS: ns, Name: local, Call: func(args []Object) (Object, error) {
+					v, _, err := schemaTypeConstructor("", "Q{"+ns+"}"+local, args, captured)
+					return v, err
+				}}, true
+			}
+		}
+	}
 	// A QName in no namespace names no built-in function. Callers that mean the
 	// default function namespace pass nsFn explicitly.
 	if ns == "" {
@@ -124,7 +137,7 @@ func lookupFunction(ctx *Context, ns, local string, arity int) (*Function, bool)
 		captured := ctx
 		if ctx != nil {
 			ctx.capture()
-			captured = ctx.forItem()
+			captured = ctx.forItem(local)
 		}
 		return sigApply(&Function{Arity: arity, NS: ns, Name: local, Call: func(args []Object) (Object, error) {
 			if !registryHas(ns, local) {
@@ -141,7 +154,7 @@ func lookupFunction(ctx *Context, ns, local string, arity int) (*Function, bool)
 		if hc, ok := ctx.Funcs.(HostFuncCatalog); ok {
 			if lo, hi, known := hc.HostFuncArity(ns, local); known && arity >= lo && arity <= hi {
 				ctx.capture()
-				captured, hostLocal := ctx.forItem(), local
+				captured, hostLocal := ctx.forItem(local), local
 				return &Function{Arity: arity, NS: ns, Name: local, Call: func(args []Object) (Object, error) {
 					v, ok, err := captured.Funcs.ResolveFunc("", hostLocal, args, captured)
 					if err != nil {
@@ -216,16 +229,16 @@ func hofFunctionLookup(ctx *Context, args []Object) (Object, error) {
 	if len(Items(arg(args, 1))) != 1 {
 		return nil, fmt.Errorf("err:XPTY0004: function-lookup expects exactly one arity")
 	}
-	arity := int(ToNumber(arg(args, 1)))
+	arity := sqToInt(arg(args, 1))
+	if at, ok := itemAt(arg(args, 1), 0).(*Atomic); ok && isIntegerType(at.T) {
+		i, ok := at.intFast()
+		if arity = int(i); !ok || int64(arity) != i {
+			return emptySeq, nil // no function has so many parameters
+		}
+	}
 	ns := q.qnv().Space
 	if ns == "" && q.qnv().Prefix != "" {
-		if n, ok := nsForKnownPrefix(q.qnv().Prefix); ok {
-			ns = n
-		} else if ctx.NS != nil {
-			if n, ok := ctx.NS.ResolveNS(q.qnv().Prefix); ok {
-				ns = n
-			}
-		}
+		ns, _ = ctx.prefixURI(q.qnv().Prefix)
 	}
 	// Note: an empty namespace URI is NOT defaulted to the fn namespace — a QName
 	// in no namespace names no built-in function, so the lookup yields ().

@@ -10,7 +10,7 @@ import (
 )
 
 // TestSerializeCheckingCoversIllegalScan pins xmltree.SerializeChecking to
-// firstIllegalXML10Char: whenever the walk finds a character XML 1.0 cannot
+// xmltree.IllegalXML10Char: whenever the walk finds a character XML 1.0 cannot
 // carry, the serializer's report must be true (it may be true for more),
 // under every xml-method option set the serializer takes a different path
 // for, and its output must be Serialize's; WriteToChecking must report the
@@ -32,7 +32,7 @@ func TestSerializeCheckingCoversIllegalScan(t *testing.T) {
 	bad, clean := 0, 0
 	for i := 0; i < 4000; i++ {
 		root := randomC0Tree(rng)
-		_, isBad := firstIllegalXML10Char(root)
+		_, isBad := xmltree.IllegalXML10Char(root)
 		if isBad {
 			bad++
 		} else {
@@ -59,7 +59,7 @@ func TestSerializeCheckingCoversIllegalScan(t *testing.T) {
 			errBad := errors.New("bad")
 			cw := xmltree.NewChunkWriter(&sb, so)
 			cw.Validate = func(n *xmltree.Node) error {
-				if _, b := firstIllegalXML10Char(n); b {
+				if _, b := xmltree.IllegalXML10Char(n); b {
 					return errBad
 				}
 				return nil

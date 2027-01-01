@@ -118,27 +118,32 @@ func appendItems(dst []Item, o Object) []Item {
 // FromItems builds an Object from items: empty -> empty Sequence, all-nodes ->
 // NodeSet, single item -> that item, otherwise a Sequence.
 func FromItems(items []Item) Object {
-	if len(items) == 0 {
-		return emptySeq
-	}
-	allNodes := true
-	for _, it := range items {
-		if _, ok := it.(*xmltree.Node); !ok {
-			allNodes = false
-			break
-		}
-	}
-	if allNodes {
-		ns := make(NodeSet, len(items))
-		for i, it := range items {
-			ns[i] = it.(*xmltree.Node)
-		}
-		return ns
-	}
-	if len(items) == 1 {
-		return items[0]
+	// Small enough to be inlined: a caller's slice that grows then begins on its stack.
+	if v, ok := fewOrNodes(items); ok {
+		return v
 	}
 	return Sequence(items)
+}
+
+// fewOrNodes is FromItems for no item, for one and for nodes alone, which do not keep
+// the slice; ok is false for anything else.
+func fewOrNodes(items []Item) (v Object, ok bool) {
+	switch len(items) {
+	case 0:
+		return emptySeq, true
+	case 1:
+		return singleItem(items[0]), true
+	}
+	for _, it := range items {
+		if _, ok := it.(*xmltree.Node); !ok {
+			return nil, false
+		}
+	}
+	ns := make(NodeSet, len(items))
+	for i, it := range items {
+		ns[i] = it.(*xmltree.Node)
+	}
+	return ns, true
 }
 
 // itemString returns the string value of a single item.

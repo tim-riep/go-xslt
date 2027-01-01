@@ -48,11 +48,8 @@ func TestParsePositionsMatchScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Positions are those of the source with its attribute values
-	// normalized (a line feed in b's value is a space there), as before.
-	src = normalizeAttrWhitespace(src)
-	// Every element, comment and PI starts at a '<' of the normalized source
-	// (CR LF is one line break there, as the tokenizer counts only the LF).
+	// Every element, comment and PI starts at a '<' of the source (CR LF is
+	// one line break, and so is one in an attribute's value).
 	var walk func(n *Node)
 	walk = func(n *Node) {
 		if n.Kind == KindElement || n.Kind == KindComment || n.Kind == KindPI {
@@ -77,8 +74,7 @@ func TestParsePositionsMatchScan(t *testing.T) {
 		}
 	}
 	walk(doc)
-	// The element <c/> is on line 13, column 3 (the value b='x\ny' is one
-	// line in the normalized source).
+	// The element <c/> is on line 14, column 3.
 	r := doc.Children[1]
 	if r.Line != 4 || r.Col != 1 {
 		t.Errorf("r at (%d,%d), want (4,1)", r.Line, r.Col)
@@ -89,7 +85,7 @@ func TestParsePositionsMatchScan(t *testing.T) {
 			c = ch
 		}
 	}
-	if c == nil || c.Line != 13 || c.Col != 3 {
-		t.Errorf("c at %v, want (13,3)", c)
+	if c == nil || c.Line != 14 || c.Col != 3 {
+		t.Errorf("c at %v, want (14,3)", c)
 	}
 }

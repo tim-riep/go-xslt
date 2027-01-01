@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -93,6 +94,7 @@ type accessFlags struct {
 	allFiles bool
 	network  bool
 	hosts    listFlag
+	catalogs listFlag
 }
 
 func (a *accessFlags) register(fs *flag.FlagSet) {
@@ -100,6 +102,7 @@ func (a *accessFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&a.allFiles, "allow-all-files", false, "allow reading any file the process can read")
 	fs.BoolVar(&a.network, "allow-network", false, "allow retrieving http and https URIs")
 	fs.Var(&a.hosts, "allow-host", "limit network access to this `host` (repeatable; .example.com admits subdomains)")
+	fs.Var(&a.catalogs, "catalog", "find local copies of URIs, schemas and DTDs with this XML catalog `file` (repeatable)")
 }
 
 // security allows the given directories (the ones of the files named on the
@@ -111,7 +114,7 @@ func (a *accessFlags) security(dirs ...string) engine.Security {
 			allowed = append(allowed, d)
 		}
 	}
-	return engine.Security{AllowedDirs: allowed, AllowAllFiles: a.allFiles, AllowNetwork: a.network, AllowedHosts: a.hosts}
+	return engine.Security{AllowedDirs: allowed, AllowAllFiles: a.allFiles, AllowNetwork: a.network, AllowedHosts: a.hosts, Catalogs: a.catalogs}
 }
 
 // stringFlag defines a string flag under a short and a long name.
@@ -160,6 +163,8 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	listFlags(fs, &params, "p", "param", "set a stylesheet parameter: `name=value` (repeatable)")
 	var paramExprs listFlag
 	fs.Var(&paramExprs, "param-expr", "set a stylesheet parameter to an XPath expression's value: `name=expr` (repeatable), e.g. n=5")
+	var packages listFlag
+	fs.Var(&packages, "package", "a `file` with an xsl:package that xsl:use-package can find (repeatable)")
 	schemaAware := fs.Bool("schema-aware", false, "enable schema awareness (xsl:import-schema, validation)")
 	backwards := fs.Bool("backwards-compatible", false, "process version=\"1.0\" stylesheet parts in XSLT 1.0 compatibility mode")
 	strict := fs.Bool("strict-streaming", false, "reject streamable=\"yes\" constructs that are not guaranteed streamable")
@@ -184,7 +189,7 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Params:          map[string]string{},
 	}
 	for _, p := range params {
-		name, value, ok := strings.Cut(p, "=")
+		name, value, ok := cutParam(p)
 		if !ok || name == "" {
 			fmt.Fprintf(stderr, "go-xslt: -p %q: want name=value\n", p)
 			return 2
@@ -194,7 +199,7 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(paramExprs) > 0 {
 		req.ParamExprs = map[string]string{}
 		for _, p := range paramExprs {
-			name, expr, ok := strings.Cut(p, "=")
+			name, expr, ok := cutParam(p)
 			if !ok || name == "" {
 				fmt.Fprintf(stderr, "go-xslt: --param-expr %q: want name=expr\n", p)
 				return 2
@@ -209,6 +214,12 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		text, err := readInput(sourceName, stdin)
 		if err != nil {
 			fmt.Fprintln(stderr, "go-xslt:", err)
+			return 1
+		}
+		if xmlEmpty(text) {
+			// Without this it would count as "no source", and a pipeline whose
+			// first program failed would go on.
+			fmt.Fprintf(stderr, "%s: error: the source is empty: no root element\n", inputName(sourceName))
 			return 1
 		}
 		req.Source = text
@@ -229,6 +240,9 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		req.Stylesheet = string(text)
 		req.BaseDir = filepath.Dir(styleName)
+		if abs, err := filepath.Abs(styleName); err == nil {
+			req.StylesheetURI = abs
+		}
 	} else {
 		if req.Source == "" {
 			fmt.Fprintln(stderr, "go-xslt: no stylesheet (-s) and no source that embeds one")
@@ -240,18 +254,25 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// No source: start where XSLT 3.0 starts without one.
 		req.InitialTemplate = "xsl:initial-template"
 	}
-	req.Security = acc.security(sourceDir)
+	dirs := []string{sourceDir}
+	for _, p := range packages {
+		req.Packages = append(req.Packages, engine.Package{Path: p})
+		dirs = append(dirs, filepath.Dir(p))
+	}
+	req.Security = acc.security(dirs...)
 	req.EncodeOutput = true
 
 	w := stdout
+	var outFile *resultFile
 	if *out != "" {
-		f, err := os.Create(*out)
+		f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE, 0o666)
 		if err != nil {
 			fmt.Fprintln(stderr, "go-xslt:", err)
 			return 1
 		}
 		defer f.Close()
-		w = f
+		outFile = &resultFile{f: f}
+		w = outFile
 	}
 	ctx, cancel := withTimeout(*timeout)
 	defer cancel()
@@ -259,9 +280,20 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	for _, m := range res.Messages {
 		fmt.Fprintln(stderr, m)
 	}
+	for i := range res.Diagnostics {
+		if d := &res.Diagnostics[i]; d.Document == "Source" || d.Document != "" && strings.HasSuffix(d.Document, req.SourceURI) && req.SourceURI != "" {
+			d.Document = sourceName // as it was written
+		}
+	}
 	report(stderr, styleName, res.Diagnostics)
 	if res.HasErrors() {
 		return 1
+	}
+	if outFile != nil {
+		if err := outFile.close(); err != nil {
+			fmt.Fprintln(stderr, "go-xslt:", err)
+			return 1
+		}
 	}
 	if *secondary != "" {
 		if err := writeSecondary(*secondary, res.SecondaryOutputs); err != nil {
@@ -274,15 +306,89 @@ func transform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// xmlEmpty says whether a document that was read holds nothing.
+func xmlEmpty(text string) bool {
+	return strings.Trim(text, " \t\r\n\ufeff") == ""
+}
+
+func inputName(name string) string {
+	if name == "-" {
+		return "standard input"
+	}
+	return name
+}
+
+// resultFile is the file of -o. What it held stays until there is a result: the run
+// may read it, and one that fails leaves it as it was.
+type resultFile struct {
+	f       *os.File
+	emptied bool
+}
+
+func (r *resultFile) empty() error {
+	if r.emptied {
+		return nil
+	}
+	r.emptied = true
+	if st, err := r.f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return err
+	}
+	return r.f.Truncate(0)
+}
+
+func (r *resultFile) Write(p []byte) (int, error) {
+	if err := r.empty(); err != nil {
+		return 0, err
+	}
+	return r.f.Write(p)
+}
+
+// close ends a run that succeeded, with an empty result perhaps.
+func (r *resultFile) close() error {
+	if err := r.empty(); err != nil {
+		return err
+	}
+	return r.f.Close()
+}
+
+// inside returns the path below dir an xsl:result-document href means: a
+// relative one, or a file: URI of a place there (a stylesheet that is told where
+// its output goes resolves its hrefs itself).
+func inside(dir, href string) (string, bool) {
+	rel := href
+	if rest, ok := strings.CutPrefix(href, "file:"); ok {
+		if after, ok := strings.CutPrefix(rest, "//"); ok {
+			if rest = after; !strings.HasPrefix(rest, "/") { // a host, or no path
+				return "", false
+			}
+		}
+		if len(rest) > 3 && rest[0] == '/' && rest[2] == ':' {
+			rest = rest[1:] // a Windows drive
+		}
+		if p, err := url.PathUnescape(rest); err == nil {
+			rest = p
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return "", false
+		}
+		if rel, err = filepath.Rel(abs, filepath.FromSlash(rest)); err != nil {
+			return "", false
+		}
+	}
+	rel = filepath.FromSlash(rel)
+	return rel, rel != "" && rel != "." && filepath.IsLocal(rel)
+}
+
 // writeSecondary writes the xsl:result-document outputs under dir. An href
-// that is absolute or climbs out of dir is refused rather than followed.
+// that leads out of dir is refused rather than followed.
 func writeSecondary(dir string, outs []engine.SecondaryOutput) error {
 	for _, o := range outs {
-		rel := strings.TrimPrefix(o.Href, "file://")
-		if rel == "" || filepath.IsAbs(rel) || !filepath.IsLocal(filepath.FromSlash(rel)) {
-			return fmt.Errorf("xsl:result-document href %q: only relative paths inside %s are written", o.Href, dir)
+		rel, ok := inside(dir, o.Href)
+		if !ok {
+			return fmt.Errorf("xsl:result-document href %q: only paths inside %s are written", o.Href, dir)
 		}
-		p := filepath.Join(dir, filepath.FromSlash(rel))
+		p := filepath.Join(dir, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return err
 		}
@@ -344,7 +450,31 @@ func validate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	req.Security = acc.security(dirs...)
 	ctx, cancel := withTimeout(*timeout)
 	defer cancel()
-	res := engine.ValidateContext(ctx, req)
+	var res engine.ValidateResult
+	if schema, wrong := engine.CompileSchemaContext(ctx, req); schema != nil {
+		res = schema.ValidateContext(ctx, engine.InstanceRequest{Instance: inst, Language: *lang, MaxErrors: *maxErrors})
+	} else {
+		// The schema is wrong: that says nothing of the instance.
+		if !*quiet {
+			for i := range wrong {
+				d := &wrong[i]
+				for j, s := range schemas { // (a document handed over as a text)
+					if d.Document == fmt.Sprintf("Schemas[%d]", j) || j == 0 && d.Document == "" {
+						d.Document = s
+					}
+				}
+			}
+			name := instName
+			if len(schemas) > 0 {
+				name = schemas[0]
+			}
+			report(stderr, name, wrong)
+			if ctx.Err() == nil {
+				fmt.Fprintf(stdout, "%s: not validated, the schema has errors\n", instName)
+			}
+		}
+		return 1
+	}
 	if !*quiet {
 		report(stderr, instName, res.Diagnostics)
 		if res.Valid {
@@ -386,9 +516,16 @@ func xpath(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "go-xslt:", err)
 			return 1
 		}
+		if xmlEmpty(text) {
+			fmt.Fprintf(stderr, "%s: error: the source is empty: no root element\n", inputName(name))
+			return 1
+		}
 		req.Source = text
 		if name != "-" {
 			srcDir = filepath.Dir(name)
+			if abs, err := filepath.Abs(name); err == nil {
+				req.SourceURI = abs
+			}
 		}
 	} else if wd, err := os.Getwd(); err == nil {
 		srcDir = wd
@@ -455,6 +592,8 @@ func report(w io.Writer, file string, diags []engine.Diagnostic) {
 	for _, d := range diags {
 		var loc string
 		switch {
+		case d.Document != "" && d.Line > 0:
+			loc = fmt.Sprintf("%s:%d:%d: ", d.Document, d.Line, d.Col)
 		case file != "" && d.Line > 0:
 			loc = fmt.Sprintf("%s:%d:%d: ", file, d.Line, d.Col)
 		case file != "":
@@ -466,4 +605,15 @@ func report(w io.Writer, file string, diags []engine.Diagnostic) {
 		}
 		fmt.Fprintf(w, "%s%s: %s%s\n", loc, d.Severity, code, d.Message)
 	}
+}
+
+// cutParam divides name=value; the name may be {uri}local or Q{uri}local, with a "="
+// in its URI.
+func cutParam(p string) (name, value string, ok bool) {
+	uri := 0
+	if strings.HasPrefix(p, "{") || strings.HasPrefix(p, "Q{") {
+		uri = strings.IndexByte(p, '}') + 1
+	}
+	name, value, ok = strings.Cut(p[uri:], "=")
+	return p[:uri] + name, value, ok
 }

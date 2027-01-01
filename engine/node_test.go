@@ -272,7 +272,7 @@ func TestOutputAndDocumentErrors(t *testing.T) {
 		"adaptive":    {`<xsl:output method="adaptive"/><xsl:template match="/"><a/></xsl:template>`, true, ""},
 		"not markup":  {`<xsl:template match="/"><a><xsl:value-of select="'&lt;b>'" disable-output-escaping="yes"/></a></xsl:template>`, true, ""},
 		"no such":     {`<xsl:template match="/"><a><xsl:sequence select="error(xs:QName('o:bad'), 'x')"/></a></xsl:template>`, false, "bad"},
-		"attribute":   {`<xsl:template match="/"><xsl:attribute name="a"/></xsl:template>`, false, "XTDE0420"},
+		"attribute":   {`<xsl:template match="/"><xsl:attribute name="a"/></xsl:template>`, false, "SENR0001"},
 		"unencodable": {`<xsl:output encoding="US-ASCII"/><xsl:template match="/"><xsl:comment>é</xsl:comment></xsl:template>`, false, "SERE0008"},
 	} {
 		sheet := mustCompileSheet(t, c.body)

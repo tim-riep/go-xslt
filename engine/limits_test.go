@@ -28,7 +28,7 @@ func TestLimits(t *testing.T) {
 	}
 
 	deep := `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:f="urn:f">
-  <xsl:function name="f:down"><xsl:param name="n"/><xsl:sequence select="if ($n = 0) then 0 else f:down($n - 1)"/></xsl:function>
+  <xsl:function name="f:down"><xsl:param name="n"/><xsl:sequence select="if ($n = 0) then 0 else 0 + f:down($n - 1)"/></xsl:function>
   <xsl:template name="xsl:initial-template"><r><xsl:value-of select="f:down(500)"/></r></xsl:template>
 </xsl:stylesheet>`
 	if res := run(deep, engine.Limits{}); res.HasErrors() {
@@ -36,6 +36,10 @@ func TestLimits(t *testing.T) {
 	}
 	if res := run(deep, engine.Limits{MaxDepth: 100}); !res.HasErrors() || res.Diagnostics[0].Code != "XPDY0130" {
 		t.Fatalf("MaxDepth 100: want XPDY0130, got %+v", res.Diagnostics)
+	}
+	// A call in tail position needs no depth.
+	if res := run(strings.Replace(deep, "0 + ", "", 1), engine.Limits{MaxDepth: 100}); res.HasErrors() {
+		t.Fatalf("MaxDepth 100, calls in tail position: %+v", res.Diagnostics)
 	}
 
 	// The fewest steps the loop needs on its own, found by bisection; five

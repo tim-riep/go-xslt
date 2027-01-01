@@ -97,3 +97,38 @@ func TestWithoutSourceURIBaseDirStillRules(t *testing.T) {
 		t.Errorf("source dir leaked into %q", out)
 	}
 }
+
+// StylesheetURI is the static base URI of the stylesheet; it gives no access to
+// files that BaseDir and Security do not.
+func TestStylesheetURI(t *testing.T) {
+	styleDir, srcDir := sourceLayout(t)
+	for name, content := range map[string]string{filepath.Join(styleDir, "o.xml"): "<style/>", filepath.Join(srcDir, "o.xml"): "<src/>"} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const sheet = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/>
+<xsl:template match="/"><xsl:value-of select="static-base-uri(), base-uri(document('')), if (doc-available('o.xml')) then name(doc('o.xml')/*) else '-'" separator="|"/></xsl:template></xsl:stylesheet>`
+	path := filepath.Join(styleDir, "main.xsl")
+	uri := fileuri.FromPath(path)
+	for _, su := range []string{path, uri} {
+		req := engine.Request{Stylesheet: sheet, StylesheetURI: su, Source: `<s/>`, BaseDir: styleDir}
+		if res := engine.Transform(req); res.Output != uri+"|"+uri+"|style" {
+			t.Errorf("Transform %s: %q %+v", su, res.Output, res.Diagnostics)
+		}
+		s, _ := engine.Compile(req)
+		if res := s.Transform(engine.TransformRequest{Source: `<s/>`}); res.Output != uri+"|"+uri+"|style" {
+			t.Errorf("compiled, %s: %q %+v", su, res.Output, res.Diagnostics)
+		}
+	}
+	// Somewhere else: relative references go there, and are refused.
+	other := filepath.Join(srcDir, "main.xsl")
+	req := engine.Request{Stylesheet: sheet, StylesheetURI: other, Source: `<s/>`, BaseDir: styleDir}
+	if res := engine.Transform(req); !strings.HasSuffix(res.Output, "|-") {
+		t.Errorf("outside BaseDir: %q %+v", res.Output, res.Diagnostics)
+	}
+	req.Security.AllowedDirs = []string{srcDir}
+	if res := engine.Transform(req); !strings.HasSuffix(res.Output, "|src") {
+		t.Errorf("outside BaseDir, allowed: %q %+v", res.Output, res.Diagnostics)
+	}
+}

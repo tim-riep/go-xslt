@@ -21,31 +21,58 @@ type icTable struct {
 // another entry. A keyref looks up there, so the key it refers to may be
 // declared on an element below its own.
 type handedUp struct {
-	el    *xmltree.Node
-	hosts map[string][]*xmltree.Node // the elements whose own table has the key-sequence
+	el      *xmltree.Node
+	index   *icIndex
+	tables  []icTable
+	from    int             // the first table below el
+	answers map[string]bool // for key-sequences of several elements
 }
 
-func newHandedUp(name xname, el *xmltree.Node, below []icTable) *handedUp {
-	h := &handedUp{el: el}
-	for _, t := range below {
-		if t.name != name || t.host == el {
-			continue
+// icIndex finds the tables of Schema.icTables for one constraint that have a
+// key-sequence: by its text, their places in ascending order. It covers the first
+// upto tables; the ones that come later are added when it is asked again, so each
+// is read once, however many keyrefs up the tree ask.
+type icIndex struct {
+	places map[string][]int
+	upto   int
+}
+
+func (s *Schema) newHandedUp(name xname, el *xmltree.Node, from int) *handedUp {
+	ix := s.icIndexes[name]
+	if ix == nil {
+		ix = &icIndex{places: map[string][]int{}}
+		if s.icIndexes == nil {
+			s.icIndexes = map[xname]*icIndex{}
 		}
-		if h.hosts == nil {
-			h.hosts = map[string][]*xmltree.Node{}
-		}
-		for k := range t.tbl.tuples {
-			h.hosts[k] = append(h.hosts[k], t.host)
+		s.icIndexes[name] = ix
+	}
+	for ; ix.upto < len(s.icTables); ix.upto++ {
+		if t := &s.icTables[ix.upto]; t.name == name {
+			for k := range t.tbl.tuples {
+				ix.places[k] = append(ix.places[k], ix.upto)
+			}
 		}
 	}
-	return h
+	return &handedUp{el: el, index: ix, tables: s.icTables, from: from}
 }
 
 // has reports whether the table has an entry with this key-sequence.
 func (h *handedUp) has(tuple []byte) bool {
-	hosts := h.hosts[string(tuple)]
-	if len(hosts) < 2 {
-		return len(hosts) == 1
+	places := h.index.places[string(tuple)]
+	first, _ := slices.BinarySearch(places, h.from)
+	places = places[first:]
+	if len(places) > 0 && h.tables[places[0]].host == h.el {
+		places = places[1:] // its own table has been asked
+	}
+	if len(places) < 2 {
+		return len(places) == 1
+	}
+	if ok, known := h.answers[string(tuple)]; known {
+		return ok
+	}
+	hosts := make([]*xmltree.Node, len(places))
+	for i, p := range places {
+		hosts[i] = h.tables[p].host
 	}
 	// Entries of different elements are different nodes, unless one element is
 	// above the other, whose own entry then stands. Below an element where two
@@ -67,11 +94,10 @@ func (h *handedUp) has(tuple []byte) bool {
 		}
 	}
 	ok := h.entry(h.el, own, kids)
-	if ok { // the answer, for the next time
-		h.hosts[string(tuple)] = hosts[:1]
-	} else {
-		h.hosts[string(tuple)] = nil
+	if h.answers == nil {
+		h.answers = map[string]bool{}
 	}
+	h.answers[string(tuple)] = ok
 	return ok
 }
 

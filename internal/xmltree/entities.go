@@ -1,178 +1,63 @@
 package xmltree
 
 import (
+	"cmp"
 	"fmt"
-	"github.com/tim-riep/go-xslt/internal/fsaccess"
-	"path/filepath"
-	"strconv"
+	"github.com/tim-riep/go-xslt/internal/fileuri"
+	"io"
+	"slices"
 	"strings"
+
+	"github.com/tim-riep/go-xslt/internal/fsaccess"
 )
 
-// internalEntities extracts the general entity declarations from a document's
-// DOCTYPE internal subset, so encoding/xml (which does not process DTDs) can
-// still resolve references to them via Decoder.Entity.
+// The general entities of a document (XML 1.0 §4), as the DTD reader found them
+// (dtd.go). A reference to one is replaced in two ways:
 //
-// Two XML rules matter here and are both implemented: the FIRST declaration of
-// a name wins (later ones are ignored, not overrides), and an entity's
-// replacement text may itself contain entity references, which are expanded
-// here because encoding/xml substitutes Decoder.Entity values verbatim.
+//   - an entity whose text is character data alone keeps its reference; the
+//     tokenizer puts the text in (tokenizer.entity, entityAttr);
+//   - one whose text holds markup, its own or that of an entity it refers to,
+//     and every external one is spliced into the source before it is tokenized,
+//     as far down as there is markup.
 //
-// Only internal general entities with a literal value are handled; parameter
-// entities (<!ENTITY % …>) and external ones (SYSTEM/PUBLIC) are skipped, and
-// replacement text is inserted as character data, not as markup.
-// UnparsedEntities returns the names of the unparsed (NDATA) entities declared
-// in the document's DOCTYPE internal subset — the xs:ENTITY value space.
-func UnparsedEntities(src string) map[string]bool {
-	decls := unparsedEntityDecls(src, "", nil)
-	if len(decls) == 0 {
-		return nil
-	}
-	out := make(map[string]bool, len(decls))
-	for name := range decls {
-		out[name] = true
-	}
-	return out
+// What a reference stands for differs with its place (§4.4): in content the
+// text is parsed as if it stood there, which is why "&#38;#60;" in a
+// declaration gives a "<" that is no markup; in the value of an attribute white
+// space becomes a space (§3.3.3), a "<" is refused, and so is an external
+// entity. Only what the document refers to is worked out.
+
+// An entity is a general or a parameter entity.
+type entity struct {
+	name     string
+	text     string // the replacement text (§4.5)
+	path     string // the file of an external one
+	public   string // and its public identifier
+	external bool
+	unparsed bool
+	loaded   bool // text was read, or missing is set
+	missing  bool // the file cannot be read
+	outside  bool // declared outside the document, or in a parameter entity
+	open     bool // a parameter entity being read
+
+	// What resolve found out. markup: the reference is spliced. value and
+	// attr are the text for content and for the value of an attribute, spliced
+	// the text to put in with the places external entities have in it.
+	state       uint8
+	markup      bool
+	value, attr string
+	spliced     string
+	spans       []entitySpan
+	volume      int // what a reference to it costs
+	// bad says why there may be no reference to it, badText and badAttr why
+	// there may be none in content and in the value of an attribute.
+	bad, badText, badAttr string
 }
 
-// UnparsedEntity is one <!ENTITY … NDATA …> declaration's external identifier:
-// the (possibly relative) system identifier and the public identifier, if any.
-type UnparsedEntity struct {
-	SystemID string
-	PublicID string
-}
-
-// unparsedEntityDecls collects the unparsed (NDATA) general entities declared
-// by a document: its DOCTYPE internal subset first and — when baseDir is
-// non-empty — the external SYSTEM subset after it, so the internal declaration
-// of a name wins. Within one subset the FIRST declaration of a name is binding
-// (XML §4.2, unparsed-entity-50).
-func unparsedEntityDecls(src, baseDir string, files *fsaccess.Guard) map[string]UnparsedEntity {
-	out := map[string]UnparsedEntity{}
-	if sub, ok := internalSubset(src); ok {
-		scanUnparsedEntityDecls(sub, out)
-	}
-	if baseDir != "" {
-		if sysID, ok := externalDTDSystemID(src); ok {
-			path := sysID
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(baseDir, path)
-			}
-			if data, err := files.ReadFile(path); err == nil {
-				scanUnparsedEntityDecls(string(data), out)
-			}
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// scanUnparsedEntityDecls records every NDATA entity declaration found in one
-// DTD subset into out, never overriding a name already present.
-func scanUnparsedEntityDecls(sub string, out map[string]UnparsedEntity) {
-	sub = declText(sub)
-	for i := 0; ; {
-		j := strings.Index(sub[i:], "<!ENTITY")
-		if j < 0 {
-			break
-		}
-		p := i + j + len("<!ENTITY")
-		i = p
-		p = skipSpace(sub, p)
-		if p >= len(sub) || sub[p] == '%' {
-			continue // parameter entity
-		}
-		start := p
-		for p < len(sub) && !isXMLSpace(sub[p]) && sub[p] != '>' {
-			p++
-		}
-		name := sub[start:p]
-		end := declEnd(sub[p:])
-		if end < 0 {
-			break
-		}
-		decl := sub[p : p+end]
-		i = p + end + 1
-		if name == "" || !strings.Contains(decl, "NDATA") {
-			continue
-		}
-		if _, seen := out[name]; seen {
-			continue // first declaration is binding
-		}
-		var ent UnparsedEntity
-		if k := strings.Index(decl, "PUBLIC"); k >= 0 {
-			pub, rest, ok := firstQuotedLiteral(decl[k+len("PUBLIC"):])
-			if ok {
-				ent.PublicID = strings.Join(Fields(pub), " ")
-				if sys, _, ok := firstQuotedLiteral(rest); ok {
-					ent.SystemID = sys
-				}
-			}
-		} else if k := strings.Index(decl, "SYSTEM"); k >= 0 {
-			if sys, _, ok := firstQuotedLiteral(decl[k+len("SYSTEM"):]); ok {
-				ent.SystemID = sys
-			}
-		}
-		out[name] = ent
-	}
-}
-
-// declText is the text of a DTD subset without its comments and processing
-// instructions: what looks like a declaration inside one is none (XML 1.0
-// §2.5, §2.6). A literal keeps what it holds.
-func declText(sub string) string {
-	if !strings.Contains(sub, "<!--") && !strings.Contains(sub, "<?") {
-		return sub
-	}
-	var b strings.Builder
-	from := 0
-	for i := 0; i < len(sub); {
-		end := ""
-		switch {
-		case strings.HasPrefix(sub[i:], "<!--"):
-			end = "-->"
-		case strings.HasPrefix(sub[i:], "<?"):
-			end = "?>"
-		case strings.HasPrefix(sub[i:], "<!"):
-			n := declEnd(sub[i:])
-			if n < 0 {
-				return b.String() + sub[from:]
-			}
-			i += n + 1
-			continue
-		default:
-			i++
-			continue
-		}
-		b.WriteString(sub[from:i])
-		n := strings.Index(sub[i:], end)
-		if n < 0 {
-			return b.String() // unterminated: no declaration follows
-		}
-		i += n + len(end)
-		from = i
-	}
-	return b.String() + sub[from:]
-}
-
-// declEnd is the offset of the ">" that ends the markup declaration s is in,
-// or -1: one inside a literal does not (XML 1.0 §2.3, AttValue and EntityValue).
-func declEnd(s string) int {
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '>':
-			return i
-		case '"', '\'':
-			n := strings.IndexByte(s[i+1:], s[i])
-			if n < 0 {
-				return -1
-			}
-			i += 1 + n
-		}
-	}
-	return -1
-}
+const (
+	entityNew = iota
+	entityOpen
+	entityDone
+)
 
 // entityExpansionFloor is the least text entity expansion may produce; see
 // expansionLimit.
@@ -196,380 +81,6 @@ func errEntityExpansion(limit int) error {
 	return &ParseError{Msg: fmt.Sprintf("entity expansion exceeds %d bytes (the limit for this document)", limit)}
 }
 
-// documentEntities extracts a document's general entity declarations: the
-// DOCTYPE internal subset (if any), plus — when baseDir is non-empty — the
-// external subset named by a SYSTEM identifier, resolved against baseDir and
-// read from the filesystem (copy-1201/1202: a stylesheet's own DOCTYPE
-// referencing a local .dtd file of named character entities, e.g. &egrave;).
-// An unreadable/absent external file is silently skipped — the processor does
-// not fail a document over an entity set it cannot fetch; any reference to an
-// entity it declared just stays unresolved, as it always did before baseDir
-// support existed. Internal declarations take precedence over external ones
-// (scanEntityDecls never overrides an already-seen name), matching the XML
-// rule that the internal subset wins over the external one.
-func documentEntities(src, baseDir string, files *fsaccess.Guard) (map[string]string, error) {
-	ents, _, err := documentEntitiesRec(src, baseDir, files)
-	return ents, err
-}
-
-// documentEntitiesRec is documentEntities that also returns the names of the
-// declared entities it dropped as recursive (see dropRecursiveEntities), so a
-// reference to one can be reported as what it is.
-func documentEntitiesRec(src, baseDir string, files *fsaccess.Guard) (map[string]string, map[string]bool, error) {
-	ents := map[string]string{}
-	inputLen := len(src)
-	if sub, ok := internalSubset(src); ok {
-		decls, err := expandParamEntities(sub, baseDir, files, expansionLimit(len(src)))
-		if err != nil {
-			return nil, nil, err
-		}
-		scanEntityDecls(decls, ents)
-	}
-	if baseDir != "" {
-		if sysID, ok := externalDTDSystemID(src); ok {
-			path := sysID
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(baseDir, path)
-			}
-			if data, err := files.ReadFile(path); err == nil {
-				inputLen += len(data)
-				scanEntityDecls(string(data), ents)
-			}
-		}
-	}
-	if len(ents) == 0 {
-		return nil, nil, nil
-	}
-	// WFC: No Recursion (XML 1.0 §4.1, on EntityRef): "A parsed entity MUST
-	// NOT contain a recursive reference to itself, either directly or
-	// indirectly." An entity whose expansion reaches a cycle has no
-	// replacement text; it is dropped, so a reference to it in the document
-	// fails like an undeclared one (an unreferenced declaration stays
-	// harmless — the constraint is on the reference). Dropping them first also
-	// keeps the pass loop below from leaving a literal "&a;" in a value.
-	rec := dropRecursiveEntities(ents)
-	if err := expandEntityValues(ents, expansionLimit(inputLen)); err != nil {
-		return nil, nil, err
-	}
-	// encoding/xml inserts a Decoder.Entity value verbatim, without rescanning it
-	// for references, so character references and the five predefined entities
-	// have to be resolved here — exactly once, and only after general-entity
-	// expansion has reached its fixpoint, so that "&amp;#37;" stays "&#37;".
-	for name, val := range ents {
-		ents[name] = expandBuiltinRefs(val)
-	}
-	return ents, rec, nil
-}
-
-// entityRefVolume is an upper bound on the text the references to ents in
-// body expand to (a reference inside a comment or CDATA section is counted
-// too). It stops counting once the total passes limit.
-func entityRefVolume(body string, ents map[string]string, limit int) int {
-	total := 0
-	for i := 0; total <= limit; {
-		j := strings.IndexByte(body[i:], '&')
-		if j < 0 {
-			break
-		}
-		j += i
-		k := strings.IndexByte(body[j:], ';')
-		if k < 0 {
-			break
-		}
-		if v, ok := ents[body[j+1:j+k]]; ok {
-			total += len(v)
-		}
-		i = j + 1
-	}
-	return total
-}
-
-// scanEntityDecls scans text for <!ENTITY name "value"> declarations (skipping
-// parameter entities and ones with an external id) and records each
-// first-seen name into ents without overriding an entry already present —
-// letting a caller seed ents with higher-priority declarations first (see
-// documentEntities: internal-subset entities must win over external-subset
-// ones of the same name).
-func scanEntityDecls(text string, ents map[string]string) {
-	text = declText(text)
-	for i := 0; ; {
-		j := strings.Index(text[i:], "<!ENTITY")
-		if j < 0 {
-			break
-		}
-		p := i + j + len("<!ENTITY")
-		i = p
-		p = skipSpace(text, p)
-		if p >= len(text) || text[p] == '%' {
-			continue // parameter entity
-		}
-		start := p
-		for p < len(text) && !isXMLSpace(text[p]) && text[p] != '>' {
-			p++
-		}
-		name := text[start:p]
-		p = skipSpace(text, p)
-		if name == "" || p >= len(text) || (text[p] != '"' && text[p] != '\'') {
-			continue // external id, or malformed — leave it to the parser
-		}
-		q := text[p]
-		p++
-		start = p
-		for p < len(text) && text[p] != q {
-			p++
-		}
-		if p >= len(text) {
-			break
-		}
-		if _, seen := ents[name]; !seen {
-			ents[name] = text[start:p]
-		}
-		i = p + 1
-	}
-}
-
-// externalDTDSystemID extracts the SYSTEM literal from a document's DOCTYPE
-// declaration's external ID (<!DOCTYPE root SYSTEM "uri"> or <!DOCTYPE root
-// PUBLIC "public-id" "uri">). PUBLIC identifiers are not resolved — only the
-// accompanying system literal is used, matching how browsers/processors
-// commonly fall back for a PUBLIC id they don't otherwise recognize.
-func externalDTDSystemID(src string) (string, bool) {
-	d := indexDoctype(src)
-	if d < 0 {
-		return "", false
-	}
-	i := d + len("<!DOCTYPE")
-	end := i
-	for end < len(src) && src[end] != '[' && src[end] != '>' {
-		end++
-	}
-	decl := src[i:end]
-	if j := strings.Index(decl, "SYSTEM"); j >= 0 {
-		lit, _, ok := firstQuotedLiteral(decl[j+len("SYSTEM"):])
-		return lit, ok
-	}
-	if j := strings.Index(decl, "PUBLIC"); j >= 0 {
-		_, rest, ok := firstQuotedLiteral(decl[j+len("PUBLIC"):])
-		if !ok {
-			return "", false
-		}
-		lit, _, ok := firstQuotedLiteral(rest)
-		return lit, ok
-	}
-	return "", false
-}
-
-// firstQuotedLiteral returns the content of the first '...'/"..." literal in
-// s, plus the remainder of s following its closing quote.
-func firstQuotedLiteral(s string) (lit, rest string, ok bool) {
-	i := skipSpace(s, 0)
-	if i >= len(s) || (s[i] != '"' && s[i] != '\'') {
-		return "", "", false
-	}
-	q := s[i]
-	i++
-	start := i
-	for i < len(s) && s[i] != q {
-		i++
-	}
-	if i >= len(s) {
-		return "", "", false
-	}
-	return s[start:i], s[i+1:], true
-}
-
-// expandEntityValues resolves entity references inside replacement text. The
-// pass count bounds the recursion depth, so a circular declaration leaves the
-// unresolved reference in place instead of looping.
-//
-// The values together may not grow past limit: declarations that refer to
-// each other can double a value on every pass.
-func expandEntityValues(ents map[string]string, limit int) error {
-	total := 0
-	for _, val := range ents {
-		total += len(val)
-	}
-	for pass := 0; pass < 40; pass++ {
-		changed := false
-		for name, val := range ents {
-			// The room this value may grow into: the limit less every other
-			// value. Checked while substituting, not after, so a value with
-			// many references to a large one is never built past the limit.
-			out, hit, ok := substituteEntities(val, ents, limit-(total-len(val)))
-			if !ok {
-				return errEntityExpansion(limit)
-			}
-			if hit {
-				total += len(out) - len(val)
-				ents[name] = out
-				changed = true
-			}
-		}
-		if !changed {
-			return nil
-		}
-	}
-	return nil
-}
-
-// dropRecursiveEntities deletes (and returns the names of) every entity whose replacement
-// text refers, directly or through other entities, to an entity on a cycle
-// of references. The walk is iterative (a declaration chain is input, and
-// nothing may overflow the Go stack) and linear in the total value length.
-func dropRecursiveEntities(ents map[string]string) map[string]bool {
-	refs := func(val string) []string {
-		var out []string
-		for i := 0; ; {
-			j := strings.IndexByte(val[i:], '&')
-			if j < 0 {
-				return out
-			}
-			j += i
-			k := strings.IndexByte(val[j:], ';')
-			if k < 0 {
-				return out
-			}
-			if name := val[j+1 : j+k]; name != "" {
-				if _, ok := ents[name]; ok {
-					out = append(out, name)
-				}
-			}
-			i = j + 1
-		}
-	}
-	const (
-		unseen = iota
-		onPath
-		clean
-		bad
-	)
-	state := make(map[string]int, len(ents))
-	type frame struct {
-		name string
-		next []string
-	}
-	for root := range ents {
-		if state[root] != unseen {
-			continue
-		}
-		state[root] = onPath
-		stack := []frame{{root, refs(ents[root])}}
-		for len(stack) > 0 {
-			top := &stack[len(stack)-1]
-			if len(top.next) == 0 {
-				if state[top.name] == onPath {
-					state[top.name] = clean
-				}
-				stack = stack[:len(stack)-1]
-				continue
-			}
-			n := top.next[0]
-			top.next = top.next[1:]
-			switch state[n] {
-			case unseen:
-				state[n] = onPath
-				stack = append(stack, frame{n, refs(ents[n])})
-			case onPath, bad:
-				// A back edge closes a cycle, and every entity on the path
-				// reaches it; reaching a bad entity is as bad. Marking stops
-				// at the first bad frame: everything below it is bad already,
-				// which keeps the walk linear.
-				for i := len(stack) - 1; i >= 0 && state[stack[i].name] != bad; i-- {
-					state[stack[i].name] = bad
-				}
-			}
-		}
-	}
-	var dropped map[string]bool
-	for name, s := range state {
-		if s == bad {
-			delete(ents, name)
-			if dropped == nil {
-				dropped = map[string]bool{}
-			}
-			dropped[name] = true
-		}
-	}
-	return dropped
-}
-
-// expandBuiltinRefs resolves character references and the five predefined
-// entities in text, leaving anything else untouched.
-func expandBuiltinRefs(s string) string {
-	predef := map[string]string{"lt": "<", "gt": ">", "amp": "&", "apos": "'", "quot": `"`}
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		if s[i] != '&' {
-			b.WriteByte(s[i])
-			i++
-			continue
-		}
-		end := strings.IndexByte(s[i:], ';')
-		if end < 0 {
-			b.WriteString(s[i:])
-			break
-		}
-		name := s[i+1 : i+end]
-		switch {
-		case strings.HasPrefix(name, "#x"), strings.HasPrefix(name, "#X"):
-			if r, err := strconv.ParseInt(name[2:], 16, 32); err == nil && r > 0 {
-				b.WriteRune(rune(r))
-			} else {
-				b.WriteString(s[i : i+end+1])
-			}
-		case strings.HasPrefix(name, "#"):
-			if r, err := strconv.ParseInt(name[1:], 10, 32); err == nil && r > 0 {
-				b.WriteRune(rune(r))
-			} else {
-				b.WriteString(s[i : i+end+1])
-			}
-		default:
-			if rep, ok := predef[name]; ok {
-				b.WriteString(rep)
-			} else {
-				b.WriteString(s[i : i+end+1])
-			}
-		}
-		i += end + 1
-	}
-	return b.String()
-}
-
-// substituteEntities replaces the references to ents in s. It stops as
-// soon as the result would grow past max — before writing the replacement
-// that would cross it — and then reports ok false: the caller must refuse the
-// document, and no string longer than max has been built.
-func substituteEntities(s string, ents map[string]string, max int) (out string, hit, ok bool) {
-	if !strings.Contains(s, "&") {
-		return s, false, true
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		if s[i] != '&' {
-			b.WriteByte(s[i])
-			i++
-			continue
-		}
-		end := strings.IndexByte(s[i:], ';')
-		if end < 0 {
-			b.WriteString(s[i:])
-			break
-		}
-		name := s[i+1 : i+end]
-		if rep, ok := ents[name]; ok {
-			if b.Len()+len(rep) > max {
-				return "", hit, false
-			}
-			b.WriteString(rep)
-			hit = true
-		} else {
-			b.WriteString(s[i : i+end+1])
-		}
-		i += end + 1
-	}
-	return b.String(), hit, true
-}
-
 // indexDoctype is strings.Index(src, "<!DOCTYPE"). It looks for the '!'
 // rather than the '<': in markup '<' is everywhere, which keeps the generic
 // search stopping at false starts, while '!' is rare.
@@ -587,44 +98,6 @@ func indexDoctype(src string) int {
 	}
 }
 
-// internalSubset returns the text between the '[' and matching ']' of a DOCTYPE
-// declaration, skipping over comments and quoted strings so a ']' inside either
-// does not end the subset early.
-func internalSubset(src string) (string, bool) {
-	d := indexDoctype(src)
-	if d < 0 {
-		return "", false
-	}
-	open := strings.IndexByte(src[d:], '[')
-	if open < 0 {
-		return "", false
-	}
-	i := d + open + 1
-	start := i
-	for i < len(src) {
-		switch {
-		case strings.HasPrefix(src[i:], "<!--"):
-			e := strings.Index(src[i:], "-->")
-			if e < 0 {
-				return "", false
-			}
-			i += e + 3
-		case src[i] == '"' || src[i] == '\'':
-			q := src[i]
-			i++
-			for i < len(src) && src[i] != q {
-				i++
-			}
-			i++
-		case src[i] == ']':
-			return src[start:i], true
-		default:
-			i++
-		}
-	}
-	return "", false
-}
-
 func skipSpace(s string, i int) int {
 	for i < len(s) && isXMLSpace(s[i]) {
 		i++
@@ -634,197 +107,477 @@ func skipSpace(s string, i int) int {
 
 func isXMLSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
-// externalGeneralEntityDecls returns the EXTERNAL parsed general entities a
-// document declares (name -> the file their replacement text lives in),
-// resolved against the subset they were declared in. NDATA (unparsed)
-// entities are excluded — they are never expanded — as are parameter
-// entities and internal ones (handled by documentEntities).
-func externalGeneralEntityDecls(src, baseDir string, files *fsaccess.Guard) map[string]string {
-	if baseDir == "" {
-		return nil
-	}
-	out := map[string]string{}
-	if sub, ok := internalSubset(src); ok {
-		scanExternalEntityDecls(sub, baseDir, files, out)
-	}
-	if sysID, ok := externalDTDSystemID(src); ok {
-		path := sysID
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(baseDir, path)
-		}
-		if abs, err := filepath.Abs(path); err == nil {
-			path = abs
-		}
-		if data, err := files.ReadFile(path); err == nil {
-			scanExternalEntityDecls(string(data), filepath.Dir(path), files, out)
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
+// predefined holds the entities of §4.6, which the tokenizer knows itself.
+var predefined = map[string]string{"lt": "<", "gt": ">", "amp": "&", "apos": "'", "quot": `"`}
 
-func scanExternalEntityDecls(text, baseDir string, files *fsaccess.Guard, out map[string]string) {
-	text = declText(text)
+// referenced returns the names of the entities e's text refers to: where it
+// holds markup, not those in comments, processing instructions and CDATA
+// sections (§2.4).
+func (e *entity) referenced() []string {
+	if strings.IndexByte(e.text, '&') < 0 {
+		return nil
+	}
+	var names []string
 	for i := 0; ; {
-		j := strings.Index(text[i:], "<!ENTITY")
-		if j < 0 {
-			return
+		i = nextReference(e.text, i)
+		if i < 0 {
+			return names
 		}
-		p := i + j + len("<!ENTITY")
-		i = p
-		p = skipSpace(text, p)
-		if p >= len(text) || text[p] == '%' {
-			continue // parameter entity
+		if n := nameLen(e.text[i+1:]); n > 0 && i+1+n < len(e.text) && e.text[i+1+n] == ';' {
+			names = append(names, e.text[i+1:i+1+n])
 		}
-		start := p
-		for p < len(text) && !isXMLSpace(text[p]) && text[p] != '>' {
-			p++
-		}
-		name := text[start:p]
-		end := declEnd(text[p:])
-		if end < 0 {
-			return
-		}
-		decl := text[p : p+end]
-		i = p + end + 1
-		if name == "" || strings.Contains(decl, "NDATA") {
-			continue
-		}
-		if _, seen := out[name]; seen {
-			continue // first declaration binds
-		}
-		sys := ""
-		if k := strings.Index(decl, "PUBLIC"); k >= 0 {
-			if _, rest, ok := firstQuotedLiteral(decl[k+len("PUBLIC"):]); ok {
-				sys, _, _ = firstQuotedLiteral(rest)
-			}
-		} else if k := strings.Index(decl, "SYSTEM"); k >= 0 {
-			sys, _, _ = firstQuotedLiteral(decl[k+len("SYSTEM"):])
-		}
-		if sys == "" {
-			continue
-		}
-		if !filepath.IsAbs(sys) {
-			sys = filepath.Join(baseDir, sys)
-		}
-		// The recorded path becomes the entity's BASE URI ("file://"+path —
-		// see applyEntityBases), so it has to be absolute: a relative baseDir
-		// (the conformance harness passes one) otherwise produced a nonsense
-		// "file://../../…" that no relative xml:base could resolve against
-		// (base-uri-051).
-		if abs, err := filepath.Abs(sys); err == nil {
-			sys = abs
-		}
-		out[name] = sys
+		i++
 	}
 }
 
-// expandExternalEntities textually substitutes references to external parsed
-// general entities in a document's BODY (everything after the DOCTYPE
-// declaration). Go's encoding/xml can only supply an entity's replacement as
-// character data, so an external entity whose content is markup — the normal
-// case — has to be spliced into the source before tokenizing. Each
-// replacement's own text declaration is stripped, and expansion repeats so an
-// entity referencing another one resolves too.
-//
-// The spliced document may not grow past expansionLimit of the input (the
-// document plus the entity files read).
-func expandExternalEntities(src, baseDir string, files *fsaccess.Guard) (string, []entitySpan, error) {
-	paths := externalGeneralEntityDecls(src, baseDir, files)
-	reps := map[string]string{}
-	inputLen := len(src)
-	for name, path := range paths {
-		b, err := files.ReadFile(path)
-		if err != nil {
+// resolve works out what a reference to the entity name stands for; nil if
+// nothing declares it. Entities may refer to each other in a chain of any
+// length: the walk keeps a stack of its own.
+func (d *dtd) resolve(name string, files *fsaccess.Guard, xml11 bool) (*entity, error) {
+	root := d.lookup(name)
+	if root == nil || root.state == entityDone {
+		return root, nil
+	}
+	type frame struct {
+		e    *entity
+		refs []string
+	}
+	begin := func(e *entity) (frame, error) {
+		e.state = entityOpen
+		if e.external && !e.unparsed && !e.loaded {
+			e.loaded = true
+			text, ok, err := d.loadFile(e.path, files)
+			if err != nil {
+				if p, is := err.(*ParseError); is {
+					e.bad = p.Msg
+				} else {
+					return frame{}, err
+				}
+			}
+			e.text, e.missing = normalizeLineEnds(text), !ok
+		}
+		return frame{e, e.referenced()}, nil
+	}
+	f, err := begin(root)
+	if err != nil {
+		return nil, err
+	}
+	for stack := []frame{f}; len(stack) > 0; {
+		top := &stack[len(stack)-1]
+		if len(top.refs) == 0 {
+			if err := d.finish(top.e, xml11); err != nil {
+				return nil, err
+			}
+			stack = stack[:len(stack)-1]
 			continue
 		}
-		inputLen += len(b)
-		reps[name] = stripTextDecl(string(b))
-	}
-	// An INTERNAL general entity whose replacement text is markup gets the
-	// same textual splice, for the same reason — the decoder would hand
-	// "<t:text>" back as character data (whitespace-011's &br;). Its literal
-	// is spliced RAW: a general-entity reference inside an EntityValue is
-	// bypassed at declaration time (XML §4.4.7) and only resolved where the
-	// entity is included, so the &quot; in streamable-137's macro must reach
-	// the decoder as a reference, not as a bare quote that would end the
-	// attribute early. Plain-text entities keep going through Decoder.Entity
-	// (whose values ARE pre-expanded, as verbatim substitution needs).
-	if sub, ok := internalSubset(src); ok {
-		raw := map[string]string{}
-		decls, err := expandParamEntities(sub, baseDir, files, expansionLimit(inputLen))
-		if err != nil {
-			return "", nil, err
+		next := d.lookup(top.refs[0])
+		top.refs = top.refs[1:]
+		if next == nil {
+			continue
 		}
-		scanEntityDecls(decls, raw)
-		for name, val := range raw {
-			if _, ok := reps[name]; ok {
+		switch next.state {
+		case entityNew:
+			f, err := begin(next)
+			if err != nil {
+				return nil, err
+			}
+			stack = append(stack, f)
+		case entityOpen:
+			// WFC: No Recursion (§4.1), directly or indirectly: whatever
+			// is open leads to the cycle.
+			for _, f := range stack {
+				f.e.bad = "recursive reference to entity &" + f.e.name + "; (WFC: No Recursion)"
+			}
+		}
+	}
+	return root, nil
+}
+
+// finish works e out, every entity it refers to being done.
+func (d *dtd) finish(e *entity, xml11 bool) error {
+	e.state = entityDone
+	switch {
+	case e.bad != "":
+	case e.unparsed:
+		e.bad = "reference to the unparsed entity " + e.name
+	case e.missing:
+		e.bad = "the external entity " + e.name + " cannot be read"
+	}
+	if e.bad != "" {
+		return nil
+	}
+	if e.external {
+		e.markup, e.badAttr = true, "reference to the external entity "+e.name+" in the value of an attribute"
+	}
+	text := e.text
+	if strings.IndexByte(text, '<') >= 0 {
+		e.markup = true
+		if e.badAttr == "" {
+			e.badAttr = `the text of the entity ` + e.name + ` in the value of an attribute holds a "<"`
+		}
+	}
+	names := e.referenced()
+	size := len(text)
+	for _, name := range names {
+		if predefined[name] != "" {
+			continue
+		}
+		f := d.lookup(name)
+		if f == nil {
+			e.bad = "the entity " + name + ", which the entity " + e.name + " refers to, is not declared"
+			return nil
+		}
+		if f.bad != "" {
+			e.bad = f.bad
+			return nil
+		}
+		e.markup = e.markup || f.markup
+		if e.badAttr == "" {
+			e.badAttr = f.badAttr
+		}
+		if e.badText == "" {
+			e.badText = f.badText
+		}
+		if size += f.volume; size > d.budget.limit() {
+			break // which add reports
+		}
+	}
+	if err := d.budget.add(size); err != nil {
+		return err
+	}
+	if e.markup {
+		err := d.splice(e)
+		e.volume = len(e.spliced) + 32*len(e.spans)
+		return err
+	}
+	var value, attr strings.Builder
+	spaces := false
+	for i := 0; i < len(text); {
+		c := text[i]
+		if c != '&' {
+			value.WriteByte(c)
+			if c == '\t' || c == '\n' || c == '\r' {
+				c, spaces = ' ', true
+			}
+			attr.WriteByte(c)
+			i++
+			continue
+		}
+		n, char, err := readReference(text[i:], xml11)
+		if err != nil {
+			e.bad = "in the text of the entity " + e.name + ": " + err.(*ParseError).Msg
+			return nil
+		}
+		ref := text[i+1 : i+n-1]
+		if char == "" {
+			char = predefined[ref]
+		}
+		if char != "" {
+			value.WriteString(char)
+			attr.WriteString(char)
+		} else {
+			f := d.lookup(ref)
+			value.WriteString(f.value)
+			attr.WriteString(f.attr)
+			spaces = spaces || f.attr != f.value
+		}
+		i += n
+	}
+	e.value = value.String()
+	e.attr = e.value
+	if spaces {
+		e.attr = attr.String()
+	}
+	e.volume = len(e.value)
+	if strings.Contains(text, "]]>") {
+		e.badText = `the text of the entity ` + e.name + ` holds "]]>", which may not stand in content`
+	}
+	return nil
+}
+
+// splice makes the text to put in for the reference to an entity with markup.
+// It must be content by itself (§4.3.2): elements begin and end within it.
+func (d *dtd) splice(e *entity) error {
+	if strings.IndexByte(e.text, '&') < 0 {
+		e.spliced = e.text
+	} else {
+		var b strings.Builder
+		from := 0
+		for i := 0; ; i++ {
+			if i = nextReference(e.text, i); i < 0 {
+				break
+			}
+			n := nameLen(e.text[i+1:])
+			if n == 0 || i+1+n >= len(e.text) || e.text[i+1+n] != ';' {
+				continue // a character reference, or what the tokenizer refuses
+			}
+			f := d.lookup(e.text[i+1 : i+1+n])
+			if f == nil || !f.markup {
 				continue
 			}
-			if strings.Contains(val, "<") {
-				reps[name] = val
+			b.WriteString(e.text[from:i])
+			e.spans = appendSpans(e.spans, f, b.Len())
+			b.WriteString(f.spliced)
+			from = i + n + 2
+		}
+		b.WriteString(e.text[from:])
+		e.spliced = b.String()
+	}
+	if msg := d.checkContent(e.spliced); msg != "" {
+		e.bad = "in the text of the entity " + e.name + ": " + msg
+	}
+	// A carriage return that a reference put here is no line end.
+	e.spliced = strings.ReplaceAll(e.spliced, "\r", "&#13;")
+	if e.external {
+		e.spans = append(e.spans, entitySpan{start: 0, end: len(e.spliced), path: e.path})
+	}
+	return nil
+}
+
+// appendSpans adds the places of the external entities in f, whose text is put
+// in at offset at. An inner one comes before the one around it.
+func appendSpans(to []entitySpan, f *entity, at int) []entitySpan {
+	for _, s := range f.spans {
+		to = append(to, entitySpan{start: at + s.start, end: at + s.end, path: s.path})
+	}
+	return to
+}
+
+// checkContent says what keeps text from being content ([43]) by itself.
+func (d *dtd) checkContent(text string) string {
+	tz := newTokenizer("<x>"+text+"</x>", nil)
+	tz.strict, tz.noDecode = true, true
+	tz.entity, tz.entityAttr = d.values(), d.values()
+	depth := 0
+	for {
+		// Within the element around the text the tokenizer takes references
+		// and CDATA sections; expectEnd is never the text's own end tag.
+		kind, err := tz.next()
+		if err == io.EOF {
+			return "an element does not end"
+		}
+		if err != nil {
+			return strings.TrimPrefix(err.Error(), "XML syntax error on ")
+		}
+		switch kind {
+		case tokStart:
+			depth++
+			tz.expectEnd = " "
+		case tokDirective:
+			return "a markup declaration may stand only in a DTD"
+		case tokEnd:
+			if depth--; depth == 0 {
+				if tz.pos < len(tz.s) {
+					return "an end tag without its start tag"
+				}
+				if tz.rawName != "x" {
+					return "an element does not end"
+				}
+				return ""
 			}
 		}
 	}
-	if len(reps) == 0 {
-		return src, nil, nil
-	}
-	head := doctypeEnd(src)
-	var spans []entitySpan
-	budget := expansionLimit(inputLen)
-	body := spliceEntities(src[head:], reps, paths, head, 0, &spans, &budget)
-	if budget < 0 {
-		return "", nil, errEntityExpansion(expansionLimit(inputLen))
-	}
-	return src[:head] + body, spans, nil
 }
 
-// spliceEntities replaces every reference to a known external entity in text
-// with that entity's replacement, recursively, recording where each
-// replacement landed. offset is text's absolute position in the document being
-// built, so the recorded spans are absolute. A nested entity's span is
-// appended BEFORE its container's, which makes the first matching span the
-// innermost one. Every replacement spliced in is charged to budget; once it
-// goes negative the splicing stops (the caller reports the error).
-func spliceEntities(text string, reps, paths map[string]string, offset, depth int, spans *[]entitySpan, budget *int) string {
-	if depth > 8 || *budget < 0 || !strings.Contains(text, "&") {
-		return text
+// values are the texts of the entities worked out, for a check that asks only
+// whether there is one.
+func (d *dtd) values() map[string]string {
+	if d.known == nil {
+		d.known = make(map[string]string, len(d.entities))
+		for name := range d.entities {
+			d.known[name] = ""
+		}
+	}
+	return d.known
+}
+
+// attrValue is the value the literal of a default gives an attribute (§3.3.3).
+func (r *dtdReader) attrValue(lit string, xml11 bool) (string, error) {
+	if r.bad = strings.IndexByte(lit, '<'); r.bad >= 0 {
+		return "", bad(`"<" in the value of an attribute`)
+	}
+	if !strings.ContainsAny(lit, "&\t\r\n") {
+		return lit, nil
 	}
 	var b strings.Builder
-	i := 0
-	for from := 0; ; from = i {
-		j := nextReference(text, from)
-		if j < 0 {
-			b.WriteString(text[i:])
-			break
-		}
-		k := strings.IndexByte(text[j:], ';')
-		if k < 0 {
-			b.WriteString(text[i:])
-			break
-		}
-		name := text[j+1 : j+k]
-		rep, ok := reps[name]
-		if !ok {
-			b.WriteString(text[i : j+k+1])
-			i = j + k + 1
+	for i := 0; i < len(lit); {
+		r.bad = i
+		c := lit[i]
+		if c != '&' {
+			if isXMLSpace(c) {
+				c = ' '
+			}
+			b.WriteByte(c)
+			i++
 			continue
 		}
-		b.WriteString(text[i:j])
-		begin := offset + b.Len()
-		if *budget -= len(rep); *budget < 0 {
-			return ""
+		n, char, err := readReference(lit[i:], xml11)
+		if err != nil {
+			return "", err
 		}
-		b.WriteString(spliceEntities(rep, reps, paths, begin, depth+1, spans, budget))
-		if path := paths[name]; path != "" {
-			// Only an EXTERNAL entity's text carries its own base URI.
-			*spans = append(*spans, entitySpan{start: begin, end: offset + b.Len(), path: path})
+		name := lit[i+1 : i+n-1]
+		i += n
+		if char == "" {
+			char = predefined[name]
 		}
-		i = j + k + 1
+		if char == "" {
+			// The declaration must come before (WFC: Entity Declared).
+			e, err := r.resolve(name, r.files, xml11)
+			switch {
+			case err != nil:
+				return "", err
+			case e == nil:
+				return "", bad("the entity %s is not declared before the default that refers to it", name)
+			case e.bad != "":
+				return "", bad("%s", e.bad)
+			case e.badAttr != "":
+				return "", bad("%s", e.badAttr)
+			}
+			if err := r.budget.add(e.volume); err != nil {
+				return "", err
+			}
+			char = e.attr
+		}
+		b.WriteString(char)
 	}
-	return b.String()
+	return b.String(), nil
+}
+
+// expand prepares the document element and what stands beside it, src from the
+// end of the document type declaration on, for the tokenizer: entities with
+// markup are spliced in, and the texts of the others returned, for content and
+// for the values of attributes. Where nothing declares an entity the reference
+// stays, and the tokenizer reports it.
+func (d *dtd) expand(src string, files *fsaccess.Guard, xml11 bool) (out string, err error) {
+	if len(d.entities) == 0 && d.unread == "" && !d.xhtml {
+		return src, nil
+	}
+	fail := func(at int, msg string) error {
+		line, col := lineColAt(src, at)
+		return &ParseError{Line: line, Col: col, Msg: msg}
+	}
+	standalone := xmlDeclOf(src).standalone
+	var b strings.Builder
+	from := d.end
+	depth := 0
+	// reference handles the one at i, and returns the offset behind it.
+	reference := func(i int, inTag bool) (int, error) {
+		n := nameLen(src[i+1:])
+		if n == 0 || i+1+n >= len(src) || src[i+1+n] != ';' {
+			return i + 1, nil
+		}
+		name := src[i+1 : i+1+n]
+		next := i + n + 2
+		if predefined[name] != "" || depth == 0 && !inTag {
+			return next, nil // (outside the element: the tokenizer refuses it)
+		}
+		e, err := d.resolve(name, files, xml11)
+		switch {
+		case err != nil:
+			return next, err
+		case e == nil && d.unread != "":
+			return next, fail(i, "the entity "+name+" is not declared: the external subset "+d.unread+" of the DTD was not read")
+		case e == nil:
+			return next, nil
+		case e.bad != "":
+			return next, fail(i, e.bad)
+		case inTag && e.badAttr != "":
+			return next, fail(i, e.badAttr)
+		case !inTag && e.badText != "":
+			return next, fail(i, e.badText)
+		case e.outside && standalone:
+			return next, fail(i, "the document is standalone, but the entity "+name+" is declared outside it")
+		}
+		if err := d.budget.add(e.volume); err != nil || !e.markup {
+			return next, err
+		}
+		b.WriteString(src[from:i])
+		start := d.end + b.Len()
+		d.spans = appendSpans(d.spans, e, start)
+		d.spliced = append(d.spliced, splice{start: start, end: start + len(e.spliced), at: i, next: next})
+		b.WriteString(e.spliced)
+		from = next
+		return next, nil
+	}
+	for i := d.end; i < len(src); {
+		lt := strings.IndexByte(src[i:], '<')
+		if lt < 0 {
+			lt = len(src) - i
+		}
+		if amp := strings.IndexByte(src[i:i+lt], '&'); amp >= 0 {
+			if i, err = reference(i+amp, false); err != nil {
+				return "", err
+			}
+			continue
+		}
+		if i += lt; i >= len(src) {
+			break
+		}
+		end := ""
+		switch rest := src[i:]; {
+		case strings.HasPrefix(rest, "<!--"):
+			end = "-->"
+		case strings.HasPrefix(rest, "<?"):
+			end = "?>"
+		case strings.HasPrefix(rest, "<![CDATA["):
+			end = "]]>"
+		}
+		if end != "" {
+			k := strings.Index(src[i+2:], end)
+			if k < 0 {
+				break // the tokenizer reports it
+			}
+			i += 2 + k + len(end)
+			continue
+		}
+		if strings.HasPrefix(src[i:], "</") {
+			depth--
+			i += 2
+			continue
+		}
+		depth++
+		quote := byte(0)
+		for i++; i < len(src); {
+			c := src[i]
+			switch {
+			case quote != 0 && c == '&':
+				if i, err = reference(i, true); err != nil {
+					return "", err
+				}
+				continue
+			case c == quote:
+				quote = 0
+			case quote != 0:
+			case c == '"' || c == '\'':
+				quote = c
+			case c == '>':
+				if src[i-1] == '/' {
+					depth--
+				}
+			}
+			i++
+			if quote == 0 && c == '>' {
+				break
+			}
+		}
+	}
+	d.content, d.attrs = map[string]string{}, map[string]string{}
+	for name, e := range d.entities {
+		if e.state == entityDone && e.bad == "" {
+			if !e.markup && e.badText == "" {
+				d.content[name] = e.value
+			}
+			if e.badAttr == "" {
+				d.attrs[name] = e.attr
+			}
+		}
+	}
+	if from == d.end {
+		return src, nil
+	}
+	b.WriteString(src[from:])
+	return src[:d.end] + b.String(), nil
 }
 
 // nextReference is the offset of the first "&" of document content at or after
@@ -871,140 +624,94 @@ type entitySpan struct {
 	path       string
 }
 
-// doctypeEnd returns the index just past a document's DOCTYPE declaration
-// (0 when there is none), so entity expansion never touches the DTD itself.
-func doctypeEnd(src string) int {
-	d := indexDoctype(src)
-	if d < 0 {
+// splice is an entity whose text stands in the expanded source from start to
+// end, for the reference that is in the source from at to next.
+type splice struct{ start, end, at, next int }
+
+// places takes the places of the expanded source back to the source: what the
+// text of an entity gave has the place of its reference. The places asked for
+// come in the order of the document.
+type places struct {
+	outLines []int
+	srcLines []int
+	spliced  []splice
+	spans    []entitySpan // by start, an outer one before one within it
+	open     []entitySpan // those the last offset is in
+}
+
+func newPlaces(d *dtd, src, out string) *places {
+	p := &places{outLines: lineStartOffsets(out), srcLines: lineStartOffsets(src), spliced: d.spliced, spans: d.spans}
+	slices.Reverse(p.spans)
+	slices.SortStableFunc(p.spans, func(a, b entitySpan) int {
+		return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(b.end, a.end))
+	})
+	return p
+}
+
+// move replaces a place of the expanded source by the one in the source, and
+// returns the offset it was at.
+func (p *places) move(line, col *int) int {
+	if *line < 1 || *line > len(p.outLines) {
 		return 0
 	}
-	i := d + len("<!DOCTYPE")
-	for i < len(src) {
-		switch {
-		case src[i] == '[':
-			// Skip the internal subset, then the closing '>'.
-			if sub, ok := internalSubset(src); ok {
-				i = strings.Index(src, sub) + len(sub)
-			}
-			for i < len(src) && src[i] != '>' {
-				i++
-			}
-			if i >= len(src) {
-				return len(src) // unterminated: the tokenizer reports it
-			}
-			return i + 1
-		case src[i] == '"' || src[i] == '\'':
-			q := src[i]
-			i++
-			for i < len(src) && src[i] != q {
-				i++
-			}
-			i++
-		case src[i] == '>':
-			return i + 1
-		default:
-			i++
+	off := p.outLines[*line-1] + *col - 1
+	k, _ := slices.BinarySearchFunc(p.spliced, off, func(s splice, off int) int {
+		if s.start <= off {
+			return -1
 		}
+		return 1
+	})
+	if k == 0 {
+		return off
 	}
-	return 0
+	to := 0
+	if s := p.spliced[k-1]; off < s.end {
+		to = s.at
+	} else {
+		to = s.next + off - s.end
+	}
+	n, exact := slices.BinarySearch(p.srcLines, to)
+	if !exact {
+		n--
+	}
+	*line, *col = n+1, to-p.srcLines[n]+1
+	return off
 }
 
-// stripTextDecl removes a leading XML/text declaration from an external
-// entity's replacement text (an external parsed entity may begin with one,
-// and it is not part of the replacement).
-func stripTextDecl(s string) string {
-	t := strings.TrimLeft(s, "\uFEFF \t\r\n")
-	if !strings.HasPrefix(t, "<?xml") {
-		return s
+// settle gives the nodes of the parsed document their places in the source,
+// and those that come out of an external entity the base URI of its file.
+func (p *places) settle(n *Node) {
+	if n.Line > 0 {
+		line, col := int(n.Line), int(n.Col)
+		off := p.move(&line, &col)
+		n.Line, n.Col = int32(line), int32(col)
+		if n.Kind == KindElement || n.Kind == KindPI {
+			for len(p.spans) > 0 && p.spans[0].start <= off {
+				p.open, p.spans = append(p.open, p.spans[0]), p.spans[1:]
+			}
+			for len(p.open) > 0 && p.open[len(p.open)-1].end <= off {
+				p.open = p.open[:len(p.open)-1]
+			}
+			if len(p.open) > 0 && n.EntityBase() == "" {
+				n.SetEntityBase(fileuri.FromPath(p.open[len(p.open)-1].path))
+			}
+		}
 	}
-	if end := strings.Index(t, "?>"); end >= 0 {
-		return t[end+2:]
+	for _, a := range n.Attrs {
+		a.Line, a.Col = n.Line, n.Col
 	}
-	return s
+	for _, c := range n.Children {
+		p.settle(c)
+	}
 }
 
-// expandParamEntities resolves parameter-entity references (%name;) inside a
-// DTD subset: an internal parameter entity contributes its literal value, an
-// external one the contents of the file it names (resolved against baseDir).
-// This is what makes declarations living in a separate .dtd reachable from the
-// internal subset (whitespace-011: "<!ENTITY % ext SYSTEM 'entity.ent'>%ext;").
-func expandParamEntities(sub, baseDir string, files *fsaccess.Guard, limit int) (string, error) {
-	if !strings.Contains(sub, "%") {
-		return sub, nil
-	}
-	sub = declText(sub)
-	vals := map[string]string{}
-	for i := 0; ; {
-		j := strings.Index(sub[i:], "<!ENTITY")
-		if j < 0 {
-			break
-		}
-		p := i + j + len("<!ENTITY")
-		i = p
-		p = skipSpace(sub, p)
-		if p >= len(sub) || sub[p] != '%' {
-			continue // a general entity
-		}
-		p = skipSpace(sub, p+1)
-		start := p
-		for p < len(sub) && !isXMLSpace(sub[p]) && sub[p] != '>' {
-			p++
-		}
-		name := sub[start:p]
-		end := declEnd(sub[p:])
-		if end < 0 {
-			break
-		}
-		decl := sub[p : p+end]
-		i = p + end + 1
-		if name == "" {
-			continue
-		}
-		if lit, _, ok := firstQuotedLiteral(decl); ok && !strings.Contains(decl, "SYSTEM") && !strings.Contains(decl, "PUBLIC") {
-			vals[name] = lit
-			continue
-		}
-		if baseDir == "" {
-			continue
-		}
-		sys := ""
-		if k := strings.Index(decl, "PUBLIC"); k >= 0 {
-			if _, rest, ok := firstQuotedLiteral(decl[k+len("PUBLIC"):]); ok {
-				sys, _, _ = firstQuotedLiteral(rest)
-			}
-		} else if k := strings.Index(decl, "SYSTEM"); k >= 0 {
-			sys, _, _ = firstQuotedLiteral(decl[k+len("SYSTEM"):])
-		}
-		if sys == "" {
-			continue
-		}
-		path := sys
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(baseDir, path)
-		}
-		if data, err := files.ReadFile(path); err == nil {
-			vals[name] = stripTextDecl(string(data))
+// lineStartOffsets are the offsets the lines of s begin at.
+func lineStartOffsets(s string) []int {
+	offs := []int{0}
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' {
+			offs = append(offs, i+1)
 		}
 	}
-	if len(vals) == 0 {
-		return sub, nil
-	}
-	for pass := 0; pass < 4; pass++ {
-		changed := false
-		for name, val := range vals {
-			ref := "%" + name + ";"
-			if n := strings.Count(sub, ref); n > 0 {
-				// The size of the result is known before it is built.
-				if len(sub)+n*(len(val)-len(ref)) > limit {
-					return "", errEntityExpansion(limit)
-				}
-				sub = strings.ReplaceAll(sub, ref, val)
-				changed = true
-			}
-		}
-		if !changed {
-			break
-		}
-	}
-	return sub, nil
+	return offs
 }

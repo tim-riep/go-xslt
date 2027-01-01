@@ -63,7 +63,7 @@ validation.
 | Belongs to | Fields |
 |---|---|
 | the compiled schema (`CompileSchema`) | `Schemas`, `Version`, `BaseDir`, `Security` |
-| each validation (`InstanceRequest`) | `Instance`, `Language`, `MaxErrors` |
+| each validation (`InstanceRequest`) | `Instance` or `Document`, `Language`, `MaxErrors` |
 
 `CompileSchema` ignores the fields of the second row. When compilation fails,
 the schema is `nil` and `Line` and `Col` of the diagnostic are a place in the
@@ -91,10 +91,25 @@ find, in document order, each with `Line`, `Col` and `Path` (for example
 
 - content-model errors and simple-type or facet errors of different elements
 - every failed assertion, including those inherited by extension
-- every missing required attribute
+- every missing required attribute, and every attribute that is not allowed or has
+  a wrong value
+- every duplicate key and every key reference without a key
 
 A content-model error of a parent does not hide the errors of its children.
 `Valid` is the same as it would be without collecting.
+
+A message has what is needed to put the document right: the value, the values
+an enumeration allows or the one probably meant, the pattern, and for a name the
+one that is nearly the same or the namespace in which the schema has it:
+
+```text
+value "blue" is not in the enumeration ("red", "green")
+attribute ammount is not allowed (did you mean "amount"?)
+element Invoice is not declared (the schema has it in the namespace "urn:example:invoice")
+```
+
+The wording may change between releases; `Code`, `Kind` and `Particle` are for
+programs.
 
 ## Precise content-model errors
 
@@ -112,8 +127,8 @@ in the wrong place is reported as exactly that. `Diagnostic.Kind` tells which:
 (`{namespace}local`). Messages use the prefix the instance uses, for example
 `element cac:Party is missing in Invoice`.
 
-For `xs:all` groups and open content the validator falls back to one generic
-message for the parent. The validity verdict is never affected by this.
+For a model with very large occurrence bounds the validator falls back to one
+generic message for the parent. The validity verdict is never affected by this.
 
 ## What is supported
 

@@ -28,10 +28,11 @@ go-xslt transform input.xml               # the source names its own stylesheet
 | `input.xml` | The source, always the last argument. It is the source document's URI: `document-uri(/)` and `base-uri(/)` are this file, whichever directory the stylesheet is in. From stdin (`-`) the source has no document URI. |
 | `-s`, `--stylesheet file` | The stylesheet. Without it, the source must embed one (`<?xml-stylesheet href="#id"?>`). |
 | `-o`, `--output file` | Write the result to a file instead of stdout. |
-| `-p`, `--param name=value` | A stylesheet parameter (repeatable), as a string. |
+| `-p`, `--param name=value` | A stylesheet parameter (repeatable), as a string. The name is a local name, or `{uri}local` for a parameter in a namespace. |
 | `--param-expr name=expr` | A stylesheet parameter as the value of an XPath expression (repeatable), e.g. `n=5`. |
 | `-it`, `--initial-template name` | Start with this named template. |
-| `-d`, `--output-dir dir` | Write the `xsl:result-document` outputs into this directory. Only relative paths inside it are written. Without it they are not written, and a note says so. |
+| `-d`, `--output-dir dir` | Write the `xsl:result-document` outputs into this directory. Only paths inside it are written: relative ones, and `file:` URIs of places there. Without it they are not written, and a note says so. |
+| `--package file` | An `xsl:package` that `xsl:use-package` can find (repeatable). Its name and version are read from the file, and the files of its directory may be read. |
 | `--schema-aware`, `--backwards-compatible`, `--strict-streaming` | The [optional features](/reference/engine#features). |
 | `--max-steps n`, `--max-depth n`, `--max-output bytes` | The [resource limits](/guide/security#resource-limits). |
 | `--timeout 30s` | Stop the run after this time. |
@@ -88,6 +89,7 @@ command line: the stylesheet, the source, the schemas. To allow more:
 | `-allow-all-files` | Read any file. |
 | `-allow-network` | Retrieve `http` and `https` URIs. |
 | `-allow-host name` | Only from these hosts (repeatable). |
+| `-catalog file` | Find local copies of URIs with this XML catalog (repeatable). |
 
 See [Security](/guide/security).
 

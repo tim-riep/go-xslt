@@ -45,8 +45,8 @@ func TestRedefineRules(t *testing.T) {
 	runDocumentRules(t, []documentRule{
 		{"type", verBoth, []string{"a.xsd", ruleRedefine(narrow("2")) + `<element name="r" type="t:S"/>`, "b.xsd", stS}, "",
 			[]string{`+<t:r>ab</t:r>`, `-<t:r>abc</t:r>`}},
-		{"type-twice", verBoth, []string{"a.xsd", ruleRedefine(narrow("2") + narrow("3")), "b.xsd", stS}, "src-redefine", nil},
-		{"type-not-there", verBoth, []string{"a.xsd", ruleRedefine(narrow("2")), "b.xsd", ""}, "src-redefine", nil},
+		{"type-twice", verBoth, []string{"a.xsd", ruleRedefine(narrow("2") + narrow("3")), "b.xsd", stS}, "sch-props-correct.2", nil},
+		{"type-not-there", verBoth, []string{"a.xsd", ruleRedefine(narrow("2")), "b.xsd", ""}, "src-expredef", nil},
 		{"type-of-another-base", verBoth, []string{"a.xsd", ruleRedefine(ruleST("S", ruleSTRestr("xs:string", ""))), "b.xsd", stS}, "src-redefine.5", nil},
 		{"type-as-list", verBoth, []string{"a.xsd", ruleRedefine(ruleST("S", `<list itemType="t:S"/>`)), "b.xsd", stS}, "src-redefine.5", nil},
 		{"type-wrong-facet", verBoth, []string{"a.xsd", ruleRedefine(narrow("x")), "b.xsd", stS}, "!", nil},
@@ -140,10 +140,10 @@ func TestInclusionRules(t *testing.T) {
 	const include = `<include schemaLocation="b.xsd"/>`
 	imp := func(ns, loc string) string { return `<import namespace="` + ns + `" schemaLocation="` + loc + `"/>` }
 	el := func(name, typ string) string { return `<element name="` + name + `" type="` + typ + `"/>` }
-	aIncl := ruleRoot(ruleSeq(`<element ref="t:e"/>`)) + include
+	aIncl := include + ruleRoot(ruleSeq(`<element ref="t:e"/>`))
 	runDocumentRules(t, []documentRule{
 		{"include", verBoth, []string{"a.xsd", aIncl, "b.xsd", el("e", "xs:int")}, "", []string{`+<t:r><t:e>1</t:e></t:r>`, `-<t:r><t:e>x</t:e></t:r>`}},
-		{"include-twice", verBoth, []string{"a.xsd", aIncl + include, "b.xsd", el("e", "xs:int")}, "", nil},
+		{"include-twice", verBoth, []string{"a.xsd", include + aIncl, "b.xsd", el("e", "xs:int")}, "", nil},
 		{"include-not-there", verBoth, []string{"a.xsd", include + ruleRoot("")}, "", []string{`+<t:r/>`}},
 		{"include-not-there-twice", verBoth, []string{"a.xsd", include + include + ruleRoot("")}, "", []string{`+<t:r/>`}},
 		{"include-not-well-formed", verBoth, []string{"a.xsd", include, "=b.xsd", "<schema"}, "!", nil},

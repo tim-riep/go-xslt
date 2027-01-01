@@ -13,15 +13,16 @@ import (
 // sibling's is counted on.
 
 // posUse says which parts of the focus's position a predicate may read.
-type posUse uint8
+type posUse uint16
 
 const (
-	posKnown posUse = 1 << iota // decided (Step.predUse holds an answer)
-	posReads                    // position()
-	posLast                     // last()
-	posOnly                     // the predicates read the focus alone (focusOnly)
+	posKnown  posUse = 1 << iota // decided (Step.predUse holds an answer)
+	posReads                     // position()
+	posLast                      // last()
+	posOnly                      // the predicates read the focus alone (focusOnly)
+	posNumber                    // a predicate may be a number, and so a position
 
-	posShape = 4 // the first predicate's predShape, from this bit on
+	posShape = 5 // the first predicate's predShape, from this bit on
 )
 
 // firstShape is predShapeOf the step's first predicate, remembered.
@@ -45,6 +46,9 @@ func (s *Step) predPosUse(ctx *Context) posUse {
 	for _, pr := range s.Preds {
 		u |= exprPosUse(pr)
 		pure = pure && focusOnly(pr)
+		if !yesNo(pr) {
+			u |= posNumber
+		}
 	}
 	if pure {
 		u |= posOnly
@@ -254,7 +258,8 @@ func matchSinglePred(step *Step, n *xmltree.Node, ctx *Context) (match, done boo
 		}
 	}
 	sub := scratchCtx(ctx)
-	*sub = Context{SchemaTypes: ctx.SchemaTypes, Node: n, CtxItem: n.RealItem(), Pos: pos, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals, ArgStack: ctx.ArgStack}
+	sub.derive(ctx)
+	sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size = true, n, n.RealItem(), pos, size
 	v, err := evalExpr(pred, sub)
 	ctx.ArgStack.giveCtx(sub)
 	if err != nil {
@@ -269,7 +274,8 @@ func matchSinglePred(step *Step, n *xmltree.Node, ctx *Context) (match, done boo
 		}
 		return num == pos, true, nil
 	}
-	return ToBool(v), true, nil
+	match, err = EffectiveBoolErr(v)
+	return match, true, err
 }
 
 // walkExprs visits e and every expression in it, nested predicates, step
@@ -430,7 +436,7 @@ func (l nodeLookup) holds(n *xmltree.Node) bool {
 		return xmltree.FindAscending(l.ns, n)
 	}
 	for _, m := range l.ns {
-		if m == n {
+		if sameNode(m, n) {
 			return true
 		}
 	}
@@ -468,6 +474,7 @@ func (s *ArgStack) startSet(ex Expr, ns NodeSet) nodeLookup {
 type anchorKey struct {
 	ex     Expr
 	anchor *xmltree.Node
+	all    bool // from anchor and all nodes below it (matchFarPattern)
 }
 
 // maxAnchorSets bounds the sets remembered; past it they start afresh.
@@ -475,26 +482,22 @@ const maxAnchorSets = 64
 
 // anchorSet returns what ex, which is focusOnly, selects from anchor, when
 // it is remembered.
-func (s *ArgStack) anchorSet(ex Expr, anchor *xmltree.Node) (nodeLookup, bool) {
+func (s *ArgStack) anchorSet(ex Expr, anchor *xmltree.Node, all bool) (nodeLookup, bool) {
 	if s.sibs == nil {
 		return nodeLookup{}, false
 	}
-	l, ok := s.sibs.anchors[anchorKey{ex, anchor}]
+	l, ok := s.sibs.anchors[anchorKey{ex, anchor, all}]
 	return l, ok
 }
 
-func (s *ArgStack) keepAnchorSet(ex Expr, anchor *xmltree.Node, v Object) {
-	ns, ok := v.(NodeSet)
-	if !ok {
-		return
-	}
+func (s *ArgStack) keepAnchorSet(ex Expr, anchor *xmltree.Node, ns NodeSet, all bool) {
 	if s.sibs == nil {
 		s.sibs = new(sibMemos)
 	}
 	if s.sibs.anchors == nil || len(s.sibs.anchors) >= maxAnchorSets {
 		s.sibs.anchors = map[anchorKey]nodeLookup{}
 	}
-	s.sibs.anchors[anchorKey{ex, anchor}] = newNodeLookup(ns)
+	s.sibs.anchors[anchorKey{ex, anchor, all}] = newNodeLookup(ns)
 }
 
 // keptMemo returns the memo for step and parent, when its list still stands,

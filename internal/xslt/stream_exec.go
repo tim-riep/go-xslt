@@ -3,6 +3,7 @@ package xslt
 import (
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -79,6 +80,8 @@ type strbPlan struct {
 	// keeps the driver's fast path — skipping every subtree off the record path
 	// without building it — available.
 	accs []*acc2Def
+	// copied: the body gets a copy of each record (d/g/copy-of(.)).
+	copied bool
 	// forks are the per-branch consumers of a streamed xsl:fork, in branch
 	// order. Empty unless the consumer is an xsl:fork.
 	forks []instruction
@@ -126,35 +129,60 @@ func strbPlanFor(eng *engine, sd *sdSourceDocument) *strbPlan {
 var strbSkipClassify bool
 
 func strbBuildPlan(eng *engine, sd *sdSourceDocument) *strbPlan {
-	ok, err := classifyStreamable(sd.body, sd.el)
+	// The modes and functions of the stylesheet decide too: a streamable mode that
+	// has a name, a function whose argument is what the parameter's type takes.
+	modes := strmStreamableModes(eng.sheet)
+	modes[""] = true // the usual one, also undeclared: its rules are looked at below
+	a := &strmAnalyzer{ss: eng.sheet, el: sd.el, streamableModes: modes, knowModes: true}
+	ok, err := strmClassifyIn(a, sd.body, sd.el, xpath.StreamContext{ContextPosture: xpath.PostureStriding, ContextIsDocument: true}, "construct")
 	if (err != nil || !ok) && !strbSkipClassify {
 		return nil
 	}
-	cons := strbFindConsumer(sd.body)
+	sc := &strbScan{eng: eng, seen: map[any]bool{}, accNames: map[string]bool{}}
+	cons := sc.findConsumer(sd.body)
 	if cons == nil {
 		return nil
 	}
+	sc.seen = map[any]bool{} // (what was looked at was looked at under other rules)
 	sel := strbConsumerSelect(cons)
 	if sel == nil {
 		return nil
 	}
 	consEl := strbConsumerEl(cons)
-	path, predSrc, pok := strbParseRecordSel(sel.Text(), consEl)
-	if !pok {
+	src, copied := strbCopied(sel.Text())
+	if _, fork := cons.(*forkInstr); fork && copied {
 		return nil
 	}
-	sc := &strbScan{eng: eng, seen: map[any]bool{}, accNames: map[string]bool{}}
+	path, predSrc, pok := strbParseRecordSel(src, consEl)
+	if !pok || predSrc != "" && sel.Renamed() {
+		return nil
+	}
+	sc.copies = copied
 	if !sc.consumerGrounded(cons) {
 		return nil
 	}
-	accs, aok := strbAccNeeded(eng, sc.accNames)
+	accs, aok := sc.accsNeeded()
 	if !aok {
 		return nil
 	}
-	plan := &strbPlan{path: path, accs: accs}
+	if sc.copies {
+		// The accumulators of what is copied may be asked for when the original is
+		// gone, also outside of the body (XSLT 3.0 §18.2.10).
+		for _, d := range eng.sheet.accumulators {
+			if d.streamable && !sc.accNames[d.clarkN] && usesAccumulator(eng, sd.el, d.clarkN) {
+				sc.accNames[d.clarkN] = true
+				more, ok := sc.accsNeeded()
+				if !ok {
+					return nil
+				}
+				accs = more
+			}
+		}
+	}
+	plan := &strbPlan{path: path, accs: accs, copied: copied}
 	if predSrc != "" {
 		p, perr := xpath.Parse(predSrc)
-		if perr != nil {
+		if perr != nil || !p.YesNo() {
 			return nil
 		}
 		plan.pred, plan.predEl = p, consEl
@@ -175,26 +203,106 @@ func strbBuildPlan(eng *engine, sd *sdSourceDocument) *strbPlan {
 	return plan
 }
 
-// strbFindConsumer returns the single consuming instruction of a body that is
-// a chain of literal-element wrappers around exactly one of them, or nil.
-func strbFindConsumer(body []instruction) instruction {
-	in, ok := strbOnlyItem(body)
-	if !ok {
-		return nil
+// strbCopied takes a call of fn:copy-of around or behind the path of the records
+// off it: "d/g/copy-of()", "d/g ! copy-of(.)", "copy-of(d/g)".
+func strbCopied(src string) (string, bool) {
+	s := xmltree.TrimSpace(src)
+	for _, call := range []string{"copy-of()", "copy-of(.)"} {
+		if p, ok := strings.CutSuffix(s, call); ok {
+			p = xmltree.TrimSpace(p)
+			if p != "" && (p[len(p)-1] == '/' || p[len(p)-1] == '!') {
+				return p[:len(p)-1], true
+			}
+		}
 	}
+	if p, ok := strings.CutPrefix(s, "copy-of("); ok && strings.HasSuffix(p, ")") {
+		if p = p[:len(p)-1]; !strings.ContainsAny(p, "()") {
+			return p, true
+		}
+	}
+	return src, false
+}
+
+// strbWrapped gives the content of an instruction that may stand around the
+// consumer, nil for any other.
+func strbWrapped(in instruction) []instruction {
 	switch c := in.(type) {
 	case *litElement:
-		if len(c.useSets) > 0 {
-			return nil // xsl:use-attribute-sets bodies are outside what is scanned
-		}
-		if !strbLitElementSafe(c) {
-			return nil
-		}
-		return strbFindConsumer(c.body)
-	case *forEach, *applyTemplates, *copyOf, *itrIterate, *fegInstr, *forkInstr:
-		return in
+		return c.body
+	case *elemInstr:
+		return c.body
+	case *rdResultDocument:
+		return c.body
 	}
 	return nil
+}
+
+// strbConsumerAt finds the one item of a sequence constructor that reads the
+// document: a consumer, or an element around one. The place is -1 if there is none
+// or more than one.
+func strbConsumerAt(body []instruction) int {
+	at := -1
+	for i, in := range body {
+		switch in.(type) {
+		case *forEach, *applyTemplates, *copyOf, *itrIterate, *fegInstr, *forkInstr:
+			if sel := strbConsumerSelect(in); sel == nil || strbFocusFree(sel.Text()) {
+				continue
+			}
+		default:
+			if strbConsumerAt(strbWrapped(in)) < 0 {
+				continue
+			}
+		}
+		if at >= 0 {
+			return -1
+		}
+		at = i
+	}
+	return at
+}
+
+// findConsumer returns the single consuming instruction of a body, or nil. What
+// stands beside it, and the elements around it, must not read the document, of
+// which nothing is there before and nothing after.
+func (sc *strbScan) findConsumer(body []instruction) instruction {
+	at := strbConsumerAt(body)
+	if at < 0 {
+		return nil
+	}
+	sc.outer = true
+	defer func() { sc.outer = false }()
+	for i, in := range body {
+		if i != at && !sc.instrGrounded(in) {
+			return nil
+		}
+	}
+	switch c := body[at].(type) {
+	case *litElement:
+		if len(c.useSets) > 0 || !strbLitElementSafe(c) {
+			return nil // xsl:use-attribute-sets bodies are outside what is scanned
+		}
+	case *elemInstr:
+		if len(c.useSets) > 0 || !sc.avt(c.name) || !sc.avt(c.ns) {
+			return nil
+		}
+	case *rdResultDocument:
+		if !sc.resultDocument(c) {
+			return nil
+		}
+	default:
+		return c
+	}
+	return sc.findConsumer(strbWrapped(body[at]))
+}
+
+// resultDocument checks the attributes of an xsl:result-document.
+func (sc *strbScan) resultDocument(c *rdResultDocument) bool {
+	for _, a := range c.extraAttrs {
+		if !sc.avt(a) {
+			return false
+		}
+	}
+	return sc.avt(c.href) && sc.avt(c.method) && sc.avt(c.format) && sc.avt(c.paramDoc)
 }
 
 // strbOnlyItem returns the single significant item of a sequence constructor
@@ -217,38 +325,37 @@ func strbOnlyItem(body []instruction) (instruction, bool) {
 // strbConsumer. The copy matters: the compiled body is shared by every
 // concurrent transform of this stylesheet and must not be mutated.
 func strbRewrite(body []instruction) ([]instruction, *strbConsumer, bool) {
-	in, ok := strbOnlyItem(body)
-	if !ok {
+	idx := strbConsumerAt(body)
+	if idx < 0 {
 		return nil, nil, false
 	}
 	out := make([]instruction, len(body))
 	copy(out, body)
-	idx := -1
-	for i, x := range body {
-		if x == in {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return nil, nil, false
-	}
-	switch c := in.(type) {
-	case *litElement:
-		inner, holder, iok := strbRewrite(c.body)
-		if !iok {
-			return nil, nil, false
-		}
-		cp := *c
-		cp.body = inner
-		out[idx] = &cp
-		return out, holder, true
-	case *forEach, *applyTemplates, *copyOf, *itrIterate, *fegInstr, *forkInstr:
-		holder := &strbConsumer{inner: in}
+	inner := strbWrapped(body[idx])
+	if inner == nil {
+		holder := &strbConsumer{inner: body[idx]}
 		out[idx] = holder
 		return out, holder, true
 	}
-	return nil, nil, false
+	inner, holder, ok := strbRewrite(inner)
+	if !ok {
+		return nil, nil, false
+	}
+	switch c := body[idx].(type) {
+	case *litElement:
+		cp := *c
+		cp.body = inner
+		out[idx] = &cp
+	case *elemInstr:
+		cp := *c
+		cp.body = inner
+		out[idx] = &cp
+	case *rdResultDocument:
+		cp := *c
+		cp.body = inner
+		out[idx] = &cp
+	}
+	return out, holder, true
 }
 
 func strbConsumerSelect(in instruction) *xpath.Parsed {
@@ -335,15 +442,21 @@ type strbScan struct {
 	// template), so accepting it on that route would stream a body whose
 	// buffered twin is an error.
 	groupOK bool
+	keyOK   bool // current-grouping-key() too, where groupOK is
 	// accNames collects the accumulators the scanned closure reads. Left nil
 	// the calls stay forbidden outright; strbBuildPlan supplies a map, so a
 	// body that reads one is streamable exactly when every accumulator it names
 	// is itself declared streamable.
 	accNames map[string]bool
+	// copies: fn:copy-of is called somewhere, whose copies keep the values of the
+	// accumulators.
+	copies bool
+	// outer: what is looked at is evaluated outside of every record.
+	outer bool
 }
 
 func (sc *strbScan) exprOpts() strbExprOpts {
-	return strbExprOpts{currentGroup: sc.groupOK, accs: sc.accNames}
+	return strbExprOpts{currentGroup: sc.groupOK, currentKey: sc.groupOK && sc.keyOK, accs: sc.accNames}
 }
 
 // consumerGrounded checks everything the consumer will execute per record.
@@ -358,16 +471,16 @@ func (sc *strbScan) consumerGrounded(in instruction) bool {
 		// template rule's match pattern, which this executor documents as a
 		// gap because the rule is reached indirectly.
 		patSrc, ok := strbGrpStreamable(c)
-		if !ok || !sc.expr(patSrc) {
+		if !ok || !sc.expr(patSrc) || c.pat != nil && !c.pat.Unplaced() {
 			return false
 		}
 		// @select is the RECORD PATH, checked by strbParsePath rather than
 		// scanned as an ordinary expression — it is absolute by nature, which
 		// strbExprSafe rejects for every expression evaluated inside a record.
-		saved := sc.groupOK
-		sc.groupOK = true
+		saved, key := sc.groupOK, sc.keyOK
+		sc.groupOK, sc.keyOK = true, c.mode == fegGroupAdjacent
 		ok = sc.grounded(c.body)
-		sc.groupOK = saved
+		sc.groupOK, sc.keyOK = saved, key
 		return ok
 	case *forkInstr:
 		return sc.forkGrounded(c)
@@ -425,6 +538,9 @@ func (sc *strbScan) modeGrounded(mode string) bool {
 			continue
 		}
 		sc.seen[t] = true
+		if !t.pattern.Unplaced() {
+			return false
+		}
 		if !sc.grounded(t.body) {
 			return false
 		}
@@ -454,6 +570,32 @@ func (sc *strbScan) instrGrounded(in instruction) bool {
 	switch c := in.(type) {
 	case nil:
 		return true
+	case *rdResultDocument:
+		return sc.resultDocument(c) && sc.grounded(c.body)
+	case *msgMessage:
+		return sc.sel(c.sel) && sc.avt(c.terminate) && sc.avt(c.errorCode) && sc.grounded(c.body)
+	case *msgAssert:
+		return sc.sel(c.test) && sc.sel(c.sel) && sc.avt(c.errorCode) && sc.grounded(c.body)
+	case *wherePopulated:
+		return sc.grounded(c.body)
+	case *docInstr:
+		return sc.grounded(c.body)
+	case *mpMap:
+		return sc.grounded(c.body)
+	case *mpEntry:
+		return sc.sel(c.key) && sc.sel(c.sel) && sc.grounded(c.body)
+	case *performSort:
+		return sc.sel(c.sel) && sc.sortsGrounded(c.sorts) && sc.grounded(c.body)
+	case *tryCatch:
+		for _, h := range c.catches {
+			if !sc.sel(h.sel) || !sc.grounded(h.body) {
+				return false
+			}
+		}
+		return sc.sel(c.sel) && sc.grounded(c.body)
+	case *num2Number:
+		return c.value != nil && sc.sel(c.value) && sc.avt(c.format) && sc.avt(c.groupSep) &&
+			sc.avt(c.groupSz) && sc.avt(c.ordinal) && sc.avt(c.startAt) && sc.avt(c.lang)
 	case *litText, *textInstr:
 		return true
 	case *litElement:
@@ -493,7 +635,7 @@ func (sc *strbScan) instrGrounded(in instruction) bool {
 	case *elemInstr:
 		return len(c.useSets) == 0 && sc.avt(c.name) && sc.avt(c.ns) && sc.grounded(c.body)
 	case *copyInstr:
-		return len(c.useSets) == 0 && sc.sel(c.sel) && sc.grounded(c.body)
+		return len(c.useSets) == 0 && !(sc.outer && c.sel == nil) && sc.sel(c.sel) && sc.grounded(c.body)
 	case *copyOf:
 		// copy-accumulators would have to read accumulator values over the
 		// streamed tree, which acc2ensure refuses (see instr_accumulator.go).
@@ -508,7 +650,7 @@ func (sc *strbScan) instrGrounded(in instruction) bool {
 		return sc.sel(c.sel) && sc.avt(c.regex) && sc.avt(c.flags) &&
 			sc.grounded(c.matching) && sc.grounded(c.nonMatching)
 	case *applyTemplates:
-		if !sc.sel(c.sel) || !sc.sortsGrounded(c.sorts) {
+		if sc.outer || !sc.sel(c.sel) || !sc.sortsGrounded(c.sorts) {
 			return false
 		}
 		for _, p := range c.params {
@@ -628,8 +770,14 @@ func strbFocusFree(src string) bool {
 	// 0.5 and 2*3 are rejected along with the name tests they share a
 	// character with. Erring that way costs nothing in the two positions this
 	// is used for.
-	if strings.ContainsAny(clean, "./@:*") {
+	if strings.ContainsAny(clean, "./@*") {
 		return false
+	}
+	// A ":" is the separator of a map entry where no name stands before it.
+	for i := 0; i < len(clean); i++ {
+		if clean[i] == ':' && (i == 0 || strbNameByte(clean[i-1]) || clean[i-1] == ':') {
+			return false
+		}
 	}
 	for i := 0; i < len(clean); i++ {
 		if clean[i] != '(' {
@@ -671,7 +819,8 @@ func strbFocusFree(src string) bool {
 		// "count(node())" would otherwise pass the call test while reading the
 		// context node's children.
 		isCall := k < len(clean) && clean[k] == '(' && !strbKindTests[word]
-		if !isVar && !isCall && !strbOperatorWords[word] {
+		isMaker := k < len(clean) && clean[k] == '{' && (word == "map" || word == "array")
+		if !isVar && !isCall && !isMaker && !strbOperatorWords[word] {
 			return false
 		}
 		i = j
@@ -710,14 +859,35 @@ func (sc *strbScan) avt(a *avt) bool {
 
 // expr applies strbExprSafe plus whatever the walk adds to it.
 func (sc *strbScan) expr(src string) bool {
+	if sc.outer {
+		return strbFocusFree(src) && strbExprSafe(src)
+	}
 	if !strbExprSafeOpts(src, sc.exprOpts()) {
 		return false
 	}
-	if sc.noPosition {
-		clean, ok := strbStripLiterals(src)
-		if !ok || strbCalls(clean, "position") {
+	clean, ok := strbStripLiterals(src)
+	sc.copies = sc.copies || strbCalls(clean, "copy-of")
+	return ok && !(sc.noPosition && strbCalls(clean, "position")) && sc.functionsGrounded(clean)
+}
+
+// functionsGrounded looks into the stylesheet functions an expression may name: a
+// node handed to one can be left there as in any expression. They are told by
+// their local names, so one too many may be looked into, which is harmless.
+func (sc *strbScan) functionsGrounded(clean string) bool {
+	if !strings.ContainsAny(clean, ":}") {
+		return true // a stylesheet function has a namespace
+	}
+	for _, fd := range sc.eng.sheet.functions {
+		if sc.seen[fd] || !strbCalls(clean, fd.name.Local) {
+			continue
+		}
+		sc.seen[fd] = true
+		in := *sc
+		in.groupOK, in.noPosition = false, false
+		if !in.grounded(fd.body) {
 			return false
 		}
+		sc.copies = sc.copies || in.copies
 	}
 	return true
 }
@@ -730,8 +900,8 @@ func (sc *strbScan) expr(src string) bool {
 // or forward past its end. child/self/attribute/descendant(-or-self)/namespace
 // stay inside it and are fine.
 var strbForbiddenAxes = []string{
-	"parent::", "ancestor::", "ancestor-or-self::",
-	"preceding::", "preceding-sibling::", "following::", "following-sibling::",
+	"parent", "ancestor", "ancestor-or-self",
+	"preceding", "preceding-sibling", "following", "following-sibling",
 }
 
 // strbForbiddenCalls are functions whose reach is the whole document (or the
@@ -742,6 +912,8 @@ var strbForbiddenCalls = []string{
 	"last",
 	// whole-tree indexes and lookups
 	"key", "id", "idref", "element-with-id", "root",
+	// the siblings before the node and its ancestors, which are gone
+	"path",
 	// NOTE: a few names below are conditionally re-admitted by strbExprOpts —
 	// accumulator-before/after when the executor evaluates the accumulator as
 	// the stream advances, current-group() inside a streamed grouping body.
@@ -749,6 +921,8 @@ var strbForbiddenCalls = []string{
 	// remain rejection.
 	// other documents, and this one re-read
 	"doc", "doc-available", "document", "collection", "uri-collection",
+	// any function there is
+	"function-lookup",
 	// snapshot copies the ancestor spine, which is exactly what is truncated
 	"snapshot",
 	// accumulators over a streamed tree need the streaming accumulator
@@ -769,6 +943,7 @@ type strbExprOpts struct {
 	// group IS held in memory. current-grouping-key() stays forbidden — the two
 	// streamable grouping modes form no key at all.
 	currentGroup bool
+	currentKey   bool
 	// accs, when non-nil, permits accumulator-before/after and collects the
 	// accumulator names asked for. The driver evaluates exactly those as the
 	// stream advances (stream_acc.go); a name it cannot read statically makes
@@ -787,13 +962,24 @@ func strbExprSafeOpts(src string, o strbExprOpts) bool {
 	if !ok {
 		return false
 	}
-	if strings.Contains(clean, "//") || strings.Contains(clean, "..") {
+	if strings.Contains(clean, "..") {
 		return false
 	}
-	for _, ax := range strbForbiddenAxes {
-		if strings.Contains(clean, ax) {
-			return false
+	// "a//b" stays below the record like "a/descendant-or-self::node()/b"; a "//"
+	// at the start is found by strbHasAbsolutePath, also behind an operator.
+	clean = strings.ReplaceAll(clean, "//", "/ ")
+	for rest := clean; ; {
+		i := strings.Index(rest, "::")
+		if i < 0 {
+			break
 		}
+		name := xmltree.TrimSpace(rest[:i]) // white space may stand before the "::"
+		for _, ax := range strbForbiddenAxes {
+			if strings.HasSuffix(name, ax) {
+				return false
+			}
+		}
+		rest = rest[i+2:]
 	}
 	for _, fn := range strbForbiddenCalls {
 		if !strbCalls(clean, fn) {
@@ -802,6 +988,10 @@ func strbExprSafeOpts(src string, o strbExprOpts) bool {
 		switch fn {
 		case "current-group":
 			if o.currentGroup {
+				continue
+			}
+		case "current-grouping-key":
+			if o.currentKey {
 				continue
 			}
 		case "accumulator-before", "accumulator-after":
@@ -941,7 +1131,7 @@ func strbCalls(clean, name string) bool {
 		for k < len(clean) && (clean[k] == ' ' || clean[k] == '\t' || clean[k] == '\n' || clean[k] == '\r') {
 			k++
 		}
-		if k < len(clean) && clean[k] == '(' {
+		if k < len(clean) && (clean[k] == '(' || clean[k] == '#') {
 			return true
 		}
 	}
@@ -957,8 +1147,19 @@ func strbNameByte(c byte) bool {
 // ')', a ']', a '.', a '*' or an '@'; anything else (start of expression, an
 // operator, an opening bracket, a comma) means the '/' is anchoring at the root
 // — which for a streamed document reaches a truncated ancestor.
+//
+// strbBeforePath are the words an expression can follow: "@k or /a". Behind one
+// that is an element's name the answer is wrong, which only costs the streaming.
+var strbBeforePath = map[string]bool{
+	"or": true, "and": true, "div": true, "idiv": true, "mod": true, "to": true,
+	"union": true, "intersect": true, "except": true, "eq": true, "ne": true,
+	"lt": true, "le": true, "gt": true, "ge": true, "is": true, "return": true,
+	"then": true, "else": true, "in": true, "satisfies": true,
+}
+
 func strbHasAbsolutePath(clean string) bool {
 	prev := byte(0)
+	word := 0 // where the name before starts
 	for i := 0; i < len(clean); i++ {
 		c := clean[i]
 		switch c {
@@ -967,6 +1168,14 @@ func strbHasAbsolutePath(clean string) bool {
 		case '/':
 			if prev == 0 {
 				return true
+			}
+			if e := len(strings.TrimRight(clean[:i], " \t\r\n")); e < i || strbNameByte(prev) {
+				for word = e; word > 0 && strbNameByte(clean[word-1]); word-- {
+				}
+				w := clean[word:e]
+				if strbBeforePath[w] && (word == 0 || clean[word-1] != '/' && clean[word-1] != '$' && clean[word-1] != '@' && clean[word-1] != ':') {
+					return true
+				}
 			}
 			if !strbNameByte(prev) && prev != ')' && prev != ']' && prev != '*' && prev != '@' {
 				return true
@@ -1233,13 +1442,13 @@ func strbStreaming(eng *engine, root *xmltree.Node) bool {
 }
 
 // strbDot is the "." expression a per-record copy-of is rewritten to use.
-var strbDot = func() *xpath.Parsed {
+var strbDot = sync.OnceValue(func() *xpath.Parsed {
 	p, err := xpath.Parse(".")
 	if err != nil {
 		panic("xslt: cannot parse \".\": " + err.Error())
 	}
 	return p
-}()
+})
 
 // drive is the streaming dispatch loop. It advances the reader, materializes
 // exactly one record at a time, runs the per-record work against it with the
@@ -1261,7 +1470,7 @@ func (run *strbRun) drive(eng *engine, inner instruction, out *xmltree.Node) err
 		return err
 	}
 	if len(run.plan.accs) > 0 {
-		acc, err := strbAccStart(eng, run.plan.accs, run.rd.Doc())
+		acc, err := strbAccStart(eng, run.plan.accs, run.rd.Doc(), st.retainsRecords() && !run.plan.copied)
 		if err != nil {
 			return err
 		}
@@ -1405,10 +1614,7 @@ func (run *strbRun) flushPending() error {
 		return nil
 	}
 	run.pendLeaf = nil
-	if err := run.acc.enter(n); err != nil {
-		return err
-	}
-	if err := run.acc.exit(n); err != nil {
+	if err := run.leafRules(n); err != nil {
 		return err
 	}
 	run.acc.forget(n)
@@ -1416,12 +1622,36 @@ func (run *strbRun) flushPending() error {
 	return nil
 }
 
+// leafRules applies the accumulator rules to a completed text, comment or
+// processing instruction. A text that xsl:strip-space removes is not in the tree
+// the rules are for (XSLT 3.0 §4.4, §18.2).
+func (run *strbRun) leafRules(n *xmltree.Node) error {
+	if len(run.space.strip) > 0 && n.Kind == xmltree.KindText && xmltree.TrimSpace(n.Value) == "" &&
+		n.Parent != nil && n.Parent.Kind == xmltree.KindElement && run.space.stripped(n.Parent.QName()) && !spacePreserved(n.Parent) {
+		return nil
+	}
+	if err := run.acc.enter(n); err != nil {
+		return err
+	}
+	return run.acc.exit(n)
+}
+
+// spacePreserved reports whether xml:space="preserve" is in force at n.
+func spacePreserved(n *xmltree.Node) bool {
+	for ; n != nil; n = n.Parent {
+		if v, ok := n.Attr("http://www.w3.org/XML/1998/namespace", "space"); ok {
+			return v == "preserve"
+		}
+	}
+	return false
+}
+
 // release lets go of a processed record. A grouping consumer still holds it —
 // current-group() hands the whole group to the body — so its accumulator values
 // have to outlive this point too; strbGrpState releases both when the group
 // closes.
 func (run *strbRun) release(rec *xmltree.Node, st *strbDispatch) {
-	if !st.retainsRecords() {
+	if run.plan.copied || !st.retainsRecords() {
 		run.acc.forget(rec)
 	}
 	run.rd.Drop(rec)
@@ -1442,10 +1672,7 @@ func (run *strbRun) captureTo(rec *xmltree.Node) error {
 		if run.acc != nil && run.pendLeaf != nil {
 			n := run.pendLeaf
 			run.pendLeaf = nil
-			if err := run.acc.enter(n); err != nil {
-				return err
-			}
-			if err := run.acc.exit(n); err != nil {
+			if err := run.leafRules(n); err != nil {
 				return err
 			}
 		}
@@ -1487,17 +1714,7 @@ func strbStripRecord(rules *spaceRules, rec *xmltree.Node) {
 	if len(rules.strip) == 0 {
 		return
 	}
-	preserve := false
-	var chain []*xmltree.Node
-	for p := rec.Parent; p != nil; p = p.Parent {
-		chain = append(chain, p)
-	}
-	for i := len(chain) - 1; i >= 0; i-- {
-		if v, ok := chain[i].Attr("http://www.w3.org/XML/1998/namespace", "space"); ok {
-			preserve = v == "preserve"
-		}
-	}
-	rules.walk(rec, preserve)
+	rules.walk(rec, spacePreserved(rec.Parent))
 }
 
 // strbDispatch is the per-record state of the consumer being driven: one
@@ -1588,7 +1805,9 @@ func (st *strbDispatch) complete(eng *engine, out *xmltree.Node) error {
 			if err := st.fork.finishBranch(eng, i); err != nil {
 				return err
 			}
-			strbAppendFrag(out, st.fork.bufs[i])
+			if err := eng.flushItems(st.fork.bufs[i], out); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1623,6 +1842,13 @@ func (run *strbRun) process(eng *engine, st *strbDispatch, rec, out *xmltree.Nod
 	if run.rd.Incomplete(rec) {
 		return false, errAt(strbConsumerEl(st.inner), "internal: streamed record was truncated before it was processed")
 	}
+	if run.plan.copied {
+		c, err := eng.copyForFunc(rec, "copy-of")
+		if err != nil {
+			return false, err
+		}
+		rec = c
+	}
 	if st.fork != nil {
 		// Every branch sees the SAME record before the driver moves on, each
 		// writing into its own buffer so the branch results still concatenate
@@ -1655,13 +1881,13 @@ func (run *strbRun) processOne(eng *engine, inner instruction, it *strbIterState
 	r := rt{node: rec, pos: run.idx, size: run.idx}
 	switch c := inner.(type) {
 	case *forEach:
-		return false, eng.forEachIteration(c.body, r, out)
+		return false, eng.forEachIteration(c.body, r, out, nil)
 	case *applyTemplates:
-		return false, eng.applyToNodes(xpath.NodeSet{rec}, eng.resolveMode(c.mode), out, nil, r)
+		return false, eng.applyToNodes(xpath.NodeSet{rec}, eng.resolveMode(c.mode), out, nil)
 	case *copyOf:
 		// Reuse the real xsl:copy-of, pointed at the record itself: its
 		// namespace-fixup and base-uri handling are not worth re-deriving.
-		cp := &copyOf{sel: strbDot, el: c.el, noCopyNS: c.noCopyNS}
+		cp := &copyOf{sel: strbDot(), el: c.el, noCopyNS: c.noCopyNS}
 		return false, eng.execInstr(cp, r, out)
 	case *itrIterate:
 		return it.step(eng, r, out)
@@ -1681,33 +1907,29 @@ func (run *strbRun) processOne(eng *engine, inner instruction, it *strbIterState
 // is precisely what lets an aggregating stylesheet run in constant memory.
 type strbIterState struct {
 	it  *itrIterate
-	cur map[string]xpath.Object
+	cur []xpath.Object
 }
 
 func strbNewIterState(eng *engine, it *itrIterate) (*strbIterState, error) {
-	cur := make(map[string]xpath.Object, len(it.params))
-	for _, p := range it.params {
-		if p.requiredParam {
-			return nil, errAt(p.el, "err:XTDE0700: required parameter $%s was not supplied", p.name.Local)
-		}
-		// Initial values are established once, in the outer context — before
-		// any record is current (rt.noFocus, since the streamed document node
-		// holds nothing meaningful at this point).
-		v, err := eng.evalVarDef(p, rt{noFocus: true})
-		if err != nil {
-			return nil, err
-		}
-		cur[clark(p.name.Space, p.name.Local)] = v
+	// Initial values are established once, in the outer context — before
+	// any record is current (rt.noFocus, since the streamed document node
+	// holds nothing meaningful at this point).
+	cur, err := it.initial(eng, rt{noFocus: true})
+	if err != nil {
+		return nil, err
 	}
 	return &strbIterState{it: it, cur: cur}, nil
 }
 
 func (s *strbIterState) step(eng *engine, r rt, out *xmltree.Node) (bool, error) {
 	eng.pushScope()
-	for _, p := range s.it.params {
-		eng.bindVar(p.name, s.cur[clark(p.name.Space, p.name.Local)])
+	for k, p := range s.it.params {
+		eng.bindVar(p.name, s.cur[k])
 	}
+	outer := eng.patState().iter
+	eng.patState().iter = s.it.params
 	err := eng.execSequence(s.it.body, r, out)
+	eng.patState().iter = outer
 	eng.popScope()
 	if err == nil {
 		return false, nil
@@ -1734,8 +1956,8 @@ func (s *strbIterState) complete(eng *engine, out *xmltree.Node) error {
 		return nil
 	}
 	eng.pushScope()
-	for _, p := range s.it.params {
-		eng.bindVar(p.name, s.cur[clark(p.name.Space, p.name.Local)])
+	for k, p := range s.it.params {
+		eng.bindVar(p.name, s.cur[k])
 	}
 	err := eng.execSequence(s.it.onCompletion, rt{noFocus: true}, out)
 	eng.popScope()

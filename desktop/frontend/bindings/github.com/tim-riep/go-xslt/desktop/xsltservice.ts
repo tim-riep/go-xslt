@@ -23,9 +23,9 @@ import * as $models from "./models.js";
 /**
  * RunTransform compiles and executes an XSLT transformation and returns the
  * serialized output together with any diagnostics. req.BaseDir is the project
- * directory; the frontend puts the source file's project-relative path in
- * req.SourceURI, which is resolved here (inside the project, symlinks checked)
- * to the file's absolute path, so the source document's URI is that file.
+ * directory; the frontend puts the project-relative paths of the two files in
+ * req.StylesheetURI and req.SourceURI, which are resolved here (inside the project,
+ * symlinks checked): relative references start at the file they are written in.
  */
 export function RunTransform(req: engine$0.Request): $CancellablePromise<engine$0.Result> {
     return $Call.ByID(3851859095, req);
@@ -34,6 +34,8 @@ export function RunTransform(req: engine$0.Request): $CancellablePromise<engine$
 /**
  * RunValidate validates an XML instance against one or more XSD schemas
  * (version "1.0" or "1.1") and returns the validity plus any diagnostics.
+ * req.BaseDir is the directory of the first schema file, the first of
+ * req.Security.AllowedDirs the project directory.
  */
 export function RunValidate(req: engine$0.ValidateRequest): $CancellablePromise<engine$0.ValidateResult> {
     return $Call.ByID(1338143807, req);

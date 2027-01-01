@@ -42,7 +42,7 @@ func TestModeSpecInitialModes(t *testing.T) {
 		}
 	}
 	specRunAll(t, "", []specCase{
-		{name: "typed=yes spelled true", code: "XTTE3100", sheet: `
+		{name: "typed=yes spelled true", code: "XTSE1660", sheet: `
 <xsl:mode name="t" typed="true"/>
 <xsl:template match="/"><xsl:apply-templates select="*" mode="t"/></xsl:template>
 <xsl:template match="*" mode="t">x</xsl:template>`},

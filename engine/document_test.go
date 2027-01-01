@@ -198,6 +198,20 @@ func TestResultDocument(t *testing.T) {
 		}
 	}
 	// Written without escaping, the text is markup.
+	// A CR in a comment or a processing instruction cannot be escaped, and
+	// reading the text makes a line feed of it (XML 1.0 §2.11).
+	for _, name := range []string{"comment", `processing-instruction name="p"`} {
+		body := `<xsl:` + name + ` select="'a' || codepoints-to-string((13, 10, 13)) || 'b'"/>`
+		got := mustCompileSheet(t, `<xsl:template match="/"><x>`+body+`</x></xsl:template>`).Transform(TransformRequest{Document: doc, ResultDocument: true})
+		if got.HasErrors() || got.Document == nil {
+			t.Fatalf("%s: %v", name, got.Diagnostics)
+		}
+		for n := range got.Document.Root().Descendants() {
+			if (n.Kind() == NodeComment || n.Kind() == NodePI) && n.Value() != "a\n\nb" {
+				t.Errorf("%s with CR: %q", name, n.Value())
+			}
+		}
+	}
 	raw := mustCompileSheet(t, `<xsl:template match="/"><a><xsl:value-of select="'&lt;b/>'" disable-output-escaping="yes"/></a></xsl:template>`).Transform(TransformRequest{Document: doc, ResultDocument: true})
 	if got := id.Transform(TransformRequest{Document: raw.Document}); !strings.HasSuffix(got.Output, "<a><b/></a>") {
 		t.Errorf("raw text: %q %v", got.Output, got.Diagnostics)

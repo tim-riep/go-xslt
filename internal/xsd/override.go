@@ -40,7 +40,7 @@ func checkOverrideUniqueness(ov *xmltree.Node) error {
 		n, _ := ch.AttrLocal("name")
 		key := ch.Local() + " " + applyWhiteSpace("collapse", n)
 		if seen[key] {
-			return invalidf("src-override", "duplicate %s %q in one xs:override", ch.Local(), n)
+			return invalidAt(ch, "src-override", "duplicate %s %q in one xs:override", ch.Local(), n)
 		}
 		seen[key] = true
 	}
@@ -127,8 +127,13 @@ func ovMatch(comps []*xmltree.Node, n *xmltree.Node) *xmltree.Node {
 
 // applyOverride returns the §4.2.5-transformed deep copy of target (an
 // xs:schema element) under override element ov.
-func applyOverride(target, ov *xmltree.Node) *xmltree.Node {
+func applyOverride(target, ov *xmltree.Node, moved map[*xmltree.Node]*xmltree.Node) *xmltree.Node {
 	comps := overrideComponents(ov)
+	put := func(src, parent *xmltree.Node) *xmltree.Node {
+		n := transplantClone(src, parent)
+		moved[n] = src
+		return n
+	}
 	cp := cloneSchemaTree(target, target.Parent)
 	newKids := make([]*xmltree.Node, 0, len(cp.Children))
 	for _, ch := range cp.Children {
@@ -150,7 +155,7 @@ func applyOverride(target, ov *xmltree.Node) *xmltree.Node {
 			}
 			for _, oc := range ov.Children {
 				if oc.Kind == xmltree.KindElement {
-					nov.Children = append(nov.Children, transplantClone(oc, nov))
+					nov.Children = append(nov.Children, put(oc, nov))
 				}
 			}
 			newKids = append(newKids, nov)
@@ -166,7 +171,7 @@ func applyOverride(target, ov *xmltree.Node) *xmltree.Node {
 			}
 			for _, sub := range ch.Children {
 				if m := ovMatch(comps, sub); m != nil {
-					nov.Children = append(nov.Children, transplantClone(m, nov))
+					nov.Children = append(nov.Children, put(m, nov))
 				} else {
 					sub.Parent = nov
 					nov.Children = append(nov.Children, sub)
@@ -174,7 +179,7 @@ func applyOverride(target, ov *xmltree.Node) *xmltree.Node {
 			}
 			for _, c := range comps {
 				if ovMatch(overrideComponents(ch), c) == nil {
-					nov.Children = append(nov.Children, transplantClone(c, nov))
+					nov.Children = append(nov.Children, put(c, nov))
 				}
 			}
 			newKids = append(newKids, nov)
@@ -182,13 +187,13 @@ func applyOverride(target, ov *xmltree.Node) *xmltree.Node {
 			// Children replaced in place; nothing appended.
 			for i, sub := range ch.Children {
 				if m := ovMatch(comps, sub); m != nil {
-					ch.Children[i] = transplantClone(m, ch)
+					ch.Children[i] = put(m, ch)
 				}
 			}
 			newKids = append(newKids, ch)
 		default:
 			if m := ovMatch(comps, ch); m != nil {
-				newKids = append(newKids, transplantClone(m, cp))
+				newKids = append(newKids, put(m, cp))
 			} else {
 				newKids = append(newKids, ch)
 			}

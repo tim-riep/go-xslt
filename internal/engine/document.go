@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xslt"
 )
@@ -40,16 +41,13 @@ func ParseDocument(req DocumentRequest) (doc *Document, diags []Diagnostic) {
 	defer func() {
 		if r := recover(); r != nil {
 			doc = nil
-			diags = []Diagnostic{{Severity: SeverityError, Code: "INTERNAL", Phase: "parse",
-				Message: "internal parser error: " + toString(r)}}
+			diags = []Diagnostic{panicDiag(r, "parse", "internal parser error: ")}
 		}
 	}()
-	d, err := xmltree.ParseDocument(req.Source, req.BaseDir, sourceURIOf(req.SourceURI), FileGuard(req.Security, req.BaseDir))
+	dir := fileuri.SourceDir(req.SourceURI, req.BaseDir)
+	d, err := xmltree.ParseDocument(req.Source, dir, sourceURIOf(req.SourceURI), FileGuard(req.Security, req.BaseDir))
 	if err != nil {
-		if pe, ok := err.(*xmltree.ParseError); ok {
-			err = &xslt.CompileError{Line: pe.Line, Col: pe.Col, Msg: "source: " + pe.Msg}
-		}
-		return nil, []Diagnostic{diagFromErr(err, "parse")}
+		return nil, []Diagnostic{diagFromErr(xslt.SourceError(err, sourceURIOf(req.SourceURI)), "parse")}
 	}
 	if !d.WellFormed() {
 		return nil, []Diagnostic{{Severity: SeverityError, Phase: "parse",

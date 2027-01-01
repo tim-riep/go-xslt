@@ -22,10 +22,10 @@ export function DiagnosticsList({ diagnostics, onClick }: { diagnostics: Diagnos
           <li
             key={i}
             className={`diag diag-${d.severity}`}
-            onClick={() => onClick?.(d)}
-            title={d.line > 0 ? t("goToLine", { line: d.line }) : undefined}
+            onClick={() => !d.document && onClick?.(d)}
+            title={d.document || (d.line > 0 ? t("goToLine", { line: d.line }) : undefined)}
           >
-            <span className="diag-loc">{d.line > 0 ? `${d.line}:${d.col || 1}` : "—"}</span>
+            <span className="diag-loc">{d.document ? `${d.document.split(/[\\/]/).pop()}:` : ""}{d.line > 0 ? `${d.line}:${d.col || 1}` : "—"}</span>
             <span className="diag-code">{d.code || d.phase}</span>
             <span className="diag-msg">{d.message}</span>
           </li>

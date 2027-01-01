@@ -32,9 +32,12 @@ func TestContentDefectRules(t *testing.T) {
 		{"unexpected-between", ruleSeq(ruleAOpt + ruleBOpt), `<t:r><a/><z/><b/></t:r>`, []string{"unexpected z: element z"}},
 		// Too large or of another kind: one error without the particulars.
 		{"large-minimum", ruleSeq(`<element name="a" minOccurs="200" maxOccurs="200"/>`), `<t:r><a/></t:r>`, []string{" : "}},
-		{"large-range", ruleSeq(`<element name="a" minOccurs="1" maxOccurs="200"/>` + ruleB), `<t:r><a/></t:r>`, []string{" : "}},
+		{"large-range", ruleSeq(`<element name="a" minOccurs="1" maxOccurs="200"/>` + ruleB), `<t:r><a/></t:r>`, []string{"missing b: element b is missing"}},
+		{"large-range-too-many", ruleSeq(`<element name="a" maxOccurs="200"/>` + ruleB), `<t:r>` + strings.Repeat("<a/>", 202) + `<z/></t:r>`, []string{"missing b: missing", "too-many a: (maximum 200)", "too-many a: (maximum 200)", "unexpected z: not allowed"}},
+		{"large-range-of-a-group", ruleSeq(`<sequence maxOccurs="200">` + ruleA + ruleB + `</sequence>`), `<t:r><a/><b/><a/></t:r>`, []string{"missing b: element b is missing"}},
 		{"large-product", ruleSeq(ruleRepeat(ruleRepeat(ruleRepeat(ruleA+ruleB, 50), 50), 50)), `<t:r><a/></t:r>`, []string{" : "}},
-		{"all", ruleAll(ruleA + ruleB), `<t:r><a/></t:r>`, []string{" : "}},
+		{"all", ruleAll(ruleA + ruleB), `<t:r><b/></t:r>`, []string{"missing a: element a is missing in t:r"}},
+		{"all-in-any-order", ruleAll(ruleA + ruleBOpt), `<t:r><b/><z/><a/><b/></t:r>`, []string{"unexpected z: element z is not allowed", "too-many b: more often than allowed (maximum 1)"}},
 	} {
 		for _, ver := range []Version{Version10, Version11} {
 			s, err := Compile([]string{ruleSchema("t", ruleRoot(tc.body))}, "", ver)
@@ -53,6 +56,37 @@ func TestContentDefectRules(t *testing.T) {
 					t.Errorf("%s: got %q %q %q %q, want %q", tc.name, e.Kind, e.Particle, e.Code, e.Message, w)
 				}
 			}
+		}
+	}
+}
+
+// What open content takes is no defect, what neither it nor the model takes is one.
+func TestOpenContentDefects(t *testing.T) {
+	open := func(mode, model string) string {
+		return `<openContent mode="` + mode + `"><any namespace="u" processContents="lax"/></openContent>` + model
+	}
+	for _, tc := range []struct{ body, doc, want string }{
+		{open("interleave", ruleSeq(ruleA+ruleB)), `<t:r><u:o/><a/><u:o/></t:r>`, "missing b"},
+		{open("interleave", ruleSeq(ruleA+ruleB)), `<t:r><u:o/><a/><u:o/><b/><z/></t:r>`, "unexpected z"},
+		{open("interleave", ruleAll(ruleA+ruleB)), `<t:r><u:o/><b/><u:o/><z/><b/></t:r>`, "missing a, unexpected z, too-many b"},
+		{open("suffix", ruleSeq(ruleA+ruleBOpt)), `<t:r><a/><u:o/><u:o/><b/></t:r>`, "order b"},
+		{open("suffix", ruleSeq(ruleA+ruleB)), `<t:r><a/><u:o/></t:r>`, "missing b"},
+		{open("suffix", ruleAll(ruleA+ruleBOpt)), `<t:r><a/><u:o/><b/></t:r>`, "order b"},
+	} {
+		s, err := Compile([]string{ruleSchema("t", ruleRoot(tc.body))}, "", Version11)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.ValidateOpts(ruleInstance(tc.doc), "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range res.Errors {
+			got = append(got, e.Kind+" "+e.Particle)
+		}
+		if g := strings.Join(got, ", "); g != tc.want {
+			t.Errorf("%s: %q, want %q", tc.doc, g, tc.want)
 		}
 	}
 }

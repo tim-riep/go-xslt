@@ -193,7 +193,7 @@ func TestEvaluationDepthLimit(t *testing.T) {
 			}
 			for name, ev := range map[string]func() error{
 				"EvalNodes":     func() error { _, _, _, err := p.EvalNodes(ctx); return err },
-				"EvalNodesInto": func() error { _, _, _, _, err := p.EvalNodesInto(ctx, nil); return err },
+				"EvalNodesInto": func() error { _, _, _, _, err := p.EvalNodesInto(ctx, nil, false); return err },
 			} {
 				if err := ev(); depth > maxEvalDepth && src != "." && (err == nil || !strings.Contains(err.Error(), "nesting too deep")) {
 					t.Errorf("%s(%s) at depth %d: %v", name, src, depth, err)

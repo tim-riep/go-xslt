@@ -22,6 +22,10 @@ The settings are in the `Security` field of `engine.Request`,
 it was compiled with, also for the schema documents an instance names in
 `xsi:schemaLocation`.
 
+A document whose `DOCTYPE` names a DTD of XHTML by its public identifier can use
+the entities of XHTML (`&nbsp;`, `&eacute;`) although the DTD is not read: they
+are built in.
+
 ```go
 res := engine.Transform(engine.Request{
 	Stylesheet: src,
@@ -36,11 +40,42 @@ res := engine.Transform(engine.Request{
 
 A host name with a leading dot also admits all its subdomains.
 
+## Catalogs
+
+Many stylesheets, schemas and documents name others by an `http` URI although a
+copy is on the disk. An [XML catalog](https://www.oasis-open.org/standard/xmlcatalogs/)
+says where:
+
+```xml
+<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">
+  <rewriteURI uriStartString="http://docbook.sourceforge.net/release/xsl/current/"
+              rewritePrefix="docbook-xsl/"/>
+  <uri name="http://www.w3.org/TR/xmldsig-core/xmldsig-core-schema.xsd"
+       uri="schemas/xmldsig-core-schema.xsd"/>
+  <public publicId="-//OASIS//DTD DocBook XML V4.5//EN" uri="docbook45/docbookx.dtd"/>
+</catalog>
+```
+
+```go
+Security: engine.Security{Catalogs: []string{"/srv/shared/catalog.xml"}},
+```
+
+A catalog is asked for `xsl:import`, `xsl:include`, `xsl:import-schema`, the
+`schemaLocation` of schemas and instances, `document()`, `fn:doc`,
+`fn:unparsed-text`, `xsl:source-document`, and for DTDs and external entities (by
+their public identifier, too). It needs no network access. The files its entries
+name may be read, and everything in the directories of its rewrite entries;
+relative references in such a file mean files beside it. Entries that lead to the
+network are left out. Only your program names catalogs: a processing instruction in a
+document that does is not looked at. A schema that a compiled `Schema` or `Stylesheet`
+needs is found with the catalogs it was compiled with.
+
 ## Local files
 
 The rule covers every read:
 
-- stylesheet modules: `xsl:import`, `xsl:include`
+- stylesheet modules: `xsl:import`, `xsl:include` (the files `Request.Packages`
+  names are the caller's own choice and always readable)
 - `xsl:import-schema` and the schema documents of `xs:include`, `xs:import`,
   `xs:redefine`, `xs:override` and `xsi:schemaLocation`
 - `document()`, `fn:doc`, `fn:unparsed-text` and its variants, collections and
@@ -65,9 +100,17 @@ To the stylesheet, a refused file looks like a missing one:
 - A document fetched over the network is parsed without reading external DTDs
   or entity files, so a remote `DOCTYPE` cannot pull in local files.
 
-::: warning Not covered by AllowNetwork
-The locations of `xsl:import`, `xsl:include`, `xsl:import-schema` and
-`xs:import` always stay local, as does static evaluation in `use-when`.
+With `AllowNetwork`, stylesheet modules and schema documents may come from the
+network as well: `xsl:import`, `xsl:include`, `xsl:import-schema`, `xs:include`,
+`xs:import`, `xs:redefine`, `xs:override` and `xsi:schemaLocation`. A relative
+reference in such a document is resolved against the document's own address. A
+`file:` reference in it is subject to the same rules as everywhere else.
+
+::: warning A module from the network is code
+A stylesheet imported from `https://example.com` runs with the same rights as your
+own: it can read the files under `BaseDir` and send what it reads to any host it may
+reach. Import only from hosts you trust, name them in `AllowedHosts`, or keep local
+copies and find them with a [catalog](#catalogs).
 :::
 
 ## Writing files
@@ -94,7 +137,7 @@ A stylesheet can loop or recurse without end. `Limits` (a field of
 
 | Field | Default | Bounds |
 |---|---|---|
-| `MaxSteps` | 20,000,000 instructions | endless loops, e.g. an unbounded `xsl:iterate` |
+| `MaxSteps` | 20,000,000 instructions | endless loops, e.g. an unbounded `xsl:iterate`; a very large job may need more |
 | `MaxDepth` | 10,000 levels | endless recursion of templates and functions; it can only be lowered |
 | `MaxOutputBytes` | no limit | the size of the results: the principal result and all `xsl:result-document` outputs together |
 
@@ -110,10 +153,19 @@ A run that exceeds a limit stops with `XPDY0130` ("implementation limit
 exceeded"). Nested `fn:transform` runs spend from the caller's budget, so they
 cannot multiply it.
 
+Some limits are fixed, because a few characters can ask for a result that no
+computer holds: a string of more than 1 GB, a range of more than 10 million
+integers or a sequence put together to more than 33 million items is an
+`XPDY0130` as well, and a product with more than about a million digits is an
+overflow (`FOAR0002`). They do not replace a limit on the memory of the process:
+a large document, or a stylesheet that keeps many large values at a time, may
+still need more than the machine has.
+
 ### Time: cancel with a context
 
 `TransformContext`, `TransformToContext`, `Stylesheet.TransformContext`,
-`EvalXPathContext`, `ValidateContext` and `Schema.ValidateContext` stop when their `context.Context` is
+`CompileContext`, `EvalXPathContext`, `ValidateContext`, `CompileSchemaContext` and
+`Schema.ValidateContext` stop when their `context.Context` is
 done, the usual Go way to give a request a deadline:
 
 ```go
@@ -122,9 +174,9 @@ defer cancel()
 res := engine.TransformContext(ctx, req)
 ```
 
-The context is checked every 1024 instructions, inside long XPath
-evaluations and for every element validated, so a run stops shortly after the
-deadline. The run then ends with an error diagnostic naming `ctx.Err()`.
+The context is checked at every instruction, inside long XPath
+evaluations, for every element validated and while a resource is retrieved from the
+network, so a run stops shortly after the deadline. The run then ends with an error diagnostic naming `ctx.Err()`.
 
 Some limits always apply, because the input would otherwise crash the Go
 process (a stack overflow is a fatal error that no `recover` catches) or,
@@ -136,7 +188,11 @@ out:
 | element nesting in a document | 10,000 levels | parse error |
 | text produced by entity expansion (DTD entities) | 8 × the input, at least 16 MiB | parse error |
 | nesting of an XPath expression | 5,000 levels | `XPDY0130` |
-| inline functions calling each other | 10,000 levels | `XPDY0130` |
+| operators in a row in one expression | 50,000 | `XPDY0130` |
+| functions calling each other | 10,000 levels, fewer where the calls stand deep in an expression | `XPDY0130` |
+| arrays and maps within each other, when they are written or compared | 10,000 levels | `XPDY0130` |
+| minimum width in a picture of `format-date` | 100,000 characters | `FOFD1340` |
+| particles of a content model | 2 million, groups counted wherever they are used | not supported |
 
 Not limited by go-xslt: the memory a run uses for its trees. `MaxOutputBytes`
 bounds the results, and the input is as large as you pass in; for a hard

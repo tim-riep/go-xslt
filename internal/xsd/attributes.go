@@ -17,20 +17,11 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 	for _, a := range el.Attrs {
 		an := xname{a.Space(), a.Local()}
 		u, ui, ok := ix.lookup(an)
-		// xsi:* and xml:* attributes are always permitted, but when one is
-		// *explicitly* declared (e.g. ref="xml:base" use="required", or
-		// ref="xsi:type" with a fixed value) it must still be validated and
-		// counted present — so only skip one that is not declared.
-		if !ok && (an.Space == xsiNS || an.Space == xmlNS) {
-			// In 1.1 an undeclared xml:* attribute is NOT exempt: it needs a named
-			// use or an admitting attribute wildcard — notQName="xml:space", a
-			// ##local-only wildcard, or NO wildcard at all must reject it
-			// (wild027/045/046/055/056; open044.n1/open045.n1/n2 pin the
-			// no-wildcard case). xsi:* stays always-permitted (§3.4.4.2); 1.0
-			// keeps the lenient skip.
-			if s.version != Version10 && an.Space == xmlNS && (wc == nil || !wildcardMatches(wc, an)) {
-				return invalidf("cvc-complex-type.3.2.2", "attribute %s is not allowed", an)
-			}
+		// The four attributes of the instance namespace are permitted everywhere
+		// (cvc-complex-type clause 3, 1.1: clause 2), those of the XML namespace are
+		// not: they need a use or a wildcard as any other. A declared one (ref=
+		// "xsi:type" with a fixed value) is checked like every use.
+		if !ok && isInstanceAttr(an.Space, an.Local) {
 			continue
 		}
 		if ok && u.prohibited {
@@ -41,7 +32,10 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 		}
 		if !ok {
 			if wc == nil || !wildcardMatches(wc, an) {
-				return invalidf("cvc-complex-type.3.2.2", "attribute %s is not allowed", an)
+				if err := s.attrError(errAttrNotAllowed(an, uses), el); err != nil {
+					return err
+				}
+				continue
 			}
 			// Permitted by the wildcard — but a strict/lax wildcard still has the
 			// attribute ASSESSED against its global declaration, which is how an
@@ -56,40 +50,70 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 				// schema for is routine and must not be an error (attgD034, ctL021,
 				// ns5_1, tns5).
 				if wc.process == "strict" {
-					return invalidf("cvc-assess-attr", "attribute %s has no declaration to assess it against", an)
+					if err := s.attrError(invalidf("cvc-assess-attr", "attribute %s has no declaration to assess it against", an), el); err != nil {
+						return err
+					}
+					continue
 				}
 				continue
 			}
 			if gd.typ != nil {
 				if err := s.yearZeroOKSimple(gd.typ, a.Value); err != nil {
-					return err
+					if err := s.attrError(ofAttr(an, err), el); err != nil {
+						return err
+					}
+					continue
 				}
 				if err := gd.typ.validateIn(a.Value, a); err != nil {
-					return err
+					if err := s.attrError(ofAttr(an, err), el); err != nil {
+						return err
+					}
+					continue
 				}
 				if err := s.noteIDValues(gd.typ, a.Value, el, a); err != nil {
-					return err
+					if err := s.attrError(ofAttr(an, err), el); err != nil {
+						return err
+					}
+					continue
 				}
 				s.annotateAssertType(a, gd.typ)
 				s.noteNodeType(a, gd.typ) // wildcard-assessed: the global declaration governs
 				if s.version == Version10 && gd.typ.resolvePrim() == xpath.XSid {
 					if nID++; nID > 1 {
-						return invalidf("cvc-complex-type.5.1", "an element may carry at most one ID-typed attribute")
+						if err := s.attrError(invalidf("cvc-complex-type.5.1", "an element may carry at most one ID-typed attribute"), el); err != nil {
+							return err
+						}
+						continue
 					}
 				}
+			}
+			if gd.hasFixed && !fixedAttrEqual(gd.typ, a.Value, gd.fixed, el, gd.vcScope) {
+				if err := s.attrError(errFixedAttr(an, gd.fixed), el); err != nil {
+					return err
+				}
+				continue
 			}
 			continue
 		}
 		ix.markPresent(an, ui)
 		if u.decl.typ != nil {
 			if err := s.yearZeroOKSimple(u.decl.typ, a.Value); err != nil {
-				return err
+				if err := s.attrError(ofAttr(an, err), el); err != nil {
+					return err
+				}
+				continue
 			}
 			if err := u.decl.typ.validateIn(a.Value, a); err != nil {
-				return err
+				if err := s.attrError(ofAttr(an, err), el); err != nil {
+					return err
+				}
+				continue
 			}
 			if err := s.noteIDValues(u.decl.typ, a.Value, el, a); err != nil {
-				return err
+				if err := s.attrError(ofAttr(an, err), el); err != nil {
+					return err
+				}
+				continue
 			}
 			s.annotateAssertType(a, u.decl.typ)
 			s.noteNodeType(a, u.decl.typ) // a named attribute use governs
@@ -98,23 +122,18 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 			// bind several ID values).
 			if s.version == Version10 && u.decl.typ.resolvePrim() == xpath.XSid {
 				if nID++; nID > 1 {
-					return invalidf("cvc-complex-type.5.1", "an element may carry at most one ID-typed attribute")
+					if err := s.attrError(invalidf("cvc-complex-type.5.1", "an element may carry at most one ID-typed attribute"), el); err != nil {
+						return err
+					}
+					continue
 				}
 			}
 		}
-		if u.hasFixed {
-			// cvc-attribute.4 compares in the governing type's value space —
-			// no blanket collapse: a preserve-whiteSpace string keeps its
-			// spacing significant (attO008 vs attO007).
-			var eq bool
-			if u.decl.typ != nil {
-				eq = u.decl.typ.fixedEqual(a.Value, u.fixed, el, u.vcScope)
-			} else {
-				eq = lexEqualCollapsed(a.Value, u.fixed)
+		if u.hasFixed && !fixedAttrEqual(u.decl.typ, a.Value, u.fixed, el, u.vcScope) {
+			if err := s.attrError(errFixedAttr(an, u.fixed), el); err != nil {
+				return err
 			}
-			if !eq {
-				return invalidf("cvc-attribute.4", "attribute %s must equal the fixed value %q", an, u.fixed)
-			}
+			continue
 		}
 	}
 	for i, u := range uses {
@@ -154,16 +173,41 @@ func (s *Schema) validateAttributes(ct *ComplexType, el *xmltree.Node) error {
 				if err := s.noteIDValues(u.decl.typ, u.def, el, el); err != nil {
 					return err
 				}
-				s.noteDefaultAttr(el, u.decl.name, u.def, u.decl.typ)
+				s.noteDefaultAttr(el, u.decl.name, u.def, u.decl.typ, u.vcScope)
 			case u.hasFixed:
 				if err := s.noteIDValues(u.decl.typ, u.fixed, el, el); err != nil {
 					return err
 				}
-				s.noteDefaultAttr(el, u.decl.name, u.fixed, u.decl.typ)
+				s.noteDefaultAttr(el, u.decl.name, u.fixed, u.decl.typ, u.vcScope)
 			}
 		}
 	}
 	return nil
+}
+
+// attrError records what is wrong with one attribute of el. The others are still
+// looked at when it returns nil.
+func (s *Schema) attrError(err error, el *xmltree.Node) error {
+	if cont, ret := s.soft(err, el); !cont {
+		return ret
+	}
+	return nil
+}
+
+// fixedAttrEqual reports whether the value of an attribute of el equals the fixed
+// one (Attribute Locally Valid, clause 4), be that of its use or of the global
+// declaration a wildcard finds. It compares in the governing type's value space —
+// no blanket collapse: a preserve-whiteSpace string keeps its spacing significant
+// (attO008 vs attO007).
+func fixedAttrEqual(typ *SimpleType, v, fixed string, el, scope *xmltree.Node) bool {
+	if typ == nil {
+		return lexEqualCollapsed(v, fixed)
+	}
+	return typ.fixedEqual(v, fixed, el, scope)
+}
+
+func errFixedAttr(n xname, fixed string) error {
+	return invalidf("cvc-attribute.4", "attribute %s must equal the fixed value %q", n, fixed)
 }
 
 // attrUseIndex answers validateAttributes' two questions about an element's
@@ -231,26 +275,13 @@ func (ix *attrUseIndex) markPresent(n xname, i int) {
 	ix.seen |= 1 << uint(i)
 }
 
-// presentAt is present(n) for the use at position i, which is named n: its
-// own bit answers at once, and only an unset bit falls back to the scan
-// (another use of the same name may have been the one marked).
+// presentAt reports whether the use at position i, which is named n, was present:
+// no other use has its name (see lookup), so its own mark says it.
 func (ix *attrUseIndex) presentAt(i int, n xname) bool {
-	if ix.seenMap == nil && ix.seen&(1<<uint(i)) != 0 {
-		return true
-	}
-	return ix.present(n)
-}
-
-func (ix *attrUseIndex) present(n xname) bool {
 	if ix.seenMap != nil {
 		return ix.seenMap[n]
 	}
-	for i, u := range ix.uses {
-		if u.decl.name == n && ix.seen&(1<<uint(i)) != 0 {
-			return true
-		}
-	}
-	return false
+	return ix.seen&(1<<uint(i)) != 0
 }
 
 // sameFixed reports whether two fixed value constraints are the same value of
@@ -265,4 +296,18 @@ func sameFixed(st *SimpleType, a, b string, sa, sb *xmltree.Node) bool {
 
 func lexEqualCollapsed(a, b string) bool {
 	return applyWhiteSpace("collapse", a) == applyWhiteSpace("collapse", b)
+}
+
+// isInstanceAttr reports whether a name is that of one of the attributes which any
+// element may have: xsi:type, xsi:nil, xsi:schemaLocation and
+// xsi:noNamespaceSchemaLocation (Structures §3.4.4, §3.3.4 clause 3.1.1).
+func isInstanceAttr(space, local string) bool {
+	if space != xsiNS {
+		return false
+	}
+	switch local {
+	case "type", "nil", "schemaLocation", "noNamespaceSchemaLocation":
+		return true
+	}
+	return false
 }

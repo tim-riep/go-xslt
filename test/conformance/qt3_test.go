@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -1024,10 +1025,10 @@ func newFotsResolver(env fotsEnv) *fotsResolver {
 // ResolveCollection implements xpath.CollectionResolver over the
 // environment's <collection> declarations. Member documents go through the
 // same fn:doc cache, so a collection is stable across repeated calls.
-func (r *fotsResolver) ResolveCollection(uri string) ([]*xmltree.Node, bool) {
+func (r *fotsResolver) ResolveCollection(uri string) ([]*xmltree.Node, error) {
 	paths, ok := r.collections[uri]
 	if !ok {
-		return nil, false
+		return nil, errors.New("not declared")
 	}
 	out := make([]*xmltree.Node, 0, len(paths))
 	for _, p := range paths {
@@ -1035,7 +1036,17 @@ func (r *fotsResolver) ResolveCollection(uri string) ([]*xmltree.Node, bool) {
 			out = append(out, d)
 		}
 	}
-	return out, true
+	return out, nil
+}
+
+// CollectionURIs implements xpath.CollectionResolver.
+func (r *fotsResolver) CollectionURIs(uri string) ([]string, error) {
+	docs, err := r.ResolveCollection(uri)
+	out := make([]string, len(docs))
+	for i, d := range docs {
+		out[i] = d.Base()
+	}
+	return out, err
 }
 
 // TransformBaseDir implements the optional hint internal/xslt's fn:transform
@@ -1084,6 +1095,9 @@ func (r *fotsResolver) textPath(uri string) (string, bool) {
 		if absBase, aerr := filepath.Abs(r.base); aerr == nil {
 			if relPath, rerr := filepath.Rel(absBase, u.Path); rerr == nil {
 				rel = filepath.ToSlash(relPath)
+				if p, ok := r.path(rel); ok { // declared by a relative URI (UseCaseJSON)
+					return p, true
+				}
 			}
 		}
 	}
@@ -1333,7 +1347,11 @@ func runCase(tc fotsCase, env fotsEnv, loadDoc func(string, string) (*xmltree.No
 		// An environment without a "." source (the catalog's "empty" env) has
 		// NO focus: '.', position() and the context-defaulting functions raise
 		// XPDY0002 there (fn-local-name-1a/73, fn-name-23, fn-node-name-32).
-		return &xpath.Context{Node: ctxNode, NoFocus: ctxNode == nil, Pos: 1, Size: 1, NS: ns, Vars: vars, Resolver: resolver, BaseURI: baseURI, DecimalFormats: decFmts, SchemaTypes: schemaTypes, DefaultElemNS: defaultElemNS, XMLVersion: xmlVersion, XSDVersion: xsdVersion, BC10: bc10, DefaultLanguage: defaultLanguage, DefaultCollation: defaultCollation}
+		c := &xpath.Context{Node: ctxNode, NoFocus: ctxNode == nil, Pos: 1, Size: 1, NS: ns, Vars: vars, Resolver: resolver, BaseURI: baseURI, DecimalFormats: decFmts, SchemaTypes: schemaTypes, DefaultElemNS: defaultElemNS, XMLVersion: xmlVersion, XSDVersion: xsdVersion, BC10: bc10, DefaultLanguage: defaultLanguage, DefaultCollation: defaultCollation}
+		if os.Getenv("QT3_PLAIN") != "1" { // without it nothing is remembered or indexed
+			c.ArgStack = new(xpath.ArgStack)
+		}
+		return c
 	}
 	for _, p := range env.Params {
 		if p.Select == "" {

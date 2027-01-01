@@ -143,4 +143,67 @@
       <expected validity="invalid"/>
     </instanceTest>
   </testGroup>
+  <testGroup name="local-order-facets">
+    <annotation><documentation>A simple content restriction: the type, the facets, the attributes.</documentation></annotation>
+    <schemaTest name="local-order-facets.s">
+      <schemaDocument xlink:href="order-facets.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-order-facets-last">
+    <annotation><documentation>A facet after an attribute.</documentation></annotation>
+    <schemaTest name="local-order-facets-last.s">
+      <schemaDocument xlink:href="order-facets-last.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-order-two-types">
+    <annotation><documentation>Two inline types.</documentation></annotation>
+    <schemaTest name="local-order-two-types.s">
+      <schemaDocument xlink:href="order-two-types.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-order-assert" version="1.1">
+    <annotation><documentation>xs:assert comes last.</documentation></annotation>
+    <schemaTest name="local-order-assert.s">
+      <schemaDocument xlink:href="order-assert.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-order-open-content" version="1.1">
+    <annotation><documentation>xs:openContent holds one xs:any.</documentation></annotation>
+    <schemaTest name="local-order-open-content.s">
+      <schemaDocument xlink:href="order-open-content.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-order-import">
+    <annotation><documentation>xs:import comes before the declarations.</documentation></annotation>
+    <schemaTest name="local-order-import.s">
+      <schemaDocument xlink:href="order-import.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-facet-no-value">
+    <annotation><documentation>A facet has a value.</documentation></annotation>
+    <schemaTest name="local-facet-no-value.s">
+      <schemaDocument xlink:href="facet-no-value.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-local-type-final">
+    <annotation><documentation>Only a global complex type has final, block or abstract.</documentation></annotation>
+    <schemaTest name="local-local-type-final.s">
+      <schemaDocument xlink:href="local-type-final.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+  <testGroup name="local-assert-simple-10" version="1.0">
+    <annotation><documentation>xs:assert is not known to 1.0, in simple content either.</documentation></annotation>
+    <schemaTest name="local-assert-simple-10.s">
+      <schemaDocument xlink:href="assert-simple-10.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
 </testSet>

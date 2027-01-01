@@ -6,7 +6,7 @@ import (
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"math"
 	"math/big"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -14,8 +14,9 @@ import (
 // stringsToSeq wraps a []string as a Sequence Object.
 func stringsToSeq(ss []string) Object {
 	items := make([]Item, len(ss))
+	var atoms stringAtoms
 	for i, s := range ss {
-		items[i] = s
+		items[i] = atoms.of(s, len(ss)-i)
 	}
 	return stringItems(items)
 }
@@ -32,18 +33,33 @@ func stringItems(items []Item) Object {
 	return Sequence(items)
 }
 
+// stringAtoms makes the atoms of a list of strings in blocks (atomBlock).
+type stringAtoms []Atomic
+
+// of is the atom of s, one of the left ones that are still to come.
+func (b *stringAtoms) of(s string, left int) *Atomic {
+	if len(*b) == 0 {
+		*b = make([]Atomic, min(left, atomBlock))
+	}
+	a := &(*b)[0]
+	*b = (*b)[1:]
+	a.T, a.s = XSstring, s
+	return a
+}
+
 // splitToSeq is stringsToSeq(strings.Split(s, sep)) for a non-empty sep,
 // the tokens written straight into the item slice instead of into a string
 // slice copied once more.
 func splitToSeq(s, sep string) Object {
 	n := strings.Count(s, sep) + 1
 	items := make([]Item, n)
+	var atoms stringAtoms
 	for i := 0; i < n-1; i++ {
 		j := strings.Index(s, sep)
-		items[i] = s[:j]
+		items[i] = atoms.of(s[:j], n-i)
 		s = s[j+len(sep):]
 	}
-	items[n-1] = s
+	items[n-1] = atoms.of(s, 1)
 	return stringItems(items)
 }
 
@@ -65,11 +81,12 @@ func fieldsToSeq(s string) Object {
 		return emptySeq
 	}
 	items := make([]Item, 0, n)
+	var atoms stringAtoms
 	start := -1
 	for i := 0; i < len(s); i++ {
 		if isXMLSpaceByte(s[i]) {
 			if start >= 0 {
-				items = append(items, s[start:i])
+				items = append(items, atoms.of(s[start:i], n-len(items)))
 				start = -1
 			}
 		} else if start < 0 {
@@ -77,7 +94,7 @@ func fieldsToSeq(s string) Object {
 		}
 	}
 	if start >= 0 {
-		items = append(items, s[start:])
+		items = append(items, atoms.of(s[start:], 1))
 	}
 	return stringItems(items)
 }
@@ -100,13 +117,18 @@ const distinctFew = 8
 // and string-family values compare under the optional collation, whose URI
 // must be supported (K2-SeqDistinctValuesFunc-1, FOCH0002).
 func fnDistinctValues(c *Context, a []Object) (Object, error) {
+	if ns, ok := arg(a, 0).(NodeSet); ok && len(a) < 2 && len(ns) > distinctFew && ctxCollation(c) == nil {
+		if v := distinctPlainNodes(ns); v != nil {
+			return v, nil
+		}
+	}
 	atoms, err := Atomize(arg(a, 0))
 	if err != nil {
 		return nil, err
 	}
 	var coll func(x, y string) int
 	if len(a) >= 2 && !numIsEmpty(arg(a, 1)) {
-		if coll, err = collationArg(a[1]); err != nil {
+		if coll, err = collationArg(c, a[1]); err != nil {
 			return nil, err
 		}
 	} else {
@@ -124,6 +146,9 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 			out = append(out, it)
 		}
 		return FromItems(out), nil
+	}
+	if v := distinctIntegers(atoms); v != nil {
+		return v, nil
 	}
 	// The kept values are BUCKETED so the pairwise eq scan only ever visits
 	// candidates that could actually match. Without it a large input with many
@@ -151,7 +176,10 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 		}
 	}
 	buckets := map[string][]*Atomic{}
-	var other []*Atomic // the classes with no sound bucket key
+	strs := map[string]struct{}{} // of the string family, where the key is the value
+	var nums map[uint64]*Atomic   // of the numeric class, the first one of its key
+	var same map[uint64][]*Atomic // and the others: decimals that are one xs:double
+	var other []*Atomic           // the classes with no sound bucket key
 	var collated *CollatedIndex[struct{}]
 	if coll != nil {
 		collated = NewCollatedIndex[struct{}](coll)
@@ -167,7 +195,41 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 			}
 			continue
 		}
-		key, bucketed := dvBucketKey(x, coll, narrow)
+		if x.IsNumeric() {
+			// (By the bits of the value compared, where dvBucketClass has text.)
+			f, isNaN := numericKey(x, narrow)
+			key := math.Float64bits(f)
+			if isNaN {
+				key = math.Float64bits(math.NaN())
+			}
+			if nums == nil {
+				nums = map[uint64]*Atomic{}
+			}
+			y := nums[key]
+			if y == nil {
+				nums[key] = x
+			} else if dvEqual(x, y, coll) || slices.ContainsFunc(same[key], func(y *Atomic) bool { return dvEqual(x, y, coll) }) {
+				continue
+			} else {
+				if same == nil {
+					same = map[uint64][]*Atomic{}
+				}
+				same[key] = append(same[key], x)
+			}
+			out = append(out, x)
+			continue
+		}
+		class, key, bucketed := dvBucketClass(x, coll, narrow)
+		if class == 's' {
+			if _, has := strs[key]; !has {
+				strs[key] = struct{}{}
+				out = append(out, x)
+			}
+			continue
+		}
+		if bucketed {
+			key = string(class) + "|" + key
+		}
 		cands := other
 		if bucketed {
 			cands = buckets[key]
@@ -192,21 +254,36 @@ func fnDistinctValues(c *Context, a []Object) (Object, error) {
 	return FromItems(out), nil
 }
 
-// dvBucketKey returns a key with the property that two values dvEqual reports
-// EQUAL always share it, or bucketed=false when no such key is available for
-// the value's class.
-func dvBucketKey(x *Atomic, coll func(a, b string) int, narrow bool) (string, bool) {
-	class, key, ok := dvBucketClass(x, coll, narrow)
-	if !ok {
-		return "", false
+// distinctPlainNodes is distinct-values under the codepoint collation of nodes
+// without a type, whose values are equal where their strings are; nil if one of
+// them is something else.
+func distinctPlainNodes(ns NodeSet) Object {
+	seen := make(map[string]struct{}, min(len(ns), 64))
+	var out []Item
+	var atoms []Atomic // room for the next ones
+	for _, n := range ns {
+		if !NodeAtomizesUntyped(n) {
+			return nil
+		}
+		s := n.StringValue()
+		if _, has := seen[s]; !has {
+			seen[s] = struct{}{}
+			if len(atoms) == 0 {
+				atoms = make([]Atomic, min(max(len(out), 1), atomBlock))
+			}
+			atoms[0].T, atoms[0].s = XSuntypedAtomic, s
+			out = append(out, &atoms[0])
+			atoms = atoms[1:]
+		}
 	}
-	return string(class) + "|" + key, true
+	return FromItems(out)
 }
 
-// dvBucketClass is dvBucketKey in two parts: the class of the key ('n' for
-// a numeric value, 's' for a string-family one) and the key within it, which
-// for a string is its lexical form as it is — a host that files the classes
-// apart looks a string up without building a key.
+// dvBucketClass returns a key with the property that two values dvEqual reports
+// EQUAL always share it, or ok=false when no such key is available for the value's
+// class. It comes in two parts: the class of the key ('n' for a numeric value,
+// 's' for a string-family one) and the key within it, which for a string is its
+// lexical form as it is.
 func dvBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class byte, key string, ok bool) {
 	switch {
 	case x.IsNumeric():
@@ -216,15 +293,9 @@ func dvBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class by
 		// Narrowing only makes buckets coarser, never splits an equal pair; the
 		// collation never enters the numeric branch of dvEqual, so this holds
 		// with one set too.
-		f := x.written().Float()
-		if math.IsNaN(f) {
+		f, isNaN := numericKey(x, narrow)
+		if isNaN {
 			return 'n', "NaN", true // NaN is eq only to NaN here, and never a key
-		}
-		if narrow {
-			f = float64(float32(f))
-		}
-		if f == 0 {
-			f = 0 // -0.0 eq 0.0, but their bit patterns differ
 		}
 		return 'n', strconv.FormatFloat(f, 'b', -1, 64), true
 	case coll == nil && isComparableAsString(x):
@@ -239,6 +310,52 @@ func dvBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class by
 	return 0, "", false
 }
 
+// numericKey is the number under which dvBucketClass files x.
+func numericKey(x *Atomic, narrow bool) (f float64, isNaN bool) {
+	f = x.written().Float()
+	if narrow {
+		f = float64(float32(f))
+	}
+	if f == 0 {
+		f = 0 // -0.0 eq 0.0, but their bit patterns differ
+	}
+	return f, math.IsNaN(f)
+}
+
+// distinctIntegers is distinct-values of integers in their compact form; nil if one of
+// them is something else.
+func distinctIntegers(atoms []Item) Object {
+	size := 64
+	for size < 2*len(atoms) {
+		size *= 2
+	}
+	// An open hash table of the places in out, counted from 1.
+	var room [128]int32
+	table := room[:]
+	if size <= len(room) {
+		table = table[:size]
+	} else {
+		table = make([]int32, size)
+	}
+	var out []Item
+next:
+	for _, it := range atoms {
+		n, ok := it.(*Atomic).intFast()
+		if !ok {
+			return nil
+		}
+		at := int(uint64(n) * 0x9E3779B97F4A7C15 >> 32 & uint64(size-1))
+		for ; table[at] != 0; at = (at + 1) & (size - 1) {
+			if m, _ := out[table[at]-1].(*Atomic).intFast(); m == n {
+				continue next
+			}
+		}
+		out = append(out, it)
+		table[at] = int32(len(out))
+	}
+	return FromItems(out)
+}
+
 // GroupingBucketClass exposes dvBucketClass to hosts that group by
 // SameGroupingKey (xsl:for-each-group group-by): two values SameGroupingKey
 // reports equal always share the class and key, so a candidate scan may be
@@ -249,6 +366,16 @@ func dvBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class by
 // compared value is an xs:float (see fnDistinctValues).
 func GroupingBucketClass(x *Atomic, coll func(a, b string) int, narrow bool) (class byte, key string, ok bool) {
 	return dvBucketClass(x, coll, narrow)
+}
+
+// NumericGroupingKey is GroupingBucketClass for a number, without its text: the key of
+// two numbers is the same exactly when their bucket is.
+func NumericGroupingKey(x *Atomic, narrow bool) uint64 {
+	f, isNaN := numericKey(x, narrow)
+	if isNaN {
+		return math.Float64bits(math.NaN())
+	}
+	return math.Float64bits(f)
 }
 
 // SameGroupingKey reports whether two atomic values count as "the same" for
@@ -331,7 +458,8 @@ func itemRange(c *Context, src Object, lo, hi int) Object {
 		if !s.noCarriers(part) {
 			return FromItems(Items(part))
 		}
-		if 2*len(part) >= len(v) {
+		c.noteNodeCut(v)
+		if 2*len(part) >= len(v) || s.holdsNodes(v) {
 			// The kept part is handed out as a cut of the argument's own
 			// array, its capacity cut so that an append copies: a node set
 			// is never written in place once handed out (key()'s lookup
@@ -347,6 +475,7 @@ func itemRange(c *Context, src Object, lo, hi int) Object {
 		copy(out, part)
 		return out
 	case Sequence:
+		c.noteCut(v)
 		return FromItems(v[lo:hi:hi])
 	}
 	return FromItems(Items(src)[lo:hi])
@@ -357,11 +486,16 @@ func itemRange(c *Context, src Object, lo, hi int) Object {
 // operand) is simply unequal rather than an error, and string comparison
 // honours the optional collation (K-SeqIndexOfFunc-3/4/7..11).
 func fnIndexOf(c *Context, a []Object) (Object, error) {
-	seq, err := Atomize(arg(a, 0))
+	if len(a) == 2 && ctxCollation(c) == nil {
+		if v, ok := indexOfString(a[0], a[1]); ok {
+			return v, nil
+		}
+	}
+	seq, err := atomsOf(arg(a, 0))
 	if err != nil {
 		return nil, err
 	}
-	search, err := Atomize(arg(a, 1))
+	search, err := atomsOf(arg(a, 1))
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +504,7 @@ func fnIndexOf(c *Context, a []Object) (Object, error) {
 	}
 	var coll func(a, b string) int
 	if len(a) >= 3 {
-		if coll, err = collationArg(a[2]); err != nil {
+		if coll, err = collationArg(c, a[2]); err != nil {
 			return nil, err
 		}
 	} else {
@@ -397,6 +531,84 @@ func fnIndexOf(c *Context, a []Object) (Object, error) {
 		}
 	}
 	return FromItems(out), nil
+}
+
+// indexOfString is fnIndexOf for one string in a list of strings under the codepoint
+// collation, or one integer in a list of integers; ok is false for anything else.
+func indexOfString(list, search Object) (Object, bool) {
+	seq, isSeq := list.(Sequence)
+	if !isSeq {
+		return nil, false
+	}
+	if a, ok := search.(*Atomic); ok && a != nil && isIntegerType(a.T) {
+		return indexOfInteger(seq, a)
+	}
+	s, ok := plainStringItem(search)
+	if !ok {
+		return nil, false
+	}
+	var first *Atomic
+	var out Sequence // where there are several
+	for i, it := range seq {
+		v, ok := plainStringItem(it)
+		if !ok {
+			return nil, false
+		}
+		if v != s {
+			continue
+		}
+		at := newIntFast(int64(i + 1))
+		switch {
+		case first == nil:
+			first = at
+		case out == nil:
+			out = append(out, first, at)
+		default:
+			out = append(out, at)
+		}
+	}
+	switch {
+	case first == nil:
+		return emptySeq, true
+	case out == nil:
+		return first, true
+	}
+	return out, true
+}
+
+func indexOfInteger(seq Sequence, target *Atomic) (Object, bool) {
+	n, ok := target.intFast()
+	if !ok {
+		return nil, false
+	}
+	first := 0
+	var out Sequence // where there are several
+	for i, it := range seq {
+		a, ok := it.(*Atomic)
+		if !ok || !isIntegerType(a.T) {
+			return nil, false
+		}
+		if v, ok := a.intFast(); !ok {
+			return nil, false
+		} else if v != n {
+			continue
+		}
+		if first == 0 {
+			first = i + 1
+			continue
+		}
+		if out == nil {
+			out = append(out, newIntFast(int64(first)))
+		}
+		out = append(out, newIntFast(int64(i+1)))
+	}
+	switch {
+	case first == 0:
+		return emptySeq, true
+	case out == nil:
+		return newIntFast(int64(first)), true
+	}
+	return out, true
 }
 
 // numRank orders numeric types for promotion: integer < decimal < float < double.
@@ -487,7 +699,7 @@ func sumNumeric(atoms []*Atomic, kind AtomType) *Atomic {
 		}
 		return NewDecimal(r)
 	default:
-		var s float64
+		s := negZero // which is the sum of nothing but itself
 		for _, a := range atoms {
 			s += a.Float()
 		}
@@ -519,6 +731,8 @@ func uniformDurationType(atoms []*Atomic) (AtomType, bool) {
 	return t, true
 }
 
+var negZero = math.Copysign(0, -1)
+
 func aggregate(o Object, op string, zero Object, coll func(a, b string) int) (Object, error) {
 	switch v := o.(type) {
 	case NodeSet:
@@ -527,6 +741,10 @@ func aggregate(o Object, op string, zero Object, coll func(a, b string) int) (Ob
 		}
 	case *xmltree.Node:
 		if r, ok := aggregatePlainNodes(NodeSet{v}, op); ok {
+			return r, nil
+		}
+	case Sequence:
+		if r, ok := aggregateNumbers(v, op); ok {
 			return r, nil
 		}
 	}
@@ -545,7 +763,7 @@ func aggregatePlainNodes(ns NodeSet, op string) (Object, bool) {
 	if len(ns) == 0 {
 		return nil, false
 	}
-	var s, best float64
+	s, best := negZero, 0.0
 	hasNaN := false
 	for i, nd := range ns {
 		if !NodeAtomizesUntyped(nd) {
@@ -568,9 +786,6 @@ func aggregatePlainNodes(ns NodeSet, op string) (Object, bool) {
 	}
 	switch op {
 	case "sum":
-		if len(ns) == 1 {
-			return NewDouble(best), true // a single value is its own sum: -0 stays -0
-		}
 		return NewDouble(s), true
 	case "avg":
 		return NewDouble(s / float64(len(ns))), true
@@ -581,6 +796,61 @@ func aggregatePlainNodes(ns NodeSet, op string) (Object, bool) {
 		return NewDouble(best), true
 	}
 	return nil, false
+}
+
+// aggregateNumbers is aggregate over values that are all xs:integer (of the compact form)
+// or all xs:double, as aggregateGeneral has it, without a list of them; ok is
+// false for all else.
+func aggregateNumbers(seq Sequence, op string) (Object, bool) {
+	if len(seq) < 2 {
+		return nil, false
+	}
+	first, ok := seq[0].(*Atomic)
+	if !ok || first.T != XSinteger && first.T != XSdouble {
+		return nil, false
+	}
+	best, sum, sumF, hasNaN := first, int64(0), negZero, false
+	for _, it := range seq {
+		a, ok := it.(*Atomic)
+		if !ok || a.T != first.T || a.st != nil {
+			return nil, false
+		}
+		if a.T == XSdouble {
+			hasNaN = hasNaN || math.IsNaN(a.f)
+			sumF += a.f
+			if op == "min" && a.f < best.f || op == "max" && a.f > best.f {
+				best = a
+			}
+			continue
+		}
+		n, ok := a.intFast()
+		if !ok {
+			return nil, false
+		}
+		if op == "min" || op == "max" {
+			if b, _ := best.intFast(); n != b && (n > b) == (op == "max") {
+				best = a
+			}
+		} else if sum, ok = addInt64(sum, n); !ok {
+			return nil, false
+		}
+	}
+	if op == "min" || op == "max" {
+		if hasNaN {
+			best = NewDouble(math.NaN())
+		}
+		return best, true
+	}
+	var total *Atomic
+	if first.T == XSinteger {
+		total = NewInteger(sum)
+	} else {
+		total = NewDouble(sumF)
+	}
+	if op == "avg" {
+		return averageOf(total, int64(len(seq))), true
+	}
+	return total, true
 }
 
 // aggregateGeneral is aggregate on atomized items.
@@ -637,8 +907,8 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 				for _, a := range atoms {
 					// Guard the month accumulator against int overflow — a huge
 					// yearMonthDuration total is FODT0002 (cbcl-avg-003).
-					if (a.durv().Months > 0 && tot.Months > math.MaxInt64-a.durv().Months) ||
-						(a.durv().Months < 0 && tot.Months < math.MinInt64-a.durv().Months) {
+					if (a.durv().Months > 0 && tot.Months > math.MaxInt-a.durv().Months) ||
+						(a.durv().Months < 0 && tot.Months < math.MinInt-a.durv().Months) {
 						return nil, fmt.Errorf("err:FODT0002: duration overflow in %s", op)
 					}
 					tot.Months += a.durv().Months
@@ -646,12 +916,16 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 				}
 				if op == "avg" {
 					n := float64(len(atoms))
-					tot.Months = int(math.Round(float64(tot.Months) / n))
+					tot.Months = int(math.Floor(float64(float64(tot.Months)/n) + 0.5))
 					tot.Secs = normSecs(tot.Secs / n)
 				}
 				return NewDuration(dt, tot), nil
 			}
-			return nil, fmt.Errorf("err:FORG0006: %s of non-numeric values", op)
+			for _, a := range atoms {
+				if !a.IsNumeric() {
+					return nil, fmt.Errorf("err:FORG0006: %s of values that are not all numbers, or durations of one type: %s", op, describeItem(a))
+				}
+			}
 		}
 		// min/max need an ORDERED type — the matrix the lt operator applies:
 		// plain xs:duration, QName and the gregorians are not ordered, and the
@@ -740,28 +1014,31 @@ func aggregateGeneral(o Object, op string, zero Object, coll func(a, b string) i
 		}
 		return sumNumeric(atoms, kind), nil
 	default: // avg
-		s := sumNumeric(atoms, kind)
-		n := int64(len(atoms))
-		switch {
-		case isIntegerType(s.T):
-			if m, ok := s.intFast(); ok {
-				if d, ok := intDivFast(m, n); ok {
-					return d, nil
-				}
+		return averageOf(sumNumeric(atoms, kind), int64(len(atoms))), nil
+	}
+}
+
+// averageOf is the sum s of n numbers divided by n.
+func averageOf(s *Atomic, n int64) *Atomic {
+	switch {
+	case isIntegerType(s.T):
+		if m, ok := s.intFast(); ok {
+			if d, ok := intDivFast(m, n); ok {
+				return d
 			}
-			return NewDecimal(new(big.Rat).SetFrac(s.bigInt(), big.NewInt(n))), nil
-		case s.T == XSdecimal:
-			if m, sc, ok := s.decFast(); ok {
-				if d, ok := decDiv(m, sc, n, 0); ok {
-					return d, nil
-				}
-			}
-			return NewDecimal(new(big.Rat).Quo(s.rat(), new(big.Rat).SetInt64(n))), nil
-		case s.T == XSfloat:
-			return NewFloat(s.f / float64(n)), nil
-		default:
-			return NewDouble(s.f / float64(n)), nil
 		}
+		return NewDecimal(new(big.Rat).SetFrac(s.bigInt(), big.NewInt(n)))
+	case s.T == XSdecimal:
+		if m, sc, ok := s.decFast(); ok {
+			if d, ok := decDiv(m, sc, n, 0); ok {
+				return d
+			}
+		}
+		return NewDecimal(new(big.Rat).Quo(s.rat(), new(big.Rat).SetInt64(n)))
+	case s.T == XSfloat:
+		return NewFloat(s.f / float64(n))
+	default:
+		return NewDouble(s.f / float64(n))
 	}
 }
 
@@ -772,7 +1049,7 @@ func fnMinMax(c *Context, op string, a []Object) (Object, error) {
 	var coll func(a, b string) int
 	if len(a) >= 2 {
 		var err error
-		if coll, err = collationArg(a[1]); err != nil {
+		if coll, err = collationArg(c, a[1]); err != nil {
 			return nil, err
 		}
 	} else {
@@ -838,6 +1115,11 @@ func fnFilter(c *Context, a []Object) (Object, error) {
 	}
 	var out []Item
 	in, call := arg(a, 0), callArgs{fn: pred}
+	if pred.inline != nil && itemCount(in) >= callMemoMin {
+		if v, ok := pred.inline.filterOver(in); ok {
+			return v, nil
+		}
+	}
 	for i, n := 0, itemCount(in); i < n; i++ {
 		it := itemAt(in, i)
 		r, err := call.call(singleItem(it))
@@ -850,7 +1132,9 @@ func fnFilter(c *Context, a []Object) (Object, error) {
 		// (filter-901); a map/array predicate returns the stored value.
 		b, ok := singleBoolean(r)
 		if !ok {
-			return nil, fmt.Errorf("err:XPTY0004: filter predicate must return xs:boolean")
+			if b, err = convertedBoolean(r, "fn:filter"); err != nil {
+				return nil, err
+			}
 		}
 		if b {
 			out = append(out, it)
@@ -874,6 +1158,29 @@ func singleBoolean(o Object) (val, ok bool) {
 		}
 	}
 	return false, false
+}
+
+// convertedBoolean brings the result of a predicate to the xs:boolean its type
+// declares, by the function conversion rules (function coercion, XPath 3.1
+// §3.1.5.3): it is atomized and an xs:untypedAtomic value is cast.
+func convertedBoolean(o Object, fn string) (bool, error) {
+	atoms, err := Atomize(o)
+	if err != nil {
+		return false, err
+	}
+	if len(atoms) == 1 {
+		if at, ok := atoms[0].(*Atomic); ok && at.T == XSuntypedAtomic {
+			c, err := CastTo(at, XSboolean)
+			if err != nil {
+				return false, err
+			}
+			return c.Bool(), nil
+		}
+		if b, ok := singleBoolean(singleItem(atoms[0])); ok {
+			return b, nil
+		}
+	}
+	return false, fmt.Errorf("err:XPTY0004: the predicate of %s must return one xs:boolean", fn)
 }
 
 func fnFoldLeft(c *Context, a []Object) (Object, error) {
@@ -938,13 +1245,13 @@ func fnForEachPair(c *Context, a []Object) (Object, error) {
 // sort is stable.
 func fnSort(c *Context, a []Object) (Object, error) {
 	items := Items(arg(a, 0))
-	var coll func(x, y string) int
-	if len(a) >= 2 && !numIsEmpty(arg(a, 1)) {
-		cf, err := collationArg(arg(a, 1))
-		if err != nil {
-			return nil, err
-		}
-		coll = cf
+	var uri Object
+	if len(a) >= 2 {
+		uri = arg(a, 1)
+	}
+	coll, collKeys, err := sortCollation(c, uri)
+	if err != nil {
+		return nil, err
 	}
 	var keyFn *Function
 	if len(a) >= 3 {
@@ -971,23 +1278,9 @@ func fnSort(c *Context, a []Object) (Object, error) {
 		}
 		keys[i] = atoms
 	}
-	idx := make([]int, len(items))
-	for i := range idx {
-		idx[i] = i
-	}
-	var sortErr error
-	sort.SliceStable(idx, func(i, j int) bool {
-		cmp, err := maKeySeqCompareColl(keys[idx[i]], keys[idx[j]], coll)
-		if err != nil {
-			if sortErr == nil {
-				sortErr = err
-			}
-			return false
-		}
-		return cmp < 0
-	})
-	if sortErr != nil {
-		return nil, sortErr
+	idx, err := sortedPlaces(keys, coll, collKeys)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]Item, len(items))
 	for i, k := range idx {
@@ -1013,10 +1306,10 @@ func math1(f func(float64) float64) coreFunc {
 var mathFuncs = map[string]coreFunc{
 	"pi":    func(c *Context, a []Object) (Object, error) { return NewDouble(math.Pi), nil },
 	"sqrt":  math1(math.Sqrt),
-	"sin":   math1(math.Sin),
-	"cos":   math1(math.Cos),
-	"exp":   math1(exactExp),
-	"log":   math1(math.Log),
+	"sin":   math1(sinOf),
+	"cos":   math1(cosOf),
+	"exp":   math1(expOf),
+	"log":   math1(logOf),
 	"log10": math1(log10),
 	"pow": func(c *Context, a []Object) (Object, error) {
 		if numIsEmpty(arg(a, 0)) {
@@ -1144,9 +1437,12 @@ var mapFuncs = map[string]coreFunc{
 		if len(a) >= 2 {
 			// $options as map(*) — when supplied it must be exactly one map
 			// (map-merge-026: an empty second argument is XPTY0004).
-			opt := mapParam(a, 1)
-			if dv := opt.Get(NewString("duplicates")); len(Items(dv)) > 0 {
-				dup = itemString(firstItem(dv))
+			d, present, err := stringOption(mapParam(a, 1), "duplicates")
+			if err != nil {
+				return nil, err
+			}
+			if present {
+				dup = d
 				switch dup {
 				case "use-first", "use-last", "use-any", "reject", "combine":
 				default:
@@ -1159,7 +1455,8 @@ var mapFuncs = map[string]coreFunc{
 		// the end, with the last key item (as Put replaces it).
 		type combined struct {
 			key   Item
-			items []Item
+			first Object // what the first map has, and
+			items []Item // what the others add
 		}
 		var byKey map[mkey]*combined
 		var gathered []*combined
@@ -1169,9 +1466,9 @@ var mapFuncs = map[string]coreFunc{
 			// that shares all of the first (as map:put's result does).
 			if m, ok := maps[0].(*Map); ok && m.Size() >= callMemoMin && !disableLazy {
 				out, maps = m.share(), maps[1:]
-			} else if last, isMap := maps[1].(*Map); ok && isMap && len(maps) == 2 && dup == "use-first" && last.Size() >= max(callMemoMin, 4*m.Size()) && !disableLazy {
+			} else if last, isMap := maps[1].(*Map); ok && isMap && len(maps) == 2 && (dup == "use-first" || dup == "use-last") && last.Size() >= max(callMemoMin, 4*m.Size()) && !disableLazy {
 				// map:merge((map{...}, $map))
-				return last.behind(m), nil
+				return last.behind(m, dup == "use-last"), nil
 			}
 		}
 		var room []hentry
@@ -1217,7 +1514,7 @@ var mapFuncs = map[string]coreFunc{
 						if byKey == nil {
 							byKey = map[mkey]*combined{}
 						}
-						g = &combined{items: appendItems(nil, has.val)}
+						g = &combined{first: has.val}
 						byKey[slot.k] = g
 						gathered = append(gathered, g)
 					}
@@ -1227,7 +1524,11 @@ var mapFuncs = map[string]coreFunc{
 			}
 		}
 		for _, g := range gathered {
-			out.Put(g.key, FromItems(g.items))
+			if n := itemCount(g.first); n >= growMin && n >= len(g.items) && c != nil {
+				out.Put(g.key, c.ArgStack.Join(nil, g.first, g.items))
+				continue
+			}
+			out.Put(g.key, FromItems(append(appendItems(make([]Item, 0, 1+len(g.items)), g.first), g.items...)))
 		}
 		return out, nil
 	},
@@ -1317,6 +1618,7 @@ var arrayFuncs = map[string]coreFunc{
 		var members []Object
 		for _, it := range arrays {
 			if ar, ok := it.(*Array); ok {
+				checkJoined(len(members) + ar.Size())
 				members = append(members, ar.Members()...)
 			}
 		}

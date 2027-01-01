@@ -2,7 +2,23 @@ package xsd
 
 import (
 	"math/rand"
+	"regexp"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
+	"github.com/tim-riep/go-xslt/internal/xpath"
+)
+
+// The definitions of the lexical spaces the scanners read.
+var (
+	reLanguage = regexp.MustCompile(`^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$`)
+	reNCName   = regexp.MustCompile(`^[` + xpath.NCNameStartClass + `][` + xpath.NCNameCharClass + `]*$`)
+	reName     = regexp.MustCompile(`^[` + xpath.NameStartClass + `][` + xpath.NameCharClass + `]*$`)
+	reNmtoken  = regexp.MustCompile(`^[` + xpath.NameCharClass + `]+$`)
+	reInteger  = regexp.MustCompile(`^[+-]?[0-9]+$`)
+	reDecimal  = regexp.MustCompile(`^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)$`)
+	reDouble   = regexp.MustCompile(`^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
 )
 
 // TestLexScannersMatchRegexps holds the hand-written recognizers in
@@ -20,8 +36,28 @@ func TestLexScannersMatchRegexps(t *testing.T) {
 		if got, want := isDecimalLex(v), reDecimal.MatchString(v); got != want {
 			t.Errorf("isDecimalLex(%q) = %v, regexp says %v", v, got, want)
 		}
-		if got, want := isNCNameLex(v), reNCName.MatchString(v); got != want {
-			t.Errorf("isNCNameLex(%q) = %v, regexp says %v", v, got, want)
+		if got, want := isDoubleLex(v), reDouble.MatchString(v); got != want {
+			t.Errorf("isDoubleLex(%q) = %v, regexp says %v", v, got, want)
+		}
+		if got, want := xpath.IsLanguage(v), reLanguage.MatchString(v); got != want {
+			t.Errorf("IsLanguage(%q) = %v, regexp says %v", v, got, want)
+		}
+		if !utf8.ValidString(v) {
+			// (A regexp reads an octet that is no character as U+FFFD, which is
+			// a name character.)
+			if xmltree.IsNCName(v) || xmltree.IsName(v) || xmltree.IsNmtoken(v) {
+				t.Errorf("%q is taken for a name", v)
+			}
+			return
+		}
+		if got, want := xmltree.IsNCName(v), reNCName.MatchString(v); got != want {
+			t.Errorf("IsNCName(%q) = %v, regexp says %v", v, got, want)
+		}
+		if got, want := xmltree.IsName(v), reName.MatchString(v); got != want {
+			t.Errorf("IsName(%q) = %v, regexp says %v", v, got, want)
+		}
+		if got, want := xmltree.IsNmtoken(v), reNmtoken.MatchString(v); got != want {
+			t.Errorf("IsNmtoken(%q) = %v, regexp says %v", v, got, want)
 		}
 	}
 	var gen func(prefix string, n int)

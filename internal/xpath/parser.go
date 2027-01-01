@@ -30,6 +30,9 @@ type Parsed struct {
 	// are written before the state, which is read first.
 	unionL, unionR *Step
 	unionState     atomic.Int32
+	// nesting is how deep the tree is at most (parser.nesting): what an evaluation
+	// adds to CallDepth.Nesting.
+	nesting int32
 }
 
 // Text returns the original expression source.
@@ -75,20 +78,20 @@ func parseCommon(src string, staticTyping bool) (*Parsed, error) {
 	}
 	defer releaseTokens(tp)
 	toks := *tp
-	p := &parser{toks: toks}
+	p := &parser{toks: toks, src: src}
 	e, err := p.parseExpr()
 	if err != nil {
 		return nil, syntaxError(src, err)
 	}
 	if p.cur().kind != tEOF {
-		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
+		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected %s behind the expression", src, p.found())
 	}
 	if staticTyping {
 		if err := checkStaticEmptyPaths(e); err != nil {
 			return nil, syntaxError(src, err)
 		}
 	}
-	return &Parsed{root: e, text: src}, nil
+	return &Parsed{root: e, text: src, nesting: p.nesting()}, nil
 }
 
 // parseWithSchema is Parse with schema component names resolved through sn —
@@ -105,20 +108,28 @@ func parseWithNames(src string, sn SchemaNameLookup, names *NameUses) (*Parsed, 
 	}
 	defer releaseTokens(tp)
 	toks := *tp
-	p := &parser{toks: toks, schema: sn, names: names}
+	p := &parser{toks: toks, src: src, schema: sn, names: names}
 	e, err := p.parseExpr()
 	if err != nil {
 		return nil, syntaxError(src, err)
 	}
 	if p.cur().kind != tEOF {
-		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected trailing token %q", src, p.cur().text)
+		return nil, fmt.Errorf("xpath %q: err:XPST0003: unexpected %s behind the expression", src, p.found())
 	}
-	return &Parsed{root: e, text: src}, nil
+	var out *Parsed
+	if m := names.memory(); m != nil {
+		out = m.parsed.New()
+	} else {
+		out = new(Parsed)
+	}
+	out.root, out.text, out.nesting = e, src, p.nesting()
+	return out, nil
 }
 
 type parser struct {
 	toks []token
 	pos  int
+	src  string // for the places in messages; may be empty
 	// depth is the nesting of ExprSingle being parsed (parentheses,
 	// arguments, predicates, …), bounded by maxParseDepth.
 	depth int
@@ -136,15 +147,60 @@ type parser struct {
 	schemaWithheld bool
 	// names collects the names the host resolves, for one that asks (names.go).
 	names *NameUses
+	// chain counts the operators applied one after the other to what is on their left
+	// ("1+1+…", "$m?a?b", "$f(1)(2)"): each makes the tree one level deeper, without a
+	// recursion of the parser. deepest and longest are the largest depth and chain met.
+	chain, deepest, longest int
 }
 
-func (p *parser) cur() token        { return p.toks[p.pos] }
-func (p *parser) next() token       { t := p.toks[p.pos]; p.pos++; return t }
-func (p *parser) is(k tokKind) bool { return p.cur().kind == k }
+// maxChain bounds chain: every walk over the tree recurses once per level.
+const maxChain = 50000
+
+// link counts one more operator of a chain.
+func (p *parser) link() error {
+	if p.chain++; p.chain > maxChain {
+		return fmt.Errorf("err:XPDY0130: an expression with more than %d operators in a row", maxChain)
+	}
+	p.longest = max(p.longest, p.chain)
+	return nil
+}
+
+// nesting is how deep the tree of what was parsed is at most.
+func (p *parser) nesting() int32 { return int32(p.deepest + p.longest) }
+
+func (p *parser) cur() token  { return p.toks[p.pos] }
+func (p *parser) next() token { t := p.toks[p.pos]; p.pos++; return t }
+
+// tokenText is a kind of token as a message names it.
+func tokenText(k tokKind) string {
+	switch k {
+	case tLParen:
+		return `"("`
+	case tRParen:
+		return `")"`
+	case tLBracket:
+		return `"["`
+	case tRBracket:
+		return `"]"`
+	case tLBrace:
+		return `"{"`
+	case tRBrace:
+		return `"}"`
+	case tComma:
+		return `","`
+	case tDollar:
+		return "a variable"
+	case tAssign:
+		return `":="`
+	case tNumber:
+		return "a number"
+	}
+	return "a name"
+}
 
 func (p *parser) expect(k tokKind) (token, error) {
 	if p.cur().kind != k {
-		return token{}, fmt.Errorf("expected token %d, got %q", k, p.cur().text)
+		return token{}, fmt.Errorf("expected %s, got %s", tokenText(k), p.found())
 	}
 	return p.next(), nil
 }
@@ -167,7 +223,7 @@ func (p *parser) parseExpr() (Expr, error) {
 		}
 		items = append(items, e)
 	}
-	return &SequenceExpr{Items: items}, nil
+	return &SequenceExpr{Items: items, literals: allLiterals(items)}, nil
 }
 
 // maxParseDepth bounds how deeply expressions may nest. The parser and the
@@ -176,13 +232,18 @@ func (p *parser) parseExpr() (Expr, error) {
 // stack, a fatal error no recover() catches. No real expression comes near.
 const maxParseDepth = 5000
 
+func errParseDepth() error {
+	return fmt.Errorf("err:XPDY0130: expression nested more than %d levels deep", maxParseDepth)
+}
+
 // ExprSingle := ForExpr | LetExpr | QuantifiedExpr | IfExpr | OrExpr
 func (p *parser) parseExprSingle() (Expr, error) {
 	p.depth++
 	if p.depth > maxParseDepth {
 		p.depth--
-		return nil, fmt.Errorf("err:XPDY0130: expression nested more than %d levels deep", maxParseDepth)
+		return nil, errParseDepth()
 	}
+	p.deepest = max(p.deepest, p.depth)
 	e, err := p.parseExprSingleKind()
 	p.depth--
 	return e, err
@@ -236,7 +297,7 @@ func (p *parser) parseBindings(useAssign bool) ([]VarBind, error) {
 			}
 		} else {
 			if !p.isKeyword("in") {
-				return nil, fmt.Errorf("expected 'in', got %q", p.cur().text)
+				return nil, fmt.Errorf("expected 'in', got %s", p.found())
 			}
 			p.next()
 		}
@@ -262,7 +323,7 @@ func (p *parser) parseFor() (Expr, error) {
 		return nil, err
 	}
 	if !p.isKeyword("return") {
-		return nil, fmt.Errorf("expected 'return' in for expression")
+		return nil, fmt.Errorf("expected 'return' in for expression, got %s", p.found())
 	}
 	p.next()
 	body, err := p.parseExprSingle()
@@ -281,7 +342,7 @@ func (p *parser) parseLet() (Expr, error) {
 		return nil, err
 	}
 	if !p.isKeyword("return") {
-		return nil, fmt.Errorf("expected 'return' in let expression")
+		return nil, fmt.Errorf("expected 'return' in let expression, got %s", p.found())
 	}
 	p.next()
 	body, err := p.parseExprSingle()
@@ -301,7 +362,7 @@ func (p *parser) parseQuantified() (Expr, error) {
 		return nil, err
 	}
 	if !p.isKeyword("satisfies") {
-		return nil, fmt.Errorf("expected 'satisfies'")
+		return nil, fmt.Errorf("expected 'satisfies', got %s", p.found())
 	}
 	p.next()
 	test, err := p.parseExprSingle()
@@ -325,7 +386,7 @@ func (p *parser) parseIf() (Expr, error) {
 		return nil, err
 	}
 	if !p.isKeyword("then") {
-		return nil, fmt.Errorf("expected 'then'")
+		return nil, fmt.Errorf("expected 'then', got %s", p.found())
 	}
 	p.next()
 	thenE, err := p.parseExprSingle()
@@ -333,7 +394,7 @@ func (p *parser) parseIf() (Expr, error) {
 		return nil, err
 	}
 	if !p.isKeyword("else") {
-		return nil, fmt.Errorf("expected 'else'")
+		return nil, fmt.Errorf("expected 'else', got %s", p.found())
 	}
 	p.next()
 	elseE, err := p.parseExprSingle()
@@ -344,6 +405,7 @@ func (p *parser) parseIf() (Expr, error) {
 }
 
 func (p *parser) parseOr() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseAnd()
 	if err != nil {
 		return nil, err
@@ -354,12 +416,17 @@ func (p *parser) parseOr() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		left = &BinaryExpr{Op: "or", L: left, R: right}
+		left = p.newBinary("or", left, right)
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
 func (p *parser) parseAnd() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseComparison()
 	if err != nil {
 		return nil, err
@@ -370,8 +437,12 @@ func (p *parser) parseAnd() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		left = &BinaryExpr{Op: "and", L: left, R: right}
+		left = p.newBinary("and", left, right)
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
@@ -417,14 +488,18 @@ func (p *parser) parseComparison() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &CompareExpr{Kind: kind, Op: op, L: left, R: right, genID: isGenerateIDCall(left) && isGenerateIDCall(right) && (op == "=" || op == "!=" || op == "eq" || op == "ne")}, nil
+	c := p.newCompare()
+	c.Kind, c.Op, c.L, c.R = kind, op, left, right
+	c.genID = isGenerateIDCall(left) && isGenerateIDCall(right) && (op == "=" || op == "!=" || op == "eq" || op == "ne")
+	c.numbers = c.ofNumbers()
+	return c, nil
 }
 
 // isGenerateIDCall reports whether e is an unprefixed fn:generate-id call
 // of zero or one argument.
 func isGenerateIDCall(e Expr) bool {
 	fc, ok := e.(*FuncCall)
-	return ok && fc.Prefix == "" && fc.Local == "generate-id" && len(fc.Args) <= 1
+	return ok && fc.Prefix == "" && fc.Local == "generate-id" && (len(fc.Args) == 0 || len(fc.Args) == 1 && !callsOut(fc.Args[0]))
 }
 
 func isValueComp(s string) bool {
@@ -466,12 +541,15 @@ func (p *parser) parseRange() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &RangeExpr{From: left, To: right}, nil
+		r := &RangeExpr{From: left, To: right}
+		r.fixed = fixedRange(r)
+		return r, nil
 	}
 	return left, nil
 }
 
 func (p *parser) parseAdditive() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseMultiplicative()
 	if err != nil {
 		return nil, err
@@ -482,8 +560,12 @@ func (p *parser) parseAdditive() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		left = &BinaryExpr{Op: op, L: left, R: right}
+		left = p.newBinary(op, left, right)
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
@@ -500,6 +582,7 @@ func (p *parser) kwOp(text string) bool {
 }
 
 func (p *parser) parseMultiplicative() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseUnion()
 	if err != nil {
 		return nil, err
@@ -514,12 +597,17 @@ func (p *parser) parseMultiplicative() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		left = &BinaryExpr{Op: op, L: left, R: right}
+		left = p.newBinary(op, left, right)
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
 func (p *parser) parseUnion() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseIntersectExcept()
 	if err != nil {
 		return nil, err
@@ -530,12 +618,17 @@ func (p *parser) parseUnion() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		left = &UnionExpr{L: left, R: right}
+		left = p.newUnion(left, right)
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
 func (p *parser) parseIntersectExcept() (Expr, error) {
+	chain := p.chain
 	left, err := p.parseInstanceof()
 	if err != nil {
 		return nil, err
@@ -547,7 +640,11 @@ func (p *parser) parseIntersectExcept() (Expr, error) {
 			return nil, err
 		}
 		left = &IntersectExceptExpr{Op: op, L: left, R: right}
+		if err := p.link(); err != nil {
+			return nil, err
+		}
 	}
+	p.chain = chain
 	return left, nil
 }
 
@@ -570,7 +667,7 @@ func (p *parser) parseInstanceof() (Expr, error) {
 	if p.kwOp("cast") {
 		p.next()
 		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'cast'")
+			return nil, fmt.Errorf("expected 'as' after 'cast', got %s", p.found())
 		}
 		p.next()
 		st, err := p.parseSingleType()
@@ -582,7 +679,7 @@ func (p *parser) parseInstanceof() (Expr, error) {
 	if p.kwOp("castable") {
 		p.next()
 		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'castable'")
+			return nil, fmt.Errorf("expected 'as' after 'castable', got %s", p.found())
 		}
 		p.next()
 		st, err := p.parseSingleType()
@@ -594,7 +691,7 @@ func (p *parser) parseInstanceof() (Expr, error) {
 	if p.kwOp("treat") {
 		p.next()
 		if !p.isKeyword("as") {
-			return nil, fmt.Errorf("expected 'as' after 'treat'")
+			return nil, fmt.Errorf("expected 'as' after 'treat', got %s", p.found())
 		}
 		p.next()
 		st, err := p.parseSequenceType()
@@ -606,7 +703,7 @@ func (p *parser) parseInstanceof() (Expr, error) {
 	if p.kwOp("instance") {
 		p.next()
 		if !p.isKeyword("of") {
-			return nil, fmt.Errorf("expected 'of' after 'instance'")
+			return nil, fmt.Errorf("expected 'of' after 'instance', got %s", p.found())
 		}
 		p.next()
 		st, err := p.parseSequenceType()
@@ -618,6 +715,10 @@ func (p *parser) parseInstanceof() (Expr, error) {
 	return left, nil
 }
 
+// maxArrowCalls is how many arrows become calls within calls: a longer chain is an
+// ArrowExpr, evaluated step by step, for calls may not nest without bound.
+const maxArrowCalls = 100
+
 func (p *parser) parseArrow() (Expr, error) {
 	left, err := p.parseUnary()
 	if err != nil {
@@ -627,19 +728,20 @@ func (p *parser) parseArrow() (Expr, error) {
 		return left, nil
 	}
 	ar := &ArrowExpr{Base: left}
+	var named []string // the prefixes of the functions named, as written; "$" for others
 	for p.cur().kind == tArrow {
 		p.next()
 		var step ArrowStep
-		named := "$" // the prefix of a function named, as written
+		prefix := "$"
 		switch p.cur().kind {
 		case tName:
 			name := p.next().text
 			if uri, local, ok := parseBracedName(name); ok {
 				step.Pre, step.Name = bracedPrefixForURI(uri), local
-				named = bracedName(name)
+				prefix = bracedName(name)
 			} else {
 				step.Pre, step.Name = splitQName(name)
-				named = step.Pre
+				prefix = step.Pre
 			}
 		case tDollar:
 			p.next()
@@ -648,8 +750,7 @@ func (p *parser) parseArrow() (Expr, error) {
 				return nil, err
 			}
 			pre, loc := splitVarName(vn.text)
-			p.useVar(pre, loc)
-			step.Spec = &VarRef{Prefix: pre, Local: loc}
+			step.Spec = p.useVar(pre, loc)
 		case tLParen:
 			p.next()
 			e, err := p.parseExpr()
@@ -661,17 +762,36 @@ func (p *parser) parseArrow() (Expr, error) {
 			}
 			step.Spec = e
 		default:
-			return nil, fmt.Errorf("expected function specifier after '=>'")
+			return nil, fmt.Errorf("expected function specifier after '=>', got %s", p.found())
 		}
 		args, err := p.parseArgList()
 		if err != nil {
 			return nil, err
 		}
 		step.Args = args
-		if named != "$" {
-			p.useFunc(named, step.Name, len(args)+1)
-		}
 		ar.Steps = append(ar.Steps, step)
+		named = append(named, prefix)
+	}
+	if len(ar.Steps) <= maxArrowCalls {
+		// "$a => f($b)" is f($a, $b), "$a => $f($b)" is $f($a, $b) (XPath 3.1 §3.16).
+		cur := left
+		for i := range ar.Steps {
+			st := &ar.Steps[i]
+			args := p.exprList(append([]Expr{cur}, st.Args...))
+			if named[i] == "$" {
+				cur = &DynCall{Base: st.Spec, Args: args}
+				continue
+			}
+			call := p.newCall(st.Pre, st.Name, args)
+			p.useFunc(named[i], st.Name, len(args), &call.Prefix, nil)
+			cur = call
+		}
+		return cur, nil
+	}
+	for i := range ar.Steps { // (they stay where they are from here on)
+		if st := &ar.Steps[i]; named[i] != "$" {
+			p.useFunc(named[i], st.Name, len(st.Args)+1, &st.Pre, nil)
+		}
 	}
 	return ar, nil
 }
@@ -743,10 +863,12 @@ func (p *parser) parsePath() (Expr, error) {
 
 func (p *parser) parseLocationPath() (Expr, error) {
 	// Most paths have one step: the room for it comes with the path.
-	one := &struct {
-		PathExpr
-		first [1]*Step
-	}{}
+	var one *onePath
+	if m := p.names.memory(); m != nil {
+		one = m.paths.New()
+	} else {
+		one = new(onePath)
+	}
 	path := &one.PathExpr
 	path.Steps = one.first[:0]
 	switch p.cur().kind {
@@ -764,12 +886,12 @@ func (p *parser) parseLocationPath() (Expr, error) {
 	case tSlashSlash:
 		p.next()
 		path.Absolute = true
-		dos := descendantOrSelfStep()
+		dos := p.newNodeStep("descendant-or-self")
 		path.Steps = append(path.Steps, dos)
 		if err := p.parseSteps(path); err != nil {
 			return nil, err
 		}
-		fuseSlashSlash(dos, path.Steps[1])
+		p.fuseSlashSlash(dos, path.Steps[1])
 	default:
 		if err := p.parseSteps(path); err != nil {
 			return nil, err
@@ -780,6 +902,8 @@ func (p *parser) parseLocationPath() (Expr, error) {
 
 // parseRelativeInto consumes '/'/'//' separators and following steps into path.
 func (p *parser) parseRelativeInto(path *PathExpr) error {
+	var few [6]*Step
+	steps := few[:0]
 	for {
 		switch p.cur().kind {
 		case tSlash:
@@ -788,18 +912,31 @@ func (p *parser) parseRelativeInto(path *PathExpr) error {
 			if err != nil {
 				return err
 			}
-			path.Steps = append(path.Steps, step)
+			steps = append(steps, step)
 		case tSlashSlash:
 			p.next()
-			dos := descendantOrSelfStep()
-			path.Steps = append(path.Steps, dos)
+			dos := p.newNodeStep("descendant-or-self")
+			steps = append(steps, dos)
 			step, err := p.parseStep()
 			if err != nil {
 				return err
 			}
-			fuseSlashSlash(dos, step)
-			path.Steps = append(path.Steps, step)
+			p.fuseSlashSlash(dos, step)
+			steps = append(steps, step)
 		default:
+			if len(steps) == 0 {
+				return nil
+			}
+			n := len(path.Steps)
+			var all []*Step
+			if m := p.names.memory(); m != nil {
+				all = m.lists.List(n + len(steps))
+			} else {
+				all = make([]*Step, n+len(steps))
+			}
+			copy(all, path.Steps)
+			copy(all[n:], steps)
+			path.Steps = all
 			return nil
 		}
 	}
@@ -829,7 +966,7 @@ func (p *parser) parseSteps(path *PathExpr) error {
 // well-known boolean functions — with no position()/last() call anywhere
 // inside it, nested predicates included. Anything else is left unfused and
 // evaluated as the two literal steps, exactly as before.
-func fuseSlashSlash(dos, next *Step) {
+func (p *parser) fuseSlashSlash(dos, next *Step) {
 	if next == nil || next.Postfix != nil || next.Axis != "child" {
 		return
 	}
@@ -838,7 +975,11 @@ func fuseSlashSlash(dos, next *Step) {
 			return
 		}
 	}
-	dos.Fuse = &Step{Axis: "descendant", Test: next.Test, Preds: next.Preds}
+	dos.Fuse = p.newStep("descendant")
+	dos.Fuse.Test, dos.Fuse.Preds = next.Test, next.Preds
+	if p.names != nil && next.Test.Prefix != "" {
+		p.names.List = append(p.names.List, NameUse{Kind: UsePrefix, Prefix: next.Test.Prefix, test: &dos.Fuse.Test})
+	}
 }
 
 func focusFreeBoolean(e Expr) bool {
@@ -879,8 +1020,11 @@ func booleanOrNodes(e Expr) bool {
 	return false
 }
 
-func descendantOrSelfStep() *Step {
-	return &Step{Axis: "descendant-or-self", Test: NodeTest{Kind: testNode}}
+// newNodeStep returns the step axis::node() of an abbreviation.
+func (p *parser) newNodeStep(axis string) *Step {
+	st := p.newStep(axis)
+	st.Test.Kind = testNode
+	return st
 }
 
 func (p *parser) parseStep() (*Step, error) {
@@ -893,10 +1037,10 @@ func (p *parser) parseStep() (*Step, error) {
 	switch p.cur().kind {
 	case tDot:
 		p.next()
-		abbrev = &Step{Axis: "self", Test: NodeTest{Kind: testNode}}
+		abbrev = p.newNodeStep("self")
 	case tDotDot:
 		p.next()
-		abbrev = &Step{Axis: "parent", Test: NodeTest{Kind: testNode}}
+		abbrev = p.newNodeStep("parent")
 	}
 	if abbrev != nil {
 		for p.cur().kind == tLBracket {
@@ -919,7 +1063,7 @@ func (p *parser) parseStep() (*Step, error) {
 		return &Step{Postfix: e}, nil
 	}
 
-	step := &Step{Axis: "child"}
+	step := p.newStep("child")
 	explicitAxis := true
 	if p.cur().kind == tAt {
 		p.next()
@@ -935,11 +1079,16 @@ func (p *parser) parseStep() (*Step, error) {
 	}
 	step.AxisExplicit = explicitAxis
 
+	at := p.pos
 	test, err := p.parseNodeTest()
 	if err != nil {
+		if !explicitAxis && p.pos == at {
+			err = fmt.Errorf("expected an expression, got %s", p.found()) // nothing begins here
+		}
 		return nil, err
 	}
 	step.Test = test
+	p.inStep(step)
 	// XPath 3.0 §3.3.5 abbreviated syntax: with no axis, an attribute()/
 	// schema-attribute() test selects on the attribute axis and a
 	// namespace-node() test on the namespace axis (Axes113: /*/namespace-node()).
@@ -1012,7 +1161,7 @@ func (p *parser) parseNodeTest() (NodeTest, error) {
 		}
 		return NodeTest{Kind: testName, Prefix: prefix, Local: local}, nil
 	}
-	return NodeTest{}, fmt.Errorf("expected node test, got %q", p.cur().text)
+	return NodeTest{}, fmt.Errorf("expected a node test, got %s", p.found())
 }
 
 func isKindTestName(name string) bool {
@@ -1052,6 +1201,13 @@ func (p *parser) parseKindTest() (NodeTest, error) {
 			// (error-0340c).
 			if isName && strings.Contains(nt.PITarget, ":") {
 				return NodeTest{}, fmt.Errorf("err:XPST0003: %q is not a valid processing-instruction target", nt.PITarget)
+			}
+			// The literal form is normalized first (XPath 3.1 §3.3.2.2).
+			if !isName {
+				nt.PITarget = strings.Join(xmltree.Fields(nt.PITarget), " ")
+				if !xmltree.IsNCName(nt.PITarget) {
+					return NodeTest{}, fmt.Errorf("err:XPTY0004: %q is not the name of a processing instruction", nt.PITarget)
+				}
 			}
 		}
 	case "element":
@@ -1119,11 +1275,13 @@ func (p *parser) parseElemAttrTestBody(nt *NodeTest) error {
 			nt.Prefix, nt.Local = prefix, local
 			p.usePrefix(prefix)
 		}
+	} else {
+		return fmt.Errorf("err:XPST0003: expected a name or \"*\", got %s", p.found())
 	}
 	if p.cur().kind == tComma {
 		p.next()
 		if p.cur().kind != tName {
-			return fmt.Errorf("err:XPST0003: expected a type name, got %q", p.cur().text)
+			return fmt.Errorf("err:XPST0003: expected a type name, got %s", p.found())
 		} else {
 			nt.TypeName = p.next().text
 			if isXSDName(nt.TypeName) && !kindTestTypeKnown(localOfEQName(nt.TypeName)) {
@@ -1143,6 +1301,9 @@ func (p *parser) parseElemAttrTestBody(nt *NodeTest) error {
 				if st, ok := p.schema.LookupSchemaType(nt.TypeName); ok {
 					nt.SchemaType = &st
 				}
+			}
+			if nt.SchemaType == nil && !isXSDName(nt.TypeName) {
+				p.useType(nt.TypeName, UseNodeType)
 			}
 		}
 		if p.cur().kind == tQuestion {
@@ -1257,6 +1418,7 @@ func (p *parser) parsePredicate() (Expr, error) {
 
 // parseFilter := PrimaryExpr (Predicate | Lookup | ArgumentList)*
 func (p *parser) parseFilter() (Expr, error) {
+	chain := p.chain
 	var prim Expr
 	if p.cur().kind == tQuestion {
 		// UnaryLookup "?key" — operates on the context item (".?key").
@@ -1274,6 +1436,11 @@ func (p *parser) parseFilter() (Expr, error) {
 			pred, err := p.parsePredicate()
 			if err != nil {
 				return nil, err
+			}
+			if f, ok := prim.(*FilterExpr); ok {
+				// $x[a][b]: one filter with both, applied one after the other.
+				f.Preds = append(f.Preds, pred)
+				continue
 			}
 			prim = &FilterExpr{Primary: prim, Preds: []Expr{pred}}
 		case tQuestion:
@@ -1297,7 +1464,7 @@ func (p *parser) parseFilter() (Expr, error) {
 				// KeySpecifier admits only an IntegerLiteral — ?1.0 / ?2.2 is
 				// a grammar error (Lookup-018, UnaryLookup-018/047).
 				if strings.ContainsAny(p.cur().text, ".eE") {
-					return nil, fmt.Errorf("err:XPST0003: lookup key must be an integer literal, got %q", p.cur().text)
+					return nil, fmt.Errorf("err:XPST0003: lookup key must be an integer literal, got %s", p.found())
 				}
 				f, _ := strconv.ParseFloat(p.next().text, 64)
 				lk.Key = &LiteralExpr{Val: f}
@@ -1308,6 +1475,9 @@ func (p *parser) parseFilter() (Expr, error) {
 				if p.cur().kind == tRParen {
 					p.next()
 					lk.Key = &SequenceExpr{}
+					if err := p.link(); err != nil {
+						return nil, err
+					}
 					prim = lk
 					continue
 				}
@@ -1320,7 +1490,10 @@ func (p *parser) parseFilter() (Expr, error) {
 				}
 				lk.Key = e
 			default:
-				return nil, fmt.Errorf("expected lookup key after '?', got %q", p.cur().text)
+				return nil, fmt.Errorf("expected lookup key after '?', got %s", p.found())
+			}
+			if err := p.link(); err != nil {
+				return nil, err
 			}
 			prim = lk
 		case tLParen:
@@ -1328,8 +1501,12 @@ func (p *parser) parseFilter() (Expr, error) {
 			if err != nil {
 				return nil, err
 			}
+			if err := p.link(); err != nil {
+				return nil, err
+			}
 			prim = &DynCall{Base: prim, Args: args}
 		default:
+			p.chain = chain
 			return prim, nil
 		}
 	}
@@ -1340,7 +1517,8 @@ func (p *parser) parseArgList() ([]Expr, error) {
 	if _, err := p.expect(tLParen); err != nil {
 		return nil, err
 	}
-	var args []Expr
+	var few [4]Expr
+	args := few[:0]
 	if p.cur().kind != tRParen {
 		for {
 			// ArgumentPlaceholder "?" (partial application)
@@ -1363,7 +1541,7 @@ func (p *parser) parseArgList() ([]Expr, error) {
 	if _, err := p.expect(tRParen); err != nil {
 		return nil, err
 	}
-	return args, nil
+	return p.exprList(args), nil
 }
 
 // parseMapConstructor parses: map { key : value (, ...)? }
@@ -1380,7 +1558,7 @@ func (p *parser) parseMapConstructor() (Expr, error) {
 				return nil, err
 			}
 			if p.cur().kind != tColon {
-				return nil, fmt.Errorf("expected ':' in map entry, got %q", p.cur().text)
+				return nil, fmt.Errorf("expected ':' in map entry, got %s", p.found())
 			}
 			p.next()
 			v, err := p.parseExprSingle()
@@ -1512,6 +1690,8 @@ func (p *parser) parseInlineFunction() (Expr, error) {
 		fn.Body = &SequenceExpr{}
 		return fn, nil
 	}
+	deepest, longest := p.deepest, p.longest
+	p.deepest, p.longest = p.depth, p.chain
 	body, err := p.parseExpr()
 	if err != nil {
 		return nil, err
@@ -1520,7 +1700,8 @@ func (p *parser) parseInlineFunction() (Expr, error) {
 		return nil, err
 	}
 	p.unbind(outer)
-	fn.Body = body
+	fn.Body, fn.nesting = body, p.nesting()-int32(p.depth+p.chain)
+	p.deepest, p.longest = max(p.deepest, deepest), max(p.longest, longest)
 	return fn, nil
 }
 
@@ -1565,9 +1746,9 @@ func (p *parser) parsePrimary() (Expr, error) {
 		}
 		return e, nil
 	case tLiteral:
-		return &LiteralExpr{Val: p.next().text}, nil
+		return p.newLiteral(p.next().text), nil
 	case tNumber:
-		return &LiteralExpr{Val: numericLiteral(p.next().text)}, nil
+		return p.newLiteral(numericLiteral(p.next().text)), nil
 	case tDollar:
 		p.next()
 		name, err := p.expect(tName)
@@ -1575,8 +1756,7 @@ func (p *parser) parsePrimary() (Expr, error) {
 			return nil, err
 		}
 		prefix, local := splitVarName(name.text)
-		p.useVar(prefix, local)
-		return &VarRef{Prefix: prefix, Local: local}, nil
+		return p.useVar(prefix, local), nil
 	case tName:
 		name := p.next().text
 		// NamedFunctionRef: EQName "#" IntegerLiteral
@@ -1596,32 +1776,34 @@ func (p *parser) parsePrimary() (Expr, error) {
 				return nil, fmt.Errorf("err:FOAR0002: function arity %s is out of range", arity.text)
 			}
 			if uri, local, ok := parseBracedName(name); ok {
-				p.useFunc(bracedName(name), local, n)
+				p.useFunc(bracedName(name), local, n, nil, nil)
 				return &NamedFuncRef{URI: uri, Local: local, Arity: n}, nil
 			}
 			prefix, local := splitQName(name)
 			if prefix == "" && reservedFunctionNames[local] {
 				return nil, fmt.Errorf("err:XPST0003: %q is a reserved function name", local)
 			}
-			p.useFunc(prefix, local, n)
-			return &NamedFuncRef{Prefix: prefix, Local: local, Arity: n}, nil
+			ref := &NamedFuncRef{Prefix: prefix, Local: local, Arity: n}
+			p.useFunc(prefix, local, n, nil, &ref.URI)
+			return ref, nil
 		}
 		args, err := p.parseArgList()
 		if err != nil {
 			return nil, err
 		}
 		if uri, local, ok := parseBracedName(name); ok {
-			p.useFunc(bracedName(name), local, len(args))
-			return newFuncCall(bracedPrefixForURI(uri), local, args), nil
+			p.useFunc(bracedName(name), local, len(args), nil, nil)
+			return p.newCall(bracedPrefixForURI(uri), local, args), nil
 		}
 		prefix, local := splitQName(name)
 		if prefix == "" && reservedFunctionNames[local] {
 			return nil, fmt.Errorf("err:XPST0003: %q is a reserved function name", local)
 		}
-		p.useFunc(prefix, local, len(args))
-		return newFuncCall(prefix, local, args), nil
+		call := p.newCall(prefix, local, args)
+		p.useFunc(prefix, local, len(args), &call.Prefix, nil)
+		return call, nil
 	}
-	return nil, fmt.Errorf("expected primary expression, got %q", p.cur().text)
+	return nil, fmt.Errorf("expected an expression, got %s", p.found())
 }
 
 // numericLiteral classifies a numeric literal token into a typed atomic.
@@ -1723,10 +1905,13 @@ func splitQName(s string) (prefix, local string) {
 // splitVarName splits a variable name token. A braced EQName $Q{uri}local is
 // carried as the pseudo-prefix "Q{uri}" (URI whitespace already collapsed by
 // parseBracedName) so that varKey binds it by expanded name — $Q{ urn:x }v and
-// $Q{urn:x}v are the same variable, and $Q{}v is plain $v (eqname-024/025/
-// 032/033).
+// $Q{urn:x}v are the same variable. $Q{}v is $v (eqname-024/025/032/033): the names
+// of variables have no default namespace.
 func splitVarName(s string) (prefix, local string) {
 	if uri, l, ok := parseBracedName(s); ok {
+		if uri == "" {
+			return "", l
+		}
 		return "Q{" + uri + "}", l
 	}
 	return splitQName(s)
@@ -1743,8 +1928,12 @@ var reservedFunctionNames = map[string]bool{
 }
 
 // bracedPrefixForURI maps a Q{uri}local function namespace to the prefix token
-// dispatchFunc keys on (fn/math/map/array/xs); unknown URIs pass through.
+// dispatchFunc keys on (fn/math/map/array/xs); unknown URIs pass through. Q{}name is in
+// no namespace, where the only functions are the constructors of imported types.
 func bracedPrefixForURI(uri string) string {
+	if uri == "" {
+		return "Q{}"
+	}
 	if tok, ok := dispatchTokenForNS(uri); ok {
 		return tok
 	}

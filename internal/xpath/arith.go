@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -20,7 +21,7 @@ func unaryArith(ctx *Context, o Object, negate bool) (Object, error) {
 		return nil, err
 	}
 	if a == nil {
-		return emptySeq, nil
+		return noOperand(ctx), nil
 	}
 	if !a.IsNumeric() {
 		return nil, fmt.Errorf("err:XPTY0004: %s is not a valid operand for a unary operator", a.T)
@@ -45,20 +46,35 @@ func unaryArith(ctx *Context, o Object, negate bool) (Object, error) {
 	return NewDouble(-a.Float()), nil
 }
 
+// noOperand is the result where an operand is the empty sequence: empty as well,
+// NaN in 1.0 compatibility mode (XPath 3.1 §3.5).
+func noOperand(ctx *Context) Object {
+	if ctx != nil && ctx.BC10 {
+		return NewDouble(math.NaN())
+	}
+	return emptySeq
+}
+
 // evalArith evaluates a binary arithmetic operator with XPath 2.0/3.1 typing:
 // numeric type promotion (integer → decimal → double) and date/time/duration
 // arithmetic. Empty operand → empty sequence.
 func evalArith(ctx *Context, op string, l, r Object) (Object, error) {
 	la, err := arithOperand(ctx, l)
 	if err != nil {
+		if besideNothing(err, r) {
+			return emptySeq, nil
+		}
 		return nil, err
 	}
 	ra, err := arithOperand(ctx, r)
 	if err != nil {
+		if la == nil && besideNothing(err, l) {
+			return emptySeq, nil
+		}
 		return nil, err
 	}
 	if la == nil || ra == nil {
-		return emptySeq, nil
+		return noOperand(ctx), nil
 	}
 
 	if la.IsNumeric() && ra.IsNumeric() {
@@ -72,10 +88,22 @@ func evalArith(ctx *Context, op string, l, r Object) (Object, error) {
 	// operand is empty, which makes the result empty first.
 	for _, a := range [2]*Atomic{la, ra} {
 		if !a.IsNumeric() && !isDateTimeType(a.T) && !isDurationType(a.T) {
-			return nil, fmt.Errorf("err:XPTY0004: %s is not a valid arithmetic operand", a.T)
+			return nil, fmt.Errorf("err:XPTY0004: %s is no operand of %s: %s%s", a.T, op, ShortText(a.Lexical()), joinHint(op, a))
 		}
 	}
 	return dateDurationArith(op, la, ra)
+}
+
+// besideNothing: err is a text that is no number, and the other operand is empty.
+// The result is the empty sequence then, for the text need not be looked at
+// (XPath 3.1 §3.5): `discount * price` without a discount is
+// no error where the price is "n/a".
+func besideNothing(err error, other Object) bool {
+	if !strings.Contains(err.Error(), "FORG0001") {
+		return false
+	}
+	_, n, e := atomizeOperand(other)
+	return e == nil && n == 0
 }
 
 // arithOperand atomizes a value to a single atomic (untyped → double), or nil
@@ -112,14 +140,12 @@ func arithOperand(ctx *Context, o Object) (*Atomic, error) {
 	return a, nil
 }
 
-// bc10ArithOperand implements XPath 1.0's number() conversion for an
-// arithmetic operand under XSLT's own backwards-compatible processing: only
-// the FIRST item of a multi-item operand participates — no cardinality
-// error (backwards-024's "1 + (6 to 10)" takes 6) — and a value that does
-// not convert to a number is NaN, never an error (backwards-023's empty
-// operand, backwards-025's xs:boolean, backwards-026's non-numeric string
-// all participate in "+" without error). The result is unconditionally
-// xs:double, matching 1.0's one numeric type (backwards-027).
+// bc10ArithOperand implements the conversion of an arithmetic operand in XPath
+// 1.0 compatibility mode (XPath 3.1 §3.5): of several items the first takes
+// part (backwards-024's "1 + (6 to 10)" takes 6), and a boolean, string,
+// untyped or numeric value becomes an xs:double, NaN if it is no number
+// (backwards-023/025/026/027). A date, time or duration stays what it is, so
+// that arithmetic with them works as it always does. Nil is the empty sequence.
 func bc10ArithOperand(o Object) (*Atomic, error) {
 	// The usual operands, without the one-item slice Atomize builds: an
 	// atomic value (position(), a literal, an arithmetic result) is its own
@@ -127,13 +153,13 @@ func bc10ArithOperand(o Object) (*Atomic, error) {
 	// does. Anything else takes the general way below.
 	switch v := o.(type) {
 	case *Atomic:
-		return NewDouble(ToNumber(v)), nil
+		return bc10Converted(v), nil
 	case NodeSet:
 		if a, n, err := atomizeOneNodes(v); err == nil && n < 2 {
 			if n == 0 {
-				return NewDouble(math.NaN()), nil
+				return nil, nil
 			}
-			return NewDouble(ToNumber(a)), nil
+			return bc10Converted(a), nil
 		}
 	}
 	items, err := Atomize(o)
@@ -143,9 +169,17 @@ func bc10ArithOperand(o Object) (*Atomic, error) {
 		return nil, err
 	}
 	if len(items) == 0 {
-		return NewDouble(math.NaN()), nil
+		return nil, nil
 	}
-	return NewDouble(ToNumber(items[0])), nil
+	return bc10Converted(items[0]), nil
+}
+
+// bc10Converted is one atomized operand of bc10ArithOperand.
+func bc10Converted(it Item) *Atomic {
+	if a, ok := it.(*Atomic); ok && !a.IsNumeric() && a.T != XSuntypedAtomic && a.T != XSboolean && !isStringType(a.T) {
+		return a
+	}
+	return NewDouble(ToNumber(it))
 }
 
 func numericArith(op string, a, b *Atomic) (Object, error) {
@@ -214,6 +248,9 @@ func integerArith(op string, a, b *big.Int) (Object, error) {
 	case "-":
 		return NewIntegerBig(z.Sub(a, b)), nil
 	case "*":
+		if a.BitLen()+b.BitLen() > maxNumberBits {
+			return nil, errNumberTooLong
+		}
 		return NewIntegerBig(z.Mul(a, b)), nil
 	case "idiv":
 		if b.Sign() == 0 {
@@ -280,6 +317,9 @@ func decOperand(a *Atomic) (m int64, s int, ok bool) {
 }
 
 func decimalArith(op string, a, b *big.Rat) (Object, error) {
+	if ratBits(a)+ratBits(b) > maxNumberBits/16 {
+		return nil, errNumberTooLong // (the sum or quotient of two fractions is as long as the product)
+	}
 	z := new(big.Rat)
 	switch op {
 	case "+":
@@ -402,6 +442,15 @@ func dateDurationArith(op string, a, b *Atomic) (Object, error) {
 			// duration div duration → xs:decimal ratio (same duration subtype),
 			// computed EXACTLY: a float64 quotient rounded back to a decimal
 			// misses the 16th digit (op-divide-dayTimeDuration-by-dTD-1).
+			ma, mb := float64(a.durv().Months), float64(b.durv().Months)
+			if dt {
+				ma, mb = a.durv().Secs, b.durv().Secs
+			}
+			if mb != 0 && math.Abs(ma) < 1<<53 && math.Abs(mb) < 1<<53 && ma == math.Trunc(ma) && mb == math.Trunc(mb) {
+				if q, ok := intDivFast(int64(ma), int64(mb)); ok {
+					return q, nil
+				}
+			}
 			var num, den *big.Rat
 			if ym {
 				num, den = new(big.Rat).SetInt64(int64(a.durv().Months)), new(big.Rat).SetInt64(int64(b.durv().Months))
@@ -441,7 +490,7 @@ func dateDurationArith(op string, a, b *Atomic) (Object, error) {
 		// number * duration (multiplication is commutative).
 		return scaleDuration(b, a.Float(), false)
 	}
-	return nil, fmt.Errorf("err:XPTY0004: invalid operand types for %q", op)
+	return nil, fmt.Errorf("err:XPTY0004: there is no operation %s %s %s", a.T, op, b.T)
 }
 
 // scaleDuration multiplies a duration by a factor. A month count is rounded
@@ -476,7 +525,7 @@ func scaleDuration(d *Atomic, f float64, divide bool) (Object, error) {
 // durationResult is the duration of so many months and seconds, or FODT0002
 // when it is beyond what the engine can represent and write (F&O 3.1 §9.7.1).
 func durationResult(t AtomType, months, secs float64) (Object, error) {
-	if math.Abs(months) > 1e15 || math.Abs(secs) >= 1<<63 {
+	if math.Abs(months) > min(1e15, math.MaxInt) || math.Abs(secs) >= 1<<63 {
 		return nil, fmt.Errorf("err:FODT0002: duration arithmetic overflow")
 	}
 	if months == 0 {
@@ -520,7 +569,7 @@ func addDurationToDate(d *Atomic, dur *Atomic, subtract bool) (Object, error) {
 	// F&O 3.1 §9.1.1: FODT0001 for a result beyond the years the engine has
 	// (the nine digits of buildTime). The bounds here keep the arithmetic
 	// from wrapping before that is asked.
-	if months > 1e11 || months < -1e11 || math.Abs(secs) > 1e17 {
+	if int64(months) > 1e11 || int64(months) < -1e11 || math.Abs(secs) > 1e17 {
 		return nil, fmt.Errorf("err:FODT0001: date/time arithmetic overflow")
 	}
 	if months != 0 {
@@ -529,9 +578,9 @@ func addDurationToDate(d *Atomic, dur *Atomic, subtract bool) (Object, error) {
 		// (2000-02-29 − P1Y = 1999-02-28, op-subtract-yearMonthDuration-
 		// from-date-2/3), which Go's AddDate would not do.
 		y, m, day := tm.Date()
-		total := int(m) - 1 + months
-		y += total / 12
-		mo := total % 12
+		total := int64(m) - 1 + int64(months)
+		y += int(total / 12)
+		mo := int(total % 12)
 		if mo < 0 {
 			mo += 12
 			y--
@@ -552,7 +601,7 @@ func addDurationToDate(d *Atomic, dur *Atomic, subtract bool) (Object, error) {
 			whole %= 86400
 		}
 		if days := whole / 86400; days > 1e5 || days < -1e5 {
-			tm, whole = tm.AddDate(0, 0, int(days)), whole%86400
+			tm, whole = time.Unix(tm.Unix()+whole, int64(tm.Nanosecond())).In(tm.Location()), 0
 		}
 		tm = tm.Add(time.Duration(whole)*time.Second + time.Duration(ns))
 	}

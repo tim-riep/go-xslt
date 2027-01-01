@@ -1,8 +1,8 @@
 # XSLT 3.0 (`xslt30-test`): failing cases
 
-Default mode (basic processor): 8,641 of 8,647 pass, 6 fail. Combined mode
+Default mode (basic processor): 8,643 of 8,647 pass, 4 fail. Combined mode
 (`XSLT30_FULL=1`, adding streaming, schema awareness and backwards
-compatibility): 12,300 of 12,317 pass, 17 fail: the 6 below plus 11
+compatibility): 12,302 of 12,317 pass, 15 fail: the 4 below plus 11
 combined-only cases. Measured offline.
 
 ## Default mode (also failing in combined mode)
@@ -24,15 +24,6 @@ implement it.
 The case compares `current-dateTime()` with 2026-12-23T13:13:00 and expects
 that moment to lie in the future. It passed until then; no processor with a
 correct clock can pass it now.
-
-### `copy-1220`, `copy-1221`
-**Status:** Accepted (contradicts the REC in the first assertion).
-`<a xmlns:a="…">` is copied into `<doc xmlns="http://www.out.com/">`, and the
-suite expects the copy to have no default namespace. XSLT 3.0 §5.7.1 says that
-the children of a new element inherit its namespaces, the default one
-included, unless inherit-namespaces="no" was given (a prefixed element name
-does not stand against it). go-xslt lets `a` inherit it, so neither case can
-pass.
 
 ## Combined mode only
 

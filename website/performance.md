@@ -156,7 +156,7 @@ libxslt's time to where it is now:
   for a transform made of function calls).
 
 - a seventh round, with a committed A/B harness (`scripts/perfab`) that
-  runs 25 workloads on two builds — timed, and counted in instructions
+  runs 29 workloads on two builds — timed, and counted in instructions
   under cachegrind where the machine is too noisy to time — and passes a
   change only if no workload gets slower, bigger or different: `xsl:number` builds one evaluation
   context per numbering instead of one per candidate node (numbering 2,000
@@ -2205,8 +2205,245 @@ libxslt's time to where it is now:
 - a forty-ninth round compared arithmetic on dates, times and durations,
   strings, URIs, numbers and `fn:serialize` with another processor. It is about
   results alone.
+- a fiftieth round read the conformance cases that were accepted as failures
+  again, against the texts of the W3C, and corrected what turned out to be ours.
+  It is about results alone.
+- a fifty-first round gave every error in a schema the name of the rule it
+  breaks and its place, with the document where a schema has several. It is
+  about error messages alone.
+- a fifty-second round replaced the six scanners that looked for declarations in
+  a DTD by one reader that checks all of its grammar, and the way entities are
+  put in. It is about results; documents without a DTD cost what they did.
+- a fifty-third round compared random stylesheets with another processor: names of
+  constructed elements and attributes have their namespace nodes, prefixes are
+  kept where they can be, what `inherit-namespaces="no"` and
+  `copy-namespaces="no"` keep out is what the specification says, and patterns
+  with a self or descendant step and several predicates match what they should. It
+  is about results alone.
+- a fifty-fourth round did the same with the instructions: a local variable no
+  longer hides one of the same name behind the end of the instruction it is
+  declared in, `lang` of `xsl:sort` sorts as the language does, sort and merge keys
+  without a value come first, and `xsl:on-empty` is evaluated only where it is
+  used. It is about results; the names are settled when the stylesheet is
+  compiled.
+- a fifty-fifth round compared streamed runs with runs over the whole document,
+  on 400,000 random stylesheets: a pattern of `group-starting-with` that counts
+  (`rec[1]`), an accumulator that reads another one or whose rules look at the
+  content of a node, and white space that `xsl:strip-space` removes gave other
+  results when streamed. A streamable mode that has a name, and calls of
+  stylesheet functions that are streamable, now run in bounded memory too.
+- a fifty-sixth round added library packages to the public interface
+  (`Request.Packages`, `--package`) and gave the components declared in an
+  `xsl:override` the visibility they state.
+- a fifty-seventh round compared 600 random package graphs with another
+  processor and gave every `xsl:use-package` a copy of the package of its own: a
+  package reached on two ways, overridden on one of them, and modes of one name
+  in two packages were mixed up. Global variables, keys and accumulators no
+  longer see anything of the code that asks for them first: a local variable of
+  the caller could take the place of a global one.
+- a fifty-eighth round read `xsl:evaluate` and `fn:transform` against the text of
+  their specifications and compared 1,500 calls with another processor. The
+  static errors of an expression are reported although the part in question is
+  never evaluated, the variables and functions of the stylesheet that are not
+  public stay hidden, `fn:transform` checks its options and takes packages, and an
+  atomic context item is refused by every function that asks for a node.
+- a fifty-ninth round asked what a service leaves behind that validates or
+  transforms many small documents with something compiled once. The nodes of a
+  document that nobody keeps now serve the next one, and so do the maps and stacks
+  of a validation: 200 validations of a 50 KB document take 78 ms instead of
+  247 ms and leave 1 MB of garbage instead of 118 MB; 200 transformations of it
+  take 15 % less time and leave 138 MB instead of 245 MB. And `EvalXPath` got the
+  indexes the stylesheets have had for long: `//a[@id = //a/@ref]` on 2,000
+  elements took 1.6 seconds and now takes 4 ms.
+- a sixtieth round went on with the garbage of a transformation. A literal result
+  element is one allocation with its attributes, the serializer's buffers serve
+  the next text, only the winning template rule is looked for where no
+  `xsl:next-match` asks for the others, and a prefixed name is put together once.
+  A validator of business rules leaves 35 % fewer objects and executes 7 % fewer
+  instructions, an HTML page 42 % and 7 %.
+- a sixty-first and a sixty-second round measured every kind of expression with
+  1,000, 4,000 and 16,000 items and corrected what the W3C text asks of static
+  declarations. A running total, `sum($x[position() <= $i])`, a count of
+  `preceding::*` and `//a[$n]` in a loop took time that grew with the square of
+  the number: 3, 17 and 10 seconds for 16,000 nodes, now 4 to 5 ms each.
+- a sixty-third round took the next forms from the same list. What a loop looks
+  up by order (`$rates[@from le $day][last()]`, `count(//a[@k lt $x])`, `max($i[. le
+  $q])`) is found by halving where the values rise, or are sorted once: 8 ms in
+  place of 3 s and more for 16,000 lookups among 16,000 items. The same holds for comparisons
+  joined by `or`, for `$n | $x` with a long `$n`, for `position() = ($a, $b)`, for a
+  list with a declared type that grows by one item per step, and for the test
+  that no two results have one name. A filter stops at the item that `[1]`, `[n]`
+  or `[last()]` behind it asks for.
+- a sixty-fourth round makes calls in tail position in place: a function or a named
+  template that calls itself as the last thing it does, and `xsl:apply-templates
+  select="following-sibling::*[1]"` as the last instruction of a rule, no longer
+  need a deeper stack with every step. They used to stop at 10,000 levels; now the
+  step budget is the only limit, and such a loop takes 6 % fewer instructions.
+  A schema with deeply nested groups or long chains of extensions compiles in time
+  that grows with its size: 500 nested groups in 0.04 s in place of 6 s, a chain of
+  250 extensions in 1.4 s in place of 37 s.
+- a sixty-fifth round compared what is accepted and what it means: the XML reader
+  with a second parser on mutated documents (line ends in attributes, comments and
+  processing instructions, an empty CDATA section, names such as `p:-b`), mutated
+  expressions and match patterns with another processor, and match patterns with
+  the definition in the specification itself, on 180,000 random patterns:
+  `(a | b)/c`, `/(a)[1]`, `$v/(a)`, `self::node()` and patterns with `except` now
+  match exactly the nodes they should. Syntax errors in expressions say what was
+  found and what was expected.
+- a sixty-sixth round takes the garbage out of nested string functions
+  (`concat(upper-case(substring($s, 1, 1)), …)`) and of calls of `key()`: half the
+  objects and up to 7 % fewer instructions for stylesheets that work with strings,
+  keys and groups. Accumulators are evaluated about five times as fast and keep
+  their values in a list in place of a table of names; the values of one tree no
+  longer replace those of another one with the same number of nodes. A sort by a
+  language or collation compares one key per item: 20,000 items in half the time.
+  JSON output, `xml-to-json` and the signatures of constructor functions and
+  partial applications follow the specification more closely.
+- a sixty-seventh round takes garbage out of what templates write: text nodes,
+  attributes and computed elements of the final output come from shared blocks,
+  the names that `xsl:element` and `xsl:attribute` compute are remembered, a
+  template or function body that only makes text no longer builds a tree, and a
+  comparison of attributes with a number reads the numbers directly. Stylesheets
+  made of template rules allocate half to a quarter of the objects they did.
+  `xsl:number` was compared with its definition on 30,000 random stylesheets.
+- a sixty-eighth round compared schemas with type alternatives, open content,
+  inherited attributes and combined wildcards with a second validator, on 20,000
+  random schemas of XSD 1.1 and 1.0. The test of an `xs:alternative` no longer
+  sees the parent of its element and does see inherited default values, an
+  element with an abstract declaration is not taken by a wildcard beside it, and
+  the XSD 1.0 rules for the union of attribute wildcards hold over several steps.
+- a sixty-ninth round changed the schemas and documents of the W3C suite at
+  random, 60,000 of them, and compared the verdicts with a second validator.
+  Schema documents are now checked against the whole grammar the specification
+  gives for them, a test may name only types and functions of the language, names
+  in enumerations are compared with their namespaces, and an extension that adds
+  nothing no longer makes optional content required.
+- a seventieth round wrote the rules of XSD 1.0 for restricting a content model
+  anew, by the table of the specification, and compared 100,000 random pairs of
+  types with a second validator: three more cases of the W3C suite pass, two of
+  39,401 are left.
+- a seventy-first round changed the stylesheets of the W3C suite at random, some
+  18,000 of them, and compared the results with another processor. Every module of
+  a stylesheet is now checked against the whole grammar of the specification, the
+  rules for version 1.0 (arguments, arithmetic, keys, comparisons) follow it to the
+  letter, and errors in the values of an `xsl:key` are no longer passed over.
+- a seventy-second round did the same with the expressions of the QT3 suite, made
+  the math functions correctly rounded and equal on every platform, and lets the
+  library run on 32-bit platforms. Compiling a stylesheet takes less than half the
+  objects (DocBook: 128,000 to under 50,000), although every module is now checked;
+  one with 2,000 templates takes 21 % fewer instructions.
+- a seventy-third round compiles XSD schemas with a fraction of the garbage: the
+  check that every child has one particle only, the consistency of declarations
+  and the derivation of attributes work without tables per type, the components
+  come from shared blocks, and the memory of the parsed schema documents serves
+  the next ones. The schema of XHTML 1.0 takes 1,500 objects instead of 35,000 and
+  half the time, one of 300 types a tenth of the objects and half the time. An
+  attribute that a wildcard admits must now equal the fixed value of its global
+  declaration.
+- a seventy-fourth round writes and reads JSON without the values in between: a
+  round trip from XML to JSON and back makes less than a third of the objects and
+  takes a quarter fewer instructions. `string-join` takes its parts one after the
+  other instead of gathering them first, and deep copies of a document make 4 % of
+  the allocations. Streamed output whose records had just the size of a memory
+  block kept the whole output in memory; now it does not. The key of an
+  `xsl:merge-key` with content keeps its type, so numbers are merged as numbers.
+- a seventy-fifth round uses the memory of a result again for the next one, as
+  the memory of a source has been: small transformations with a compiled stylesheet
+  allocate 13 to 43 % less. HTML output takes 7 % fewer instructions and less than half
+  the objects, `snapshot()` a third of them; character maps, computed names of elements,
+  `distinct-values`, `analyze-string`, dates and calls of stylesheet functions make
+  less garbage as well. Within `!`, predicates and patterns an expression now has the
+  whole context: `current-dateTime()` is the same instant for every item, and
+  `function-lookup` finds the functions of the stylesheet. A stylesheet with a hundred
+  template rules takes 6 % fewer instructions, one that also names a default collation
+  or a default namespace for XPath 23 % fewer.
+- a seventy-sixth round is about correctness more than speed: values of
+  `xsl:with-param` are evaluated once, however many nodes `xsl:apply-templates`
+  selects, and in the context of the instruction they are written in. In a mode with
+  a few template rules those for other element names are left out before their
+  patterns are looked at: 5 % fewer instructions for a stylesheet with several modes.
+- a seventy-seventh round took stylesheets from the field. The Schematron rules for
+  electronic invoices check an invoice with a third fewer instructions and half the
+  objects (EN 16931: 1.8 ms on the machine below), those of XRechnung in a tenth of
+  the time (0.6 ms instead of 7) and with 1 % of the memory, for their patterns that
+  begin with a parenthesis are no longer evaluated for every node. DocBook to FO takes
+  two thirds of the time and half the memory: the trees of the stylesheet's modules are
+  no longer copied for every run. In a program that uses a compiled stylesheet more
+  than once, the documents it reads with `doc()` and the stylesheets it calls with
+  `fn:transform` are kept while their files do not change, which takes 40 % off a
+  small document with DocBook xslTNG. `//name` is looked up in a list of the names once a
+  stylesheet has asked for a dozen of them.
+- a seventy-eighth round took stylesheets that say `version="1.0"`. Their comparisons
+  compare in a way of their own, and the shortcuts for predicates did not know it; now
+  they do. With variables that hold a text in one allocation, a large stylesheet for ISO
+  documents takes half the time and a fifth of the objects, DocBook to HTML a fifth less
+  time than after the round before. Loops over numbers and strings make a third to a
+  half fewer objects, and long conditions over `1 to $n` take 13 % fewer instructions.
+- a seventy-ninth round compiled Schematron rules with SchXslt. An `xsl:for-each`
+  with an `xsl:sort` in the content of a typed variable gives its nodes as they are
+  now, without building a tree, and a list sorted once is not sorted again where a
+  recursion takes one item after the other from it: the rules for electronic
+  invoices (EN 16931) compile in 5 seconds instead of 80. Reading numbers is a
+  little faster, too.
+- an eightieth round is about messages, not speed: all errors of a stylesheet, a
+  schema or an instance are reported at once, with better places and hints. The
+  others are looked for only after a first one was found, so nothing that is valid
+  takes longer.
+- an eighty-first round took everyday functions and compared them with Java: tables
+  computed with `xsl:iterate` or `fold-left` make a hundredth of the objects, inline
+  functions called for every item run twice as fast, groups of maps are read seven
+  times faster, and elements that a recursive function returns are put into the
+  result instead of being copied once for every level above, and arrows,
+  replacements of a fixed text and arithmetic within arithmetic make half the
+  objects or less.
+- an eighty-second round ran the rules of the EU for procurement notices (eForms), which
+  SchXslt turns into a stylesheet of 11 MB. One notice takes 40 % less time and a quarter
+  of the objects: lists of texts such as `('a', 'b', 'c')` are one value for all runs,
+  the content of an `xsl:map-entry` needs no tree, and copies of elements from the same
+  place in a stylesheet share their namespaces. Making the stylesheet itself takes a third
+  less time and 45 % less memory: what one template with a declared type hands to the
+  next is no longer copied each time.
+- an eighty-third round took sixteen small programs written in XSLT: searches in graphs,
+  Huffman codes, parsers, a Markdown converter. A parser that keeps its tokens in a map runs
+  over 30 times faster, for `$map?tokens` no longer copies the list; sorting a graph
+  topologically takes a quarter of the objects, grouping numbers a tenth; loops, short
+  arrays and calls of the `map:` and `array:` functions make fewer. `format-integer`,
+  `tokenize` and grouping by a computed text make a third to a half of the objects.
+- an eighty-fourth round looked at stylesheets that copy a document and change a few things
+  in it. The identity template, or `on-no-match="shallow-copy"`, no longer visits what no
+  other rule can match: such parts are copied at once. Where the result is only written out, they are not
+  copied at all: the result refers to the nodes of the source. A plain identity
+  transformation takes 54 % fewer instructions, `xsl:copy-of` of a whole document 17 %, and
+  both need little more than half the memory; one with a hundred rules takes 7 % less.
+- an eighty-fifth round went through the engine area by area. Starting takes half the
+  instructions, for a run builds only the tables it needs. In the validator, an assertion
+  copies what its test can read and nothing else, and a large WordprocessingML document
+  is checked with a hundredth of the allocations. Streamed runs take 22 to 47 % fewer
+  instructions, more stylesheets are streamed, and results written piece by piece need
+  a tenth of the memory. Running totals, lookups in typed variables and lists that grow
+  item by item are no longer quadratic; `castable`, sorting, named collations and
+  simple regular expressions take half to a tenth of the work. Everyday stylesheets
+  make a tenth to a third fewer objects.
+- an eighty-sixth round looked for programs whose time grows with the square of their input.
+  Joins written as loops (`some`/`every`, `for … return if`, `xsl:for-each` with an `xsl:if`)
+  find their partners by an index, and `array:put` in a loop no longer copies the array: at
+  16,000 items several seconds to more than a minute became 20 to 170 milliseconds. The
+  same goes for `fn:filter` and for schemas with long chains of extensions or many wildcards.
+  The workloads did not change by more than half a percent;
+- an eighty-seventh round went on with that, now with the functions that are copied from
+  stylesheet to stylesheet: the place of a node in a list (`index-of-node`; 8,000 calls for
+  8,000 nodes in 0.07 seconds instead of 16), "is this node in that list", loops with
+  several `xsl:if` or `xsl:when`, running totals over `../item[position() <= $n]` and
+  `item[position() < $n and @k = $x]` (16,000 of them in 0.04 seconds instead of more than 14),
+  conditions joined by `or` whose parts are themselves
+  joined by `and`. A schema with an enumeration of 16,000 values compiles in 0.3 seconds
+  instead of 15, and compiling any schema can be cancelled;
+- the eighty-eighth round was about results, not speed, but for one thing: a function with
+  `cache="yes"` now remembers the value its parameter declares and not the node it was
+  called with, so 2,000 calls with 20 different texts do the work 20 times. Looking for one
+  node in a long list (functx's `distinct-nodes`) takes a third of the time.
 
-The sixth to forty-ninth rounds were each measured on Linux (a 4-core x86-64
+The sixth to eighty-eighth rounds were each measured on Linux (a 4-core x86-64
 virtual machine) against the version before, not against libxslt. The
 tables at the top name their version: 0.5.1 was made after the thirty-third
 round, 0.5.2 after the forty-ninth.

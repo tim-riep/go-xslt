@@ -89,3 +89,41 @@ func growErr(v Object, err error) string {
 	}
 	return growShow(v)
 }
+
+// The same from several nodes at once, as from a group of siblings.
+func TestAxisRunsOfSeveralNodes(t *testing.T) {
+	src := "<r>"
+	for i := range 60 {
+		src += fmt.Sprintf(`<%s t="%d"><b t="%d"/><a/></%[1]s>`, []string{"a", "b"}[i*7%5%2], i%9, i%4)
+	}
+	doc, err := xmltree.Parse(src + "</r>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack := NewArgStack()
+	for _, ax := range []string{"preceding-sibling", "following-sibling", "preceding", "following"} {
+		for _, from := range []string{"/r/*[@t = $n]", "/r/a[@t > $n]", "(/r, /r/*[$n])", "/r/*/*[@t = $n]", "(/r/*[$n], /r/*[$n]/b)", "(/r/*[$n + 5], /r/*[$n])"} {
+			for _, st := range []string{"a", "*[not(@t = '3')]", "*/@t", "node()"} {
+				p, err := Parse("(" + from + ")/" + ax + "::" + st)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for round := range 2 {
+					for n := range 9 {
+						ev := func(s *ArgStack) string {
+							v, err := p.Eval(&Context{Node: doc, CtxItem: doc, Pos: 1, Size: 1, ArgStack: s, Vars: mapVars{"n": NewInteger(int64(n))}})
+							return growErr(v, err)
+						}
+						got := ev(stack)
+						disableLazy, disableEqIndex = true, true
+						want := ev(NewArgStack())
+						disableLazy, disableEqIndex = false, false
+						if got != want {
+							t.Fatalf("round %d, $n = %d: (%s)/%s::%s: from the list %.300s, walked %.300s", round, n, from, ax, st, got, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}

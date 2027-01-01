@@ -248,7 +248,7 @@ func TestSyntaxTable(t *testing.T) {
 		{"document-node(element(a))", ""},
 		{"processing-instruction(", "!XPST0003"},
 		{"processing-instruction(1)", "!XPST0003"},
-		{"processing-instruction('a b')", ""},
+		{"processing-instruction('a b')", "!XPTY0004"}, // §3.3.2.2: no NCName
 		{"processing-instruction(a:b)", "!XPST0003"},
 		{"processing-instruction(' pi ')", ""},
 		{"namespace-node(", "!XPST0003"},

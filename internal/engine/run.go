@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tim-riep/go-xslt/internal/xmltree"
+	"github.com/tim-riep/go-xslt/internal/xpath"
 	"github.com/tim-riep/go-xslt/internal/xslt"
 )
 
@@ -17,32 +19,45 @@ func toString(v any) string {
 	return fmt.Sprintf("%v", v)
 }
 
+// panicDiag is the diagnostic of a panic: a limit of the engine that is one, or a bug.
+func panicDiag(r any, phase, what string) Diagnostic {
+	if le, ok := r.(xpath.LimitError); ok {
+		return diagFromErr(le, phase)
+	}
+	return Diagnostic{Severity: SeverityError, Code: "INTERNAL", Phase: phase, Message: what + toString(r)}
+}
+
 // run compiles the stylesheet and executes the transformation.
 func run(ctx context.Context, req Request) Result {
-	if d := checkParamExprs(req.ParamExprs); len(d) > 0 {
+	values, d := checkParamExprs(ctx, req.ParamExprs)
+	if len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	opts := compileOptions(req.Security, req.Features, req.BaseDir)
+	opts := compileOptions(ctx, req)
 	files := opts.Files
 	if d, ok := useEmbeddedStylesheet(&req, opts); !ok {
 		return Result{Diagnostics: []Diagnostic{d}}
 	}
 	ss, err := xslt.CompileWith(req.Stylesheet, req.BaseDir, opts)
 	if err != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "compile")}}
+		return Result{Diagnostics: compileDiags(err)}
 	}
 
-	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, Fetcher: req.Security.fetcher(), Files: files, Limits: req.Limits.internal(), Context: ctx}
+	entry := xslt.Entry{SourceURI: sourceURIOf(req.SourceURI), Template: req.InitialTemplate, Params: req.Params, ParamSelects: req.ParamExprs, ParamResults: values, Fetcher: files.Network(), Files: files, Limits: req.Limits.internal(), Context: ctx}
+	entry.SourceMemory = xmltree.NewParseMemory()
+	var msgs []string
+	entry.Messages = &msgs
 	rr, terr := ss.TransformEntry(req.Source, entry, req.BaseDir)
 	if terr != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(terr, "run")}}
+		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(terr, "run")}}
 	}
 	res := Result{Output: rr.Output, Encoding: rr.Encoding, Method: rr.Method, Messages: rr.Messages}
 	for _, s := range rr.Secondary {
 		res.SecondaryOutputs = append(res.SecondaryOutputs, SecondaryOutput{Href: s.Href, Content: s.Content, Method: s.Method, Encoding: s.Encoding})
 	}
+	entry.SourceMemory.Release() // the result holds texts only
 	if err := req.Limits.checkOutputSize(0, res); err != nil {
-		return Result{Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
+		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
 	return res
 }
@@ -68,12 +83,27 @@ func useEmbeddedStylesheet(req *Request, opts xslt.CompileOptions) (Diagnostic, 
 	return Diagnostic{Severity: SeverityError, Code: "XTSE0010", Phase: "parse", Message: "empty stylesheet"}, false
 }
 
+// compileDiags are the static errors of a stylesheet, first the one that ended the
+// compile.
+func compileDiags(err error) []Diagnostic {
+	diags := []Diagnostic{diagFromErr(err, "compile")}
+	if ce, ok := err.(*xslt.CompileError); ok {
+		for _, e := range ce.More() {
+			diags = append(diags, diagFromErr(e, "compile"))
+		}
+	}
+	return diags
+}
+
 // diagFromErr converts an xslt/xpath error into a Diagnostic, extracting
 // line/column when available.
 func diagFromErr(err error, phase string) Diagnostic {
 	d := Diagnostic{Severity: SeverityError, Phase: phase, Message: err.Error(), Code: errCode(err.Error())}
 	if ce, ok := err.(*xslt.CompileError); ok {
-		d.Line, d.Col = ce.Line, ce.Col
+		d.Line, d.Col, d.Document = ce.Line, ce.Col, ce.Module()
+	}
+	if xslt.OfSource(err) {
+		d.Phase = "parse"
 	}
 	return d
 }

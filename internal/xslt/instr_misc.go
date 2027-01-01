@@ -1,6 +1,8 @@
 package xslt
 
 import (
+	"strings"
+
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -10,16 +12,48 @@ import (
 type tvtText struct {
 	a  *avt
 	el *xmltree.Node
+	// plain: el has 1.0 behavior, which never holds for a text value template (§3.9.1).
+	plain bool
 }
 
 func (*tvtText) instr() {}
 
+func newTVT(a *avt, el *xmltree.Node) *tvtText {
+	return &tvtText{a: a, el: el, plain: inBackwardsCompatScope(el)}
+}
+
+// evalPlain evaluates t without 1.0 behavior.
+func (t *tvtText) evalPlain(eng *engine, r rt) (string, error) {
+	var sb strings.Builder
+	for _, part := range t.a.parts {
+		if part.expr == nil {
+			sb.WriteString(part.literal)
+			continue
+		}
+		v, err := eng.evalWith(part.expr, t.el, r, evalOverride{dynamic: true})
+		if err == nil {
+			err = rejectFunctionItems(t.el, v, "a text value template")
+		}
+		if err != nil {
+			return "", err
+		}
+		sb.WriteString(joinSeq(v, " "))
+	}
+	return sb.String(), nil
+}
+
 func (t *tvtText) exec(eng *engine, r rt, out *xmltree.Node) error {
-	s, err := eng.evalAVT(t.a, t.el, r)
+	var s string
+	var err error
+	if t.plain {
+		s, err = t.evalPlain(eng, r)
+	} else {
+		s, err = eng.evalTemplate(t.a, t.el, r, false)
+	}
 	if err != nil {
 		return err
 	}
-	out.Append(xmltree.NewText(s))
+	out.Append(eng.textNode(s, false))
 	return nil
 }
 
@@ -39,13 +73,7 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return err
 	}
-	var uri string
-	if n.sel != nil {
-		uri, err = eng.evalString(n.sel, n.el, r)
-	} else {
-		// xsl:namespace's separator is fixed at a single space (§5.8.2).
-		uri, err = eng.stringFromBody(n.body, r, " ")
-	}
+	uri, err := eng.simpleContentValue(n.sel, n.body, n.el, r)
 	if err != nil {
 		return err
 	}
@@ -66,42 +94,10 @@ func (n *nsInstr) exec(eng *engine, r rt, out *xmltree.Node) error {
 		return errAt(n.el, "err:XTDE0930: xsl:namespace requires a non-empty namespace URI")
 	case !validNamespaceURI(uri):
 		return errAt(n.el, "err:XTDE0905: xsl:namespace value %q is not a valid namespace URI", uri)
-	case prefix == "" && out.Kind == xmltree.KindElement && out.Space() == "":
-		return errAt(n.el, "err:XTDE0440: cannot declare a default namespace on an element that is itself in no namespace")
 	}
-	// A conflicting binding for the same prefix already on this element is
-	// XTDE0430 — UNLESS the conflict is with the element's own name-derived
-	// prefix binding, in which case it depends on whether that binding was
-	// only kept because it is structurally required (the enclosing literal
-	// element's own exclude-result-prefixes actually asked to drop it, but
-	// nothing else supplies the URI its name needs): then it is not a real,
-	// user-intended declaration, and namespace fixup applies — the
-	// xsl:namespace binding wins and the element name is re-prefixed at
-	// serialization (namespace-2614, spec §11.7 "Conflicting Namespace
-	// Prefixes"). If it was NOT excluded, it is a genuine, deliberately kept
-	// binding and a conflicting xsl:namespace for the same prefix is a real
-	// conflict — XTDE0430 (namespace-2618), not a silent rename.
-	for i, ns := range out.ScopeDecls() {
-		if out.Kind != xmltree.KindElement {
-			break // items of a sequence do not get in each other's way
-		}
-		if ns.Local() == prefix && ns.Value != uri {
-			if ns.Local() == out.Prefix() && ns.Value == out.Space() {
-				if n.el.Parent != nil {
-					if excl := excludedResultURIs(n.el.Parent); excl[ns.Value] {
-						if out.NSAbove() {
-							out.OwnScope(out)
-						}
-						out.OwnNSDecls()[i].Value = uri // fixup: replace the self-binding
-						return nil
-					}
-				}
-				return errAt(n.el, "err:XTDE0430: namespace node conflict for prefix %q", prefix)
-			}
-			return errAt(n.el, "err:XTDE0430: conflicting namespace binding for prefix %q", prefix)
-		}
+	if err := addNSItem(out, &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri, Parent: out}, n.el.Parent); err != nil {
+		return errAt(n.el, "%v", err)
 	}
-	addNSItem(out, &xmltree.Node{Kind: xmltree.KindNamespace, NameRef: &xmltree.Name{Local: prefix}, Value: uri, Parent: out})
 	return nil
 }
 
@@ -183,7 +179,7 @@ func (n *wherePopulated) exec(eng *engine, r rt, out *xmltree.Node) error {
 	// re-appended to `out` (appendIfPopulated) — coco-003/coco-018 need
 	// exactly one space between two SURVIVING atomics even when an empty one
 	// used to sit between them in the original sequence.
-	frag := newValueFrag()
+	frag := eng.takeFrag()
 	if err := eng.execSequence(n.body, r, frag); err != nil {
 		return err
 	}
@@ -216,44 +212,17 @@ func (n *wherePopulated) exec(eng *engine, r rt, out *xmltree.Node) error {
 		n.SetSeqIndex(len(kept))
 	}
 	frag.Children = kept
-	return flushItems(frag, out)
+	if err := eng.flushItems(frag, out); err != nil {
+		return err
+	}
+	eng.giveFrag(frag)
+	return nil
 }
 
-// itemPopulated reports whether n survives xsl:where-populated's filtering
-// (XSLT 3.0 §14.7's "populated" test, reconstructed from the W3C
-// where-populated coco-* test cases since no local spec copy is available):
-//   - a text node: populated iff its value is non-empty — an atomic item's
-//     lexical string, or literal/computed text (coco-003: a mix of
-//     23/”/xs:date(...)/xs:untypedAtomic(”)/0/() /xs:base64Binary(”)
-//     keeps only the non-empty ones).
-//   - a comment/PI: populated iff its value is non-empty (coco-019/020).
-//   - an element or document-node: populated iff it has at least one DIRECT
-//     child that itself counts, where an ELEMENT child counts
-//     UNCONDITIONALLY (no further recursion into its own attributes/
-//     content) and a text/comment/PI child counts only if non-empty. NEVER
-//     populated by its own attributes alone (coco-002's copied CATEGORY
-//     items — attributes, no children — are still dropped). This is
-//     deliberately only ONE level deep, not a full recursive prune: an <a>
-//     whose only child collapses to a zero-length xsl:value-of text node is
-//     correctly dropped (coco-021), while <a><banana x="5"/></a> and
-//     <a><b x=” y='yyy'/></a> both keep <a> — and leave banana/b exactly as
-//     constructed, attributes untouched — purely because they ARE elements
-//     (coco-005/coco-023): banana's own lack of children, and b's own empty
-//     x attribute, are never inspected. Each nested element in turn gets
-//     this SAME one-level test if IT is ever the thing being asked about
-//     (e.g. as a where-populated top-level item, or recursively via this
-//     function on a document-node's element child), so the net effect
-//     composes correctly through ordinary tree shapes without ever chasing
-//     attributes down an arbitrary number of levels.
-//   - a map: populated iff non-empty (coco-014, via xsl:map's RealItem
-//     carrier — see RealItem's doc comment on xmltree.Node). An array:
-//     populated iff at least one of its MEMBERS is itself a populated
-//     sequence, recursively (coco-103 "Emptyness of arrays": [] and [[]]
-//     and [()] and [”] and [$empty-element] are all unpopulated — an
-//     array's own non-zero member COUNT is not enough, unlike a map's; only
-//     [42] survives). Any other function item, and anything else reaching
-//     here (a namespace node; the top-level Attrs/NS loops in exec never
-//     call this), is always kept.
+// itemPopulated reports whether n survives xsl:where-populated, that is, whether
+// it is not deemed empty (XSLT 3.0 §8.4.1): an element or document node with
+// children, another node with a value, an atomic value that is not a zero-length
+// string, a map with entries, an array with some such item in it.
 func itemPopulated(n *xmltree.Node) bool {
 	if n.RealItem() != nil {
 		switch v := n.RealItem().(type) {
@@ -273,32 +242,12 @@ func itemPopulated(n *xmltree.Node) bool {
 	case xmltree.KindText, xmltree.KindComment, xmltree.KindPI, xmltree.KindAttribute, xmltree.KindNamespace:
 		return n.Value != ""
 	case xmltree.KindElement, xmltree.KindDocument:
-		// An element/document-node item is populated iff it has at least one
-		// DIRECT child that itself counts — an element child counts
-		// UNCONDITIONALLY, with NO further recursion into ITS OWN
-		// attributes/content (coco-005/coco-023: <a><banana x="5"/></a> and
-		// <a><b x='' y='yyy'/></a> both keep <a>, and leave banana/b exactly
-		// as constructed, attributes untouched, purely because they ARE
-		// elements — banana's own lack of children, and b's own empty x
-		// attribute, are never inspected); a text/comment/PI child counts
-		// only if non-empty, checked at this one level (coco-021's <a> whose
-		// only child is a zero-length xsl:value-of text node has NO counting
-		// child, so <a> itself is dropped). This deliberately does NOT
-		// recurse past one level — an element being tested here is itself
-		// always either a xsl:where-populated top-level item OR (by this
-		// same rule reapplied one level down) reached only that way, so
-		// "at least one child counts" already captures every case the W3C
-		// where-populated coco-* tests exercise; a genuinely deeper empty
-		// structure (three or more levels of wrapper) is not covered and is
-		// accepted as an unwon edge case rather than guessed at further.
 		for _, ch := range n.Children {
-			switch ch.Kind {
-			case xmltree.KindElement:
+			// "If a document or element node has children, the node is not
+			// deemed empty, even if the children are empty" (§8.4.1); a
+			// zero-length text node is no child (§5.7.1).
+			if ch.Kind != xmltree.KindText || ch.Value != "" {
 				return true
-			case xmltree.KindText, xmltree.KindComment, xmltree.KindPI:
-				if ch.Value != "" {
-					return true
-				}
 			}
 		}
 		return false
@@ -503,7 +452,7 @@ func (n *onEmptyInstr) emit(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return err
 	}
-	return emitSequenceValueRef(v, out)
+	return eng.emitSequenceValueRef(v, out)
 }
 
 func compileOnEmpty(c *compiler, el *xmltree.Node, nonEmpty bool) (instruction, error) {
@@ -525,10 +474,10 @@ func compileOnEmpty(c *compiler, el *xmltree.Node, nonEmpty bool) (instruction, 
 }
 
 // condContent evaluates a sequence constructor containing xsl:on-empty /
-// xsl:on-non-empty markers: all other parts run first (into scratch
-// fragments, preserving order), then markers emit based on whether the
-// combined result is empty. Per XSLT 3.0 §5.8.2 zero-length text nodes and
-// zero-length string values are insignificant; attributes/namespaces count.
+// xsl:on-non-empty markers in the way of XSLT 3.0 §8.4.4: a marker is evaluated
+// only once it is known to be triggered, xsl:on-empty at the end (where it has
+// to stand), xsl:on-non-empty as soon as an instruction before or after it has
+// given something that counts.
 type condContent struct {
 	parts []instruction
 }
@@ -536,51 +485,82 @@ type condContent struct {
 func (*condContent) instr() {}
 
 func (n *condContent) exec(eng *engine, r rt, out *xmltree.Node) error {
+	// Until something counts, what the instructions give waits in collectors;
+	// from then on everything goes to its place at once.
 	type slot struct {
 		marker *onEmptyInstr
 		frag   *xmltree.Node
 	}
-	slots := make([]slot, 0, len(n.parts))
+	var few [4]slot
+	slots := few[:0]
 	empty := true
+	var frag *xmltree.Node
 	for _, p := range n.parts {
-		// NoAtomicMerge keeps each atomic value its own text node in the
-		// scratch fragment. §8.4.2 tests a sibling instruction on the SEQUENCE
-		// it yields, where an atomic value casting to a zero-length string is
-		// itself "deemed empty" — merging first would leave only the separator
-		// spaces behind and make six empty strings look like content
-		// (si-on-non-empty-044). transferContent re-joins them on the way out,
-		// so the emitted text is unchanged.
-		frag := newValueFrag()
 		if m, ok := p.(*onEmptyInstr); ok {
-			// Evaluate eagerly so the marker sees the variable bindings at its
-			// position; its content never counts toward the emptiness test.
-			if err := m.emit(eng, r, frag); err != nil {
+			switch {
+			case empty: // decided later
+				slots = append(slots, slot{marker: m})
+			case m.nonEmpty:
+				if err := m.emit(eng, r, out); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if !empty {
+			if err := eng.execInstr(p, r, out); err != nil {
 				return err
 			}
-			slots = append(slots, slot{marker: m, frag: frag})
 			continue
+		}
+		// The collector keeps each atomic value its own text node: §8.4.2 tests
+		// a sibling instruction on the SEQUENCE it yields, where an atomic value
+		// casting to a zero-length string is itself "deemed empty" — merging
+		// first would leave only the separator spaces behind and make six empty
+		// strings look like content (si-on-non-empty-044).
+		if frag == nil {
+			frag = eng.takeFrag()
 		}
 		if err := eng.execInstr(p, r, frag); err != nil {
 			return err
 		}
-		if !fragEmptyContent(frag) {
-			empty = false
-		}
-		slots = append(slots, slot{frag: frag})
-	}
-	for _, s := range slots {
-		if s.marker != nil && s.marker.nonEmpty == empty {
-			continue // marker whose condition is not met
-		}
-		if s.marker == nil && empty {
-			// Every non-marker part yielded only items "deemed to be empty"
-			// (§8.4.1) — otherwise empty would be false. Emitting them anyway
-			// would leak the separator spaces simple-content construction puts
-			// BETWEEN them, which is content the sequence never had.
+		if fragEmptyContent(frag) {
+			if len(frag.Children) > 0 { // what is written if something counts
+				slots, frag = append(slots, slot{frag: frag}), nil
+			}
 			continue
 		}
-		if err := flushItems(s.frag, out); err != nil {
+		empty = false
+		for _, s := range slots {
+			switch {
+			case s.marker == nil:
+				if err := eng.flushItems(s.frag, out); err != nil {
+					return err
+				}
+			case s.marker.nonEmpty:
+				if err := s.marker.emit(eng, r, out); err != nil {
+					return err
+				}
+			}
+		}
+		if err := eng.flushItems(frag, out); err != nil {
 			return err
+		}
+		eng.giveFrag(frag)
+		frag = nil
+	}
+	if frag != nil {
+		eng.giveFrag(frag)
+	}
+	if empty {
+		// Items "deemed to be empty" are not written: that would leak the
+		// separator spaces simple-content construction puts BETWEEN them.
+		for _, s := range slots {
+			if s.marker != nil && !s.marker.nonEmpty {
+				if err := s.marker.emit(eng, r, out); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

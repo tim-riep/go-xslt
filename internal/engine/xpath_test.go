@@ -84,6 +84,7 @@ func TestStandaloneNamesAreChecked(t *testing.T) {
 		{"if (false()) then nope() else 1", "XPST0017"}, {"if (false()) then true(1) else 1", "XPST0017"},
 		{"if (false()) then nope#1 else 1", "XPST0017"}, {"if (false()) then p:x else 1", "XPST0081"},
 		{"if (false()) then Q{urn:u}f() else 1", "XPST0017"}, {"if (false()) then (1 instance of math:t) else 1", "XPST0051"},
+		{"if (false()) then element(*, t) else 1", "XPST0008"}, {"if (false()) then element(*, xs:untyped) else 1", ""},
 		{"if (false()) then ($v, $w, count(1), fn:count(1), math:pi(), xs:date('x'), n:e, Q{urn:u}e, map{}?a) else 1", ""},
 		{"let $x := 1 return (for $y in $x return $y) ! 1", ""},
 	} {

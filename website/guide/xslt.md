@@ -49,9 +49,10 @@ attributes (`_name="{…}"`) and `use-when`.
 
 **Packages.** `xsl:package`, `xsl:use-package`, `xsl:override`, `xsl:accept`,
 `xsl:expose` and `xsl:original`, with visibility rules. A package is a valid
-top-level stylesheet just like `xsl:stylesheet`. Packages are executed in one
-combined tree, so a used package's private components are hidden where names
-are resolved, but they are not fully isolated at run time.
+top-level stylesheet just like `xsl:stylesheet`. Every `xsl:use-package` has a
+copy of the package of its own: its private components, its modes, keys and
+output definitions do not mix with those of the same name elsewhere, and an
+override counts where it was written.
 
 ## Optional features
 

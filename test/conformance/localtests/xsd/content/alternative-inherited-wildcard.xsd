@@ -1,0 +1,5 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="t" targetNamespace="t">
+<xs:attribute name="g" inheritable="true"/>
+<xs:attribute name="n"/>
+<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="e" type="xs:string" maxOccurs="9"><xs:alternative test="@t:g or @t:n" type="xs:error"/></xs:element></xs:sequence><xs:anyAttribute/></xs:complexType></xs:element>
+</xs:schema>

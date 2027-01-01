@@ -33,36 +33,49 @@ func (eng *engine) suppliedValue(vd *VarDef) (v xpath.Object, ok bool, err error
 		return nil, false, nil
 	}
 	if v, ok = eng.params.values[clark(vd.name.Space, vd.name.Local)]; !ok {
-		doc := eng.params.docs[vd.name.Local]
+		doc, _ := hostParam(eng.params.docs, vd.name)
 		if doc == nil {
 			return nil, false, nil
 		}
 		v = xpath.NodeSet{doc.Root()}
 	}
-	if vd.as != "" {
-		cv, fits := eng.coerceAs(vd.as, v, vd.el)
-		if !fits {
-			return nil, true, errAt(vd.el, "err:XTTE0590: the value supplied for parameter $%s does not match the required type %q", vd.name.Local, vd.as)
-		}
-		v = cv
-	}
-	return v, true, nil
+	v, err = eng.givenParam(vd, v)
+	return v, true, err
 }
 
 // suppliedParams are the parameters the host gave as XPath expressions
-// (Entry.ParamSelects) and documents, by local name, and as values, by expanded
-// name.
+// (Entry.ParamSelects) and documents, by the names hostParam knows, and as values,
+// by expanded name.
 type suppliedParams struct {
 	selects map[string]string
+	results map[string]xpath.Object
 	docs    map[string]*xmltree.Document
 	values  map[string]xpath.Object
 }
 
-func (eng *engine) paramSelect(name string) (sel string, ok bool) {
+func (eng *engine) paramSelect(name xmltree.Name) (sel string, ok bool) {
 	if eng.params != nil {
-		sel, ok = eng.params.selects[name]
+		sel, ok = hostParam(eng.params.selects, name)
 	}
 	return sel, ok
+}
+
+// hostParam is what the host supplied for the parameter of the given name: under
+// its expanded name, written {uri}local or Q{uri}local, else under its local name
+// alone, which stands for a parameter of that name in any namespace.
+func hostParam[T any](m map[string]T, name xmltree.Name) (v T, ok bool) {
+	if len(m) == 0 {
+		return v, false
+	}
+	braced := "{" + name.Space + "}" + name.Local
+	if v, ok = m[braced]; ok {
+		return v, ok
+	}
+	if v, ok = m["Q"+braced]; ok {
+		return v, ok
+	}
+	v, ok = m[name.Local]
+	return v, ok
 }
 
 // finishDocument is finishRun for a run whose result is wanted as a document
@@ -86,7 +99,7 @@ func (ss *Stylesheet) finishDocument(eng *engine, root *xmltree.Node) (*RunResul
 		out, c0 := xmltree.SerializeChecking(root, xmltree.SerializeOptions{Method: "xml", OmitXMLDeclaration: true,
 			SeparateItems: cfg.HasItemSeparator, ItemSeparator: cfg.ItemSeparator})
 		if c0 {
-			if c, bad := firstIllegalXML10Char(root); bad {
+			if c, bad := xmltree.IllegalXML10Char(root); bad {
 				return nil, fmt.Errorf("err:SERE0006: character #x%X cannot be serialized as XML 1.0", c)
 			}
 		}

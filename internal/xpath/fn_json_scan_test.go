@@ -2,12 +2,15 @@ package xpath
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
 // slowJSTokenizer is the tokenizer as it was before fast mode: every token
@@ -138,6 +141,17 @@ func TestJSONFastScannerMatchesDecoder(t *testing.T) {
 			if (errA == nil) != (errB == nil) || !reflect.DeepEqual(va, vb) {
 				t.Fatalf("%q: ordered decode differs: %#v %v / %#v %v", src, va, errA, vb, errB)
 			}
+			if errA == nil {
+				// json-to-xml's tree, read directly.
+				tok := newJSTokenizer(src, opts)
+				got, err := jsReadTree(tok, false, false)
+				if err != nil {
+					t.Fatalf("%q: %v", src, err)
+				}
+				if a, b := jsTreeText(newJSTreeBuilder(va, nil, opts.escape).build(va, nil)), jsTreeText(got); a != b {
+					t.Fatalf("%q: the tree is\n%s, read directly\n%s", src, a, b)
+				}
+			}
 			for _, dup := range []string{"use-last", "use-first", "reject"} {
 				o := opts
 				o.duplicates = dup
@@ -156,6 +170,23 @@ func TestJSONFastScannerMatchesDecoder(t *testing.T) {
 	if valid < 1000 {
 		t.Fatalf("only %d valid texts in the corpus", valid)
 	}
+}
+
+// jsTreeText is all there is in a tree of json-to-xml, links included.
+func jsTreeText(n *xmltree.Node) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d %s %q", n.Kind, n.Local(), n.Value)
+	for _, list := range [][]*xmltree.Node{n.Attrs, n.Children} {
+		b.WriteByte('[')
+		for _, c := range list {
+			if c.Parent != n {
+				b.WriteString("(no parent)")
+			}
+			b.WriteString(jsTreeText(c))
+		}
+		b.WriteByte(']')
+	}
+	return b.String()
 }
 
 // jsToPlain turns a parse-json result into comparable plain Go data.

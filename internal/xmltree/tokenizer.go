@@ -40,7 +40,9 @@ type tokenizer struct {
 	// charset decoder stopped with (encoding/xml's reader would return it at
 	// that point).
 	eofErr error
-	entity map[string]string
+	// entity and entityAttr are the texts of the entities, for content and for
+	// the values of attributes (entities.go).
+	entity, entityAttr map[string]string
 
 	needClose bool // the last start tag was <x/>: its end tag comes next
 	toClose   xml.Name
@@ -80,12 +82,8 @@ type tokenizer struct {
 	colon     int
 	// check: the last scanText met a byte its fast path does not clear (a
 	// non-ASCII or control byte, in an attribute value a tab or line feed
-	// too) and ran the character check. attrWS: an attribute value of the
-	// last start tag holds a tab, LF or CR — what normalizeAttrWhitespace
-	// would have rewritten in the source. A value that stayed raw and
-	// needed no check cannot hold one, so only the others are looked at.
-	check  bool
-	attrWS bool
+	// too) and ran the character check.
+	check bool
 	// attrNS: an attribute of the start tag just read is named xmlns or
 	// xmlns:p — a namespace declaration. Without one the readers skip
 	// their pass over the attributes that looks for declarations (a tag
@@ -112,14 +110,9 @@ type tokenizer struct {
 	// normAttr makes scanText write a literal tab, LF or CR inside a quoted
 	// attribute value as a space (XML 1.0 §3.3.3's attribute-value
 	// normalization of the literal characters; a reference stays the
-	// character it names), exactly as normalizeAttrWhitespace's pre-pass
-	// over the source would have had it — each byte one space, so a CR LF
-	// pair is two, and the line feed is not counted as a line break, since
-	// the pre-pass had replaced it before the tokenizer counted. The
-	// parser's lazy path sets it (parseDecoded) instead of normalizing the
-	// rest of the source and scanning it again at the first such value;
-	// encoding/xml normalizes nothing, so the flag is off for the
-	// comparisons with it. A value the slow path built under the flag is
+	// character it names): each byte is one space, so a CR LF pair is two.
+	// Both readers set it; encoding/xml normalizes nothing, so the flag is
+	// off for the comparisons with it. A value the slow path built under the flag is
 	// kept in arena (one allocation per chunk, where each was its own).
 	normAttr bool
 	arena    *strings.Builder
@@ -165,7 +158,7 @@ const (
 )
 
 func newTokenizer(src string, entity map[string]string) *tokenizer {
-	return &tokenizer{s: src, eofErr: io.EOF, entity: entity}
+	return &tokenizer{s: src, eofErr: io.EOF, entity: entity, entityAttr: entity}
 }
 
 // textBytes returns a tokText token's character data without copying a
@@ -335,7 +328,7 @@ func (t *tokenizer) next() (tokKind, error) {
 		tag = t.learn(name)
 	}
 	t.attrs = t.attrs[:0]
-	t.attrWS, t.attrNS = false, false
+	t.attrNS = false
 	empty := false
 	for {
 		if t.pos == len(t.s) || spaceByte[t.s[t.pos]] {
@@ -426,9 +419,6 @@ func (t *tokenizer) next() (tokKind, error) {
 			} else {
 				v = string(t.data)
 			}
-		}
-		if (t.check || !t.raw) && hasTabOrNewline(v) {
-			t.attrWS = true
 		}
 		if an.isNS {
 			t.attrNS = true
@@ -594,8 +584,8 @@ func (t *tokenizer) xmlDecl(content string) bool {
 	if r == io.Reader(in) { // passed through unchanged
 		return true
 	}
-	rest, rerr := io.ReadAll(r)
-	t.s = t.s[:t.pos] + string(rest)
+	var rerr error
+	t.s, rerr = decodeBehind(t.s, t.pos, r)
 	if rerr != nil {
 		t.eofErr = rerr
 	}
@@ -658,6 +648,16 @@ func (t *tokenizer) directive(b byte) bool {
 			// in quotes, no special action
 		case b == '\'' || b == '"':
 			inquote = b
+		case b == '?' && t.strict && buf[len(buf)-2] == '<':
+			// What a processing instruction holds is no markup.
+			for b0 := byte(0); b0 != '?' || b != '>'; buf = append(buf, b) {
+				b0 = b
+				if b, ok = t.mustgetc(); !ok {
+					t.buf = buf
+					return false
+				}
+			}
+			depth--
 		case b == '>':
 			depth--
 		case b == '<':
@@ -680,8 +680,15 @@ func (t *tokenizer) directive(b byte) bool {
 					t.buf = buf
 					return false
 				}
-				if b0 == '-' && b1 == '-' && b == '>' {
-					break
+				if b0 == '-' && b1 == '-' {
+					if b == '>' {
+						break
+					}
+					if t.strict {
+						t.err = t.syntaxError(`invalid sequence "--" not allowed in comments`)
+						t.buf = buf
+						return false
+					}
 				}
 				b0, b1 = b1, b
 			}
@@ -726,10 +733,9 @@ func init() {
 	for _, c := range "<&'" {
 		sqClass[c] = 1
 	}
-	// A tab or line feed in an attribute value is rare and matters to the
-	// parser (attrWS): the fast path copies it but notes that the value
-	// needs a look, which the character check then passes (the line feed
-	// keeps its count bit).
+	// A tab or line feed in an attribute value is rare: the fast path copies
+	// it but notes that the value needs a look, which the character check then
+	// passes (the line feed keeps its count bit).
 	for _, tab := range []*[256]uint8{&dqClass, &sqClass} {
 		tab['\t'], tab['\n'] = 2, 6
 	}
@@ -753,16 +759,6 @@ func (t *tokenizer) arenaString(b []byte) string {
 	off := t.arena.Len()
 	t.arena.Write(b)
 	return t.arena.String()[off:]
-}
-
-// hasTabOrNewline reports whether v holds a tab, LF or CR.
-func hasTabOrNewline(v string) bool {
-	for i := 0; i < len(v); i++ {
-		if c := v[i]; c == '\t' || c == '\n' || c == '\r' {
-			return true
-		}
-	}
-	return false
 }
 
 // scanTextFast is scanText(-1, false) for the common run of character data:
@@ -1003,8 +999,10 @@ Input:
 					case "quot":
 						text, haveText = `"`, true
 					default:
-						if t.entity != nil {
+						if quote < 0 {
 							text, haveText = t.entity[name]
+						} else {
+							text, haveText = t.entityAttr[name]
 						}
 					}
 				}
@@ -1023,15 +1021,20 @@ Input:
 			return false
 		}
 		// A literal tab, LF or CR in an attribute value is a space under
-		// normAttr (see the field): the byte the pre-pass would have
-		// replaced, so the line is not counted and a CR pairs with no LF.
+		// normAttr (see the field), a CR LF one (XML 1.0 §2.11, §3.3.3).
 		if normAttr && (b == '\t' || b == '\n' || b == '\r') {
+			if b == '\n' {
+				t.nl++
+				t.ls = t.pos
+			}
 			if raw {
 				buf = append(buf, s[start:t.pos-1]...)
 				raw = false
 			}
-			buf = append(buf, ' ')
-			b0, b1 = b1, ' '
+			if b != '\n' || b1 != '\r' {
+				buf = append(buf, ' ')
+			}
+			b0, b1 = b1, b
 			continue Input
 		}
 		// Unescaped \r and \r\n become \n.
@@ -1153,7 +1156,7 @@ func (t *tokenizer) nsname() (xml.Name, bool) {
 				break
 			}
 			if c == nameColon {
-				if colon < 0 {
+				if colon == -1 {
 					colon = p
 				} else {
 					colon = -2
@@ -1253,7 +1256,7 @@ func (t *tokenizer) readName() bool {
 				break
 			}
 			if c == nameColon {
-				if colon < 0 {
+				if colon == -1 {
 					colon = p
 				} else {
 					colon = -2

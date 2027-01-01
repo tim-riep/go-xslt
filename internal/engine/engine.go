@@ -10,8 +10,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/tim-riep/go-xslt/internal/catalog"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/netfetch"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -36,7 +40,11 @@ type Security struct {
 	AllowAllFiles bool `json:"allowAllFiles,omitempty"`
 	// AllowNetwork lets document(), fn:doc, fn:doc-available,
 	// fn:unparsed-text(-lines/-available), fn:collection members and
-	// xsl:source-document retrieve http and https URIs. Off by default, in
+	// xsl:source-document retrieve http and https URIs, and the modules of a
+	// stylesheet and the documents of a schema be read from there (xsl:import,
+	// xsl:include, xsl:import-schema, xs:import, xs:include,
+	// xsi:schemaLocation). What a document from the network refers to by a
+	// relative reference is looked for on the network, too. Off by default, in
 	// which case such a URI is an unavailable resource. A document retrieved
 	// over the network is parsed without reading any external DTD or entity
 	// files.
@@ -45,18 +53,37 @@ type Security struct {
 	// names; a leading "." also admits every subdomain (".example.com").
 	// Redirects are checked against the same list.
 	AllowedHosts []string `json:"allowedHosts,omitempty"`
+	// Catalogs are the paths of XML catalogs (OASIS XML Catalogs 1.1), which say
+	// what local file stands for a URI: the module an xsl:import names, a schema
+	// document, a DTD (by its public identifier, too), the argument of fn:doc or
+	// fn:unparsed-text. They are asked first, in the given order, and need no
+	// network access. What their entries lead to may be read: the files they
+	// name, and everything in the directories of their rewrite entries.
+	Catalogs []string `json:"catalogs,omitempty"`
 }
 
 // FileGuard is the file guard for a run of s rooted at baseDir: reads are
 // confined to baseDir and s.AllowedDirs (no BaseDir and no AllowedDirs: no
-// file reads at all), unless s.AllowAllFiles, which returns nil (no check).
+// file reads at all), unless s.AllowAllFiles, and what is on the network is read only
+// with s.AllowNetwork.
 // It is a function rather than a method so it does not show up on the public
 // engine.Security / xsd.Security alias.
 func FileGuard(s Security, baseDir string) *fsaccess.Guard {
-	if s.AllowAllFiles {
-		return nil
+	g := fsaccess.All()
+	if !s.AllowAllFiles {
+		g = fsaccess.New(append([]string{baseDir}, s.AllowedDirs...)...)
 	}
-	return fsaccess.New(append([]string{baseDir}, s.AllowedDirs...)...)
+	if len(s.Catalogs) > 0 {
+		g = g.WithCatalog(catalog.Load(s.Catalogs))
+	}
+	return g.WithNetwork(s.fetcher())
+}
+
+// guardUntil is FileGuard for a call that ends with ctx: so do its retrievals.
+func guardUntil(ctx context.Context, s Security, baseDir string) *fsaccess.Guard {
+	g := FileGuard(s, baseDir)
+	g.Network().Until(ctx)
+	return g
 }
 
 // fetcher is the per-run retriever for s, nil when s allows no network access.
@@ -74,7 +101,10 @@ type Request struct {
 	Stylesheet string `json:"stylesheet"`
 	// Source is the XML input document. May be empty when InitialTemplate is set.
 	Source string `json:"source"`
-	// Params are top-level stylesheet parameters (string-typed for now).
+	// Params are values for the stylesheet's global parameters, as untyped text,
+	// by name: "local" for a parameter of that name in any namespace, or
+	// "{uri}local" (also "Q{uri}local") for exactly one. A parameter declared
+	// static="yes" takes its value here too, when the stylesheet is compiled.
 	Params map[string]string `json:"params"`
 	// ParamExprs sets global parameters to the value of an XPath expression,
 	// so they can be typed: "5", "xs:date('2026-01-31')", "map{'a': 1}",
@@ -95,6 +125,12 @@ type Request struct {
 	// whatever the declaration says. No effect on Transform, whose Output is
 	// a Go string (see EncodeText).
 	EncodeOutput bool `json:"encodeOutput,omitempty"`
+	// StylesheetURI is the URI (or file path) Stylesheet was read from. It becomes
+	// the static base URI of its expressions (fn:static-base-uri) and the base of
+	// the relative references they resolve, as doc('x.xml'); BaseDir, which should
+	// be its directory, stays the base of xsl:import, xsl:include and of result
+	// documents, and what Security allows. Empty: BaseDir is the static base URI.
+	StylesheetURI string `json:"stylesheetURI,omitempty"`
 	// SourceURI is the URI (or file path) the Source document was read from.
 	// It becomes the document URI and the base URI of the source document
 	// (fn:document-uri, fn:base-uri, and relative references resolved from
@@ -110,6 +146,26 @@ type Request struct {
 	// Limits bounds what the run may execute; the zero value takes the
 	// defaults.
 	Limits Limits `json:"limits"`
+	// Packages are the library packages that xsl:use-package, and fn:transform
+	// with its package-name option, can find (XSLT 3.0 §3.5). The stylesheet
+	// itself may be a package too.
+	Packages []Package `json:"-"`
+}
+
+// Package is a library package a stylesheet can use. Naming its file here allows
+// it to be read; what the package itself reads (its xsl:import and xsl:include)
+// is checked by Security like every other file, so a package outside BaseDir that
+// has several files needs its directory in Security.AllowedDirs.
+type Package struct {
+	// Path is the file of the xsl:package element. A relative one starts at the
+	// working directory of the process.
+	Path string
+	// Name and Version identify the package; empty, they are taken from the
+	// name and package-version attributes of its xsl:package. With several
+	// versions of a package, xsl:use-package takes the highest that fits its
+	// package-version attribute.
+	Name    string
+	Version string
 }
 
 // Limits bounds one transformation, including the transformations it starts
@@ -176,12 +232,16 @@ func (lw *limitWriter) Write(p []byte) (int, error) {
 // checkParamExprs reports an expression of ParamExprs that does not
 // evaluate. The engine would otherwise fall back to the Params text for it
 // without a word; it evaluates them the same way, without a context item.
-func checkParamExprs(exprs map[string]string) []Diagnostic {
+func checkParamExprs(ctx context.Context, exprs map[string]string) (map[string]xpath.Object, []Diagnostic) {
+	if len(exprs) == 0 {
+		return nil, nil
+	}
 	var diags []Diagnostic
-	for name, expr := range exprs {
-		p, err := xpath.Parse(expr)
+	values := make(map[string]xpath.Object, len(exprs))
+	for _, name := range slices.Sorted(maps.Keys(exprs)) {
+		p, err := xpath.Parse(exprs[name])
 		if err == nil {
-			_, err = p.Eval(&xpath.Context{NoFocus: true})
+			values[name], err = p.Eval(&xpath.Context{NoFocus: true, Interrupt: interrupt(ctx)})
 		}
 		if err != nil {
 			d := xpathDiag("parse", err)
@@ -192,7 +252,23 @@ func checkParamExprs(exprs map[string]string) []Diagnostic {
 			diags = append(diags, d)
 		}
 	}
-	return diags
+	return values, diags
+}
+
+// interrupt is the Interrupt hook of an XPath evaluation under ctx: nil where it
+// can never be cancelled.
+func interrupt(ctx context.Context) func() error {
+	if ctx.Done() == nil {
+		return nil
+	}
+	polls := 0
+	return func() error {
+		polls++
+		if polls&1023 == 0 && ctx.Err() != nil {
+			return fmt.Errorf("evaluation stopped: %w", ctx.Err())
+		}
+		return nil
+	}
 }
 
 func (l Limits) internal() xslt.Limits {
@@ -223,9 +299,20 @@ type Features struct {
 }
 
 // compileOptions are the internal compile settings for a request.
-func compileOptions(sec Security, feat Features, baseDir string) xslt.CompileOptions {
+func compileOptions(ctx context.Context, req Request) xslt.CompileOptions {
+	feat := req.Features
+	var pkgs []xslt.PackageSource
+	for _, p := range req.Packages {
+		pkgs = append(pkgs, xslt.PackageSource{Name: p.Name, Version: p.Version, Path: p.Path})
+	}
 	return xslt.CompileOptions{
-		Files: FileGuard(sec, baseDir),
+		Files:     guardUntil(ctx, req.Security, req.BaseDir),
+		Packages:  pkgs,
+		AllErrors: true,
+		Context:   ctx,
+		URI:       sourceURIOf(req.StylesheetURI),
+
+		StaticParams: staticParams(req),
 		Features: &xslt.Features{
 			SchemaAware:         feat.SchemaAware,
 			BackwardsCompatible: feat.BackwardsCompatible,
@@ -233,6 +320,23 @@ func compileOptions(sec Security, feat Features, baseDir string) xslt.CompileOpt
 			StreamingClaim:      true,
 		},
 	}
+}
+
+// staticParams are the values of the request's parameters as XPath expressions,
+// for those of them the stylesheet declares static="yes": what is static is
+// settled when it is compiled (XSLT 3.0 §9.5).
+func staticParams(req Request) map[string]string {
+	if len(req.Params)+len(req.ParamExprs) == 0 {
+		return nil
+	}
+	exprs := make(map[string]string, len(req.Params)+len(req.ParamExprs))
+	for name, value := range req.Params {
+		exprs[name] = "Q{http://www.w3.org/2001/XMLSchema}untypedAtomic('" + strings.ReplaceAll(value, "'", "''") + "')"
+	}
+	for name, expr := range req.ParamExprs {
+		exprs[name] = expr
+	}
+	return exprs
 }
 
 // SecondaryOutput is a result produced by xsl:result-document.
@@ -289,6 +393,13 @@ type Diagnostic struct {
 	// Kind tells content-model errors apart: "missing", "too-many",
 	// "unexpected" or "order"; empty otherwise.
 	Kind string `json:"kind,omitempty"`
+	// Document is the schema document Line and Col are a place in, for an
+	// error of a schema set that is not in its first document: the path it was
+	// read from, relative to BaseDir, or "Schemas[n]" for the n-th supplied as
+	// text (from 0). For an error in a stylesheet module that is not the first
+	// one: the path of its file. For a source document that cannot be parsed: its
+	// SourceURI, or "Source" without one. Empty otherwise.
+	Document string `json:"document,omitempty"`
 }
 
 // Result is the outcome of a transformation. Output holds the serialized
@@ -337,12 +448,7 @@ func TransformContext(ctx context.Context, req Request) (res Result) {
 	start := time.Now()
 	defer func() {
 		if r := recover(); r != nil {
-			res.Diagnostics = append(res.Diagnostics, Diagnostic{
-				Severity: SeverityError,
-				Code:     "INTERNAL",
-				Phase:    "run",
-				Message:  "internal engine error: " + toString(r),
-			})
+			res.Diagnostics = append(res.Diagnostics, panicDiag(r, "run", "internal engine error: "))
 		}
 		res.DurationMs = time.Since(start).Milliseconds()
 	}()

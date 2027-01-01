@@ -49,12 +49,14 @@ func init() {
 		// use-attribute-sets reference through a DIFFERENT prefix bound to
 		// the same namespace URI still finds it (attribute-set-1806, mirrors
 		// key-013's xsl:key name resolution).
-		key := clarkName(resolveQName(el, name))
+		key := scopedName(c.pkgKey(el), clarkName(resolveQName(el, name)))
 		if c.overrideNodes[el] {
 			// An override REPLACES the used package's set (it is not merged
 			// with it); the replaced declarations stay reachable as
 			// xsl:original from this declaration's use-attribute-sets.
-			decl.original = ss.attrSets[key]
+			if orig, ok := ss.original(el, "attribute-set"); ok {
+				decl.original = ss.attrSets[orig]
+			}
 			ss.attrSets[key] = []attrSetDecl{decl}
 			return nil
 		}
@@ -76,7 +78,7 @@ func init() {
 		for top.Parent != nil && top.Parent.Kind == xmltree.KindElement {
 			top = top.Parent
 		}
-		if !c.inPrincipalPackage(top) {
+		if c.pkgKey(el) != "" {
 			// A declaration in a library package is ignored — unless it
 			// requires a context item, which a library cannot be given.
 			if use == "required" {
@@ -92,6 +94,11 @@ func init() {
 			}
 			if prev.use != use || strings.ReplaceAll(prev.as, " ", "") != strings.ReplaceAll(as, " ", "") {
 				return errAt(el, "err:XTSE3087: inconsistent xsl:global-context-item declarations in the modules of one package")
+			}
+		}
+		if as != "" {
+			if err := c.checkAs(el, as); err != nil {
+				return err
 			}
 		}
 		c.globalCtxDecls = append(c.globalCtxDecls, globalCtxDecl{top: top, use: use, as: as})
@@ -116,12 +123,28 @@ func (eng *engine) applyAttrSets(names []string, at *xmltree.Node, r rt, el *xml
 	return eng.applyAttrSetsRec(names, at, r, el, map[string]bool{})
 }
 
-// applyAttrDecls runs attribute-set declarations as units (each one's own
-// use-attribute-sets first, then its body), for xsl:original.
+// applyAttrDecls runs the declarations of one attribute set as units, in
+// document order: the sets a declaration uses are expanded, in the order they
+// are named, immediately before that same declaration's own attributes
+// (attribute-set-1512). xsl:original stands for what an overriding declaration
+// replaces.
 func (eng *engine) applyAttrDecls(decls []attrSetDecl, r rt, el *xmltree.Node, active map[string]bool) error {
-	for _, d := range decls {
-		if len(d.uses) > 0 {
-			if err := eng.applyAttrSetsRec(d.uses, d.el, r, el, active); err != nil {
+	for i := range decls {
+		if err := eng.enterInstr(); err != nil {
+			return err
+		}
+		d := &decls[i]
+		if d.abstract {
+			return errAt(d.el, "err:XTDE3052: the abstract xsl:attribute-set was never overridden and cannot be evaluated")
+		}
+		for j, u := range d.uses {
+			var err error
+			if u == clark(NS, "original") && d.original != nil {
+				err = eng.applyAttrDecls(d.original, r, el, active)
+			} else {
+				err = eng.applyAttrSetsRec(d.uses[j:j+1], d.el, r, el, active)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -142,35 +165,8 @@ func (eng *engine) applyAttrSetsRec(names []string, at *xmltree.Node, r rt, el *
 			return errAt(nil, "err:XTSE0720: circular xsl:attribute-set reference %q", name)
 		}
 		active[key] = true
-		// Two or more xsl:attribute-set elements sharing this name (merged at
-		// the same import precedence) are applied as separate units in
-		// document order — each declaration's own use-attribute-sets expands
-		// immediately before that SAME declaration's own attributes, rather
-		// than hoisting every declaration's use-attribute-sets ahead of every
-		// declaration's body (attribute-set-1512).
-		for _, decl := range decls {
-			if decl.abstract {
-				return errAt(nil, "err:XTDE3052: the abstract xsl:attribute-set %q was never overridden and cannot be evaluated", name)
-			}
-			if len(decl.uses) > 0 {
-				var plain []string
-				for _, u := range decl.uses {
-					if u == clark(NS, "original") {
-						// Expand what this override replaced, as units.
-						if err := eng.applyAttrDecls(decl.original, r, el, active); err != nil {
-							return err
-						}
-						continue
-					}
-					plain = append(plain, u)
-				}
-				if err := eng.applyAttrSetsRec(plain, decl.el, r, el, active); err != nil {
-					return err
-				}
-			}
-			if err := eng.execSequence(decl.body, r, el); err != nil {
-				return err
-			}
+		if err := eng.applyAttrDecls(decls, r, el, active); err != nil {
+			return err
 		}
 		delete(active, key)
 	}
@@ -227,6 +223,9 @@ func checkStaticRefs(ss *Stylesheet, mods []modChildren) error {
 	}
 	for _, mod := range mods {
 		for _, child := range mod.children {
+			if isDataElement(child) {
+				continue
+			}
 			if err := walk(child); err != nil {
 				return err
 			}
@@ -267,10 +266,7 @@ func checkAttributeSetRefsAt(ss *Stylesheet, el *xmltree.Node) error {
 		if name == clark(NS, "original") && el.Space() == NS && el.Local() == "attribute-set" {
 			continue // xsl:original in an overriding set: expanded at run time
 		}
-		decls, key, exists := ss.attrSetAt(el, name)
-		if exists && key == name && ss.hiddenRef(el, "attribute-set#"+name) {
-			exists = false // hidden by the used package
-		}
+		decls, _, exists := ss.attrSetAt(el, name)
 		if !exists {
 			return errAt(el, "err:XTSE0710: no xsl:attribute-set named %q", name)
 		}
@@ -303,15 +299,15 @@ func checkOneCallTemplate(ss *Stylesheet, el *xmltree.Node, name string) error {
 		if key == clark(NS, "original") {
 			return nil // the template an xsl:override replaces, bound where the call is compiled
 		}
-		return errAt(el, "err:XTSE0650: no template named %q", name)
+		return errAt(el, "err:XTSE0650: no template named %q%s", name, nearTemplate(ss, name))
 	}
 	for _, p := range tmpl.params {
 		if p.requiredParam && !p.tunnel && xsltBool(attrOr(p.el, "required", "no")) && !suppliesParam(el, p.name) {
 			return errAt(el, "err:XTSE0690: xsl:call-template supplies no parameter %q, which template %q requires", p.name.Local, name)
 		}
 	}
-	for _, ch := range elementChildren(el) {
-		if ch.Space() != NS || ch.Local() != "with-param" {
+	for _, ch := range el.Children {
+		if ch.Kind != xmltree.KindElement || ch.Space() != NS || ch.Local() != "with-param" {
 			continue
 		}
 		pname, ok := ch.AttrLocal("name")
@@ -337,7 +333,11 @@ func checkOneCallTemplate(ss *Stylesheet, el *xmltree.Node, name string) error {
 			if ss.feat.BackwardsCompatible && inBackwardsCompatScope(el) {
 				continue
 			}
-			return errAt(ch, "err:XTSE0680: xsl:call-template supplies non-tunnel parameter %q, but template %q has no matching non-tunnel xsl:param", pname, name)
+			hint := ""
+			if inBackwardsCompatScope(el) {
+				hint = " (XSLT 1.0 behavior ignores the parameter, but is not enabled: Features.BackwardsCompatible)"
+			}
+			return errAt(ch, "err:XTSE0680: xsl:call-template supplies non-tunnel parameter %q, but template %q has no matching non-tunnel xsl:param%s", pname, name, hint)
 		}
 	}
 	return nil

@@ -1,6 +1,7 @@
 package xslt
 
 import (
+	"path"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -124,6 +125,7 @@ func rdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 		for _, tok := range xmltree.Fields(v) {
 			n.useCMaps = append(n.useCMaps, clarkName(resolveQName(el, tok)))
 		}
+		c.charMapUsers = append(c.charMapUsers, n)
 	}
 	for _, name := range rdExtraAttrNames {
 		if v, ok := el.AttrLocal(name); ok {
@@ -153,6 +155,32 @@ func rdCompile(c *compiler, el *xmltree.Node) (instruction, error) {
 	return n, nil
 }
 
+// checkMethodName tests the effective value of @method: one of the methods of the
+// specification, or a name with a namespace (§25.1); anything else is XTDE0030.
+func checkMethodName(el *xmltree.Node, m string) error {
+	switch m {
+	case "xml", "html", "xhtml", "text", "json", "adaptive":
+		return nil
+	}
+	if !isLexicalQName(m) {
+		return errAt(el, "err:XTDE0030: method=%q is not a valid EQName", m)
+	}
+	if uri, local, ok := bracedEQName(m); ok {
+		if uri == "" {
+			return checkMethodName(el, local)
+		}
+		return nil
+	}
+	pfx, _, ok := strings.Cut(m, ":")
+	if !ok {
+		return errAt(el, "err:XTDE0030: method=%q must be xml, html, xhtml, text, json, or adaptive", m)
+	}
+	if _, bound := el.LookupPrefix(pfx); !bound {
+		return errAt(el, "err:XTDE0290: no namespace declaration in scope for prefix %q in method %q", pfx, m)
+	}
+	return nil
+}
+
 // rdEffectiveOutput resolves the serialization settings for this instruction:
 // the named @format output, or without one the unnamed output definition
 // (XSLT 3.0 §25.1: "The unnamed output definition is used when an
@@ -170,7 +198,11 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 		if err != nil {
 			return cfg, err
 		}
-		if fv != "" {
+		{
+			fv = xmltree.TrimSpace(fv)
+			if !isLexicalQName(fv) {
+				return cfg, errAt(n.el, "err:XTDE1460: format %q is not a valid EQName", fv)
+			}
 			// The effective value must be a valid EQName whose prefix is
 			// bound, and must name an output definition the stylesheet
 			// declares — otherwise XTDE1460 (error-0290a/1460d).
@@ -196,9 +228,11 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 		if err != nil {
 			return cfg, err
 		}
-		if m != "" {
-			cfg.Method = m
+		m = xmltree.TrimSpace(m)
+		if err := checkMethodName(n.el, m); err != nil {
+			return cfg, err
 		}
+		cfg.Method = m
 	}
 	if len(n.useCMaps) > 0 {
 		// Merges with the @format output's maps; later names win on conflicts.
@@ -243,7 +277,11 @@ func (n *rdResultDocument) rdEffectiveOutput(eng *engine, r rt) (Output, error) 
 			return cfg, err
 		}
 		if xmltree.TrimSpace(pd) != "" {
-			if err := loadParameterDocument(&cfg, n.el, eng.baseDir, pd, eng.sheet.files); err != nil {
+			files := eng.sheet.files
+			if fr, ok := eng.resolver.(*fileResolver); ok {
+				files = fr.files
+			}
+			if err := loadParameterDocument(&cfg, n.el, eng.baseDir, pd, files); err != nil {
 				return cfg, err
 			}
 		}
@@ -410,12 +448,12 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 	}
 	includeContentType := !cfg.NoContentType && (method == "xhtml" || method == "html")
 	so := eng.sheet.serializeOptions(cfg, method, includeContentType)
-	foldC0 := method == "xml"
+	foldC0 := method == "xml" || method == "html"
 	if err := checkSerializationErrors(cfg, method, frag, !foldC0); err != nil {
 		return err
 	}
 	content, c0 := xmltree.SerializeChecking(frag, so)
-	if c0 && foldC0 && xmltree.TrimSpace(cfg.Version) != "1.1" {
+	if c0 && foldC0 {
 		if err := checkSerializationErrors(cfg, method, frag, true); err != nil {
 			return err
 		}
@@ -423,6 +461,9 @@ func (n *rdResultDocument) exec(eng *engine, r rt, out *xmltree.Node) error {
 
 	return n.recordSecondary(eng, href, content, method, cfg.Encoding, frag)
 }
+
+// rdWrittenKey is where eng.scratch holds the hrefs written to.
+const rdWrittenKey = "result-document hrefs"
 
 // recordSecondary files one finished secondary result under its href, refusing
 // a second result for a URI already written (XTDE1490).
@@ -432,11 +473,22 @@ func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method, e
 	} else if err := xmltree.CheckOutputEncoding(content, encoding); err != nil {
 		return err
 	}
-	for _, sec := range eng.secondary {
-		if sec.Href == href {
-			return errAt(n.el, "err:XTDE1490: two xsl:result-document instructions write to %q", href)
-		}
+	if eng.scratch == nil {
+		eng.scratch = map[string]any{}
 	}
+	written, _ := eng.scratch[rdWrittenKey].(map[string]bool)
+	if written == nil {
+		written = map[string]bool{}
+		eng.scratch[rdWrittenKey] = written
+	}
+	key := resolveOutputURI(href, eng.outURI)
+	if key == "" {
+		key = path.Clean(xmltree.TrimSpace(href)) // the names of one directory
+	}
+	if written[key] {
+		return errAt(n.el, "err:XTDE1490: two xsl:result-document instructions write to %q", href)
+	}
+	written[key] = true
 	eng.secondary = append(eng.secondary, SecondaryDoc{
 		Href:    href,
 		Content: content,
@@ -446,6 +498,45 @@ func (n *rdResultDocument) recordSecondary(eng *engine, href, content, method, e
 		Encoding: xmltree.OutputEncodingName(encoding),
 	})
 	return nil
+}
+
+// resultsBefore is what undoResults goes back to.
+type resultsBefore struct {
+	children  int // of the principal result
+	sealedAt  int
+	raw, keep bool // NoAtomicMerge and KeepDocItems of the principal result
+	output    *Output
+}
+
+func (eng *engine) resultsBefore() resultsBefore {
+	b := resultsBefore{sealedAt: eng.principalSealedAt, output: eng.rdOutput}
+	if p := eng.principalRoot; p != nil {
+		b.children, b.raw, b.keep = len(p.Children), p.NoAtomicMerge(), p.KeepDocItems()
+	}
+	return b
+}
+
+// undoResults takes back what has been written to the principal result since:
+// "any output written to the result tree during the execution of xsl:try until the
+// point where the error occurs must effectively be undone" (XSLT 3.0 §8.3.1). A
+// secondary result that was finished before the error is a tree of its own and
+// stays (W3C suite, try-022).
+func (eng *engine) undoResults(b resultsBefore) {
+	// Only an xsl:result-document without an href writes to the principal result
+	// from within an xsl:try, and only to an empty one.
+	p := eng.principalRoot
+	if p == nil || b.children > 0 || eng.rdOutput == b.output {
+		return
+	}
+	clear(p.Children)
+	p.Children, p.Attrs = p.Children[:0], nil
+	if len(p.NSDecls()) > 0 {
+		p.SetNSDecls(nil)
+	}
+	p.SetNoAtomicMerge(b.raw)
+	p.SetKeepDocItems(b.keep)
+	eng.rdOutput, eng.principalSealedAt = b.output, b.sealedAt
+	eng.principalSealedLastText, eng.principalSealedTextLen = nil, 0
 }
 
 // isOutputBool reports whether v is one of the lexical forms an xs:boolean

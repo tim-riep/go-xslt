@@ -5,18 +5,18 @@ go-xslt is measured against the official W3C test suites. The numbers count
 the engine is (for example, XQuery-only cases are not run against an XPath
 processor). Skipped cases are reported separately and never counted.
 
-Measured on 2026-12-26 against the suite commits `fddf1cf9` (xslt30-test), `201a6e46` (qt3tests) and `7bc3365c` (xsdtests).
+Measured on 2026-12-29 against the suite commits `fddf1cf9` (xslt30-test), `201a6e46` (qt3tests) and `7bc3365c` (xsdtests).
 
 | Suite | Source | Pass rate |
 |---|---|---|
-| XSLT 3.0, basic processor | [w3c/xslt30-test](https://github.com/w3c/xslt30-test) | **99.9%** (8,641 of 8,647) |
-| XSLT 3.0 with streaming, schema-awareness and backwards compatibility | same | **99.9%** (12,300 of 12,317) |
+| XSLT 3.0, basic processor | [w3c/xslt30-test](https://github.com/w3c/xslt30-test) | **99.9%** (8,643 of 8,647) |
+| XSLT 3.0 with streaming, schema-awareness and backwards compatibility | same | **99.9%** (12,302 of 12,317) |
 | XPath 3.1 and F&O 3.1 (QT3) | [w3c/qt3tests](https://github.com/w3c/qt3tests) | **99.7%** (22,419 of 22,478) |
-| XSD 1.0 | [w3c/xsdtests](https://github.com/w3c/xsdtests) | **99.99%** (39,396 of 39,401) |
+| XSD 1.0 | [w3c/xsdtests](https://github.com/w3c/xsdtests) | **99.99%** (39,399 of 39,401) |
 | XSD 1.1 | same | **99.99%** (41,550 of 41,553) |
 
-All basic cases written for XSLT 1.0 pass; of the six that fail, three were
-written for 2.0 and three for 3.0.
+All basic cases written for XSLT 1.0 pass; the four that fail
+need the network, XInclude or a date that has gone by.
 
 ## Every failure is documented
 
@@ -27,7 +27,7 @@ listed there makes the test fail.
 
 The remaining failures fall into a few groups:
 
-- cases that need live web pages (they pass when network access is enabled)
+- cases that need live web pages (most of them pass when network access is enabled)
 - cases that contradict the W3C text or another case of the same suite, each
   with the paragraph it contradicts
 - features outside the scope of the engine: XQuery modules, XPath's optional

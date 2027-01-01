@@ -1,6 +1,9 @@
 package xsd
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const (
 	ruleA    = `<element name="a" type="xs:string"/>`
@@ -150,9 +153,9 @@ func TestAttributeDerivationRules(t *testing.T) {
 		{"restriction-narrower-type", verBoth, base(k(`type="xs:int"`)) + restr(k(`type="xs:short"`)), "", []string{`+<t:r k="1"/>`, `-<t:r k="70000"/>`}},
 		{"restriction-loses-fixed", verBoth, base(k(`fixed="1"`)) + restr(k("")), "!", nil},
 		{"restriction-keeps-fixed", verBoth, base(k(`fixed="1"`)) + restr(k(`fixed="1"`)), "", nil},
-		{"restriction-new-attribute", verBoth, base(k("")) + restr(`<attribute name="l"/>`), "derivation-ok-restriction.2.2", nil},
+		{"restriction-new-attribute", verBoth, base(k("")) + restr(`<attribute name="l"/>`), "derivation-ok-restriction.2.2|derivation-ok-restriction.3", nil},
 		{"restriction-new-by-wildcard", verBoth, base(`<anyAttribute namespace="##local"/>`) + restr(`<attribute name="l"/>`), "", []string{`+<t:r l="1"/>`, `-<t:r m="1"/>`}},
-		{"restriction-new-not-by-wildcard", verBoth, base(`<anyAttribute namespace="##other"/>`) + restr(`<attribute name="l"/>`), "derivation-ok-restriction.2.2", nil},
+		{"restriction-new-not-by-wildcard", verBoth, base(`<anyAttribute namespace="##other"/>`) + restr(`<attribute name="l"/>`), "derivation-ok-restriction.2.2|derivation-ok-restriction.3", nil},
 
 		// {inheritable} stays as it is (1.1, derivation-ok-restriction 3.2.3).
 		{"restriction-inheritable", ver11, base(k(`inheritable="true"`)) + restr(k(`inheritable="false"`)), "derivation-ok-restriction", nil},
@@ -170,7 +173,7 @@ func TestAttributeDerivationRules(t *testing.T) {
 
 		// XSD 1.0 cannot express every union of wildcards (§3.10.6, clause 5.3
 		// of Attribute Wildcard Union with erratum E1-10); 1.1 can.
-		{"union-inexpressible", ver10, base(`<anyAttribute namespace="##other"/>`) + ext(`<anyAttribute namespace="##local"/>`), "src-ct", nil},
+		{"union-inexpressible", ver10, base(`<anyAttribute namespace="##other"/>`) + ext(`<anyAttribute namespace="##local"/>`), "cos-aw-union", nil},
 		{"union-expressible", ver11, base(`<anyAttribute namespace="##other"/>`) + ext(`<anyAttribute namespace="##local"/>`), "", nil},
 		{"union-with-target", verBoth, base(`<anyAttribute namespace="##other"/>`) + ext(`<anyAttribute namespace="##targetNamespace ##local"/>`), "", nil},
 	})
@@ -203,11 +206,11 @@ func TestContentBaseRules(t *testing.T) {
 	group := `<group name="g">` + ruleChoice(ruleA+ruleBOpt) + `</group><group name="h">` + ruleChoice(ruleA+ruleB) + `</group>`
 	root := `<element name="r" type="t:D"/>`
 	runSchemaRules(t, []schemaRule{
-		{"complex-of-simple-type", verBoth, ruleCT("D", ruleExt("xs:int", "")), "src-ct.1", nil},
+		{"complex-of-simple-type", verBoth, ruleCT("D", ruleExt("xs:int", "")), "src-ct.1|cos-ct-extends.2.1", nil},
 		{"complex-restricts-simple-content", verBoth, simple + ruleCT("D", ruleRestr("t:S", "")), "derivation-ok-restriction", nil},
 		{"complex-extends-simple-content", verBoth, simple + ruleCT("D", ruleExt("t:S", ruleSeq(ruleA))), "cos-ct-extends", nil},
-		{"simple-restricts-simple-type", verBoth, ruleCT("D", ruleSimpleRestr("xs:int", "")), "src-ct.2", nil},
-		{"simple-of-element-only", verBoth, ruleCT("E", ruleSeq(ruleA)) + ruleCT("D", ruleSimpleExt("t:E", "")), "src-ct.2", nil},
+		{"simple-restricts-simple-type", verBoth, ruleCT("D", ruleSimpleRestr("xs:int", "")), "src-ct.2|ct-props-correct.2", nil},
+		{"simple-of-element-only", verBoth, ruleCT("E", ruleSeq(ruleA)) + ruleCT("D", ruleSimpleExt("t:E", "")), "src-ct.2|cos-ct-extends.1.4.1", nil},
 		{"simple-of-unknown", verBoth, ruleCT("D", ruleSimpleExt("t:Nope", "")), "!", nil},
 		{"complex-of-unknown", verBoth, ruleCT("D", ruleExt("t:Nope", "")), "!", nil},
 
@@ -217,11 +220,11 @@ func TestContentBaseRules(t *testing.T) {
 		{"simple-of-mixed-group", verBoth, group + mixed(`<group ref="t:g"/>`) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "", nil},
 		{"simple-of-mixed-optional", verBoth, mixed(`<sequence minOccurs="0">`+ruleA+`</sequence>`) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "", nil},
 		{"simple-of-mixed-empty", verBoth, mixed(ruleSeq("")) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "", nil},
-		{"simple-of-mixed-required", verBoth, mixed(ruleSeq(ruleA)) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "src-ct.2", nil},
-		{"simple-of-mixed-required-choice", verBoth, group + mixed(`<group ref="t:h"/>`) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "src-ct.2", nil},
+		{"simple-of-mixed-required", verBoth, mixed(ruleSeq(ruleA)) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "src-ct.2|derivation-ok-restriction.2.2.2", nil},
+		{"simple-of-mixed-required-choice", verBoth, group + mixed(`<group ref="t:h"/>`) + ruleCT("D", ruleSimpleRestr("t:M", inline)), "src-ct.2|derivation-ok-restriction.2.2.2", nil},
 
 		// xs:anySimpleType has no value space to restrict.
-		{"simple-of-anySimpleType", verBoth, ruleCT("S", ruleSimpleExt("xs:anySimpleType", "")) + ruleCT("D", ruleSimpleRestr("t:S", `<maxLength value="3"/>`)), "src-ct.2", nil},
+		{"simple-of-anySimpleType", verBoth, ruleCT("S", ruleSimpleExt("xs:anySimpleType", "")) + ruleCT("D", ruleSimpleRestr("t:S", `<maxLength value="3"/>`)), "src-ct.2|cos-st-restricts.1.1", nil},
 		{"simple-of-anySimpleType-inline", verBoth, ruleCT("S", ruleSimpleExt("xs:anySimpleType", "")) + ruleCT("D", ruleSimpleRestr("t:S", inline)) + root, "", []string{`+<t:r>1</t:r>`, `-<t:r>x</t:r>`}},
 		{"simple-inline-incorrect", verBoth, simple + ruleCT("D", ruleSimpleRestr("t:S", `<simpleType>`+ruleSTRestr("xs:int", `<length value="1"/>`)+`</simpleType>`)), "!", nil},
 		{"simple-facet-incorrect", verBoth, simple + ruleCT("D", ruleSimpleRestr("t:S", `<totalDigits value="1"/>`)), "!", nil},
@@ -243,7 +246,7 @@ func TestContentBaseRules(t *testing.T) {
 		{"extension-attribute-of-mixed", verBoth, mixed(ruleSeq(ruleA)) + ruleCT("D", ruleExt("t:M", `<attribute name="k"/>`)) + root, "", []string{`+<t:r k="1">x<a/>y</t:r>`}},
 		{"restriction-mixed-of-element-only", verBoth, ruleCT("E", ruleSeq(ruleA)) + mixedD(ruleRestr("t:E", ruleSeq(ruleA))), "derivation-ok-restriction", nil},
 		{"restriction-element-only-of-mixed", verBoth, mixed(ruleSeq(ruleA)) + ruleCT("D", ruleRestr("t:M", ruleSeq(ruleA))) + root, "", []string{`+<t:r><a/></t:r>`, `-<t:r>x<a/></t:r>`}},
-		{"mixed-conflict", ver11, `<complexType name="D" mixed="true"><complexContent mixed="false"><extension base="xs:anyType"/></complexContent></complexType>`, "src-ct.1", nil},
+		{"mixed-conflict", ver11, `<complexType name="D" mixed="true"><complexContent mixed="false"><extension base="xs:anyType"/></complexContent></complexType>`, "src-ct.5", nil},
 	})
 }
 
@@ -252,6 +255,10 @@ func TestAllLimitedRules(t *testing.T) {
 	g := func(name, body string) string { return `<group name="` + name + `">` + body + `</group>` }
 	base := ruleCT("B", ruleAll(ruleA))
 	optional := ruleCT("B", `<all minOccurs="0">`+ruleA+`</all>`)
+	mixedAll := `<complexType name="B" mixed="true">` + ruleAll(ruleA) + `</complexType>`
+	mixedExt := func(body string) string {
+		return strings.Replace(ruleExt("t:B", body), "<complexContent", `<complexContent mixed="true"`, 1)
+	}
 	root := `<element name="r" type="t:D"/>`
 	runSchemaRules(t, []schemaRule{
 		{"group-whole", verBoth, g("g", ruleAll(ruleA+ruleB)) + ruleRoot(`<group ref="t:g"/>`), "", []string{`+<t:r><b/><a/></t:r>`, `-<t:r><b/></t:r>`}},
@@ -268,6 +275,10 @@ func TestAllLimitedRules(t *testing.T) {
 		{"extends-all-by-all", ver11, base + ruleCT("D", ruleExt("t:B", ruleAll(ruleB))) + root, "", []string{`+<t:r><b/><a/></t:r>`, `+<t:r><a/><b/></t:r>`, `-<t:r><a/></t:r>`}},
 		{"extends-optional-all-by-all", ver11, optional + ruleCT("D", ruleExt("t:B", ruleAll(ruleB))), "cos-all-limited", nil},
 		{"extends-optional-all-by-optional", ver11, optional + ruleCT("D", ruleExt("t:B", `<all minOccurs="0">`+ruleB+`</all>`)) + root, "", []string{`+<t:r/>`, `+<t:r><b/><a/></t:r>`, `-<t:r><a/></t:r>`}},
+		{"extends-mixed-empty-by-all", verBoth, `<complexType name="B" mixed="true"/><complexType name="D">` + mixedExt(ruleAll(ruleB)) + `</complexType>`, "cos-all-limited", nil},
+		{"extends-all-by-mixed-nothing", ver10, mixedAll + `<complexType name="D">` + mixedExt("") + `</complexType>`, "cos-all-limited", nil},
+		{"extends-all-by-mixed-nothing-11", ver11, mixedAll + `<complexType name="D">` + mixedExt("") + `</complexType>`, "", nil},
+		{"extends-mixed-all-by-nothing", verBoth, mixedAll + ruleCT("D", ruleExt("t:B", `<attribute name="k"/>`)), "", nil},
 		{"extends-all-by-sequence", verBoth, base + ruleCT("D", ruleExt("t:B", ruleSeq(ruleB))), "cos-all-limited", nil},
 		{"extends-sequence-by-all", verBoth, ruleCT("B", ruleSeq(ruleA)) + ruleCT("D", ruleExt("t:B", ruleAll(ruleB))), "cos-all-limited", nil},
 		{"extends-all-by-attribute", verBoth, base + ruleCT("D", ruleExt("t:B", `<attribute name="k"/>`)) + root, "", []string{`+<t:r k="1"><a/></t:r>`}},
@@ -323,4 +334,84 @@ func TestOpenContentRules(t *testing.T) {
 		// The wildcards of base and extension are united.
 		{"extension-unites", ver11, base(open("suffix", `<any namespace="u" processContents="lax"/>`)) + ext(open("suffix", `<any namespace="##local" processContents="lax"/>`)+ruleSeq(ruleB)), "", []string{`+<t:r><a/><b/><x/><u:x/></t:r>`, `-<t:r><a/><b/><t:x/></t:r>`}},
 	})
+}
+
+// TestParticleRestriction10 covers Particle Valid (Restriction) of XSD 1.0
+// (Structures 1.0 §3.9.6): what groups the clause calls pointless, and the table
+// of the two kinds of particles.
+func TestParticleRestriction10(t *testing.T) {
+	ch := func(body string) string { return "<choice>" + body + "</choice>" }
+	occ := func(o, group string) string { return strings.Replace(group, ">", " "+o+">", 1) }
+	opt := func(name string) string { return `<element name="` + name + `" minOccurs="0"/>` }
+	wild := `<any namespace="##other" processContents="lax"/>`
+	subst := `<element name="h"/><element name="m" substitutionGroup="t:h"/><element name="n" substitutionGroup="t:h"/>`
+	h, m, n := `<element ref="t:h"/>`, `<element ref="t:m"/>`, `<element ref="t:n"/>`
+	many := `minOccurs="0" maxOccurs="unbounded"`
+	ruleC := `<element name="c"/>`
+	const no = "derivation-ok-restriction"
+	var rules []schemaRule
+	for _, r := range []struct {
+		name, base, own string
+		ok              bool
+	}{
+		{"same", ruleSeq(ruleA + ruleB), ruleSeq(ruleA + ruleB), true},
+		{"optional-left-out", ruleSeq(ruleA + opt("b")), ruleSeq(ruleA), true},
+		{"required-left-out", ruleSeq(ruleA + ruleB), ruleSeq(ruleA), false},
+		{"other-order", ruleSeq(opt("a") + opt("b")), ruleSeq(opt("b") + opt("a")), false},
+		{"wider-occurrence", ruleSeq(ruleA), ruleSeq(opt("a")), false},
+		// Choices: branches may go, their order may not change.
+		{"branch-left-out", ch(ruleA + ruleB + ruleC), ch(ruleA + ruleC), true},
+		{"branches-turned", ch(ruleA + ruleB), ch(ruleB + ruleA), false},
+		{"two-for-one-branch", ch(ruleA + ruleB), ch(ruleA + ruleA), false},
+		// A choice of one member is that member.
+		{"one-element-branch", ch(ruleA + ruleB), ch(ruleA), true},
+		{"one-sequence-branch", ch(ruleSeq(opt("a")+opt("b")) + ruleSeq(opt("c")+opt("d"))), ch(ruleSeq(opt("a") + opt("b"))), false},
+		{"one-sequence-branch-of-required", ch(ruleSeq(ruleA+ruleB) + ruleSeq(ruleC)), ch(ruleSeq(ruleA + ruleB)), false},
+		{"one-repeated-branch", ch(occ(many, ruleSeq(ruleA+ruleB)) + ruleC), ch(occ(many, ruleSeq(ruleA+ruleB))), false},
+		{"sequence-in-a-choice-that-is-not-once", ch(ruleSeq(ruleA+ruleB) + ruleC), occ(`maxOccurs="1" minOccurs="1"`, ch(ruleSeq(ruleA+ruleB)+ruleC)), true},
+		{"choice-around", ruleSeq(ruleA + ruleSeq(ruleB+ruleC)), ruleSeq(ruleA + ch(ruleSeq(ruleB+ruleC))), true},
+		{"choice-for-sequence", ruleSeq(opt("a") + opt("b")), ch(opt("a") + opt("b")), false},
+		{"choice-left-alone", ruleSeq(ch(ruleA+ruleB) + opt("c")), ruleSeq(ch(ruleA + ruleB)), false},
+		// Groups among their like, and empty ones.
+		{"flat", ruleSeq(ruleSeq(ruleA+ruleB) + ruleC), ruleSeq(ruleA + ruleB + ruleC), true},
+		{"nested", ruleSeq(ruleA + ruleB + ruleC), ruleSeq(ruleA + ruleSeq(ruleB+ruleC)), true},
+		{"flat-choice", ch(ch(ruleA+ruleB) + ruleC), ch(ruleB + ruleC), true},
+		{"empty-group", ruleSeq(ruleA), ruleSeq("<sequence/>" + ruleA), true},
+		{"nothing", ruleSeq(opt("a")), ruleSeq(""), true},
+		{"nothing-for-a-choice-with-an-empty-branch", ch("<sequence/>" + ruleA), ruleSeq(""), true},
+		{"choice-with-an-empty-branch-left-out", ruleSeq(ch("<sequence/>"+ruleA) + ruleB), ruleSeq(ruleB), true},
+		{"empty-branch-added", ruleSeq(ruleA + ruleB), ruleSeq(ch("<sequence/>"+ruleA) + ruleB), false},
+		// A sequence for a choice: every member for a branch, their number within
+		// the occurrence of the choice.
+		{"unfolded", occ(`maxOccurs="3"`, ch(ruleA+ruleB)), ruleSeq(ruleB + ruleA), true},
+		{"unfolded-too-often", ch(ruleA + ruleB), ruleSeq(ruleB + ruleA), false},
+		{"unfolded-other", occ(many, ch(ruleA+ruleB)), ruleSeq(ruleA + ruleC), false},
+		// An element for a group.
+		{"element-for-sequence", ruleSeq(ruleA + opt("b")), ch(ruleA), true},
+		{"element-for-repeated-choice", occ(many, ch(ruleA+ruleB)), ruleSeq(strings.Replace(ruleA, " ", " "+many+" ", 1)), true},
+		{"element-for-choice-too-often", ch(ruleA + ruleB), ruleSeq(strings.Replace(ruleA, " ", ` maxOccurs="2" `, 1)), false},
+		// All: the order stays, for a sequence it is free.
+		{"all-left-out", ruleAll(ruleA + opt("b")), ruleAll(ruleA), true},
+		{"all-turned", ruleAll(ruleA + ruleB), ruleAll(ruleB + ruleA), false},
+		{"sequence-for-all", ruleAll(ruleA + ruleB + opt("c")), ruleSeq(ruleB + ruleA), true},
+		{"sequence-for-all-twice", ruleAll(ruleA + ruleB), ruleSeq(ruleA + ruleA), false},
+		{"choice-for-all", ruleAll(opt("a") + opt("b")), ch(ruleA + ruleB), false},
+		// Wildcards.
+		{"wildcard-for-element", ruleSeq(ruleA), ruleSeq(wild), false},
+		{"element-of-its-own-namespace-for-other", ruleSeq(wild), ruleSeq(h), false},
+		// A head stands for the choice of its group.
+		{"member-for-head", ruleSeq(h), ruleSeq(m), true},
+		{"members-for-head", ruleSeq(h), ch(m + n), true},
+		{"head-for-member", ruleSeq(m), ruleSeq(h), false},
+		{"members-in-a-choice-with-head", ch(ruleA + h), ch(m + n), true},
+		{"members-beside-a-choice-with-head", occ(many, ch(h)), occ(many, ch(ch(m+n))), true},
+	} {
+		code := ""
+		if !r.ok {
+			code = no
+		}
+		s := subst + ruleCT("B", r.base) + ruleCT("R", `<complexContent><restriction base="t:B">`+r.own+`</restriction></complexContent>`)
+		rules = append(rules, schemaRule{r.name, ver10, s, code, nil})
+	}
+	runSchemaRules(t, rules)
 }

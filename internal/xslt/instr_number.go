@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -182,16 +183,6 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 	if err != nil {
 		return err
 	}
-	if nan {
-		// XSLT 1.0 backwards-compatible processing renders an @value that
-		// cannot be converted to a non-negative integer as the literal
-		// string "NaN" instead of raising XTDE0980 (see compute) — bypass
-		// formatting entirely, matching the "backwards" test-set's own
-		// -015/-016.
-		out.Append(xmltree.NewText("NaN"))
-		return nil
-	}
-
 	if len(nums) > 0 && !n.startDefault {
 		starts := n.startStatic
 		if starts == nil {
@@ -228,6 +219,12 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 		pf := num2parseFormat(formatStr)
 		f = &pf
 	}
+	if nan {
+		// With 1.0 behavior a @value that is no number is the string "NaN" in
+		// its place within the format (XSLT 3.0 §12.2).
+		out.Append(xmltree.NewText(f.prefix + "NaN" + f.suffix))
+		return nil
+	}
 	sep := ""
 	if n.groupSep != nil {
 		if sep, err = eng.evalAVT(n.groupSep, n.el, r); err != nil {
@@ -263,9 +260,9 @@ func (n *num2Number) exec(eng *engine, r rt, out *xmltree.Node) error {
 	}
 
 	text := num2Format(nums, f, sep, size, lang, ordinal)
-	if text != "" {
-		out.Append(xmltree.NewText(text))
-	}
+	// Also when it is empty: a node of the sequence (XSLT 3.0 §12.3), which
+	// goes with the content it is put into.
+	out.Append(eng.textNode(text, false))
 	return nil
 }
 
@@ -299,7 +296,12 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 		if err != nil {
 			return nil, false, err
 		}
-		items := xpath.Items(v)
+		if a, ok := v.(*xpath.Atomic); ok {
+			if i, ok := a.Int64(); ok && i >= 0 {
+				return append(buf, num2Val{small: i}), false, nil
+			}
+		}
+		items := xpath.Flatten(xpath.Items(v)) // (an array counts by its members)
 		if eng.bc10At(n.el) {
 			// XSLT 1.0 backwards-compatible processing: @value takes only
 			// the FIRST item of a multi-item sequence (the function
@@ -394,11 +396,10 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 			return nil, false, errAt(n.el, "err:XTTE1000: xsl:number/@select did not select a node")
 		}
 		node = nd
-	} else if node == nil || (node.Kind == xmltree.KindText && node.Parent == nil) {
+	} else if node == nil || node.SynthCtx() || node.RealItem() != nil {
 		// No @select and no @value: xsl:number numbers the context item,
 		// which must be a node. A missing context item, or an atomic context
-		// item (modelled as a parentless synthetic text node — see
-		// evalEnv/for-each), is XTTE0990 (number-0823/0824/1004).
+		// item (itemText), is XTTE0990 (number-0823/0824/1004).
 		return nil, false, errAt(n.el, "err:XTTE0990: xsl:number: the context item is absent or is not a node")
 	}
 	var m num2matcher
@@ -437,18 +438,10 @@ func (n *num2Number) compute(eng *engine, r rt, buf []num2Val) ([]num2Val, bool,
 // the pattern is that candidate itself, not the node being numbered
 // (number-1701/1702/1901: current() in a compound step predicate, or as a
 // self-reference in a from/count test, must vary with the node under test).
-//
-// One evalEnv and one Context serve every candidate of one xsl:number
-// evaluation (the reuse of the xsl:key walk and matchingTemplates): Match
-// keeps no reference to either unless an evaluation captured the context,
-// and then a fresh pair is taken. They used to be allocated per candidate,
-// which for level="single" is every preceding sibling of the numbered node.
 type num2matcher struct {
 	eng *engine
 	el  *xmltree.Node
-	sc  *matchScratch
 	dns string
-	st  xpath.SchemaTypeResolver
 	// countStatic and fromStatic are @count's and @from's
 	// Pattern.NeedsOnlyDefaultNS, decided once per xsl:number evaluation:
 	// that walk over the pattern's steps was repeated for every candidate,
@@ -470,7 +463,7 @@ type num2matcher struct {
 
 // init readies m, a value on the caller's stack, for one evaluation of n.
 func (m *num2matcher) init(eng *engine, n *num2Number) {
-	*m = num2matcher{eng: eng, el: n.el, dns: xpathDefaultNS(n.el), st: schemaTypesFor(n.el)}
+	*m = num2matcher{eng: eng, el: n.el, dns: xpathDefaultNS(n.el)}
 	if n.count != nil {
 		m.countStatic = n.count.NeedsOnlyDefaultNS()
 		if m.countStatic {
@@ -489,24 +482,14 @@ func (m *num2matcher) init(eng *engine, n *num2Number) {
 // than its default element namespace when static is set.
 func (m *num2matcher) match(p *xpath.Pattern, static bool, node *xmltree.Node) (bool, error) {
 	eng := m.eng
-	var ctx *xpath.Context
 	if static {
 		// A pattern that reads no more of a context than its default
 		// element namespace is matched against just that (staticMatchCtx).
-		ctx = eng.staticMatchCtx(m.dns)
-	} else {
-		if m.sc == nil || m.sc.captured() {
-			// The context points at env, so both are replaced.
-			m.sc = new(matchScratch)
-		}
-		env := &m.sc.env
-		ctx = &m.sc.ctx
-		*env = evalEnv{eng: eng, el: m.el, current: node}
-		*ctx = xpath.Context{Node: node, CtxItem: realItemOf(node), Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: m.dns, Now: eng.now, SchemaTypes: m.st, ArgStack: eng.patArgs()}
+		return patternAnswer(p.Match(node, eng.staticMatchCtx(m.dns)))
 	}
-	eng.patternDepth++
-	ok, err := p.Match(node, ctx)
-	eng.patternDepth--
+	sc := eng.takePattern()
+	ok, err := eng.matchPattern(&sc, p, node, realItemOf(node), m.el)
+	eng.givePattern(sc)
 	return patternAnswer(ok, err)
 }
 
@@ -823,6 +806,11 @@ func (n *num2Number) countAny(m *num2matcher, node *xmltree.Node) (int64, error)
 	if _, err := w.tree(root); err != nil {
 		return 0, err
 	}
+	if node.Kind == xmltree.KindNamespace {
+		if _, err := w.visit(node); err != nil {
+			return 0, err
+		}
+	}
 	if e != nil {
 		e.last, e.count = node, w.count
 	}
@@ -967,6 +955,9 @@ func (w *num2AnyWalk) visit(nd *xmltree.Node) (bool, error) {
 func (w *num2AnyWalk) tree(nd *xmltree.Node) (bool, error) {
 	if done, err := w.visit(nd); done || err != nil {
 		return done, err
+	}
+	if w.node.Kind == xmltree.KindNamespace && w.node.Parent == nd {
+		return true, nil // the caller visits it (w.node here puts w.m on the heap)
 	}
 	if w.node.Kind == xmltree.KindAttribute && w.node.Parent == nd {
 		for _, a := range nd.Attrs {
@@ -1146,8 +1137,8 @@ func num2isAlnum(r rune) bool {
 // the format has no prefix/suffix to begin with (the common case).
 func num2Format(nums []num2Val, f *num2fmt, groupSep string, groupSize int, lang, ordinal string) string {
 	m := len(f.tokens)
-	var b strings.Builder
-	b.WriteString(f.prefix)
+	var room [64]byte
+	b := append(room[:0], f.prefix...)
 	for i, num := range nums {
 		if i > 0 {
 			// Format token used by number i (0-based) is tokens[min(i, m-1)];
@@ -1158,19 +1149,31 @@ func num2Format(nums []num2Val, f *num2fmt, groupSep string, groupSize int, lang
 				k = m - 1
 			}
 			if k >= 1 && k-1 < len(f.seps) {
-				b.WriteString(f.seps[k-1])
+				b = append(b, f.seps[k-1]...)
 			} else {
-				b.WriteString(".")
+				b = append(b, '.')
 			}
 		}
 		tokIdx := i
 		if tokIdx > m-1 {
 			tokIdx = m - 1
 		}
-		b.WriteString(num2FormatOne(num, f.tokens[tokIdx], groupSep, groupSize, lang, ordinal))
+		tok := f.tokens[tokIdx]
+		if num.big == nil {
+			// The common tokens, written in place; what they give is
+			// num2FormatOne's.
+			switch n := num.small; {
+			case (tok == "1" || tok == "") && n >= 0 && ordinal == "" && (groupSep == "" || groupSize <= 0):
+				b = strconv.AppendInt(b, n, 10)
+				continue
+			case tok == "i" || tok == "I":
+				b = num2AppendRoman(b, n, tok == "I")
+				continue
+			}
+		}
+		b = append(b, num2FormatOne(num, tok, groupSep, groupSize, lang, ordinal)...)
 	}
-	b.WriteString(f.suffix)
-	return b.String()
+	return string(append(b, f.suffix...))
 }
 
 // num2FormatOne formats a single number per a token body. A non-empty
@@ -1269,6 +1272,9 @@ func num2FormatOne(v num2Val, token, groupSep string, groupSize int, lang, ordin
 		// (number-0901/0902's stylesheet comment notes this explicitly).
 		if alpha := num2AlphabetOf(tr[0]); alpha != nil {
 			return num2AlphaIn(num, alpha)
+		}
+		if v, ok := xpath.NumberInSequence(num, token); ok {
+			return v
 		}
 	}
 	// Unknown token: fall back to plain decimal.
@@ -1403,7 +1409,7 @@ var num2Alphabets = [][]rune{
 }
 
 // num2alphabetIndex maps each letter to its owning alphabet.
-var num2alphabetIndex = func() map[rune][]rune {
+var num2alphabetIndex = sync.OnceValue(func() map[rune][]rune {
 	idx := make(map[rune][]rune)
 	for _, alpha := range num2Alphabets {
 		for _, r := range alpha {
@@ -1411,11 +1417,11 @@ var num2alphabetIndex = func() map[rune][]rune {
 		}
 	}
 	return idx
-}()
+})
 
 // num2AlphabetOf returns the alphabet containing r, or nil.
 func num2AlphabetOf(r rune) []rune {
-	return num2alphabetIndex[r]
+	return num2alphabetIndex()[r]
 }
 
 // num2AlphaIn renders n as a bijective base-len(alphabet) sequence over
@@ -1437,23 +1443,31 @@ func num2AlphaIn(n int64, alphabet []rune) string {
 // num2Roman renders n as a Roman numeral (1..3999 reliably). Values outside the
 // classic range fall back to decimal.
 func num2Roman(n int64, upper bool) string {
+	var room [24]byte
+	return string(num2AppendRoman(room[:0], n, upper))
+}
+
+var (
+	romanValues  = [...]int64{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
+	romanSymbols = [...]string{"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"}
+	romanUpper   = [...]string{"M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"}
+)
+
+func num2AppendRoman(b []byte, n int64, upper bool) []byte {
 	if n <= 0 || n >= 4000 {
-		return strconv.FormatInt(n, 10)
+		return strconv.AppendInt(b, n, 10)
 	}
-	vals := []int64{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
-	syms := []string{"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"}
-	var b strings.Builder
-	for i, v := range vals {
+	syms := &romanSymbols
+	if upper {
+		syms = &romanUpper
+	}
+	for i, v := range romanValues {
 		for n >= v {
-			b.WriteString(syms[i])
+			b = append(b, syms[i]...)
 			n -= v
 		}
 	}
-	s := b.String()
-	if upper {
-		s = strings.ToUpper(s)
-	}
-	return s
+	return b
 }
 
 // --- Unicode numbering-sequence families ------------------------------------
@@ -1495,7 +1509,7 @@ var num2Families = []num2Family{
 // num2familyIndex maps every code point that appears in any num2Families entry
 // to its owning family, so a token consisting of any single glyph from a
 // family (not just its "one" or "zero" member) resolves correctly.
-var num2familyIndex = func() map[rune]*num2Family {
+var num2familyIndex = sync.OnceValue(func() map[rune]*num2Family {
 	idx := make(map[rune]*num2Family)
 	for i := range num2Families {
 		f := &num2Families[i]
@@ -1504,11 +1518,11 @@ var num2familyIndex = func() map[rune]*num2Family {
 		}
 	}
 	return idx
-}()
+})
 
 // num2FamilyOf returns the numbering-sequence family containing r, or nil.
 func num2FamilyOf(r rune) *num2Family {
-	return num2familyIndex[r]
+	return num2familyIndex()[r]
 }
 
 // --- word-spelling (@format "w"/"W"/"Ww") ------------------------------------

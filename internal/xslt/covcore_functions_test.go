@@ -117,10 +117,10 @@ func TestCoreFunctions(t *testing.T) {
 		{name: "a copy that binds a prefix of its own", body: `<xsl:copy-of select="copy-of(/r/a)"/>`, src: `<r xmlns:p="urn:1" xmlns:q="urn:q"><a xmlns:p="urn:2"/></r>`, want: `<a xmlns:p="urn:2" xmlns:q="urn:q"/>`},
 		// §20.7, §20.8.
 		{body: doc(`unparsed-entity-uri('e'), unparsed-entity-public-id('e'), unparsed-entity-uri('n', /)`), src: `<!DOCTYPE r [<!NOTATION n SYSTEM "n"><!ENTITY e PUBLIC "pub" "http://x/e.gif" NDATA n>]><r/>`, want: "http://x/e.gif pub "},
-		{name: "entities without a context", body: `<xsl:function name="f:u"><xsl:sequence select="unparsed-entity-uri('e')"/></xsl:function><xsl:template match="/"><xsl:value-of select="f:u()"/></xsl:template>`, code: "XTDE1370"},
+		{name: "entities without a context", body: `<xsl:function name="f:u"><xsl:sequence select="unparsed-entity-uri('e')"/></xsl:function><xsl:template match="/"><xsl:value-of select="f:u()"/></xsl:template>`, code: "XPDY0002"},
 		{name: "entities without a document", body: `<xsl:variable name="e" as="element()"><e/></xsl:variable><xsl:value-of select="unparsed-entity-public-id('e', $e)"/>`, code: "XTDE1380"},
 		// §20.9 and the F&O names of §20.
-		{body: doc(`element-available('xsl:if'), element-available('if'), element-available('Q{}if'), element-available('xsl:none'), element-available('xsl:import-schema')`), want: "true true false false false"},
+		{body: doc(`element-available('xsl:if'), element-available('if'), element-available('Q{}if'), element-available('xsl:none'), element-available('xsl:import-schema')`), want: "true false false false false"},
 		{body: doc(`element-available('1x')`), code: "XTDE1440"},
 		{body: doc(`element-available('q:x')`), code: "XTDE1440"},
 		{body: doc(`type-available('xs:integer'), type-available('xs:anyType'), type-available('xs:dateTimeStamp'), type-available('xs:none'), type-available('integer'), type-available('Q{http://www.w3.org/2001/XMLSchema}date')`), want: "true true true false false true"},

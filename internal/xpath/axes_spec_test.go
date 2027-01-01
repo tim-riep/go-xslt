@@ -203,20 +203,20 @@ func TestCaNamespaceAxis(t *testing.T) {
 	}
 	z := doc.Children[0].Children[0]
 	w := z.Children[0]
-	if got := len(InScopeNamespaceNodes(w)); got != 3 {
-		t.Errorf("InScopeNamespaceNodes(w) has %d nodes, want 3", got)
+	if got := len(NamespaceNodes(w)); got != 3 {
+		t.Errorf("NamespaceNodes(w) has %d nodes, want 3", got)
 	}
-	if got := len(InScopeNamespaceNodes(doc)); got != 0 {
-		t.Errorf("InScopeNamespaceNodes(document) has %d nodes, want 0", got)
+	if got := len(NamespaceNodes(doc)); got != 0 {
+		t.Errorf("NamespaceNodes(document) has %d nodes, want 0", got)
 	}
 	// An element marked as a namespace-inheritance barrier
 	// (inherit-namespaces="no", XSLT 3.0 §11.9.1.1) has only its own
 	// declarations in scope, plus xml.
 	z.SetNSBarrier(true)
-	if got := len(InScopeNamespaceNodes(z)); got != 2 {
+	if got := len(NamespaceNodes(z)); got != 2 {
 		t.Errorf("barrier z has %d namespace nodes, want 2 (q, xml)", got)
 	}
-	if got := len(InScopeNamespaceNodes(w)); got != 2 {
+	if got := len(NamespaceNodes(w)); got != 2 {
 		t.Errorf("child of barrier z has %d namespace nodes, want 2 (q, xml)", got)
 	}
 }

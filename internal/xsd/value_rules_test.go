@@ -63,11 +63,11 @@ func TestEnumerationValueRules(t *testing.T) {
 }
 
 // xs:anyURI in 1.0 is a URI reference of RFC 2396 after escaping (Datatypes
-// 1.0 §3.2.17); 1.1 takes any string (§3.3.17).
+// 1.0 §3.2.17: a space is allowed, though discouraged); 1.1 takes any string (§3.3.17).
 func TestAnyURIRules(t *testing.T) {
 	enum := func(v string) string { return ruleST("S", ruleSTRestr("xs:anyURI", ruleFacet("enumeration", v))) }
 	var cases []schemaRule
-	for _, v := range []string{"", "a", "a/b?c#d", "http://e.org/a%20b", "x+1.y-z:rest", "a/b:c", "#f", "é"} {
+	for _, v := range []string{"", "a", "a/b?c#d", "http://e.org/a%20b", "x+1.y-z:rest", "a/b:c", "#f", "é", "a b", "The {id} of ^x | `y`", "http://e.org/a b"} {
 		cases = append(cases, schemaRule{"good " + v, verBoth, enum(v), "", nil})
 	}
 	for _, v := range []string{"%", "%4", "%4x", ":a", "1a:b", "a_b:c", "a:", "a:#f", "a\\b"} {

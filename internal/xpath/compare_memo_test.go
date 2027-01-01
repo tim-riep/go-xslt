@@ -49,22 +49,25 @@ func TestEqIndexMatchesGeneral(t *testing.T) {
 						t.Fatalf("%s: %v", src, err)
 					}
 					var used bool
-					run := func(off bool) string {
+					run := func(off, bc bool) string {
 						disableEqIndex = off
 						defer func() { disableEqIndex = false }()
-						ctx := &Context{Node: doc, Pos: 1, Size: 1, NS: nil, ArgStack: NewArgStack()}
+						ctx := &Context{Node: doc, Pos: 1, Size: 1, NS: nil, BC10: bc, ArgStack: NewArgStack()}
 						v, err := p.Eval(ctx)
 						for _, c := range ctx.ArgStack.eqs {
 							used = used || c.idx != nil
 						}
 						return lazyShow(v, err)
 					}
-					with := run(false)
+					with := run(false, false)
 					if used {
 						taken++
 					}
-					if without := run(true); with != without {
+					if without := run(true, false); with != without {
 						t.Errorf("%s: %s: index %q, ordinary %q", name, src, with, without)
+					}
+					if with, without := run(false, true), run(true, true); with != without {
+						t.Errorf("%s: %s: 1.0 behavior, index %q, ordinary %q", name, src, with, without)
 					}
 				}
 			}

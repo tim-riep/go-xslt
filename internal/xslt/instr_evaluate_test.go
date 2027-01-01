@@ -39,7 +39,7 @@ func TestEvaluate(t *testing.T) {
 		},
 		{
 			name: "context-item",
-			tmpl: `<xsl:template match="/r"><xsl:evaluate xpath="'@id'" context-item="item[2]"/></xsl:template>`,
+			tmpl: `<xsl:template match="/r"><xsl:evaluate xpath="'string(@id)'" context-item="item[2]"/></xsl:template>`,
 			src:  `<r><item id="a"/><item id="b"/></r>`,
 			want: "b",
 		},

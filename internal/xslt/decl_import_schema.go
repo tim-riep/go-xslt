@@ -1,6 +1,7 @@
 package xslt
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
@@ -179,7 +180,11 @@ func (c *compiler) compileImportedSchemas(ss *Stylesheet, mods []modChildren) er
 	// XSD 1.1 is the version this engine presents everywhere else (see the
 	// conformance harness's own XSD_1.1 claim), so schema components imported
 	// into a stylesheet are read under the same rules.
-	sch, err := xsd.CompileFS(docs, baseFor, xsd.Version11, c.files)
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sch, err := xsd.CompileContext(ctx, docs, baseFor, xsd.Version11, c.files)
 	if err != nil {
 		if errors.Is(err, xsd.ErrUnsupported) {
 			// Not an XTSE0220: the schema is not being called invalid, this
@@ -303,10 +308,10 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	if own := el.Base(); own == "" {
 		own = el.EntityBase()
 		if own != "" {
-			dir = filepath.Dir(fileuri.StripFile(own))
+			dir = fileuri.Dir(fileuri.StripFile(own))
 		}
 	} else {
-		dir = filepath.Dir(fileuri.StripFile(own))
+		dir = fileuri.Dir(fileuri.StripFile(own))
 	}
 	// §3.16: "The base URI of the xs:import element is the same as the base
 	// URI of the xsl:import-schema declaration" — so an xml:base written on
@@ -315,7 +320,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	// xs:include resolution, which is exactly what import-schema-081 tests
 	// ("Test use of base URI in an inline schema": xml:base="dir/" with a
 	// nested xs:import of schema091a.xsd that only exists under dir/).
-	dir = embeddedBaseDir(el, dir)
+	dir = embeddedBaseDir(el, dir, c.files.Network() != nil)
 	if inline != nil {
 		// XTSE0215, both halves: an inline schema rules out @schema-location
 		// outright, and @namespace may only repeat the inline schema's own
@@ -348,11 +353,11 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	if !hasLoc || loc == "" {
 		return c.hostSchemaFor(ns)
 	}
-	path := loc
-	if !filepath.IsAbs(path) && dir != "" {
-		path = filepath.Join(dir, path)
+	path := c.files.Resolve(dir, loc)
+	if c.files.Unread(path) {
+		return c.hostSchemaFor(ns)
 	}
-	data, rerr := c.files.ReadFile(path)
+	data, rerr := c.files.ReadText(path)
 	if rerr != nil {
 		// Not an error in itself (§3.16): a hint that leads nowhere simply
 		// contributes no components — but the HOST may still have a schema
@@ -368,7 +373,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 	// document with no target namespace. Checked only for a document the
 	// declaration's own @schema-location actually resolved — a host-supplied
 	// one (hostSchemaFor) is already matched on its namespace by construction.
-	if tns := schemaTargetNamespace(string(data)); xmltree.TrimSpace(tns) != xmltree.TrimSpace(ns) {
+	if tns := schemaTargetNamespace(data); xmltree.TrimSpace(tns) != xmltree.TrimSpace(ns) {
 		// @schema-location is only a HINT (§3.16: the processor "is not
 		// required to use" it, and may locate the components "in any way
 		// described by [XML Schema Part 1]"), so a hint pointing at the wrong
@@ -382,7 +387,7 @@ func (c *compiler) importSchemaSource(el *xmltree.Node, baseDir string) (src, ba
 		return "", "", errAt(el, "err:XTSE0220: xsl:import-schema names namespace %q but %s has target namespace %q",
 			xmltree.TrimSpace(ns), loc, xmltree.TrimSpace(tns))
 	}
-	return string(data), filepath.Dir(path), nil
+	return data, fileuri.Dir(path), nil
 }
 
 // hostSchemaFor returns the host-offered schema document for namespace ns, if

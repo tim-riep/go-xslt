@@ -34,7 +34,7 @@ func TestTwoDeclarationsOfOneNameRules(t *testing.T) {
 		codes  []string
 	}{
 		{keyed(``, `nillable="true"`), []string{"cvc-complex-type.2.4"}},
-		{keyed(`nillable="true"`, `nillable="true" default="1"`), []string{"cvc-identity-constraint.4.2.3"}},
+		{keyed(`nillable="true"`, `nillable="true" default="1"`), []string{"cvc-complex-type.2.4", "cvc-identity-constraint.4.2.3"}},
 	} {
 		s, err := Compile([]string{ruleSchema("t", tc.schema)}, "", Version10)
 		if err != nil {

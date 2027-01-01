@@ -2,7 +2,6 @@ package xpath
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
@@ -42,7 +41,7 @@ func axisNodes(axis string, n *xmltree.Node) NodeSet {
 	case "attribute":
 		return NodeSet(n.Attrs)
 	case "namespace":
-		return namespaceNodes(n, nil)
+		return namespaceNodes(n)
 	case "descendant":
 		var out NodeSet
 		collectDescendants(n, &out)
@@ -77,75 +76,6 @@ func axisNodes(axis string, n *xmltree.Node) NodeSet {
 
 const xmlNamespaceURI = "http://www.w3.org/XML/1998/namespace"
 
-// namespaceNodes returns the namespace axis of n per XDM: one namespace node
-// for every IN-SCOPE binding (the innermost declaration of a prefix wins, an
-// xmlns=""/xmlns:p="" undeclaration removes it) plus the implicit xml binding
-// — not merely the declarations on n (Axes118: 6 on the auction root,
-// fn-innermost-017: 69 over the whole tree). A binding declared on n itself is
-// n's own NS node; an inherited one gets a node whose parent is n, so the
-// namespace nodes of two elements are distinct (Axes122). The optional cache
-// (per evaluation, see ctxNSScope) makes repeated evaluation on the same
-// element return the same nodes, which is what identity and union dedup need.
-func namespaceNodes(n *xmltree.Node, cache map[*xmltree.Node][]*xmltree.Node) NodeSet {
-	if n.Kind != xmltree.KindElement {
-		return nil
-	}
-	if cache != nil {
-		if v, ok := cache[n]; ok {
-			return append(NodeSet{}, v...)
-		}
-	}
-	seen := map[string]bool{}
-	var out NodeSet
-	for cur := n; cur != nil && cur.Kind == xmltree.KindElement; cur = cur.Parent {
-		decls := cur.NSDecls()
-		if cur == n {
-			decls = n.OwnNSDecls()
-		}
-		for _, ns := range decls {
-			if seen[ns.Local()] {
-				continue
-			}
-			seen[ns.Local()] = true
-			if ns.Value == "" {
-				continue // undeclaration: no namespace node
-			}
-			if cur == n {
-				out = append(out, ns)
-			} else {
-				out = append(out, n.NewInheritedNamespace(ns.Local(), ns.Value))
-			}
-		}
-		// inherit-namespaces="no" (xmltree.Node.NSBarrier): this element's
-		// in-scope namespaces are its own declarations only.
-		if cur.NSBarrier() {
-			break
-		}
-	}
-	if !seen["xml"] {
-		out = append(out, n.NewInheritedNamespace("xml", xmlNamespaceURI))
-	}
-	if cache != nil {
-		cache[n] = out
-	}
-	return append(NodeSet{}, out...)
-}
-
-// ctxNSScope returns the evaluation's namespace-node cache (creating the
-// per-evaluation box on demand, exactly as ctxNow does).
-func ctxNSScope(c *Context) map[*xmltree.Node][]*xmltree.Node {
-	if c == nil {
-		return nil
-	}
-	if c.nowCache == nil {
-		c.nowCache = &nowBox{t: time.Now().UTC()}
-	}
-	if c.nowCache.nsScope == nil {
-		c.nowCache.nsScope = map[*xmltree.Node][]*xmltree.Node{}
-	}
-	return c.nowCache.nsScope
-}
-
 func collectDescendants(n *xmltree.Node, out *NodeSet) {
 	for _, c := range n.Children {
 		*out = append(*out, c)
@@ -174,6 +104,12 @@ func collectDescendants(n *xmltree.Node, out *NodeSet) {
 func collectDescendantsFiltered(n *xmltree.Node, test *NodeTest, axis string, ctx *Context, pc *prefixCache, out *NodeSet) error {
 	if test.Kind == testName && !test.TypedElem {
 		if pn, err := decidePlainName(test, axis, ctx, pc); err == nil {
+			if n.Parent == nil && axis == "descendant" && ctx != nil {
+				if ns, ok := ctx.ArgStack.below(n, &pn); ok {
+					*out = append(*out, ns...)
+					return nil
+				}
+			}
 			collectDescendantsPlain(n, &pn, out)
 			return nil
 		}
@@ -592,9 +528,8 @@ func simplyTypedElement(c *xmltree.Node) bool {
 // builtinTypeLocalName resolves a kind test's TypeName to the local part of a
 // built-in XML Schema type, reporting false when the name provably denotes
 // something else. A braced name carries its URI outright; a prefixed one
-// resolves through the static context (the conventional xs prefix and the
-// standard prefixes are always bound, matching itemTypePrefixErr, and an
-// UNBOUND prefix names nothing at all).
+// resolves through the static context, a conventional one that is not bound to
+// what it usually means (any other UNBOUND prefix names nothing at all).
 func builtinTypeLocalName(name string, ctx *Context) (string, bool) {
 	if uri, local, braced := parseBracedName(name); braced {
 		return local, uri == nsXS
@@ -603,14 +538,9 @@ func builtinTypeLocalName(name string, ctx *Context) (string, bool) {
 	if p == "" {
 		return localOfEQName(name), true
 	}
-	uri, ok := nsForKnownPrefix(p) // includes the conventional xs
+	uri, ok := ctx.prefixURI(p)
 	if !ok {
-		if ctx == nil || ctx.NS == nil {
-			return "", false
-		}
-		if uri, ok = ctx.NS.ResolveNS(p); !ok {
-			return "", false
-		}
+		return "", false
 	}
 	return localOfEQName(name), uri == nsXS
 }
@@ -687,12 +617,4 @@ func resolvePrefix(ctx *Context, prefix string) (string, error) {
 		return "", fmt.Errorf("err:XPST0081: prefix %q has no namespace binding", prefix)
 	}
 	return "", nil
-}
-
-// InScopeNamespaceNodes returns the namespace nodes on an element's namespace
-// axis — the exported form of the axis itself, for a host that must enumerate
-// every node of a tree (the XSLT engine's xsl:key index, whose match pattern
-// may be namespace-node() — key-087/090).
-func InScopeNamespaceNodes(n *xmltree.Node) []*xmltree.Node {
-	return namespaceNodes(n, nil)
 }

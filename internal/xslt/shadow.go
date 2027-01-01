@@ -1,11 +1,9 @@
 package xslt
 
 import (
-	"regexp"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
-	"github.com/tim-riep/go-xslt/internal/xpath"
 )
 
 // checkPackageAttrs validates the attributes that only xsl:package carries:
@@ -48,14 +46,8 @@ func isPackageVersion(s string) bool {
 			}
 		}
 	}
-	return !named || reXMLNCName.MatchString(name)
+	return !named || isNCName(name)
 }
-
-// reXMLNCName is the real XML NCName production (validate.go's isNCName is a
-// Unicode-category approximation that rejects e.g. the CJK punctuation
-// package-version-005 deliberately uses, and accepts private-use planes
-// package-version-902 deliberately uses).
-var reXMLNCName = regexp.MustCompile("^[" + xpath.NCNameStartClass + "][" + xpath.NCNameCharClass + "]*$")
 
 // isXSLTBooleanLexical reports whether v is one of the ten lexical forms XSLT
 // 3.0 accepts for an attribute of type xsl:yes-or-no (surrounding whitespace

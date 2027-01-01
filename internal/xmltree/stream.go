@@ -26,9 +26,8 @@ import (
 // read once and dropped records drop theirs.
 //
 // It deliberately does NOT reuse parseRaw: every one of that function's
-// pre-passes (entity expansion, attribute-whitespace normalization, line
-// offsets, the DTD tables) reads the WHOLE source string first, which is
-// exactly the property a streamed document cannot have. The parts that matter
+// pre-passes (reading the DTD's files, putting entities in) reads the WHOLE
+// source string first, which is exactly the property a streamed document cannot have. The parts that matter
 // for a streamed document are reimplemented incrementally here; the parts that
 // cannot be (external parsed entities, XML 1.1 leniency, UTF-16-without-BOM)
 // make the reader refuse the document with ErrStreamUnsupported so the caller
@@ -103,12 +102,8 @@ type StreamReader struct {
 	// DTD-derived tables, populated from the internal subset when the DOCTYPE
 	// directive is tokenized (always before the root element, so entity
 	// references can never outrun them).
-	idKinds      map[string]map[string]uint8
-	attrDefaults map[string]map[string]attlistDefault
-	// hasDTD: a DOCTYPE declared an ID attribute or an attribute default
-	// (idKinds or attrDefaults is non-nil), decided when the directive is
-	// read; startElement tested the two maps per element.
-	hasDTD   bool
+	attlists map[string]*attlist
+	hasDTD   bool // attlists is not empty
 	elemOnly map[string]bool
 
 	// nameIntern holds the names of the stream, copied out of the tokenizer's
@@ -126,12 +121,6 @@ type StreamReader struct {
 	// wsByLen is the run of wsRuns last seen of each length (see wsIntern
 	// in parse.go: one comparison answers most runs).
 	wsByLen [maxInternedWS + 1]string
-
-	// incomplete records the nodes Drop has taken children away from. Only
-	// live ancestors accumulate here (an entry is removed when the node is
-	// itself dropped), so the map is bounded by the spine, not by the
-	// document. See Incomplete for what it is for.
-	incomplete map[*Node]bool
 
 	// primed holds events read ahead, as a stack (nPrimed deep): the first
 	// event, read during construction so that a DOCTYPE refusal reaches the
@@ -269,7 +258,7 @@ func (s *StreamReader) Advance() (StreamEvent, error) {
 		kind, err := s.tok.next()
 		if err == io.EOF {
 			if len(s.open) > 1 {
-				return StreamEvent{}, errors.New("unexpected end of document: unclosed elements")
+				return StreamEvent{}, s.unclosed()
 			}
 			return StreamEvent{Kind: StreamEOF}, nil
 		}
@@ -339,7 +328,7 @@ func (s *StreamReader) Advance() (StreamEvent, error) {
 			}
 
 		case tokComment:
-			n := &Node{Kind: KindComment, Value: tz.str}
+			n := &Node{Kind: KindComment, Value: normalizeLineEnds(tz.str)}
 			s.stamp(n)
 			s.top().Append(n)
 			return StreamEvent{Kind: StreamLeaf, Node: n, Depth: len(s.open) - 1}, nil
@@ -351,7 +340,7 @@ func (s *StreamReader) Advance() (StreamEvent, error) {
 			if msg := checkTarget(tz.target); msg != "" {
 				return StreamEvent{}, s.tok.errAtTag("<?"+tz.target, msg)
 			}
-			n := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: tz.str}
+			n := &Node{Kind: KindPI, NameRef: &Name{Local: tz.target}, Value: normalizeLineEnds(tz.str)}
 			s.stamp(n)
 			s.top().Append(n)
 			return StreamEvent{Kind: StreamLeaf, Node: n, Depth: len(s.open) - 1}, nil
@@ -417,86 +406,46 @@ func (s *StreamReader) directive(t xml.Directive) error {
 	if s.rooted {
 		return s.tok.errAtTag("<!", lateDoctype)
 	}
-	src := "<!" + d + ">"
-	if ref := illegalCharRef(src); ref != "" {
-		return s.tok.errAtTag("<!", "illegal character reference "+ref)
-	}
-	if _, ok := externalDTDSystemID(src); ok {
-		return fmt.Errorf("%w: DOCTYPE names an external subset", ErrStreamUnsupported)
-	}
-	if sub, ok := internalSubset(src); ok && streamHasExternalEntity(sub) {
-		return fmt.Errorf("%w: internal subset declares an external entity", ErrStreamUnsupported)
-	}
-	// baseDir "" throughout: every one of these helpers uses it only to reach
-	// an external file, which the two checks above have already excluded.
-	ents, err := documentEntities(src, "", nil)
+	dtd, err := readDTD("<!"+d+">", 0, "", nil, nil)
 	if err != nil {
-		return err
+		return s.tok.errAtTag("<!", err.(*ParseError).Msg)
+	}
+	if dtd.external {
+		return fmt.Errorf("%w: the DTD refers to an external entity", ErrStreamUnsupported)
 	}
 	// The tokenizer builds a whole run of text, every reference in it
 	// substituted, before this reader sees it, so countText alone cannot keep
 	// a long entity value referenced many times from being built. Such a
 	// document goes to the full parser, which bounds the expansion before
 	// building anything; short values (character names like &nbsp;) amplify
-	// no more than the full parser's own limit allows.
-	for _, v := range ents {
-		if len(v) > streamEntityMax {
-			return fmt.Errorf("%w: an entity value longer than %d bytes", ErrStreamUnsupported, streamEntityMax)
-		}
-	}
-	// Markup in a value has to be spliced in, like an external entity.
-	if len(ents) > 0 {
-		sub, _ := internalSubset(src)
-		decls, err := expandParamEntities(sub, "", nil, expansionLimit(len(src)))
-		if err != nil {
-			return err
-		}
-		raw := map[string]string{}
-		scanEntityDecls(decls, raw)
-		for name, v := range raw {
-			if strings.Contains(v, "<") {
-				return fmt.Errorf("%w: the entity %s holds markup", ErrStreamUnsupported, name)
+	// no more than the full parser's own limit allows. Markup in a value has to
+	// be spliced in, which is the full parser's work too.
+	if len(dtd.entities) > 0 {
+		content, attrs := map[string]string{}, map[string]string{}
+		for name := range dtd.entities {
+			e, err := dtd.resolve(name, nil, false)
+			switch {
+			case err != nil:
+				return err
+			case e.markup || e.bad != "" || e.badText != "" || e.badAttr != "":
+				return fmt.Errorf("%w: the entity %s is no plain text", ErrStreamUnsupported, name)
+			case len(e.value) > streamEntityMax:
+				return fmt.Errorf("%w: an entity value longer than %d bytes", ErrStreamUnsupported, streamEntityMax)
 			}
+			content[name], attrs[name] = e.value, e.attr
 		}
+		s.tok.tz.entity, s.tok.tz.entityAttr = content, attrs
 	}
-	if len(ents) > 0 {
-		s.tok.tz.entity = ents
+	if len(dtd.attlists) > 0 {
+		s.attlists, s.hasDTD = dtd.attlists, true
 	}
-	s.idKinds = idAttrKinds(src)
-	if s.attrDefaults, err = attlistDefaults(src, ents); err != nil {
-		return err
+	if len(dtd.elemOnly) > 0 {
+		s.elemOnly = dtd.elemOnly
 	}
-	s.hasDTD = s.idKinds != nil || s.attrDefaults != nil
-	s.elemOnly = elementOnlyDecls(src, "", nil)
-	if u := unparsedEntityDecls(src, "", nil); len(u) > 0 {
-		s.doc.SetUnparsed(u)
+	if len(dtd.unparsed) > 0 {
+		s.doc.SetUnparsed(dtd.unparsed)
 	}
 	return nil
-}
-
-// streamHasExternalEntity reports whether an internal subset declares a general
-// entity by external identifier (<!ENTITY x SYSTEM "..."> / PUBLIC). Such an
-// entity's replacement text may be markup, which encoding/xml can never supply
-// — a full parse splices it in textually instead.
-func streamHasExternalEntity(sub string) bool {
-	sub = declText(sub)
-	for i := 0; ; {
-		j := strings.Index(sub[i:], "<!ENTITY")
-		if j < 0 {
-			return false
-		}
-		p := i + j + len("<!ENTITY")
-		i = p
-		end := declEnd(sub[p:])
-		if end < 0 {
-			return true // malformed: refuse rather than guess
-		}
-		decl := sub[p : p+end]
-		if strings.Contains(decl, "SYSTEM") || strings.Contains(decl, "PUBLIC") {
-			return true
-		}
-		i = p + end
-	}
 }
 
 // empty says the element is <x/>: it is appended to its parent but not
@@ -522,20 +471,19 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 	def, scope := parent.def, parent.scope
 	cloned := false
 	var decls []*Node
-	// The DTD tables exist only after a DOCTYPE declared something; a
-	// lookup in a nil map is a call all the same, so the common document
-	// skips them (the buffered parser does the same).
+	// What the DTD says of the element's attributes, as in parseDecoded.
 	hasDTD := s.hasDTD
+	var declared *attlist
 	if hasDTD {
-		if d := s.attrDefaults[t.Name.Local]; len(d) > 0 {
-			t.Attr = withNSDefaults(t.Attr, d) // DTD-defaulted xmlns[:p] declarations
+		if declared = s.attlists[tz.rawName]; declared != nil {
+			declared.apply(tz)
+			t.Attr = tz.attrs
 		}
 	}
 	// The attributes are read in place, as in parseDecoded (a range over
 	// the values copied every 48-byte xml.Attr into its variable), and only
-	// for a tag with a declaration (the tokenizer's attrNS) or one a DTD
-	// may have supplied one to, as there.
-	for i := 0; (s.tok.tz.attrNS || hasDTD) && i < len(t.Attr); i++ {
+	// for a tag with a declaration (attrNS), as there.
+	for i := 0; s.tok.tz.attrNS && i < len(t.Attr); i++ {
 		if s.tok.tz.twice != nil {
 			return nil, s.tok.errAtTag("<", twiceMsg(s.tok.tz.twice.raw))
 		}
@@ -568,9 +516,12 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 		// A well-known URI is the constant's own string (wellKnownURI's
 		// rule, written out: the constant is not a window substring).
 		uri := a.Value
-		if uri == XSLTNS {
+		switch uri {
+		case XSLTNS:
 			uri = XSLTNS
-		} else {
+		case XSDNS:
+			uri = XSDNS
+		default:
 			uri = strings.Clone(uri)
 		}
 		frame[local] = uri
@@ -609,10 +560,6 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 		s.stamp(d)
 	}
 	el.Attrs = attrs
-	// The tokenizer says whether any value of this tag holds a tab, LF or
-	// CR (attrWS); without one — and without DTD-supplied attributes, which
-	// it never saw — no value changes under normalization.
-	norm := s.tok.tz.attrWS || hasDTD
 	for i := range t.Attr {
 		a := &t.Attr[i]
 		if decls != nil && (a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns")) {
@@ -631,14 +578,9 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 			}
 		}
 		an.Value = a.Value
-		if norm {
-			an.Value = streamNormalizeAttrValue(a.Value)
-		}
-		if hasDTD {
-			if m := s.idKinds[t.Name.Local]; m != nil {
-				if k := m[a.Name.Local]; k != 0 {
-					an.SetIDKind(k)
-				}
+		if declared != nil {
+			if kind := declared.idKind(k.raw); kind != 0 {
+				an.SetIDKind(kind)
 			}
 		}
 		if hasDTD || k.inXML {
@@ -647,31 +589,6 @@ func (s *StreamReader) startElement(textNext, empty bool) (*Node, error) {
 		an.Parent = el
 		s.stamp(an)
 		el.Attrs = append(el.Attrs, an)
-	}
-	var defaults map[string]attlistDefault
-	if hasDTD {
-		defaults = s.attrDefaults[t.Name.Local]
-	}
-	if len(defaults) > 0 {
-		for _, name := range defaultNames(defaults) {
-			d := defaults[name]
-			if isNSDecl(name) {
-				continue
-			}
-			present := false
-			for _, a := range el.Attrs {
-				if a.Space() == "" && a.Local() == name {
-					present = true
-					break
-				}
-			}
-			if present {
-				continue
-			}
-			an := &Node{Kind: KindAttribute, NameRef: &Name{Local: name}, Value: d.value, Parent: el}
-			s.stamp(an)
-			el.Attrs = append(el.Attrs, an)
-		}
 	}
 	s.appendChild(parent.node, el)
 	if empty {
@@ -748,6 +665,37 @@ type streamElem2T struct {
 	kid   [1]*Node
 }
 
+// NewElementFor makes the element of a literal result element: with room for its
+// attrs attributes (attr hands them out) and, if it has content, for a first
+// child, in one allocation where that is no larger than several.
+func NewElementFor(name *Name, attrs int, content bool) (el *Node, attr []Node) {
+	if attrs == 0 && !content || attrs > 3 {
+		el = NewElementRef(name)
+		if attrs > 0 {
+			el.Attrs = make([]*Node, 0, attrs)
+		}
+		if attrs > 3 && attrs <= 6 { // (their sum ends just below a size class)
+			attr = make([]Node, attrs)
+		}
+		return el, attr
+	}
+	nodes, list, kids, _ := streamElementSlab(attrs, false)
+	el = &nodes[0]
+	el.Kind, el.NameRef, el.Attrs, el.Children = KindElement, name, list, kids
+	return el, nodes[1:]
+}
+
+// NewAttributeIn is NewAttributeRef for the attribute i of an element, in its
+// allocation if there is room (NewElementFor).
+func NewAttributeIn(attr []Node, i int, name *Name, value string) *Node {
+	if i >= len(attr) {
+		return NewAttributeRef(name, value)
+	}
+	a := &attr[i]
+	a.Kind, a.NameRef, a.Value = KindAttribute, name, value
+	return a
+}
+
 // streamElementSlab allocates an element node followed by nAttrs attribute
 // nodes, the empty attribute list to append them to (nil for none), the
 // empty child list to append the first child to (nil for the shapes that
@@ -784,14 +732,19 @@ func streamElementSlab(nAttrs int, text bool) (nodes []Node, attrs, kids []*Node
 	return make([]Node, 1+nAttrs), make([]*Node, 0, nAttrs), nil, nil
 }
 
+// unclosed is the error of a document that ends within an element.
+func (s *StreamReader) unclosed() error {
+	return errors.New(unclosed(s.open[len(s.open)-1].raw))
+}
+
 // endElement closes the open element for an end tag of the name written
 // as raw (tokenizer.rawName).
 func (s *StreamReader) endElement(raw string) (*Node, error) {
 	if len(s.open) == 1 {
-		return nil, errors.New("unexpected end element </" + raw + ">")
+		return nil, s.tok.errAtTag("</", "unexpected end element </"+raw+">")
 	}
 	if open := s.open[len(s.open)-1].raw; open != raw {
-		return nil, errors.New("element <" + open + "> closed by </" + raw + ">")
+		return nil, s.tok.errAtTag("</", "element <"+open+"> closed by </"+raw+">")
 	}
 	el := s.top()
 	s.pop()
@@ -816,10 +769,10 @@ func (s *StreamReader) charData(t string) *Node {
 	// whatever becomes of the run, no later one may take it.
 	n := fr.text
 	fr.text = nil
-	if top == s.doc && strings.Trim(t, " \t\r\n") == "" {
-		return nil
+	if t == "" || top == s.doc && strings.Trim(t, " \t\r\n") == "" {
+		return nil // (an empty CDATA section leaves no text node, XDM 3.1 §6.7)
 	}
-	if top.Kind == KindElement && s.elemOnly != nil && s.elemOnly[top.Local()] && strings.Trim(t, " \t\r\n") == "" {
+	if top.Kind == KindElement && s.elemOnly != nil && s.elemOnly[fr.raw] && strings.Trim(t, " \t\r\n") == "" {
 		return nil
 	}
 	if k := len(top.Children); k > 0 && top.Children[k-1].Kind == KindText && !top.Children[k-1].Atomic() {
@@ -906,40 +859,6 @@ func internCopy(m map[string]string, s string) string {
 	return s
 }
 
-// streamNormalizeAttrValue applies the XML attribute-value normalization step
-// encoding/xml skips: a literal tab, LF or CR in a quoted attribute value is a
-// space.
-//
-// A full parse does this on the RAW source (normalizeAttrWhitespace), before
-// the decoder resolves references, which is what lets it keep a &#10; as a
-// real newline while folding a literal one. Here the decoder has already
-// resolved the reference and the two are indistinguishable, so a
-// character-reference newline in a streamed attribute folds to a space as
-// well. Accepted: the alternative — not normalizing at all — is wrong for the
-// overwhelmingly more common literal case.
-func streamNormalizeAttrValue(v string) string {
-	// The scan is a byte loop: strings.ContainsAny builds a character set
-	// per call for a long value and tests every byte of a short one against
-	// the three characters one by one, and attribute values are short.
-	i := 0
-	for i < len(v) {
-		if c := v[i]; c == '\t' || c == '\n' || c == '\r' {
-			break
-		}
-		i++
-	}
-	if i == len(v) {
-		return v
-	}
-	b := []byte(v)
-	for i, c := range b {
-		if c == '\t' || c == '\n' || c == '\r' {
-			b[i] = ' '
-		}
-	}
-	return string(b)
-}
-
 // Drop detaches a completed node from its parent so the subtree becomes
 // garbage. The parent is recorded as INCOMPLETE (see Incomplete): its
 // string-value, its child axis and every document-order walk through it now
@@ -955,14 +874,7 @@ func (s *StreamReader) Drop(n *Node) {
 			break
 		}
 	}
-	if s.incomplete == nil {
-		s.incomplete = map[*Node]bool{}
-	}
-	s.incomplete[p] = true
-	// A dropped node is unreachable, so its own entry (if it ever had one) is
-	// dead weight — removing it keeps the map bounded by the live spine
-	// instead of growing once per record.
-	delete(s.incomplete, n)
+	p.flags |= nodeFlagIncomplete
 }
 
 // SkipSubtree discards the element the last StreamEnter reported, and
@@ -981,40 +893,120 @@ func (s *StreamReader) SkipSubtree() error {
 	if len(s.open) < 2 {
 		return errors.New("SkipSubtree: no element is open")
 	}
-	el := s.top()
-	nested := 0
+	el, base := s.top(), len(s.open)
 	for {
 		kind, err := s.tok.next()
 		if err != nil {
 			if err == io.EOF {
-				return errors.New("unexpected end of document: unclosed elements")
+				return s.unclosed()
 			}
 			return err
 		}
 		tz := &s.tok.tz
 		switch kind {
 		case tokStart:
-			if err := s.countAttrs(tz.attrs); err != nil {
+			if tz.entity != nil {
+				if err := s.countAttrs(tz.attrs); err != nil {
+					return err
+				}
+			}
+			if err := s.skipElement(); err != nil {
 				return err
 			}
-			nested++
 		case tokText:
-			if err := s.countText(len(s.text())); err != nil {
-				return err
+			if tz.entity != nil {
+				if err := s.countText(len(s.text())); err != nil {
+					return err
+				}
 			}
+		case tokPI:
+			if msg := checkTarget(tz.target); msg != "" {
+				return s.tok.errAtTag("<?"+tz.target, msg)
+			}
+		case tokDirective:
+			return s.tok.errAtTag("<!", lateDoctype)
 		case tokEnd:
-			if nested > 0 {
-				nested--
-				continue
-			}
 			if open := s.open[len(s.open)-1].raw; open != tz.rawName {
-				return errors.New("element <" + open + "> closed by </" + tz.rawName + ">")
+				return s.tok.errAtTag("</", "element <"+open+"> closed by </"+tz.rawName+">")
 			}
 			s.pop()
-			s.Drop(el)
-			return nil
+			if len(s.open) < base {
+				s.Drop(el)
+				return nil
+			}
 		}
 	}
+}
+
+// skipElement is startElement for an element nobody will see: its names and
+// declarations are checked in the same way, but no node is made. An empty
+// element has no frame.
+func (s *StreamReader) skipElement() error {
+	tz := &s.tok.tz
+	parent := &s.open[len(s.open)-1]
+	frame, def, scope := parent.frame, parent.def, parent.scope
+	if s.hasDTD {
+		if declared := s.attlists[tz.rawName]; declared != nil {
+			declared.apply(tz)
+		}
+	}
+	if tz.attrNS {
+		if tz.twice != nil {
+			return s.tok.errAtTag("<", twiceMsg(tz.twice.raw))
+		}
+		var decls []*Node
+		for i := range tz.attrs {
+			a := &tz.attrs[i]
+			if !tz.tagAttrs[i].isNS {
+				continue
+			}
+			local := a.Name.Local
+			if a.Name.Space == "" {
+				local = ""
+			}
+			if msg := checkDecl(decls, local, a.Value, true); msg != "" {
+				return s.tok.errAtTag("<", msg)
+			}
+			if decls == nil {
+				frame = cloneNS(frame)
+				s.scopes++
+				scope = s.scopes
+			}
+			uri := strings.Clone(a.Value)
+			frame[local] = uri
+			tz.names.noteDecl(local, uri)
+			if local == "" {
+				def = uri
+			}
+			decls = append(decls, &Node{NameRef: &Name{Local: s.internName(local)}})
+		}
+	}
+	if len(s.open)-1 >= MaxDepth {
+		return errTooDeep
+	}
+	if tz.tag.elemScope != scope {
+		tz.names.element(tz.tag, frame, def, scope)
+		if tz.names.bad != "" {
+			return s.tok.errAtTag("<", tz.names.bad)
+		}
+	}
+	el := int32(s.order) // the number of the element, for the names seen twice (checkTwin)
+	s.order++
+	for _, k := range tz.tagAttrs[:len(tz.attrs)] {
+		if k.attrScope != scope && !k.isNS {
+			tz.names.attribute(k, frame, scope, el)
+			if tz.names.bad != "" {
+				return s.tok.errAtTag("<", tz.names.bad)
+			}
+		}
+	}
+	if tz.needClose {
+		tz.needClose = false
+		return nil
+	}
+	s.open = append(s.open, streamFrame{frame: frame, scope: scope, def: def, raw: tz.rawName})
+	tz.expectEnd = tz.rawName
+	return nil
 }
 
 // Incomplete reports whether Drop has taken children away from n. Every read
@@ -1025,4 +1017,4 @@ func (s *StreamReader) SkipSubtree() error {
 // still attached. A caller that can reach a node from a streamed document by a
 // route it did not itself control must consult this and raise an error rather
 // than hand back a quietly wrong answer.
-func (s *StreamReader) Incomplete(n *Node) bool { return s.incomplete[n] }
+func (s *StreamReader) Incomplete(n *Node) bool { return n.flags&nodeFlagIncomplete != 0 }

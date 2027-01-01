@@ -2,6 +2,8 @@ package xpath
 
 import (
 	"fmt"
+	"iter"
+	"maps"
 	"math"
 	"math/big"
 	"strconv"
@@ -101,6 +103,9 @@ var atomTypeByLocal = func() map[string]AtomType {
 	return m
 }()
 
+// AtomTypeNames yields the local names of the built-in atomic types.
+func AtomTypeNames() iter.Seq[string] { return maps.Keys(atomTypeByLocal) }
+
 // AtomTypeByName resolves an "xs:"-prefixed (or bare) local type name.
 func AtomTypeByName(name string) (AtomType, bool) {
 	name = strings.TrimPrefix(name, "xs:")
@@ -151,10 +156,35 @@ type Atomic struct {
 }
 
 type atomExt struct {
-	tm  time.Time    // date, dateTime, time
-	dur Duration     // duration family
+	tm   time.Time // date, dateTime, time
+	dur  Duration  // duration family
+	rest *atomRest // the rarer types
+}
+
+type atomRest struct {
 	bin []byte       // binary
 	qn  xmltree.Name // QName / NOTATION
+}
+
+// A date, time, duration, QName or binary value is one allocation with what it
+// keeps beside the Atomic.
+type (
+	atomTime struct {
+		a   Atomic
+		ext atomExt
+	}
+	atomName struct {
+		a    Atomic
+		ext  atomExt
+		rest atomRest
+	}
+)
+
+// newAtomRest is an atom of type t with rest.
+func newAtomRest(t AtomType, rest atomRest) *Atomic {
+	n := &atomName{a: Atomic{T: t}, rest: rest}
+	n.a.ext, n.ext.rest = &n.ext, &n.rest
+	return &n.a
 }
 
 func (a *Atomic) tmv() time.Time {
@@ -170,16 +200,16 @@ func (a *Atomic) durv() Duration {
 	return a.ext.dur
 }
 func (a *Atomic) binv() []byte {
-	if a.ext == nil {
+	if a.ext == nil || a.ext.rest == nil {
 		return nil
 	}
-	return a.ext.bin
+	return a.ext.rest.bin
 }
 func (a *Atomic) qnv() xmltree.Name {
-	if a.ext == nil {
+	if a.ext == nil || a.ext.rest == nil {
 		return xmltree.Name{}
 	}
-	return a.ext.qn
+	return a.ext.rest.qn
 }
 
 // SchemaType returns the user-defined schema type this value was validated
@@ -206,11 +236,27 @@ func (a *Atomic) withSchemaType(n *xmltree.SchemaTypeName) *Atomic {
 
 // --- constructors -----------------------------------------------------------
 
-func NewString(s string) *Atomic  { return &Atomic{T: XSstring, s: s} }
+func NewString(s string) *Atomic { return &Atomic{T: XSstring, s: s} }
+
+// SetString makes a, which nobody has seen yet, the xs:string s.
+func SetString(a *Atomic, s string) *Atomic {
+	a.T, a.s = XSstring, s
+	return a
+}
+
 func NewUntyped(s string) *Atomic { return &Atomic{T: XSuntypedAtomic, s: s} }
 func NewAnyURI(s string) *Atomic  { return &Atomic{T: XSanyURI, s: s} }
-func NewBool(b bool) *Atomic      { return &Atomic{T: XSboolean, b: b} }
 func NewDouble(f float64) *Atomic { return &Atomic{T: XSdouble, f: f} }
+
+// NewBool returns one of two atoms that all share (an atom never changes).
+func NewBool(b bool) *Atomic {
+	if b {
+		return &atomTrue
+	}
+	return &atomFalse
+}
+
+var atomTrue, atomFalse = Atomic{T: XSboolean, b: true}, Atomic{T: XSboolean}
 
 // NewFloat rounds to single precision: the xs:float value space is IEEE
 // binary32, so xs:float(1.01) is 1.0099999904632568 and is NOT equal to
@@ -224,12 +270,22 @@ func NewFloat(f float64) *Atomic { return &Atomic{T: XSfloat, f: float64(float32
 // "1 to 1000" materialized inside a predicate for every item
 // (normalize-unicode-008 evaluates $lines[position()=1 to 1000] over ~18,000
 // lines: 18 million integers).
-var smallInts = func() [1040]*Atomic {
-	var t [1040]*Atomic
+// They are one array outside the heap: 1040 objects were made at every start
+// and marked by every garbage collection.
+var smallInts = func() (t [1040]Atomic) {
 	for i := range t {
-		t[i] = &Atomic{T: XSinteger, f: math.Float64frombits(uint64(int64(i) - 16))}
+		t[i].T, t[i].f = XSinteger, math.Float64frombits(uint64(int64(i)-16))
 	}
 	return t
+}()
+
+// smallIntItems are they as items: a short range is a part of it (smallRange), like
+// every sequence handed out never written to.
+var smallIntItems = func() (items [len(smallInts)]Item) {
+	for i := range smallInts {
+		items[i] = &smallInts[i]
+	}
+	return items
 }()
 
 // NewInteger makes the xs:integer n, in the compact form (integer.go).
@@ -238,8 +294,8 @@ func NewInteger(n int64) *Atomic { return newIntFast(n) }
 // NewIntegerBig makes the xs:integer of n's value: compact when it fits an
 // int64, else holding n itself.
 func NewIntegerBig(n *big.Int) *Atomic       { return newIntTyped(XSinteger, n) }
-func NewQName(n xmltree.Name) *Atomic        { return &Atomic{T: XSqname, ext: &atomExt{qn: n}} }
-func NewBinary(t AtomType, b []byte) *Atomic { return &Atomic{T: t, ext: &atomExt{bin: b}} }
+func NewQName(n xmltree.Name) *Atomic        { return newAtomRest(XSqname, atomRest{qn: n}) }
+func NewBinary(t AtomType, b []byte) *Atomic { return newAtomRest(t, atomRest{bin: b}) }
 
 // NewDecimal makes an xs:decimal of r's value: compact when it fits
 // (decimal.go), else holding r itself.
@@ -250,9 +306,17 @@ func NewDecimal(r *big.Rat) *Atomic {
 	return &Atomic{T: XSdecimal, d: r}
 }
 
+// NewDecimalFromString gives the xs:decimal s denotes, which holds no white space.
 func NewDecimalFromString(s string) (*Atomic, bool) {
+	// The usual lexical ("12.5", "-3"): the compact form directly.
 	if mant, scale, ok := plainDecimal(s); ok {
 		return newDecFast(mant, scale), true
+	}
+	// big.Rat reads more: 1/2, 0x1F, 1_000, 1e3.
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && c != '.' && c != '+' && c != '-' {
+			return nil, false
+		}
 	}
 	r, ok := new(big.Rat).SetString(s)
 	if !ok {
@@ -262,10 +326,16 @@ func NewDecimalFromString(s string) (*Atomic, bool) {
 }
 
 func NewDateTime(t AtomType, tm time.Time, hasTZ bool) *Atomic {
-	return &Atomic{T: t, hasTZ: hasTZ, ext: &atomExt{tm: tm}}
+	n := &atomTime{a: Atomic{T: t, hasTZ: hasTZ}, ext: atomExt{tm: tm}}
+	n.a.ext = &n.ext
+	return &n.a
 }
 
-func NewDuration(t AtomType, d Duration) *Atomic { return &Atomic{T: t, ext: &atomExt{dur: d}} }
+func NewDuration(t AtomType, d Duration) *Atomic {
+	n := &atomTime{a: Atomic{T: t}, ext: atomExt{dur: d}}
+	n.a.ext = &n.ext
+	return &n.a
+}
 
 // --- classification ---------------------------------------------------------
 
@@ -311,27 +381,6 @@ func (a *Atomic) IsNumeric() bool { return isNumericType(a.T) }
 // IsStringFamily reports whether a is a genuine xs:string-derived value (NOT
 // xs:untypedAtomic, which is deliberately type-agnostic).
 func (a *Atomic) IsStringFamily() bool { return isStringType(a.T) }
-
-// IsOrderableNonString reports whether a's type is comparable via
-// CompareAtomic but is neither numeric nor string-family (the date/time and
-// yearMonthDuration/dayTimeDuration primitives) — for hosts implementing
-// xsl:sort's default comparison, which for such values orders by VALUE
-// rather than by their lexical string form (date-019/date-054: dateTime/
-// yearMonthDuration keys with no @data-type sort chronologically/by
-// magnitude, not lexically). The general xs:duration is deliberately
-// excluded: it has no defined 'lt' ordering (mixed month/second components
-// aren't totally comparable), so a host sorting by it with no @data-type
-// must reject it (XTDE1030 — date-053), not silently order it somehow.
-func (a *Atomic) IsOrderableNonString() bool {
-	if a.IsNumeric() || isComparableAsString(a) || a.T == XSduration {
-		return false
-	}
-	return isDateTimeType(a.T) || isDurationType(a.T)
-}
-
-// IsUnorderedDuration reports whether a is the general xs:duration type
-// (not a yearMonthDuration/dayTimeDuration subtype) — see IsOrderableNonString.
-func (a *Atomic) IsUnorderedDuration() bool { return a.T == XSduration }
 
 // Float returns the value as a float64 (for numeric and where meaningful).
 func (a *Atomic) Float() float64 {

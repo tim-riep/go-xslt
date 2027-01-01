@@ -21,9 +21,11 @@ res := sheet.Transform(engine.TransformRequest{
 })
 ```
 
-`Compile` uses only `Stylesheet`, `BaseDir` and `Security` of the request.
-`Source`, `SourceURI`, `Params` and `InitialTemplate` belong to each run and go
-into the `TransformRequest`.
+`Compile` uses `Stylesheet`, `StylesheetURI`, `BaseDir`, `Security`, `Features`,
+`Packages` and, for `static="yes"` parameters, `Params` and `ParamExprs` of the
+request. `Source`, `SourceURI`, `InitialTemplate` and the other parameters belong
+to each run and go into the `TransformRequest`. `CompileContext` takes a
+`context.Context` that cancels the compilation.
 
 When compilation fails, the returned stylesheet is `nil` and the diagnostics
 carry the error with its line and column in the stylesheet. A successful
@@ -32,8 +34,10 @@ compile can still return warnings.
 ## Concurrency
 
 A `*engine.Stylesheet` is **immutable and safe for concurrent use**. Every run
-builds its own state: variables, key indexes, the document cache and the
-result tree. A server can compile its stylesheets at start-up and share them
+builds its own state: variables, key indexes and the result tree. What the runs
+of one stylesheet share are files that do not change: the documents it reads with
+`doc()` again and again (code lists, translations; up to 4 MB of text) and the
+stylesheets it calls with `fn:transform`. A changed file is read anew. A server can compile its stylesheets at start-up and share them
 between all request handlers.
 
 ```go

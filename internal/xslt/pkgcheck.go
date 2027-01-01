@@ -1,23 +1,19 @@
 package xslt
 
 import (
-	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/tim-riep/go-xslt/internal/lazyre"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
+	"github.com/tim-riep/go-xslt/internal/xpath"
 )
 
 // ---------------------------------------------------------------------------
 // Static checks on xsl:use-package / xsl:accept / xsl:override (XSLT 3.0 §3.5).
 //
-// These need a COMPONENT MODEL of the used package — which components it
-// exposes and with what visibility — even though execution itself uses the
-// flattened import-precedence model (packages.go). The model built here is
-// deliberately limited to what the static rules need: the package's own
-// top-level declarations plus whatever its own xsl:use-package/xsl:accept
-// children explicitly re-expose.
+// They are checked against what the used package exports and keeps to itself
+// (findExports, link.go).
 // ---------------------------------------------------------------------------
 
 // pkgComponent is one component in a package's manifest. kind is the
@@ -25,6 +21,7 @@ import (
 // "attribute-set", "mode"); name is its expanded QName in Clark notation ("" is
 // the unnamed mode); arity distinguishes overloaded functions.
 type pkgComponent struct {
+	sym        string // symbolic(), where componentOf made it
 	kind       string
 	name       string
 	arity      int
@@ -35,11 +32,17 @@ type pkgComponent struct {
 // symbolic is the component's symbolic name: two components are HOMONYMOUS
 // when these match.
 func (c pkgComponent) symbolic() string {
+	if c.sym != "" {
+		return c.sym
+	}
 	if c.kind == "function" {
 		return c.kind + "#" + c.name + "#" + itoa(c.arity)
 	}
 	return c.kind + "#" + c.name
 }
+
+// isParam reports whether the component is declared by an xsl:param.
+func (c pkgComponent) isParam() bool { return c.el != nil && c.el.Local() == "param" }
 
 func itoa(n int) string {
 	if n == 0 {
@@ -110,9 +113,14 @@ func componentOf(el *xmltree.Node) (pkgComponent, bool) {
 		comp.visibility = "private"
 	}
 	if el.Local() == "param" {
-		// A global xsl:param has no @visibility; it is always public.
+		// A global xsl:param has no @visibility; it is public, a static one
+		// private (§9.5).
 		comp.visibility = "public"
+		if xsltBool(attrOr(el, "static", "no")) {
+			comp.visibility = "private"
+		}
 	}
+	comp.sym = comp.symbolic()
 	return comp, true
 }
 
@@ -126,112 +134,6 @@ func isExposed(vis string) bool {
 	return false
 }
 
-// packageExports returns the components package module abs exposes: its own
-// public/final/abstract declarations, plus components it explicitly re-exposes
-// from packages IT uses via an xsl:accept with an exposed visibility. Results
-// are cached per compile because a package graph is commonly a diamond
-// (use-package-160 reaches generalVariables by four distinct routes).
-func (c *compiler) packageExports(abs string, root *xmltree.Node, stack map[string]bool) ([]pkgComponent, error) {
-	if c.pkgExports == nil {
-		c.pkgExports = map[string][]pkgComponent{}
-	}
-	if got, ok := c.pkgExports[abs]; ok {
-		return got, nil
-	}
-	if stack[abs] {
-		return nil, nil // recursive use; the cycle itself is reported elsewhere
-	}
-	stack[abs] = true
-	defer delete(stack, abs)
-
-	exposure, _, err := packageExposure(root)
-	if err != nil {
-		return nil, err
-	}
-	var out, private []pkgComponent
-	for _, ch := range elementChildren(root) {
-		if ch.Space() != NS {
-			continue
-		}
-		if ch.Local() == "use-package" {
-			sub, subAbs, err := c.usedPackageExports(ch, stack)
-			if err != nil {
-				return nil, err
-			}
-			_ = subAbs
-			// Only an explicit xsl:accept re-exposes a used component further;
-			// without one the component is usable here but not part of THIS
-			// package's manifest.
-			for _, ac := range elementChildren(ch) {
-				if ac.Space() != NS || ac.Local() != "accept" {
-					continue
-				}
-				vis := xmltree.TrimSpace(attrOr(ac, "visibility", ""))
-				if !isExposed(vis) {
-					continue
-				}
-				for _, comp := range sub {
-					if acceptMatches(ac, comp) {
-						comp.visibility = vis
-						out = append(out, comp)
-					}
-				}
-			}
-			continue
-		}
-		comp, ok := componentOf(ch)
-		if !ok {
-			continue
-		}
-		if v, has := exposure[ch]; has {
-			comp.visibility = v // xsl:expose decided (expose.go)
-		}
-		if !isExposed(comp.visibility) {
-			if ch.Local() != "param" {
-				comp.visibility = "private"
-				private = append(private, comp)
-			}
-			continue
-		}
-		out = append(out, comp)
-	}
-	c.pkgExports[abs] = out
-	if len(private) > 0 {
-		if c.pkgPrivate == nil {
-			c.pkgPrivate = map[string][]pkgComponent{}
-		}
-		c.pkgPrivate[abs] = private
-	}
-	return out, nil
-}
-
-// usedPackageExports resolves one xsl:use-package element to the component
-// manifest of the package it names.
-func (c *compiler) usedPackageExports(el *xmltree.Node, stack map[string]bool) ([]pkgComponent, string, error) {
-	name := xmltree.TrimSpace(attrOr(el, "name", ""))
-	verSpec := "*"
-	if v, ok := el.AttrLocal("package-version"); ok {
-		verSpec = xmltree.TrimSpace(v)
-	}
-	src, err := c.resolvePackage(name, verSpec)
-	if err != nil {
-		return nil, "", errAt(el, "%v", err)
-	}
-	abs, err := filepath.Abs(src.Path)
-	if err != nil {
-		return nil, "", errAt(el, "%v", err)
-	}
-	if got, ok := c.pkgExports[abs]; ok {
-		return got, abs, nil
-	}
-	root, err := c.loadPackageRoot(abs)
-	if err != nil {
-		return nil, "", errAt(el, "%v", err)
-	}
-	comps, err := c.packageExports(abs, root, stack)
-	return comps, abs, err
-}
-
 func attrOr(el *xmltree.Node, name, def string) string {
 	if v, ok := el.AttrLocal(name); ok {
 		return v
@@ -243,25 +145,10 @@ func attrOr(el *xmltree.Node, name, def string) string {
 // form ("*", "p:*", "*:local", "Q{uri}*") rather than a specific name.
 func isWildcardToken(tok string) bool { return strings.Contains(tok, "*") }
 
-// acceptMatches reports whether an xsl:accept element selects comp, i.e. its
-// @component covers the component's kind and one of its @names tokens matches
-// the component's name.
-func acceptMatches(ac *xmltree.Node, comp pkgComponent) bool {
-	kinds := xmltree.TrimSpace(attrOr(ac, "component", ""))
-	if kinds != "*" {
-		found := false
-		for _, k := range xmltree.Fields(kinds) {
-			if k == comp.kind || k == "*" {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	for _, tok := range xmltree.Fields(attrOr(ac, "names", "")) {
-		if acceptTokenMatches(ac, tok, comp) {
+// acceptKindMatches reports whether ac's @component names comp's kind.
+func acceptKindMatches(ac *xmltree.Node, comp pkgComponent) bool {
+	for _, k := range xmltree.Fields(attrOr(ac, "component", "")) {
+		if k == comp.kind || k == "*" {
 			return true
 		}
 	}
@@ -277,6 +164,9 @@ func acceptMatches(ac *xmltree.Node, comp pkgComponent) bool {
 // xsl:override's own function matching and F&O's named-function-reference
 // syntax both use).
 func acceptTokenMatches(ac *xmltree.Node, tok string, comp pkgComponent) bool {
+	if comp.isParam() {
+		return false // "No xsl:accept element ever matches a variable declared using xsl:param"
+	}
 	clark := comp.name
 	wantArity := -1
 	if comp.kind == "function" {
@@ -330,13 +220,9 @@ func parseArityDigits(s string) (int, bool) {
 }
 
 // checkUsePackage applies the static rules that govern one xsl:use-package
-// element against the manifest of the package it uses (usedAbs is that used
-// package's own resolved abs path — its identity for XTSE3050 purposes).
-// accepted accumulates the symbolic names already accepted, keyed by the abs
-// path of the used package they came from, from EARLIER xsl:use-package
-// elements of the same package manifest.
-func checkUsePackage(el *xmltree.Node, usedAbs string, exports, private []pkgComponent, accepted map[string]string) error {
-	byName := map[string]pkgComponent{}
+// element against the components of the package it uses.
+func checkUsePackage(el *xmltree.Node, exports, private []pkgComponent) error {
+	byName := make(map[string]pkgComponent, len(private)+len(exports))
 	for _, comp := range private {
 		byName[comp.symbolic()] = comp // so that naming one is told from naming none
 	}
@@ -361,48 +247,31 @@ func checkUsePackage(el *xmltree.Node, usedAbs string, exports, private []pkgCom
 	}
 
 	// --- xsl:accept children ---------------------------------------------
+	var exported, kept map[string][]*pkgComponent // made for the first name
 	for _, ac := range elementChildren(el) {
 		if ac.Space() != NS || ac.Local() != "accept" {
 			continue
 		}
 		vis := xmltree.TrimSpace(attrOr(ac, "visibility", ""))
 		toks := xmltree.Fields(attrOr(ac, "names", ""))
-		allWild := true
-		matchedAny := false
 		for _, tok := range toks {
 			if isWildcardToken(tok) {
-				for _, comp := range exports {
-					if acceptMatches(ac, comp) {
-						matchedAny = true
-						break
-					}
-				}
 				continue
 			}
-			allWild = false
 			if xmltree.TrimSpace(attrOr(ac, "component", "")) == "*" {
 				return errAt(ac, "err:XTSE3032: xsl:accept component=\"*\" requires a wildcard in @names, not %q", tok)
 			}
-			// XTSE3051: a non-wildcard token naming a component that this same
-			// xsl:use-package overrides.
+			if exported == nil {
+				exported, kept = byLocal(exports), byLocal(private)
+			}
 			hit := false
-			for _, comp := range exports {
-				if !acceptTokenMatches(ac, tok, comp) {
+			for _, comp := range exported[tokenLocal(tok)] {
+				if !acceptKindMatches(ac, *comp) || !acceptTokenMatches(ac, tok, *comp) {
 					continue
 				}
-				if kinds := xmltree.TrimSpace(attrOr(ac, "component", "")); kinds != "*" {
-					ok := false
-					for _, k := range xmltree.Fields(kinds) {
-						if k == comp.kind || k == "*" {
-							ok = true
-							break
-						}
-					}
-					if !ok {
-						continue
-					}
-				}
-				hit, matchedAny = true, true
+				hit = true
+				// XTSE3051: it names a component that this same
+				// xsl:use-package overrides.
 				if overridden[comp.symbolic()] {
 					return errAt(ac, "err:XTSE3051: xsl:accept names %q, a component overridden by the same xsl:use-package", tok)
 				}
@@ -412,35 +281,20 @@ func checkUsePackage(el *xmltree.Node, usedAbs string, exports, private []pkgCom
 					return errAt(ac, "err:XTSE3040: cannot accept %s %q (visibility %s) with visibility %q", comp.kind, tok, comp.visibility, vis)
 				}
 			}
-			if !hit {
-				// A token that names a private component of the used package
-				// asks for a visibility it cannot have (§3.5.3.2); one that
-				// names nothing is left to the XTSE3030 test below.
-				for _, comp := range private {
-					if acceptTokenMatches(ac, tok, comp) && acceptMatches(ac, comp) {
-						return errAt(ac, "err:XTSE3040: cannot accept %s %q (private in the used package) with visibility %q", comp.kind, tok, vis)
-					}
+			if hit {
+				continue
+			}
+			// One that names a private component of the used package asks for
+			// a visibility it cannot have (§3.5.3.2).
+			for _, comp := range kept[tokenLocal(tok)] {
+				if acceptKindMatches(ac, *comp) && acceptTokenMatches(ac, tok, *comp) {
+					return errAt(ac, "err:XTSE3040: cannot accept %s %q (private in the used package) with visibility %q", comp.kind, tok, vis)
 				}
 			}
-		}
-		// XTSE3030: the xsl:accept matched no component at all, and not every
-		// token was a wildcard.
-		if !matchedAny && !allWild {
-			return errAt(ac, "err:XTSE3030: xsl:accept matches no component of the used package")
+			return errAt(ac, "err:XTSE3030: xsl:accept names %q, which is no component of the used package", tok)
 		}
 	}
 
-	// --- XTSE3050: homonymous components accepted from two used packages ---
-	for _, comp := range exports {
-		sym := comp.symbolic()
-		if final, _ := acceptFinal(el, comp); final == "hidden" {
-			continue // not part of what this package accepts, so no homonym
-		}
-		if prev, dup := accepted[sym]; dup && prev != usedAbs {
-			return errAt(el, "err:XTSE3050: %s %q is accepted from more than one used package", comp.kind, comp.name)
-		}
-		accepted[sym] = usedAbs
-	}
 	return nil
 }
 
@@ -526,7 +380,7 @@ func checkOverrideDecl(d *xmltree.Node, byName map[string]pkgComponent, overridd
 }
 
 // xpathStrings matches the string literals of an XPath expression.
-var xpathStrings = regexp.MustCompile(`"[^"]*"|'[^']*'`)
+var xpathStrings = lazyre.New(`"[^"]*"|'[^']*'`)
 
 // refersToOriginal reports whether an attribute at or below el names the
 // component xsl:original.
@@ -540,7 +394,7 @@ func refersToOriginal(el *xmltree.Node) bool {
 			if uri != NS || prefix == "" {
 				continue
 			}
-			for _, w := range strings.FieldsFunc(xpathStrings.ReplaceAllString(v, " "), func(r rune) bool {
+			for _, w := range strings.FieldsFunc(xpathStrings().ReplaceAllString(v, " "), func(r rune) bool {
 				return r != ':' && !xmltree.IsNameChar(r)
 			}) {
 				if w == prefix+":original" {
@@ -566,15 +420,12 @@ func declaredAs(el *xmltree.Node) string {
 // checkOverrideSignature implements XTSE3070: an overriding component's
 // signature must be compatible with the overridden one's. Compared here are
 // the declared result type (@as) and, for a function, its parameter types —
-// the parts of the signature written in the stylesheet. A type written
-// differently but equivalently (a rare case in practice) is deliberately NOT
-// resolved: only a DIFFERENT declared type is reported, so the check cannot
-// fire on a component whose signature was simply repeated verbatim.
+// the parts of the signature written in the stylesheet (identicalTypes).
 func checkOverrideSignature(d *xmltree.Node, target pkgComponent) error {
 	if target.el == nil {
 		return nil
 	}
-	if a, b := declaredAs(d), declaredAs(target.el); a != b && typesDiffer(d, a, target.el, b) {
+	if a, b := declaredAs(d), declaredAs(target.el); !identicalTypes(d, target.el, true) {
 		return errAt(d, "err:XTSE3070: overriding %s %q declares as=%q but the overridden component declares as=%q",
 			d.Local(), target.name, a, b)
 	}
@@ -619,7 +470,7 @@ func checkOverrideSignature(d *xmltree.Node, target pkgComponent) error {
 	}
 	for i := range pa {
 		a, b := declaredAs(pa[i]), declaredAs(pb[i])
-		if a != b && !typesSame(pa[i], a, pb[i], b) {
+		if !identicalTypes(pa[i], pb[i], false) {
 			return errAt(d, "err:XTSE3070: overriding function %q declares parameter %d as %q but the overridden component declares %q",
 				target.name, i+1, a, b)
 		}
@@ -707,7 +558,7 @@ func checkTemplateOverrideSignature(d *xmltree.Node, target pkgComponent) error 
 		if flag(np, "tunnel") != flag(op, "tunnel") {
 			return errAt(np, "err:XTSE3070: parameter %q of overriding template %q differs in tunnel", name, target.name)
 		}
-		if declaredAs(np) != declaredAs(op) {
+		if !identicalTypes(np, op, false) {
 			return errAt(np, "err:XTSE3070: parameter %q of overriding template %q is declared as=%q, overridden as=%q", name, target.name, declaredAs(np), declaredAs(op))
 		}
 		if flag(np, "required") != flag(op, "required") {
@@ -719,26 +570,50 @@ func checkTemplateOverrideSignature(d *xmltree.Node, target pkgComponent) error 
 			return errAt(np, "err:XTSE3070: overriding template %q adds the required parameter %q", target.name, name)
 		}
 	}
-	ctx := func(n *xmltree.Node) (use, as string) {
-		use, as = "optional", "item()"
+	ctx := func(n *xmltree.Node) (use, as string, at *xmltree.Node) {
+		use, as, at = "optional", "item()", n
 		for _, ch := range elementChildren(n) {
 			if ch.Space() == NS && ch.Local() == "context-item" {
 				if v, ok := ch.AttrLocal("use"); ok {
 					use = xmltree.TrimSpace(v)
 				}
 				if v, ok := ch.AttrLocal("as"); ok {
-					as = strings.Join(xmltree.Fields(v), " ")
+					as, at = v, ch
 				}
 			}
 		}
 		return
 	}
-	nu, na := ctx(d)
-	ou, oa := ctx(target.el)
-	if nu != ou || strings.ReplaceAll(na, " ", "") != strings.ReplaceAll(oa, " ", "") {
+	nu, na, nat := ctx(d)
+	ou, oa, oat := ctx(target.el)
+	if nu != ou || !identicalTypeTexts(nat, na, oat, oa, false) {
 		return errAt(d, "err:XTSE3070: overriding template %q declares a different context item (use/as)", target.name)
 	}
 	return nil
+}
+
+// identicalTypes says whether the types two declarations state are identical (XSLT 3.0
+// §3.5.3.3: each is a subtype of the other). Where that depends on a schema and cannot be
+// told, the answer is unsure.
+func identicalTypes(a, b *xmltree.Node, unsure bool) bool {
+	return identicalTypeTexts(a, attrOr(a, "as", "item()*"), b, attrOr(b, "as", "item()*"), unsure)
+}
+
+func identicalTypeTexts(ea *xmltree.Node, a string, eb *xmltree.Node, b string, unsure bool) bool {
+	scope := func(el *xmltree.Node) xpath.TypeScope {
+		return xpath.TypeScope{NS: &staticEnv{el: el}, DefaultElemNS: xpathDefaultNSWalk(el)}
+	}
+	if same, known := xpath.SameSeqType(a, scope(ea), b, scope(eb)); known {
+		return same
+	}
+	strip := func(s string) string { return strings.Join(xmltree.Fields(s), "") }
+	if a, b = strip(a), strip(b); a == b {
+		return true
+	}
+	if unsure {
+		return !typesDiffer(ea, a, eb, b)
+	}
+	return typesSame(ea, a, eb, b)
 }
 
 // bothBuiltinTypes reports whether two declared sequence types are written

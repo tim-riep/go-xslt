@@ -10,6 +10,9 @@ func TestCoreJSONResults(t *testing.T) {
 	}
 	for _, c := range []specCase{
 		{name: "map", sheet: js(``, `<xsl:sequence select="map{'k': 1}"/>`), want: `{"k":1}`},
+		{name: "indented", sheet: js(`indent="yes"`, `<xsl:sequence select="map{'k': 1}"/>`), want: "{\n  \"k\": 1\n}"},
+		{name: "nothing", sheet: js(``, ``), want: `null`},
+		{name: "nothing but a secondary result", sheet: js(``, `<xsl:result-document href="a"/>`), want: ``},
 		{name: "map in a document", sheet: js(``, `<xsl:document><xsl:sequence select="map{'k': 1}"/></xsl:document>`), code: "XTDE0450"},
 		{name: "map in an element", sheet: js(``, `<e><xsl:sequence select="map{'k': 1}"/></e>`), code: "XTDE0450"},
 		{name: "map in a variable", sheet: js(``, `<xsl:variable name="v"><xsl:sequence select="map{'k': 1}"/></xsl:variable><xsl:sequence select="$v"/>`), code: "XTDE0450"},

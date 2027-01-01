@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
 )
 
 // mkey is the op:same-key canonical form of a map key: a category plus a
@@ -110,79 +111,60 @@ func mapKey(it Item) mkey {
 //   - date/time values: eq compares by instant, not by the original lexical
 //     timezone spelling (two equivalent offsets, e.g. -05:00 and its UTC
 //     form, are eq) — key-069.
+//
+// Every value that is not a string starts with a NUL, which no string has.
 func KeyString(it Item) string {
-	// Route every representation (a bare Go scalar, an *Atomic, OR a
-	// synthetic text node stamped with ItemAtomTypeTag — a for-each/filter/
-	// analyze-string context item over an atomic sequence, e.g. the integers
-	// of "97 to 105" in key-073/074/075) through the SAME typed conversion
-	// toAtomic already gives fn:data(): only that recovers the item's real
-	// type (XSinteger, say) instead of falling through to its bare lexical
-	// text with no numeric/date-time category at all.
+	// Every representation (a bare Go value, an *Atomic, or a text node that
+	// stands for an atomic value, as in a loop over 97 to 105) goes through the
+	// conversion of fn:data, which knows its type.
 	a, err := toAtomic(it)
 	if err != nil {
 		return itemString(it)
 	}
-	switch {
-	case a.IsNumeric():
+	if a.IsNumeric() {
 		return numericKeyString(a)
-	case isDateTimeType(a.T):
-		t := a.T
-		if t == XSdateTimeStamp {
-			t = XSdateTime
-		}
-		if a.hasTZ {
-			return "x:" + t.String() + ":Z:" + formatDateTime(t, a.tmv().UTC(), false)
-		}
-		return "x:" + t.String() + "::" + formatDateTime(t, a.tmv(), false)
-	case a.T == XSqname || a.T == XSnotation:
-		// A QName/NOTATION value IS its expanded name (XSD 1.0 Part 2
-		// §3.2.18/§3.2.19), and "eq" compares exactly that — the prefix is
-		// lexical spelling only. Three attributes written one:mp3, first:mp3
-		// and (default-namespaced) mp3 are therefore ONE key value, which is
-		// the whole point of notation-0305. The "q:" tag keeps such a value
-		// from colliding with an unrelated string that happens to be spelled
-		// the same way, exactly as "n:" does for numerics above.
-		return "q:{" + a.qnv().Space + "}" + a.qnv().Local
-	default:
-		return a.Lexical()
 	}
+	if k, ok := otherBucketKey(a); ok {
+		// Booleans, dates and times by their instant, durations, QNames by their
+		// expanded name, binary values: what eq compares.
+		return "\x00" + k
+	}
+	return a.Lexical()
 }
 
-// numericKeyString renders a numeric key value's "n:"-tagged canonical form.
-// Deliberately NOT mapKey's exact-value-space rational form: xsl:key/key()
-// compare like "eq", which for two DIFFERENT numeric subtypes promotes the
-// narrower one up to the wider one's precision (decimal cast to double, in
-// particular, so number(q)=3.7 (a double) and the literal 3.7 (a decimal)
-// must be one key even though their EXACT binary/decimal values differ —
-// key-004). a.Lexical() already IS that shared canonical form: XPath's
-// number-to-string rule renders every numeric subtype's value through the
-// same "shortest round-trip" text (integer 1, decimal 1.0 and double 1.0 all
-// render "1"; a double and a decimal holding the same 3.7 both render
-// "3.7"), so reusing it (unlike mapKey, which intentionally keeps xs:double
-// and xs:decimal apart) gives exactly the cross-subtype unification "eq"
-// needs. The "n:" tag only keeps a number from colliding with an unrelated,
-// identically-spelled explicit string (key-081). NaN is the one exception:
-// "eq" never considers NaN equal to anything, not even another NaN, so
-// (unlike mapKey, which treats every NaN as one map key) each NaN here gets
-// a unique, never-matching key instead of the shared literal text "NaN".
+// numericKeyString is KeyString of a number: its shortest decimal form, which
+// a decimal and the double nearest to it share, as eq finds them equal (a map
+// key, op:same-key, tells them apart). NaN is equal to nothing, so each one is
+// a key of its own; zero has no sign.
 func numericKeyString(a *Atomic) string {
-	if (a.T == XSdouble || a.T == XSfloat) && math.IsNaN(a.f) {
-		return fmt.Sprintf("nan:%p", new(byte))
+	if a.T == XSdouble || a.T == XSfloat {
+		if math.IsNaN(a.f) {
+			return fmt.Sprintf("\x00nan:%p", new(byte))
+		}
+		if a.f == 0 {
+			return "\x00n:0"
+		}
 	}
-	return "n:" + a.Lexical()
+	return "\x00n:" + a.Lexical()
 }
 
-// CompositeKeyString joins a fixed-order tuple of items into the single
-// canonical key string for an xsl:key/@composite="yes" declaration (key-096/
-// 097): unlike the default (composite="no") multi-value key, where a
-// use-sequence's items each index the node SEPARATELY, a composite key's
-// items together form ONE compound key — so items are joined (each rendered
-// via KeyString, length-prefixed so no arity/content combination can collide
-// with another) rather than indexed individually.
-func CompositeKeyString(items []Item) string {
+// KeyIsText reports whether a KeyString is that of a string, which a collation
+// compares.
+func KeyIsText(k string) bool { return k == "" || k[0] != 0 }
+
+// CompositeKeyString is the one key string of the items of a composite xsl:key
+// (XSLT 3.0 §20.2.2): equal for sequences that are deep-equal, in which NaN is
+// equal to itself. canon is applied to the strings among them, for a collation.
+func CompositeKeyString(items []Item, canon func(string) string) string {
 	b := strconv.Itoa(len(items))
 	for _, it := range items {
 		s := KeyString(it)
+		if strings.HasPrefix(s, "\x00nan:") {
+			s = "\x00nan"
+		} else if canon != nil && KeyIsText(s) {
+			s = canon(s)
+			b += ":s"
+		}
 		b += ":" + strconv.Itoa(len(s)) + ":" + s
 	}
 	return b
@@ -198,11 +180,47 @@ func CompositeKeyString(items []Item) string {
 // NewArray, which Append never writes into.
 type Array struct {
 	members []Object
-	claim   *mapLog
+	claim   *arrayLog // (arrayput.go: also the changes of an array:put)
 }
 
 // NewArray builds an array from members.
 func NewArray(members []Object) *Array { return &Array{members: members} }
+
+// newArray makes an array of n members for the caller to fill in before anybody sees it: a
+// small one with them in one allocation (a size class of the allocator each).
+func newArray(n int) *Array {
+	switch n {
+	case 1:
+		b := new(struct {
+			a Array
+			m [1]Object
+		})
+		b.a.members = b.m[:]
+		return &b.a
+	case 2:
+		b := new(struct {
+			a Array
+			m [2]Object
+		})
+		b.a.members = b.m[:]
+		return &b.a
+	case 3:
+		b := new(struct {
+			a Array
+			m [3]Object
+		})
+		b.a.members = b.m[:]
+		return &b.a
+	case 4:
+		b := new(struct {
+			a Array
+			m [4]Object
+		})
+		b.a.members = b.m[:]
+		return &b.a
+	}
+	return &Array{members: make([]Object, n)}
+}
 
 // Size returns the number of members.
 func (a *Array) Size() int { return len(a.members) }
@@ -212,17 +230,31 @@ func (a *Array) Get(i int) Object {
 	if i < 1 || i > len(a.members) {
 		return emptySeq
 	}
+	if a.claim != nil && a.claim.over != nil {
+		return a.changed(i - 1)
+	}
 	return a.members[i-1]
 }
 
 // Members returns the underlying members slice. Its capacity is its
 // length, so appending to it never writes into a shared backing array.
-func (a *Array) Members() []Object { return a.members[:len(a.members):len(a.members)] }
+func (a *Array) Members() []Object {
+	if a.claim != nil && a.claim.over != nil {
+		return a.flat()
+	}
+	return a.members[:len(a.members):len(a.members)]
+}
 
 // Append returns a new array: a's members followed by m.
 func (a *Array) Append(m Object) *Array {
 	n := len(a.members)
-	if c := a.claim; c != nil && cap(a.members) > n {
+	members := a.members
+	if a.over() != nil {
+		if out := a.appended(m); out != nil {
+			return out
+		}
+		members = a.flat()
+	} else if c := a.claim; c != nil && cap(a.members) > n {
 		c.mu.Lock()
 		if c.n == n {
 			c.n++
@@ -232,10 +264,16 @@ func (a *Array) Append(m Object) *Array {
 		}
 		c.mu.Unlock()
 	}
+	if n < 4 {
+		out := newArray(n + 1)
+		copy(out.members, members)
+		out.members[n] = m
+		return out
+	}
 	ms := make([]Object, n+1, n+1+n/2+4)
-	copy(ms, a.members)
+	copy(ms, members)
 	ms[n] = m
-	return &Array{members: ms, claim: &mapLog{n: n + 1}}
+	return &Array{members: ms, claim: &arrayLog{mapLog: mapLog{n: n + 1}}}
 }
 
 // membersAreAtomic reports whether every member is exactly one atomic item
@@ -250,7 +288,10 @@ func (a *Array) Append(m Object) *Array {
 func (a *Array) membersAreAtomic(at AtomType, ctx *Context) bool {
 	n := len(a.members)
 	from := 0
-	c := a.claim
+	members, c := a.members, a.claim
+	if a.over() != nil {
+		members, c = a.flat(), nil
+	}
 	if c != nil {
 		c.mu.Lock()
 		if c.typedAtom == at {
@@ -261,7 +302,7 @@ func (a *Array) membersAreAtomic(at AtomType, ctx *Context) bool {
 		c.mu.Unlock()
 	}
 	for i := from; i < n; i++ {
-		if !memberIsAtomic(a.members[i], at, ctx) {
+		if !memberIsAtomic(members[i], at, ctx) {
 			return false
 		}
 	}
@@ -311,12 +352,30 @@ func Flatten(items []Item) []Item {
 	if flat {
 		return items
 	}
+	// A stack of its own: arrays may nest a million levels deep.
 	out := make([]Item, 0, len(items))
-	for _, it := range items {
-		if a, ok := it.(*Array); ok {
-			for _, m := range a.members {
-				out = append(out, Flatten(Items(m))...)
+	type level struct {
+		items   []Item   // what is left of a member (or of the sequence)
+		members []Object // and the members after it
+	}
+	stack := []level{{items: items}}
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		if len(top.items) == 0 {
+			if len(top.members) == 0 {
+				stack = stack[:len(stack)-1]
+				continue
 			}
+			top.items, top.members = Items(top.members[0]), top.members[1:]
+			continue
+		}
+		it := top.items[0]
+		top.items = top.items[1:]
+		if a, ok := it.(*Array); ok {
+			if len(top.items) == 0 && len(top.members) == 0 {
+				stack = stack[:len(stack)-1]
+			}
+			stack = append(stack, level{members: a.Members()})
 			continue
 		}
 		out = append(out, it)
@@ -341,6 +400,13 @@ type Function struct {
 	// readArgs: Call reads the argument slice during the call only, so a
 	// caller may use one slice for many calls (callArgs).
 	readArgs bool
+	inline   filterer // the *inlineFunc of a function written as an expression
+}
+
+// A filterer is an *inlineFunc (an interface, since the built-in functions are in the table
+// its evaluation looks into).
+type filterer interface {
+	filterOver(in Object) (Object, bool)
 }
 
 // callArgs gives a function called in a loop its argument slices: one for

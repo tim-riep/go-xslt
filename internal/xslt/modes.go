@@ -1,6 +1,9 @@
 package xslt
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"sort"
 	"strings"
 
@@ -96,6 +99,7 @@ func init() {
 				continue
 			}
 			if a == "use-accumulators" {
+				c.accUsers = append(c.accUsers, el)
 				// Accumulator names are compared as EXPANDED names, so two
 				// declarations naming the same accumulators through different
 				// prefixes agree, and two naming different namespaces do not
@@ -116,6 +120,7 @@ func init() {
 			}
 			md.attrs[a] = v
 		}
+		md.name = c.modeKey(el, md.name)
 		md.importPrec = c.importPrec
 		ss.modeDecls[md.name] = append(ss.modeDecls[md.name], md)
 		return nil
@@ -173,7 +178,7 @@ func resolveModeDecls(ss *Stylesheet) error {
 				if at == nil {
 					val, at = v, d.el
 				} else if v != val {
-					return errAt(d.el, "err:XTSE0545: conflicting xsl:mode/@%s declarations for mode %q", a, name)
+					return errAt(d.el, "err:XTSE0545: conflicting xsl:mode/@%s declarations for mode %q", a, showName(name))
 				}
 			}
 			eff.attrs[a] = val
@@ -194,8 +199,19 @@ func resolveModeDecls(ss *Stylesheet) error {
 // #default) — must be declared by an xsl:mode declaration. The pseudo-modes
 // #all and #current name no particular mode and are not checked.
 func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
+	for _, r := range roots {
+		if err := checkModeNames(r, func(name string) bool { return ss.modes[name] != nil }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkModeNames is checkDeclaredModes for the module r, where known says
+// whether a mode is declared.
+func checkModeNames(r *xmltree.Node, known func(name string) bool) error {
 	check := func(el *xmltree.Node, name string) error {
-		if _, ok := ss.modes[name]; !ok {
+		if !known(name) {
 			shown := name
 			if shown == "" {
 				shown = "#unnamed"
@@ -206,10 +222,19 @@ func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
 	}
 	var walk func(el *xmltree.Node) error
 	walk = func(el *xmltree.Node) error {
-		if el.Kind == xmltree.KindElement && el.Space() == NS {
+		if el.Kind == xmltree.KindElement && isDataElement(el) {
+			return nil
+		}
+		if el.Kind == xmltree.KindElement && el.Space() != NS {
+			if m, ok := el.Attr(NS, "default-mode"); ok {
+				if err := check(el, defaultModeName(el, m)); err != nil {
+					return err
+				}
+			}
+		} else if el.Kind == xmltree.KindElement {
 			// @default-mode names a mode as well, used or not.
-			if m, ok := el.AttrLocal("default-mode"); ok && xmltree.TrimSpace(m) != "#unnamed" {
-				if err := check(el, resolveModeName(el, xmltree.TrimSpace(m))); err != nil {
+			if m, ok := el.AttrLocal("default-mode"); ok {
+				if err := check(el, defaultModeName(el, m)); err != nil {
 					return err
 				}
 			}
@@ -254,12 +279,15 @@ func checkDeclaredModes(ss *Stylesheet, roots []*xmltree.Node) error {
 		}
 		return nil
 	}
-	for _, r := range roots {
-		if err := walk(r); err != nil {
-			return err
-		}
+	return walk(r)
+}
+
+// defaultModeName is the mode a default-mode attribute of el names, "" the unnamed one.
+func defaultModeName(el *xmltree.Node, m string) string {
+	if m = xmltree.TrimSpace(m); m == "#unnamed" {
+		return ""
 	}
-	return nil
+	return resolveModeName(el, m)
 }
 
 // knownModeName reports whether mode (already resolved to Clark form, or the
@@ -377,18 +405,6 @@ func applyTypedModeRewrites(ss *Stylesheet) error {
 
 // matchingTemplates returns all templates matching node in the given mode,
 // best-first by (import precedence desc, priority desc, document order desc).
-// matchScratch is the reusable evalEnv + Context pair of one matchingTemplates
-// call (see the free list, engine.matchPool).
-type matchScratch struct {
-	env evalEnv
-	ctx xpath.Context
-}
-
-// captured reports whether a function item retained the pair — the Context
-// itself, or the env through a context derived from it (see
-// xpath.CaptureListener) — so it must not be overwritten in place again.
-func (sc *matchScratch) captured() bool { return sc.ctx.Captured() || sc.env.captured }
-
 func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Template {
 	// A mode whose rules all match by a node's kind alone is answered from
 	// the memo of its kinds (modeKinds), built on the first call. The
@@ -409,27 +425,64 @@ func (eng *engine) matchingTemplates(node *xmltree.Node, mode string) []*Templat
 	if mk.all {
 		return mk.cands[xpath.MatchKind(node)]
 	}
-	return eng.matchingTemplatesWalk(node, mk.rulesFor(node))
+	rules := mk.rulesFor(node)
+	if mk.index == nil && len(rules) < ruleIndexMin {
+		// Too few for an index: those of another name are left out here, before
+		// a context is made for the pattern of one.
+		var buf [ruleIndexMin]*Template
+		return eng.matchingTemplatesWalk(node, rulesNamed(buf[:0], rules, node.Local()), mk.shared.best)
+	}
+	return eng.matchingTemplatesWalk(node, rules, mk.shared.best)
 }
 
 // patState is the engine's per-run pattern-matching state (engine.pat): the
 // minimal match Context of staticMatchCtx and the memo of matchingTemplates.
 type patState struct {
-	ctx xpath.Context
+	made   *xmltree.Node        // the tree bodyValue collected its value in, nil if in none (runTemplate)
+	frag   *xmltree.Node        // a collector that has done its work, for the next (takeFrag)
+	trys   int                  // the xsl:try whose content is being evaluated
+	failed *failedVar           // the last one read within an xsl:try that does not contain its declaration
+	iter   []*VarDef            // the parameters of the xsl:iterate being carried out
+	next   *itrNext             // of an xsl:next-iteration that has been carried out, for the next one
+	colls  map[string]collation // by the value of default-collation (defaultCollation)
+	ctx    xpath.Context
 	// unnamed is the memo of the unnamed mode, named those of the named
 	// modes (see modeKinds).
 	unnamed modeKinds
 	named   map[string]*modeKinds
+	// lastKinds is that of lastMode, the one asked for last.
+	lastMode  string
+	lastKinds *modeKinds
 	// args is the argument stack of every context a pattern is matched in
 	// (patArgs), nil until one is.
 	args *xpath.ArgStack
-	// ns remembers the prefixes of the patterns of template rules.
-	ns nsMemo
+	// pool holds the contexts patterns are matched in (takePattern).
+	pool []*evalScratch
 	// copied is copiedScope's memo (nothing to do with patterns: the
 	// engine struct is full).
-	copied copiedNS
+	copied copiedScopes
 	// order is sortOrder's array.
 	order []int
+	// sorted is what an xsl:for-each sorted last.
+	sorted      sortMemo
+	orderAsPart bool // of sortOrder's last answer: see sortMemo.asPart
+	// names holds the names xsl:element and xsl:attribute made (madeName).
+	names    map[madeName]*xmltree.Name
+	nameText []byte // madeName's array
+	// tail is where a call in tail position leaves its arguments.
+	tail tailState
+	// ahead is what is known of the nodes the identity template comes to next.
+	ahead copyAhead
+	// lent is the tree whose elements the result may borrow, or 0 (lendSource).
+	lent uint64
+	// varKeys are the keys of variables in a namespace (varKey), by a hash of the name;
+	// nil until there is one.
+	varKeys *[varKeySlots]varKeyOf
+	current struct { // the value of current() for node
+		node *xmltree.Node
+		set  xpath.Object
+	}
+	texts xmltree.TextArena // of the final result (appendLiteralText)
 }
 
 // patArgs is the run's argument stack for matching patterns: besides the
@@ -439,6 +492,8 @@ func (eng *engine) patArgs() *xpath.ArgStack {
 	st := eng.patState()
 	if st.args == nil {
 		st.args = xpath.NewArgStack()
+		st.args.ShareTreeIDs(eng.treeIDs())
+		st.args.ShareCallDepth(&eng.budget.calls)
 	}
 	return st.args
 }
@@ -473,6 +528,9 @@ func (eng *engine) patState() *patState {
 
 // namedKinds returns the memo slot of the named mode, made on first use.
 func (p *patState) namedKinds(mode string) *modeKinds {
+	if p.lastKinds != nil && p.lastMode == mode {
+		return p.lastKinds
+	}
 	mk := p.named[mode]
 	if mk == nil {
 		if p.named == nil {
@@ -481,6 +539,7 @@ func (p *patState) namedKinds(mode string) *modeKinds {
 		mk = new(modeKinds)
 		p.named[mode] = mk
 	}
+	p.lastMode, p.lastKinds = mode, mk
 	return mk
 }
 
@@ -517,6 +576,9 @@ func (mk *modeKinds) decide(eng *engine, mode string) {
 // walk's answer for a node of each kind. The lists are the walk's own, their
 // capacity cut (a caller only reads them; an append would copy).
 func (mr *modeRules) make(eng *engine, mode string) {
+	// Only xsl:next-match and xsl:apply-imports go on to the other rules, and
+	// only on-multiple-match="fail" asks whether there are any.
+	mr.best = eng.sheet.NoNextMatch && eng.sheet.modeDef(mode).attrs["on-multiple-match"] != "fail"
 	all := true
 	for _, t := range eng.sheet.templates {
 		if t.pattern == nil || !t.matchesMode(mode) {
@@ -527,6 +589,8 @@ func (mr *modeRules) make(eng *engine, mode string) {
 			all = false
 		}
 	}
+	mr.typed = modeTypedKind(eng.sheet.modes[mode])
+	mr.copy = eng.makeCopyRules(mode, mr.rules)
 	if !all {
 		return
 	}
@@ -535,14 +599,25 @@ func (mr *modeRules) make(eng *engine, mode string) {
 		if n.Kind == xpath.KindItem {
 			n = itemText("", true)
 		}
-		c := eng.matchingTemplatesWalk(n, mr.rules)
+		c := eng.matchingTemplatesWalk(n, mr.rules, false)
 		mr.cands[k] = c[:len(c):len(c)]
 	}
 	mr.all = true
 }
 
-// matchingTemplatesWalk is matchingTemplates over the rules themselves.
-func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) []*Template {
+// rulesNamed appends to dst the rules that a node of the local name may match.
+func rulesNamed(dst, rules []*Template, local string) []*Template {
+	for _, t := range rules {
+		if t.lastName == "" || t.lastName == local {
+			dst = append(dst, t)
+		}
+	}
+	return dst
+}
+
+// matchingTemplatesWalk is matchingTemplates over the rules themselves; with best
+// it returns no more than the first of the list.
+func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template, best bool) []*Template {
 	// A pattern that reads no more of a context than its default element
 	// namespace (Template.ctxFree) — node(), @*, text(), order, … — is
 	// matched against the engine's one minimal Context (staticMatchCtx). The
@@ -552,10 +627,13 @@ func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) 
 	// one, so never touches the pool or the regex groups and sets up no
 	// deferred restoration (which was a measurable share of every call).
 	var cands []*Template
-	var first *Template // the only match so far (cands stays nil until a second)
+	var first *Template // the only match so far (cands stays nil until a second), or the best
 	for i, t := range rules {
+		if best && first != nil && !t.before(first) {
+			continue // it need not be matched at all
+		}
 		if !t.ctxFree {
-			return eng.matchingTemplatesCtx(node, rules[i:], first, cands)
+			return eng.matchingTemplatesCtx(node, rules[i:], best, first, cands)
 		}
 		// A pattern that reads only a node's kind (@*|node(), text(), *)
 		// is answered from its kind mask; anything else is matched.
@@ -566,14 +644,11 @@ func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) 
 		} else if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
 			continue
 		}
-		if first == nil {
+		if first == nil || best {
 			first = t
 			continue
 		}
-		if cands == nil {
-			cands = append(cands, first)
-		}
-		cands = append(cands, t)
+		cands = another(cands, first, t)
 	}
 	return rankTemplates(first, cands)
 }
@@ -581,43 +656,13 @@ func (eng *engine) matchingTemplatesWalk(node *xmltree.Node, rules []*Template) 
 // matchingTemplatesCtx is matchingTemplates from the template at index from
 // on, the first whose pattern needs a context; first and cands are the
 // matches so far.
-//
-// One evalEnv and one Context serve every candidate of this call: they were
-// rebuilt per template, i.e. two allocations x every template x every
-// matched node. Match returns only a bool and keeps no reference to either
-// (a nested matchingTemplates builds its own), so resetting them in place
-// per template is equivalent. They are built for the first template; for the
-// next one only what may differ is set: what depends on the template's element,
-// what an evaluation may leave on a context it was given
-// (ClearEvaluationState, as for evalWithNodes), and the env's focusNode, the
-// one field a call through it writes (captured apart, which ends the reuse).
-// The pair itself comes from a per-engine free list: a matchingTemplates
-// call checks one out and returns it on exit, so a nested call (a pattern
-// predicate that applies templates) gets its own and never sees ours.
-func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, first *Template, cands []*Template) []*Template {
-	// XSLT §5.5: a pattern is evaluated with an empty "current captured
-	// substrings" (see fegMatches).
-	savedGroups := eng.regexGroups
-	eng.regexGroups = nil
-	var sc *matchScratch
-	if n := len(eng.matchPool); n > 0 {
-		sc = eng.matchPool[n-1]
-		eng.matchPool = eng.matchPool[:n-1]
-	} else {
-		sc = new(matchScratch)
-	}
-	defer func() {
-		eng.regexGroups = savedGroups
-		if sc.captured() {
-			return // a function item kept the pair: never reuse it
-		}
-		*sc = matchScratch{} // drop node/stylesheet references while pooled
-		eng.matchPool = append(eng.matchPool, sc)
-	}()
-	env, ctx := &sc.env, &sc.ctx
+func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, best bool, first *Template, cands []*Template) []*Template {
+	sc := eng.takePattern()
 	item := realItemOf(node)
-	built := false // env and ctx are those of an earlier template
 	for _, t := range rules {
+		if best && first != nil && !t.before(first) {
+			continue
+		}
 		if t.ctxFree {
 			if mask, kindOnly := t.pattern.KindMask(); kindOnly {
 				if mask&(1<<xpath.MatchKind(node)) == 0 {
@@ -626,37 +671,17 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 			} else if ok, _ := t.pattern.Match(node, eng.staticMatchCtx(eng.templateDefaultNS(t))); !ok {
 				continue
 			}
-			if first == nil {
+			if first == nil || best {
 				first = t
 				continue
 			}
-			if cands == nil {
-				cands = append(cands, first)
-			}
-			cands = append(cands, t)
+			cands = another(cands, first, t)
 			continue
 		}
-		if sc.captured() {
-			// A function item created while matching the previous template
-			// kept the pair (or the env, through a derived context): the
-			// rest of this call works on a fresh one.
-			sc = new(matchScratch)
-			env, ctx, built = &sc.env, &sc.ctx, false
-		}
-		if !built {
-			built = true
-			*env = evalEnv{eng: eng, el: t.el, current: node, ns: &eng.patState().ns}
-			*ctx = xpath.Context{Node: node, CtxItem: item, Pos: 1, Size: 1, Vars: env, NS: env, Funcs: env, Resolver: eng.resolverAt(env.el), NoOutputURI: true, DefaultElemNS: eng.templateDefaultNS(t), Now: eng.now, SchemaTypes: schemaTypesFor(t.el), ArgStack: eng.patArgs()}
-		} else {
-			env.el, env.focusNode = t.el, nil
-			ctx.ClearEvaluationState()
-			ctx.Resolver, ctx.DefaultElemNS, ctx.SchemaTypes = eng.resolverAt(t.el), eng.templateDefaultNS(t), schemaTypesFor(t.el)
-		}
-		eng.patternDepth++
-		ok, err := t.pattern.Match(node, ctx)
-		eng.patternDepth--
+		ok, err := eng.matchPattern(&sc, t.pattern, node, item, t.el)
 		if err != nil {
 			if eng.circularPattern(err) {
+				eng.givePattern(sc)
 				return nil
 			}
 			continue
@@ -664,16 +689,24 @@ func (eng *engine) matchingTemplatesCtx(node *xmltree.Node, rules []*Template, f
 		if !ok {
 			continue
 		}
-		if first == nil {
+		if first == nil || best {
 			first = t
 			continue
 		}
-		if cands == nil {
-			cands = append(cands, first)
-		}
-		cands = append(cands, t)
+		cands = another(cands, first, t)
 	}
+	eng.givePattern(sc)
 	return rankTemplates(first, cands)
+}
+
+// another adds the match t to cands, which begin with first when there are two.
+//
+//go:noinline
+func another(cands []*Template, first, t *Template) []*Template {
+	if cands == nil {
+		cands = append(make([]*Template, 0, 4), first)
+	}
+	return append(cands, t)
 }
 
 // circularPattern: an error in a pattern means "no match", a circularity does
@@ -693,7 +726,8 @@ func patternAnswer(ok bool, err error) (bool, error) {
 	if err == nil {
 		return ok, nil
 	}
-	if msg := err.Error(); strings.Contains(msg, "XTDE0640") || strings.Contains(msg, "XPDY0130") {
+	if msg := err.Error(); strings.Contains(msg, "XTDE0640") || strings.Contains(msg, "XPDY0130") ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false, err
 	}
 	return false, nil
@@ -714,17 +748,79 @@ func rankTemplates(first *Template, cands []*Template) []*Template {
 		}
 		return []*Template{first}
 	}
-	sort.SliceStable(cands, func(i, j int) bool {
-		a, b := cands[i], cands[j]
-		if a.importPrec != b.importPrec {
-			return a.importPrec > b.importPrec
+	slices.SortStableFunc(cands, func(a, b *Template) int {
+		switch {
+		case a.before(b):
+			return -1
+		case b.before(a):
+			return 1
 		}
-		if a.priority != b.priority {
-			return a.priority > b.priority
-		}
-		return a.order > b.order
+		return 0
 	})
 	return cands
+}
+
+// takePattern lends a context for matching patterns that read more of it than
+// staticMatchCtx has; givePattern takes it back. Each nested match (a predicate
+// that applies templates) has one of its own.
+func (eng *engine) takePattern() *evalScratch {
+	st := eng.patState()
+	if n := len(st.pool); n > 0 {
+		sc := st.pool[n-1]
+		st.pool = st.pool[:n-1]
+		return sc
+	}
+	return eng.newEvalScratch(eng.patArgs(), true)
+}
+
+func (eng *engine) givePattern(sc *evalScratch) {
+	if sc.captured() {
+		return // a function item kept it
+	}
+	sc.ctx.Node, sc.ctx.CtxItem = nil, nil
+	sc.env.current, sc.env.focusNode = nil, nil
+	st := eng.patState()
+	st.pool = append(st.pool, sc)
+}
+
+// matchPattern matches node, whose item is item, against the pattern p written on
+// the stylesheet element el. A pattern has the static context an expression on that
+// element has (setStaticContext: the default collation, the decimal formats, the
+// static base URI, 1.0 behavior…); its focus is the node, there is no current
+// output URI, and no captured substring (XSLT 3.0 §5.5.4, §5.3.4). A context a
+// function item has kept is replaced.
+func (eng *engine) matchPattern(sc **evalScratch, p *xpath.Pattern, node *xmltree.Node, item xpath.Item, el *xmltree.Node) (bool, error) {
+	c := *sc
+	if c.captured() {
+		c = eng.newEvalScratch(eng.patArgs(), true)
+		*sc = c
+	}
+	if c.el != el {
+		if c.uniform && !c.scoped && c.el != nil && c.el.Parent == el.Parent && el.Parent != nil {
+			// (The next rule of a module: as setStaticContext would find by
+			// going up to the root.)
+			if eng.sheet.hasXMLBase {
+				c.ctx.BaseURI, c.ctx.BaseNode = "", el
+			}
+			c.el = el
+		} else {
+			eng.setStaticContext(c, el, evalOverride{})
+		}
+	}
+	c.env.el, c.env.current, c.env.focusNode = el, node, nil
+	ctx := &c.ctx
+	ctx.Node, ctx.CtxItem = node, item
+	ctx.ClearEvaluationState()
+	groups := eng.regexGroups
+	eng.regexGroups = nil
+	eng.patternDepth++
+	ok, err := p.Match(node, ctx)
+	eng.patternDepth--
+	if eng.pendingErr != nil && ofValue(eng.pendingErr) {
+		eng.pendingErr = nil // of a global variable the pattern reads (§5.5.4)
+	}
+	eng.regexGroups = groups
+	return ok, err
 }
 
 // staticMatchCtx returns the engine's minimal match Context, carrying only
@@ -746,7 +842,10 @@ func (eng *engine) staticMatchCtx(dns string) *xpath.Context {
 // rule's own recursive apply-templates over children, so a real template
 // several built-in-rule hops down can still receive them (as-0601/0702/0703/
 // 0901/1001/1101).
-func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree.Node, params []*VarDef, callerR rt) error {
+func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree.Node, w *withParams) error {
+	if w != nil {
+		w.many = true
+	}
 	policy := eng.sheet.modeDef(mode).onNoMatch
 	if item := node.RealItem(); item != nil && (policy == "" || policy == "text-only-copy" || policy == "shallow-skip") {
 		// Of the items that are no nodes, these two process the members of an
@@ -758,7 +857,7 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 			for _, m := range item.Members() {
 				items = append(items, xpath.Items(m)...)
 			}
-			return eng.applyToNodes(itemsAsNodes(items), mode, out, params, callerR)
+			return eng.applyToNodes(itemsAsNodes(items), mode, out, w)
 		case *xpath.Function, *xpath.Map:
 			return nil
 		}
@@ -770,46 +869,54 @@ func (eng *engine) builtinTemplate(node *xmltree.Node, mode string, out *xmltree
 		// (W3C bug 30219/30220 — mode-1437a "deep skip should not skip
 		// document node", next-match-034).
 		if node.Kind == xmltree.KindDocument {
-			return eng.applyToNodes(childrenOf(node), mode, out, params, callerR)
+			return eng.applyToNodes(childrenOf(node), mode, out, w)
 		}
 		return nil
 	case "fail":
 		// XTDE0555 — spelled out so xsl:catch errors="err:XTDE0555" can select
 		// it (mode-1425 catches exactly this error and recovers).
-		return errAt(nil, "err:XTDE0555: no template rule matches %s and the mode's on-no-match is fail", node.Local())
+		return errAt(nil, "err:XTDE0555: no template rule matches %s, and on-no-match=\"fail\" is set for %s", xpath.DescribeValue(xpath.NodeSet{node}), modeLabel(mode))
 	case "shallow-skip":
 		if node.Kind == xmltree.KindElement || node.Kind == xmltree.KindDocument {
 			// Attributes are also visited (a matching rule can transform them).
 			if len(node.Attrs) > 0 {
 				attrs := make(xpath.NodeSet, len(node.Attrs))
 				copy(attrs, node.Attrs)
-				if err := eng.applyToNodes(attrs, mode, out, params, callerR); err != nil {
+				if err := eng.applyToNodes(attrs, mode, out, w); err != nil {
 					return err
 				}
 			}
-			return eng.applyToNodes(childrenOf(node), mode, out, params, callerR)
+			return eng.applyToNodes(childrenOf(node), mode, out, w)
 		}
 		return nil
 	case "shallow-copy":
-		return eng.shallowCopyAndRecurse(node, mode, out, params, callerR)
+		return eng.shallowCopyAndRecurse(node, mode, out, w)
 	case "deep-copy":
-		deepCopyInto(node, out)
-		return nil
+		if it := node.RealItem(); it != nil {
+			return eng.emitSequenceValue(xpath.FromItems([]xpath.Item{it}), out)
+		}
+		return eng.emitNode(node, out, false, false)
 	default: // text-only-copy (the classic XSLT built-ins)
 		switch node.Kind {
 		case xmltree.KindDocument, xmltree.KindElement:
-			return eng.applyToNodes(childrenOf(node), mode, out, params, callerR)
+			return eng.applyToNodes(childrenOf(node), mode, out, w)
 		case xmltree.KindText, xmltree.KindAttribute:
-			out.Append(xmltree.NewText(node.StringValue()))
+			out.Append(eng.textNode(node.StringValue(), false))
 		}
 		return nil
 	}
 }
 
-func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *xmltree.Node, params []*VarDef, callerR rt) error {
+func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *xmltree.Node, w *withParams) error {
+	if it := node.RealItem(); it != nil {
+		return eng.emitSequenceValue(xpath.FromItems([]xpath.Item{it}), out) // as xsl:copy does
+	}
 	switch node.Kind {
 	case xmltree.KindElement:
-		el := xmltree.NewElementRef(node.NameRef)
+		// (Out of the run's slabs, with room for what the original has: copyNodeInstr.)
+		el := eng.nodes.New()
+		el.Kind, el.NameRef = xmltree.KindElement, node.NameRef
+		el.Attrs, el.Children = eng.nodes.List(len(node.Attrs)), eng.nodes.List(len(node.Children))
 		// The shallow copy is a COPY, so — exactly like xsl:copy, whose
 		// semantics the built-in rule reproduces — it retains the original's
 		// base-uri, but only when it is the raw, unwrapped result of an
@@ -834,17 +941,18 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		// The built-in shallow-copy rule applies templates to the attributes
 		// as well as the children (a matching rule can transform them).
 		if len(node.Attrs) > 0 {
-			attrs := make(xpath.NodeSet, len(node.Attrs))
-			copy(attrs, node.Attrs)
-			if err := eng.applyToNodes(attrs, mode, el, params, callerR); err != nil {
+			if err := eng.applyToNodes(node.Attrs[:len(node.Attrs):len(node.Attrs)], mode, el, w); err != nil {
 				return err
 			}
 		}
-		if err := eng.applyToNodes(childrenOf(node), mode, el, params, callerR); err != nil {
+		if err := eng.applyToNodes(childrenOf(node), mode, el, w); err != nil {
 			return err
 		}
 		xmltree.FinishContent(el)
 		return nil
+	case xmltree.KindNamespace:
+		// A copy of the node, as xsl:copy makes one.
+		return eng.emitNode(node, out, false, false)
 	case xmltree.KindDocument:
 		if out.KeepDocItems() {
 			// Same distinction xsl:copy draws for a document node: in a
@@ -856,7 +964,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 			d.SetBase(xpath.NodeBaseURI(node, ""))
 			d.SetEphemeral(true)
 			mergeUnparsed(d, node)
-			if err := eng.applyToNodes(childrenOf(node), mode, d, params, callerR); err != nil {
+			if err := eng.applyToNodes(childrenOf(node), mode, d, w); err != nil {
 				return err
 			}
 			if len(d.Attrs) > 0 || len(d.NSDecls()) > 0 {
@@ -872,7 +980,7 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		// an atomic value in it is not next to one outside (appendContent).
 		attrs, ns := len(out.Attrs), len(out.NSDecls())
 		apart(out)
-		if err := eng.applyToNodes(childrenOf(node), mode, out, params, callerR); err != nil {
+		if err := eng.applyToNodes(childrenOf(node), mode, out, w); err != nil {
 			return err
 		}
 		if len(out.Attrs) > attrs || len(out.NSDecls()) > ns {
@@ -884,9 +992,10 @@ func (eng *engine) shallowCopyAndRecurse(node *xmltree.Node, mode string, out *x
 		if afterChild(out) {
 			return errAt(nil, "err:XTDE0410: cannot copy an attribute after non-attribute content")
 		}
-		deepCopyInto(node, out)
+		cp := eng.addAttr(out, node.NameRef, node.Value, 2)
+		xmltree.CopyTypeInfo(cp, node)
 	case xmltree.KindText, xmltree.KindComment, xmltree.KindPI:
-		deepCopyInto(node, out)
+		deepCopyNodes(node, out, &eng.nodes)
 	}
 	return nil
 }
@@ -921,7 +1030,12 @@ func (t *Template) matchesMode(mode string) bool {
 	for _, tok := range t.modeToks {
 		switch tok {
 		case "#all":
-			return true
+			if t.pkg == "" && !scopedMode(mode) {
+				return true
+			}
+			if pk, _ := splitScoped(mode); pk == t.pkg {
+				return true
+			}
 		case "#default", "#unnamed":
 			if mode == "" {
 				return true
@@ -944,4 +1058,15 @@ func (eng *engine) resolveMode(mode string) string {
 		return ""
 	}
 	return mode
+}
+
+// before reports whether t wins over u when both match a node (XSLT 3.0 §6.4).
+func (t *Template) before(u *Template) bool {
+	if t.importPrec != u.importPrec {
+		return t.importPrec > u.importPrec
+	}
+	if t.priority != u.priority {
+		return t.priority > u.priority
+	}
+	return t.order > u.order
 }

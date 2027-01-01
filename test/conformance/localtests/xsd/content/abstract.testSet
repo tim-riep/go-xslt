@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="abstract">
+  <annotation><documentation>In XSD 1.1 the particle of an abstract declaration accepts the elements of its name (Part 1, 3.9.4.3 clause 2.3.1), which are
+    then not valid (cvc-elt.2). An element declaration takes a child before a wildcard does.</documentation></annotation>
+  <testGroup name="local-abstract-open-content" version="1.1">
+    <annotation><documentation>Open content does not get the element.</documentation></annotation>
+    <schemaTest name="local-abstract-open-content.s">
+      <schemaDocument xlink:href="abstract-open-content.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-abstract-open-content.v1">
+      <instanceDocument xlink:href="abstract-open-content.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-abstract-open-content.i1">
+      <instanceDocument xlink:href="abstract-open-content.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-abstract-any" version="1.1">
+    <annotation><documentation>Nor does a wildcard in the model.</documentation></annotation>
+    <schemaTest name="local-abstract-any.s">
+      <schemaDocument xlink:href="abstract-any.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-abstract-any.v1">
+      <instanceDocument xlink:href="abstract-any.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-abstract-any.v2">
+      <instanceDocument xlink:href="abstract-any.v2.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-abstract-any.i1">
+      <instanceDocument xlink:href="abstract-any.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-abstract-10" version="1.0">
+    <annotation><documentation>In 1.0 the particle accepts none of its name (3.9.4): not valid either.</documentation></annotation>
+    <schemaTest name="local-abstract-10.s">
+      <schemaDocument xlink:href="abstract-10.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-abstract-10.v1">
+      <instanceDocument xlink:href="abstract-10.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-abstract-10.i1">
+      <instanceDocument xlink:href="abstract-10.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+</testSet>

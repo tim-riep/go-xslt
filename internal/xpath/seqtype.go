@@ -107,6 +107,10 @@ func (p *parser) parseSingleType() (*SeqType, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.cur().kind == tLParen {
+		// SingleType is a name (XPath 3.1 [100]): "cast as element()" is no expression.
+		return nil, fmt.Errorf("a cast is to the name of an atomic type, not to %s(), got %s", name.text, p.found())
+	}
 	// A PREFIXED name the imported schema really defines wins over
 	// atomTypeForEQName's prefix-blind local-part reading (see
 	// schemaTypeOverride) — `cast as xsl:QName` must mean the XSLT schema's
@@ -122,6 +126,9 @@ func (p *parser) parseSingleType() (*SeqType, error) {
 	}
 	atom, bare, ok := atomTypeForEQName(name.text)
 	list := false
+	if ok && !bare && (atom == XSnotation || atom == XSanyAtomicType) {
+		return nil, fmt.Errorf("err:XPST0080: %s is not a valid cast target", atom)
+	}
 	if !ok {
 		// SingleType admits any simple type in scope, which for a
 		// schema-unaware processor includes the three built-in LIST types
@@ -140,6 +147,8 @@ func (p *parser) parseSingleType() (*SeqType, error) {
 			return st, nil
 		} else if p.schemaWithheld {
 			return nil, fmt.Errorf("err:XTDE3160: %s names no type available to this expression", name.text)
+		} else if l := localOfEQName(name.text); l == "anySimpleType" && l != name.text {
+			return nil, fmt.Errorf("err:XPST0080: xs:%s is not a valid cast target", l)
 		} else {
 			return nil, fmt.Errorf("err:XPST0051: unknown atomic type %q", name.text)
 		}
@@ -154,6 +163,19 @@ func (p *parser) parseSingleType() (*SeqType, error) {
 
 // parseItemType parses ItemType[81].
 func (p *parser) parseItemType() (ItemType, error) {
+	if p.cur().kind == tName && p.peekKind(1) != tLParen {
+		return p.parseItemTypeKind() // (a name: nothing is nested in it)
+	}
+	p.depth++
+	if p.depth > maxParseDepth {
+		return ItemType{}, errParseDepth()
+	}
+	it, err := p.parseItemTypeKind()
+	p.depth--
+	return it, err
+}
+
+func (p *parser) parseItemTypeKind() (ItemType, error) {
 	if p.cur().kind == tLParen {
 		// ParenthesizedItemType
 		p.next()
@@ -167,7 +189,7 @@ func (p *parser) parseItemType() (ItemType, error) {
 		return it, nil
 	}
 	if p.cur().kind != tName {
-		return ItemType{}, fmt.Errorf("expected item type, got %q", p.cur().text)
+		return ItemType{}, fmt.Errorf("expected an item type, got %s", p.found())
 	}
 	name := p.cur().text
 	switch name {
@@ -239,7 +261,7 @@ func (p *parser) parseItemType() (ItemType, error) {
 		if p.schemaWithheld {
 			return ItemType{}, fmt.Errorf("err:XTDE3160: %s names no type available to this expression", name)
 		}
-		p.useType(name)
+		p.useType(name, UseType)
 		return ItemType{Kind: itAtomic, Atom: XSanyAtomicType, AtomPrefix: lexicalTypePrefix(name)}, nil
 	}
 	if p.names != nil {
@@ -426,7 +448,7 @@ func (p *parser) parseFunctionTest() (ItemType, error) {
 		return ItemType{}, err
 	}
 	if !p.isKeyword("as") {
-		return ItemType{}, fmt.Errorf("expected 'as' in function type")
+		return ItemType{}, fmt.Errorf("expected 'as' in function type, got %s", p.found())
 	}
 	p.next()
 	rt, err := p.parseSequenceType()
@@ -838,10 +860,10 @@ func matchesItemType(it ItemType, item Item, ctx *Context) bool {
 		if it.Wild || it.ArrayItem == nil {
 			return true
 		}
-		if mt := it.ArrayItem; !mt.Empty && mt.Occur == 0 && mt.Item.Kind == itAtomic && mt.Item.SchemaType == nil && !mt.Item.BareAtom {
+		if it.atomicMembers() {
 			// One built-in atomic item per member, a test that reads no
 			// context: what the loop below would decide, remembered.
-			return a.membersAreAtomic(mt.Item.Atom, ctx)
+			return a.membersAreAtomic(it.ArrayItem.Item.Atom, ctx)
 		}
 		for _, mem := range a.Members() {
 			if !MatchesSeqTypeCtx(it.ArrayItem, mem, ctx) {
@@ -851,6 +873,12 @@ func matchesItemType(it ItemType, item Item, ctx *Context) bool {
 		return true
 	}
 	return false
+}
+
+// atomicMembers reports whether it is an array of one built-in atomic item per member.
+func (it *ItemType) atomicMembers() bool {
+	mt := it.ArrayItem
+	return mt != nil && !mt.Empty && mt.Occur == 0 && mt.Item.Kind == itAtomic && mt.Item.SchemaType == nil && !mt.Item.BareAtom
 }
 
 // The intrinsic parameter types of maps (xs:anyAtomicType) and arrays
@@ -1193,6 +1221,24 @@ func (st *SeqType) MatchesNoContext(value Object) bool {
 	return matchesSeqType(st, value, nil)
 }
 
+// plainNodeArg is the one node av consists of, if that atomizes to the
+// xs:untypedAtomic of its string, else nil.
+func plainNodeArg(av Object) *xmltree.Node {
+	var nd *xmltree.Node
+	switch v := av.(type) {
+	case NodeSet:
+		if len(v) == 1 {
+			nd = v[0]
+		}
+	case *xmltree.Node:
+		nd = v
+	}
+	if nd != nil && NodeAtomizesUntyped(nd) {
+		return nd
+	}
+	return nil
+}
+
 func convertForParamCtx(st *SeqType, av Object, ctx *Context) (Object, bool) {
 	if MatchesSeqTypeCtx(st, av, ctx) {
 		return av, true
@@ -1270,6 +1316,12 @@ func convertForParamCtx(st *SeqType, av Object, ctx *Context) (Object, bool) {
 		return av, false
 	}
 	target := st.Item.Atom
+	if nd := plainNodeArg(av); nd != nil && st.Item.SchemaType == nil && !st.Empty {
+		// The usual argument, one node of an untyped document: its string cast.
+		if a, ok, err := castLexical(nd.StringValue(), target); ok && err == nil {
+			return a, true
+		}
+	}
 	items := Items(av)
 	// Atomize FIRST, then convert each resulting atomic item on its own. A
 	// node's typed value is not necessarily a single item: a LIST-typed node
@@ -1299,7 +1351,7 @@ func convertForParamCtx(st *SeqType, av Object, ctx *Context) (Object, bool) {
 		}
 		atoms = append(atoms, sub...)
 	}
-	out := make([]Item, 0, len(atoms))
+	out := atoms[:0] // one item for each
 	for _, ai := range atoms {
 		a, ok := ai.(*Atomic)
 		if !ok {
@@ -1558,7 +1610,7 @@ func CheckDeclaredType(src string, ctx *Context) error {
 		return err
 	}
 	if it := &st.Item; !st.Empty && it.Kind == itAtomic && it.Atom == XSanyAtomicType && it.AtomPrefix != "" &&
-		it.AtomPrefix != "xs" && schemaLookupOf(ctx) == nil && !strings.Contains(src, "anyAtomicType") {
+		it.AtomPrefix != "xs" && it.SchemaType == nil && !strings.Contains(src, "anyAtomicType") {
 		return fmt.Errorf("err:XPST0051: %q is not a known type", src)
 	}
 	return nil
@@ -1599,12 +1651,26 @@ func parseSeqTypeStringWithSchema(s string, sn SchemaNameLookup) (*SeqType, erro
 
 // itemAsFunction is the function a map or an array is when it is called.
 func itemAsFunction(it Item) *Function {
-	return &Function{Arity: 1, Call: func(args []Object) (Object, error) {
+	key := &SeqType{Item: ItemType{Kind: itAtomic, Atom: XSinteger}}
+	if _, ok := it.(*Map); ok {
+		key.Item.Atom = XSanyAtomicType
+	}
+	return &Function{Arity: 1, Typed: true, Params: []*SeqType{key}, Call: func(args []Object) (Object, error) {
 		if m, ok := it.(*Map); ok {
 			return mapCallGet(m, args[0])
 		}
 		return arrayCallGet(it.(*Array), args[0])
 	}}
+}
+
+// DeclaredTypeError is the error of a function call whose argument
+// CoerceToDeclaredTypeCtx did not bring to the type asType.
+func DeclaredTypeError(asType string, value Object, ctx *Context, what string) error {
+	st := declaredType(asType, ctx)
+	if st == nil {
+		return fmt.Errorf("err:XPTY0004: %s", what)
+	}
+	return conversionError(st, value, ctx, what)
 }
 
 // conversionError says why the function conversion rules (XPath 3.1 §3.1.5.2)
@@ -1656,7 +1722,7 @@ func coerceFunctionItem(fn *Function, want ItemType, ctx *Context) *Function {
 	return &Function{
 		Arity: fn.Arity, Name: fn.Name, NS: fn.NS,
 		Typed: true, Params: want.FuncParams, Ret: want.FuncReturn,
-		Call: func(args []Object) (Object, error) {
+		Call: counted(ctx, func(args []Object) (Object, error) {
 			conv := make([]Object, len(args))
 			for i, a := range args {
 				conv[i] = a
@@ -1680,7 +1746,7 @@ func coerceFunctionItem(fn *Function, want ItemType, ctx *Context) *Function {
 				return cv, nil
 			}
 			return res, nil
-		},
+		}),
 	}
 }
 

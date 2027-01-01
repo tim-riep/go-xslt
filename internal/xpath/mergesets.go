@@ -75,3 +75,56 @@ func mergeSets(l, r NodeSet, intersect bool) NodeSet {
 	}
 	return out
 }
+
+// ascending is xmltree.Ascending; a large set looked at last, or a part of
+// it, is not looked through again.
+func (s *ArgStack) ascending(ns NodeSet) bool {
+	if s == nil || s.treesReused || len(ns) < growMin {
+		return xmltree.Ascending(ns)
+	}
+	if within(s.rising[0], ns) {
+		return true
+	}
+	if within(s.rising[1], ns) {
+		s.rising[0], s.rising[1] = s.rising[1], s.rising[0]
+		return true
+	}
+	if !xmltree.Ascending(ns) {
+		return false
+	}
+	s.rising[1], s.rising[0] = s.rising[0], ns
+	return true
+}
+
+// uniteSets is l union r for two sets of one tree in document order. It is
+// the larger one itself, its capacity cut, when that holds all of the other.
+func uniteSets(l, r NodeSet) NodeSet {
+	if len(l) < len(r) {
+		l, r = r, l
+	}
+	var out NodeSet
+	from, at := 0, 0 // l[from:at] is still to be put into out
+	far := len(l) > 16*len(r)
+	for _, n := range r {
+		if far {
+			k, _ := xmltree.CountBefore(l[at:], n)
+			at += k
+		} else {
+			for at < len(l) && l[at].Before(n) {
+				at++
+			}
+		}
+		if at < len(l) && l[at] == n {
+			continue
+		}
+		if out == nil {
+			out = make(NodeSet, 0, len(l)+len(r))
+		}
+		out = append(append(out, l[from:at]...), n)
+		from = at
+	}
+	if out == nil {
+		return l[:len(l):len(l)]
+	}
+	return append(out, l[from:]...)
+}

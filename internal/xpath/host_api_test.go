@@ -81,7 +81,7 @@ func TestPeItemString(t *testing.T) {
 // SERE0022 unless allow-duplicate-names is set.
 func TestPeSerializeJSON(t *testing.T) {
 	nospace := func(s string) string { return strings.NewReplacer(" ", "", "\n", "").Replace(s) }
-	if s, err := SerializeJSON(nil, OutputParams{}); err != nil || s != "" {
+	if s, err := SerializeJSON(nil, OutputParams{}); err != nil || s != "null" {
 		t.Errorf("empty: %q %v", s, err)
 	}
 	if _, err := SerializeJSON(peItems(t, "(1, 2)"), OutputParams{}); err == nil || !strings.Contains(err.Error(), "SERE0023") {

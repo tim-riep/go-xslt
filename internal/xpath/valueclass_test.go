@@ -63,11 +63,11 @@ func TestValueClasses(t *testing.T) {
 						t.Errorf("%s %s and %s %s are equal, filed under %c %q and %c %q", a.T, a.Lexical(), b.T, b.Lexical(), ca, ka, cb, kb)
 					}
 				}
-				_, want := CompareAtomic(a, b)
-				ca, oka := ComparableClass(a)
-				cb, okb := ComparableClass(b)
+				want := cmpTypeError("<", a, b) == nil
+				ca, oka := OrderClass(a)
+				cb, okb := OrderClass(b)
 				if got := oka && okb && ca == cb; got != want {
-					t.Errorf("%s %s and %s %s: comparable %v, want %v", a.T, a.Lexical(), b.T, b.Lexical(), got, want)
+					t.Errorf("%s %s and %s %s: ordered %v, want %v", a.T, a.Lexical(), b.T, b.Lexical(), got, want)
 				}
 			}
 		}

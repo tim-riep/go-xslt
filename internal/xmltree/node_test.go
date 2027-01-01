@@ -89,10 +89,17 @@ func TestInScopeNamespaces(t *testing.T) {
 	if ns := c.InScopeNamespaces(); len(ns) != 2 || ns["p"] != "urn:q" || ns[""] != "urn:d" {
 		t.Error(ns)
 	}
-	// inherit-namespaces="no" ends the scope at the element.
+	// inherit-namespaces="no" keeps out the declarations of the parent.
 	b.SetNSBarrier(true)
-	if ns := c.InScopeNamespaces(); len(ns) != 1 || look(c, "") != " false" || look(c, "p") != "urn:q true" {
+	if ns := c.InScopeNamespaces(); len(ns) != 2 || ns[""] != "" || ns["p"] != "urn:q" || look(c, "") != " false" || look(c, "p") != "urn:q true" {
 		t.Error("below the barrier: ", ns)
+	}
+	// ... and not those of the ancestors above it, unless the parent hides them.
+	doc, _ = Parse("<a xmlns:p='urn:p' xmlns:q='urn:q'><b xmlns:p='urn:p'><c/></b></a>")
+	c = doc.Children[0].Children[0].Children[0]
+	c.SetNSBarrier(true)
+	if ns := c.InScopeNamespaces(); ns["p"] != "" || ns["q"] != "urn:q" || look(c, "p") != " false" || look(c, "q") != "urn:q true" {
+		t.Error("two levels above the barrier: ", ns)
 	}
 }
 

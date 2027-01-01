@@ -8,6 +8,8 @@ import (
 	_ "time/tzdata" // the Olson database, embedded: $place must not depend on the host having zoneinfo
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
 func init() {
@@ -16,11 +18,11 @@ func init() {
 	coreFuncs["format-dateTime"] = fnFormatDateTime
 }
 
-func fnFormatDate(c *Context, a []Object) (Object, error)     { return formatDTArgs(a) }
-func fnFormatTime(c *Context, a []Object) (Object, error)     { return formatDTArgs(a) }
-func fnFormatDateTime(c *Context, a []Object) (Object, error) { return formatDTArgs(a) }
+func fnFormatDate(c *Context, a []Object) (Object, error)     { return formatDTArgs(c, a) }
+func fnFormatTime(c *Context, a []Object) (Object, error)     { return formatDTArgs(c, a) }
+func fnFormatDateTime(c *Context, a []Object) (Object, error) { return formatDTArgs(c, a) }
 
-func formatDTArgs(a []Object) (Object, error) {
+func formatDTArgs(c *Context, a []Object) (Object, error) {
 	v := arg(a, 0)
 	if numIsEmpty(v) {
 		return emptySeq, nil
@@ -57,7 +59,7 @@ func formatDTArgs(a []Object) (Object, error) {
 		}
 	}
 	if len(a) > 3 && !numIsEmpty(a[3]) {
-		p, err := calendarPrefix(ToString(a[3]))
+		p, err := calendarPrefix(ToString(a[3]), c)
 		if err != nil {
 			return nil, err
 		}
@@ -77,7 +79,11 @@ func formatDTArgs(a []Object) (Object, error) {
 			}
 		}
 	}
-	return formatDateTimePicture(at, ToString(arg(a, 1)), &opts)
+	s, err := formatDateTimePicture(at, ToString(arg(a, 1)), &opts)
+	if err != nil {
+		return nil, err
+	}
+	return strResult(c, s), nil
 }
 
 // dtOptions carries the $language/$calendar decisions across a picture.
@@ -103,30 +109,13 @@ var knownCalendars = map[string]bool{
 // Q{uri}local) and returns the "[Calendar: AD]" prefix for a calendar we do
 // not implement. A no-namespace name outside the spec's list, or a name that
 // is not a QName, is FOFD1340 (format-date-en152/155/156/157/158).
-func calendarPrefix(cal string) (string, error) {
-	namespaced := false
-	local := cal
-	switch {
-	case strings.HasPrefix(cal, "Q{"):
-		i := strings.IndexByte(cal, '}')
-		if i < 0 {
-			return "", fmt.Errorf("err:FOFD1340: invalid calendar name %q", cal)
-		}
-		namespaced = i > 2
-		local = cal[i+1:]
-	case strings.Contains(cal, ":"):
-		i := strings.IndexByte(cal, ':')
-		if !derivedStringValid(XSncname, cal[:i]) {
-			return "", fmt.Errorf("err:FOFD1340: invalid calendar name %q", cal)
-		}
-		namespaced = true // an unresolvable prefix: implementation-defined calendar
-		local = cal[i+1:]
-	}
-	if !derivedStringValid(XSncname, local) {
+func calendarPrefix(cal string, c *Context) (string, error) {
+	uri, local, ok := expandName(xmltree.TrimSpace(cal), c)
+	if !ok {
 		return "", fmt.Errorf("err:FOFD1340: invalid calendar name %q", cal)
 	}
 	switch {
-	case namespaced:
+	case uri != "":
 		return "[Calendar: AD]", nil
 	case local == "AD" || local == "ISO":
 		return "", nil
@@ -160,53 +149,53 @@ func monthWeekdayNames(opts *dtOptions) ([]string, []string) {
 }
 
 // formatDateTimePicture renders a date/time per the XPath [component] picture.
-func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (Object, error) {
+func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (string, error) {
 	tm := at.tmv()
-	var b strings.Builder
-	b.WriteString(opts.calPrefix)
+	var room [64]byte
+	b := append(room[:0], opts.calPrefix...)
 	// The brackets are ASCII, so the picture is scanned by byte; the text
 	// between markers is copied as it is.
 	for i := 0; i < len(picture); i++ {
 		switch picture[i] {
 		case '[':
 			if i+1 < len(picture) && picture[i+1] == '[' { // escaped "[["
-				b.WriteByte('[')
+				b = append(b, '[')
 				i++
 				continue
 			}
 			// read marker up to ']'
 			j := i + 1
-			for j < len(picture) && picture[j] != ']' {
+			for j < len(picture) && picture[j] != ']' && picture[j] != '[' {
 				j++
 			}
-			if j >= len(picture) {
-				return nil, fmt.Errorf("err:FOFD1340: unclosed '[' in date/time picture %q", picture)
+			if j >= len(picture) || picture[j] == '[' {
+				return "", fmt.Errorf("err:FOFD1340: unclosed '[' in date/time picture %q", picture)
 			}
 			// Whitespace inside a variable marker is ignored (§9.8.4.1:
 			// "[ f 0 0 0 ]", format-date-038's newline-split pattern).
 			marker := stripMarkerSpace(picture[i+1 : j])
 			out, err := formatComponent(at, tm, marker, opts)
 			if err != nil {
-				return nil, err
+				return "", err
 			}
-			b.WriteString(out)
+			b = append(b, out...)
 			i = j
 		case ']':
 			if i+1 < len(picture) && picture[i+1] == ']' { // escaped "]]"
-				b.WriteByte(']')
+				b = append(b, ']')
 				i++
 				continue
 			}
 			// §9.8.4.1: a bracket in a literal substring must be doubled.
-			return nil, fmt.Errorf("err:FOFD1340: unmatched ']' in date/time picture %q", picture)
+			return "", fmt.Errorf("err:FOFD1340: unmatched ']' in date/time picture %q", picture)
 		default:
-			b.WriteByte(picture[i])
+			b = append(b, picture[i])
 		}
 	}
 	if opts.langFallback && opts.usedLang {
-		return "[Language: en]" + b.String(), nil
+		return "[Language: en]" + string(b), nil
 	}
-	return b.String(), nil
+	return string(b), nil
 }
 
 // dtComponentLetters are the component specifiers of F&O §9.8.4.1.
@@ -342,16 +331,19 @@ func weekInMonth(tm time.Time) int {
 // the presentation part ([Y9,999,*] → 2,012; format-date-030/031). Widths
 // of zero or min > max are FOFD1340 (format-date-048, millisecs-902/903/904).
 // wmin/wmax are 0 when unspecified ('*' or absent).
+// maxWidth bounds the width a picture asks for: the text is that long.
+const maxWidth = 100000
+
 func splitWidthModifier(rest string) (mod string, wmin, wmax int, err error) {
 	mod = rest
 	k := strings.LastIndexByte(rest, ',')
 	if k < 0 {
 		return mod, 0, 0, nil
 	}
-	parts := strings.SplitN(rest[k+1:], "-", 2)
-	vals := make([]int, len(parts))
-	for i, p := range parts {
-		if p == "*" {
+	low, high, two := strings.Cut(rest[k+1:], "-")
+	var vals [2]int
+	for i, p := range [2]string{low, high} {
+		if p == "*" || i == 1 && !two {
 			continue
 		}
 		n, e := strconv.Atoi(p)
@@ -359,15 +351,18 @@ func splitWidthModifier(rest string) (mod string, wmin, wmax int, err error) {
 			// "the last comma is treated as introducing the width modifier" (F&O 3.1 §9.8.4.1)
 			return "", 0, 0, fmt.Errorf("err:FOFD1340: invalid width modifier %q", rest[k:])
 		}
+		if n > maxWidth {
+			if i == 0 {
+				return "", 0, 0, fmt.Errorf("err:XPDY0130: width modifier %q asks for more than %d characters", rest[k:], maxWidth)
+			}
+			n = maxWidth
+		}
 		if n == 0 {
 			return "", 0, 0, fmt.Errorf("err:FOFD1340: zero width modifier")
 		}
 		vals[i] = n
 	}
-	wmin = vals[0]
-	if len(vals) == 2 {
-		wmax = vals[1]
-	}
+	wmin, wmax = vals[0], vals[1]
 	if wmin > 0 && wmax > 0 && wmin > wmax {
 		return "", 0, 0, fmt.Errorf("err:FOFD1340: width modifier min %d exceeds max %d", wmin, wmax)
 	}
@@ -432,6 +427,9 @@ func presentNumberOrName(comp rune, num int, name, mod string, wmin, wmax int, o
 	case mod == "w" || mod == "W" || mod == "Ww":
 		opts.usedLang = true
 		return numberWordsLang(int64(num), mod, ordinal, opts.lang, ""), nil
+	}
+	if v, ok := NumberInSequence(int64(num), mod); ok { // (§9.8.4.1: a token of format-integer)
+		return padRightSpaces(v, wmin), nil
 	}
 	if ordinal {
 		opts.usedLang = true
@@ -702,7 +700,7 @@ func formatTimezone(at *Atomic, tm time.Time, comp rune, mod string, wmax int) s
 		}
 		mod = "00:00"
 	}
-	if traditional && off == 0 && comp == 'Z' {
+	if traditional && off == 0 { // (a name, so without GMT for [z] too)
 		return "Z"
 	}
 	hDigits, mDigits, sep, zero := parseTZPattern(mod)

@@ -47,7 +47,7 @@ func newStreamTokenizer(r io.Reader, chunk int) *streamTokenizer {
 	if chunk <= 0 {
 		chunk = streamChunk
 	}
-	return &streamTokenizer{r: r, tz: tokenizer{eofErr: io.EOF, noDecode: true, strict: true}, chunk: chunk}
+	return &streamTokenizer{r: r, tz: tokenizer{eofErr: io.EOF, noDecode: true, strict: true, normAttr: true}, chunk: chunk}
 }
 
 // offset is the input offset just after the last token (the decoder's

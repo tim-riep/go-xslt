@@ -113,6 +113,9 @@ func TestCoreResources(t *testing.T) {
 	specWrite(t, dir, "c/a4.xml/x.xml", `<x/>`)
 	specWrite(t, dir, "two.xml", `<a/>text`)
 	specWrite(t, dir, "after.xml", "<a>x</a>\n<!-- c -->")
+	specWrite(t, dir, "names/a%41#.xml", `<x>1</x>`)
+	specWrite(t, dir, "names/b c.xml", `<x>2</x>`)
+	specWrite(t, dir, "names/dä.xml", `<x>3</x>`)
 	run := func(sel string, e Entry) (string, error) {
 		ss, err := CompileAt(specXML(`<xsl:template match="/"><xsl:value-of select="`+sel+`"/></xsl:template>`), filepath.Join(dir, "main.xsl"))
 		if err != nil {
@@ -133,7 +136,27 @@ func TestCoreResources(t *testing.T) {
 	}{
 		{sel: `collection()`, e: named, want: "1"},
 		{sel: `collection('urn-c')/name()`, e: named, want: " b"},
-		{sel: `collection('c?select=a*.xml')`, want: "1 23"},
+		// A file that is no document is an error, unless on-error= says otherwise.
+		{sel: `collection('c?select=a*.xml')`, code: "a3.xml: "},
+		{sel: `collection('c?select=a*.xml;on-error=ignore')`, want: "1 23"},
+		{sel: `collection('c?select=a[12].xml')`, want: "1 23"},
+		{sel: `collection('c?select=(a1|b).xml')/name(*)`, want: "a b"},
+		{sel: `collection('c?select=*.xml;recurse=yes;on-error=warning')/name(*)`, want: "a a x b"},
+		{sel: `collection('c?on-error=ignore')/name(*)`, want: "a a b"},
+		{sel: `collection('c?select=%5Ba')`, code: "FODC0002"},
+		{sel: `collection('c?match=a')`, code: "not supported"},
+		{sel: `uri-collection('c?select=a*.xml') ! tokenize(., '/')[last()]`, want: "a1.xml a2.xml a3.xml"},
+		{sel: `uri-collection('c?select=a1.xml') = document-uri(doc('c/a1.xml'))`, want: "true"},
+		{sel: `uri-collection('names') ! string(doc(.))`, want: "1 2 3"},
+		{sel: `collection('names')`, want: "1 2 3"},
+		{sel: `uri-collection() ! tokenize(., '/')[last()]`, e: named, want: "a1.xml"},
+		{sel: `collection('http://localhost/x')`, code: "only a directory"},
+		{sel: `doc('none.xml')`, code: "no such file"},
+		{sel: `doc('../none.xml')`, code: "FODC0002"},
+		{sel: `doc('two.xml')`, code: "character data outside the root element"},
+		{sel: `document('none.xml')`, code: "no such file"},
+		{sel: `unparsed-text('none.txt')`, code: "no such file"},
+		{sel: `json-doc('none.txt')`, code: "no such file"},
 		{sel: `collection('c?on-error=fail;select=b.xml')/name(*)`, want: "b"},
 		{sel: `collection('c?on-error=fail')`, code: "FODC0002"},
 		{sel: `collection('none?select=*.xml')`, code: "FODC0002"},

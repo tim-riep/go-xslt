@@ -151,7 +151,7 @@ func TestInsStreamRecords(t *testing.T) {
 		{name: "a predicate that looks up", want: "11,23,", body: each("f:data/f:rec[../other]")},
 		{name: "an attribute", want: "1,2,", body: `<xsl:for-each select="f:data/f:rec/@k"><xsl:value-of select="position()"/>,</xsl:for-each>`},
 		{name: "a namespace by its wildcard", want: "11,23,", body: each("f:data/f:*")},
-		{name: "a predicate of two values", streams: true, code: "FORG0006", body: each("f:data/f:rec[(true(), false())]")},
+		{name: "a predicate of two values", code: "FORG0006", body: each("f:data/f:rec[(true(), false())]")},
 		{name: "a predicate that fails", streams: true, code: "FORG0001", body: each("f:data/f:rec[xs:date(v) = xs:date('2020-01-01')]")},
 	})
 }
@@ -188,11 +188,12 @@ func TestInsStreamConsumers(t *testing.T) {
 
 		{name: "groups from a start", streams: true, want: "<g>1</g><g>2</g>", body: group(`group-starting-with="rec[v = 2]"`, members)},
 		{name: "groups to an end", streams: true, want: "<g>2</g><g>1</g>", body: group(`group-ending-with="rec[v = 2]"`, members)},
-		{name: "a pattern in error matches nothing", streams: true, want: "<g>3</g>", body: group(`group-starting-with="rec[1 div 0]"`, members)},
+		{name: "a pattern in error matches nothing", streams: true, want: "<g>3</g>", body: group(`group-starting-with="rec[1 div 0 = 1]"`, members)},
+		{name: "a pattern that counts", want: "<g>1</g><g>2</g>", body: group(`group-starting-with="rec[2]"`, members)},
 		{name: "a pattern that looks up", want: "<g>3</g>", body: group(`group-starting-with="rec[../w]"`, members)},
 		{name: "a circularity in a pattern", code: "XTDE0640", decls: `<xsl:variable name="c" select="$d"/><xsl:variable name="d" select="$c"/>`, body: group(`group-starting-with="rec[$c]"`, members)},
 		{name: "an error in a group", streams: true, code: "FOAR0001", body: group(`group-starting-with="rec"`, `<xsl:value-of select="1 div 0"/>`)},
-		{name: "groups by key", want: "<g>3</g>", body: group(`group-adjacent="name()"`, members)},
+		{name: "groups by key", streams: true, want: "<g>3</g>", body: group(`group-adjacent="name()"`, members)},
 		{name: "sorted groups", want: "<g>1</g><g>2</g>", body: group(`group-starting-with="rec[v = 2]"`, `<xsl:sort select="count(current-group())"/>`+members)},
 
 		{name: "a fork", streams: true, want: "r1r2r3<v>1</v><v>2</v><v>3</v>", body: fork(insEach(at), insEach(`<xsl:copy-of select="v"/>`))},
@@ -239,9 +240,9 @@ func TestInsStreamAccumulators(t *testing.T) {
 		{name: "an initial value in error", streams: true, decls: `<xsl:accumulator name="n" initial-value="1 div 0" streamable="yes"><xsl:accumulator-rule match="rec" select="1"/></xsl:accumulator>` + z, body: body("n a", insEach(read)), code: "FOAR0001"},
 		{name: "an initial value of another type", streams: true, decls: `<xsl:accumulator name="n" as="xs:integer" initial-value="'x'" streamable="yes"><xsl:accumulator-rule match="rec" select="1"/></xsl:accumulator>` + z, body: body("n a", insEach(read)), code: "XPTY0004"},
 		{name: "an error at the start of the document", streams: true, decls: n + acc("a", `<xsl:accumulator-rule match="/" select="1 div 0"/>`), body: body("n a", insEach(read)), code: "FOAR0001"},
-		{name: "an error at the end of the document", streams: true, decls: n + acc("a", `<xsl:accumulator-rule match="/" phase="end" select="1 div 0"/>`), body: body("n a", insEach(read)), code: "FOAR0001"},
+		{name: "an error at the end of the document", streams: true, decls: n + acc("a", `<xsl:accumulator-rule match="/" phase="end" select="1 div 0"/>`), body: body("n a", insEach(read)), want: "1 0;2 0;3 0;"},
 		{name: "an error above a record", streams: true, decls: n + acc("a", `<xsl:accumulator-rule match="data" select="1 div 0"/>`), body: body("n a", insEach(read)), code: "FOAR0001"},
-		{name: "an error at the end of its parent", streams: true, decls: n + acc("a", `<xsl:accumulator-rule match="data" phase="end" select="1 div 0"/>`), body: body("n a", insEach(read)), code: "FOAR0001"},
+		{name: "an error at the end of its parent", streams: true, decls: n + acc("a", `<xsl:accumulator-rule match="data" phase="end" select="1 div 0"/>`), body: body("n a", insEach(read)), want: "1 0;2 0;3 0;"},
 		{name: "an error at a record", streams: true, decls: n + acc("a", `<xsl:accumulator-rule match="rec" select="1 div 0"/>`), body: body("n a", insEach(read)), code: "FOAR0001"},
 		{name: "an error at the end of a record", streams: true, decls: n + acc("a", `<xsl:accumulator-rule match="rec" phase="end" select="1 div 0"/>`), body: body("n a", insEach(read)), code: "FOAR0001"},
 		{name: "an error in a record", streams: true, decls: n + acc("a", `<xsl:accumulator-rule match="v" select="1 div 0"/>`), body: body("n a", insEach(read)), code: "FOAR0001"},

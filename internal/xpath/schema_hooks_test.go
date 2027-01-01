@@ -387,12 +387,12 @@ func TestTyWithheldSchema(t *testing.T) {
 		{"1 cast as my:hatsize", "XTDE3160"},
 		{"1 instance of xs:nope", "XPST0051"},
 	} {
-		_, err := ParseWithheldSchema(c.expr)
+		_, err := ParseWithheldSchema(c.expr, nil)
 		if tyErrCode(err) != c.code {
 			t.Errorf("ParseWithheldSchema(%q) = %v, want %s", c.expr, err, c.code)
 		}
 	}
-	p, err := ParseWithheldSchema("1 instance of xs:integer")
+	p, err := ParseWithheldSchema("1 instance of xs:integer", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestTyWithheldSchema(t *testing.T) {
 		t.Errorf("built-in instance of under a withheld schema = %v %v", v, err)
 	}
 	for _, bad := range []string{"1 +", "1 2", "'x"} {
-		if _, err := ParseWithheldSchema(bad); err == nil {
+		if _, err := ParseWithheldSchema(bad, nil); err == nil {
 			t.Errorf("ParseWithheldSchema(%q) should fail", bad)
 		}
 	}

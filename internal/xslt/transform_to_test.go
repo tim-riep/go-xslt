@@ -3,6 +3,8 @@ package xslt
 import (
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -335,3 +337,31 @@ func TestChunkedOutputKeepsSerializationErrors(t *testing.T) {
 }
 
 var _ io.Writer = (*countingSink)(nil)
+
+// Records of as many nodes as a slab of result nodes holds: each lies across
+// two slabs, so that a slab would keep all those before it if nothing cut the
+// chain where the output is written (NodeAlloc.Cut).
+func TestChunkedOutputOfSlabSizedRecords(t *testing.T) {
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("<data><rec one='more'/>")
+	rec := "<rec>" + strings.Repeat("<v>x</v>", 36) + "</rec>" // 73 nodes
+	for range 90_000 {
+		b.WriteString(rec)
+	}
+	b.WriteString("</data>")
+	if err := os.WriteFile(filepath.Join(dir, "r.xml"), []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, in, chunked int64
+	peak := strbPeakHeap(func() {
+		out, in, chunked = strmRunTo(t, strmCopySheet("r.xml", "yes"), dir, true)
+	})
+	if in != 1 || chunked != 1 || out < int64(b.Len())/2 {
+		t.Fatalf("streamed %d, drained %d, %d of %d bytes", in, chunked, out, b.Len())
+	}
+	t.Logf("peak %d KB", peak>>10)
+	if peak > 16<<20 {
+		t.Errorf("a live heap of %d MB for %d MB of output", peak>>20, out>>20)
+	}
+}

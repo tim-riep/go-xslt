@@ -41,6 +41,18 @@ func TestJSONTable(t *testing.T) {
 		{`parse-json('{"a":"\ud83d"}', map{'escape':true()})?a`, `xs:string \uD83D|`},
 		{`parse-json('["\t","\\","\/","\b\f\r"]', map{'escape':true()})?*`, `xs:string \t|xs:string \\|xs:string /|xs:string \b\f\r|`},
 		{"parse-json(())", ""},
+		// An empty string is an element without a text node (XDM 3.1 §6.7.1).
+		{`count(json-to-xml('["",{"":""}]')//text()), count(json-to-xml('["",{"":""}]')//*)`, "xs:integer 0|xs:integer 4|"},
+		// key is for the members of a map and for the element the function gets.
+		{`xml-to-json(parse-xml('<array xmlns="http://www.w3.org/2005/xpath-functions"><number key="a">1</number></array>'))`, "!FOJS0006"},
+		{`xml-to-json(parse-xml('<array xmlns="http://www.w3.org/2005/xpath-functions"><null escaped-key="true"/></array>'))`, "!FOJS0006"},
+		{`xml-to-json(parse-xml('<number xmlns="http://www.w3.org/2005/xpath-functions" key="a" escaped-key="true">1</number>'))`, "xs:string 1|"},
+		{`xml-to-json(parse-xml('<map xmlns="http://www.w3.org/2005/xpath-functions"><number key="a">1</number></map>')//*[@key])`, "xs:string 1|"},
+		// Serialization 3.1 §9: the character map applies to the string a node
+		// gives, once; indent="yes" sets the structure on lines.
+		{`serialize([parse-xml('<a>&amp;b</a>')], map{'method':'json','use-character-maps':map{'b':'&lt;','<':'(','/':'/'}})`, `xs:string ["(a>&amp;&lt;(/a>"]|`},
+		{`serialize(map{'a':[1,[],map{}]}, map{'method':'json','indent':true()})`, "xs:string {\n  \"a\": [\n    1,\n    [],\n    {}\n  ]\n}|"},
+		{`serialize((), map{'method':'json'})`, "xs:string null|"},
 		{"parse-json('true')", "xs:boolean true|"},
 		{`parse-json('{"a":true}', map{'liberal':1})`, "!XPTY0004"},
 		{`parse-json('{"a":true}', map{'liberal':(true(),true())})`, "!XPTY0004"},
@@ -83,7 +95,7 @@ func TestJSONTable(t *testing.T) {
 		{`xml-to-json(parse-xml('<map xmlns=''http://www.w3.org/2005/xpath-functions''><null key=''\x'' escaped-key=''true''/></map>'))`, "!FOJS0007"},
 		{"xml-to-json(parse-xml('<map xmlns=''http://www.w3.org/2005/xpath-functions''>x<null key=''a''/></map>'))", "!FOJS0006"},
 		{"xml-to-json(parse-xml('<array xmlns=''http://www.w3.org/2005/xpath-functions''><!--c--><null/> </array>'))", "xs:string [null]|"},
-		{"xml-to-json(parse-xml('<array xmlns=''http://www.w3.org/2005/xpath-functions''><null key=''a''/></array>'))", "xs:string [null]|"},
+		{"xml-to-json(parse-xml('<array xmlns=''http://www.w3.org/2005/xpath-functions''><null key=''a''/></array>'))", "!FOJS0006"},
 		{"xml-to-json(parse-xml('<array xmlns=''http://www.w3.org/2005/xpath-functions'' foo=''1''/>'))", "!FOJS0006"},
 		{"xml-to-json(parse-xml('<array xmlns=''http://www.w3.org/2005/xpath-functions'' x:foo=''1'' xmlns:x=''urn:x''/>'))", "xs:string []|"},
 		{"xml-to-json(parse-xml('<number xmlns=''http://www.w3.org/2005/xpath-functions''><null/></number>'))", "!FOJS0006"},

@@ -58,12 +58,12 @@ The engine is measured against the official W3C test suites — together about
 
 | Suite | Cases passed |
 |---|---|
-| XSLT 3.0 ([xslt30-test](https://github.com/w3c/xslt30-test)) | **99.9%** (8,641 of 8,647); with streaming, schema awareness and 1.0 compatibility switched on **99.9%** (12,300 of 12,317) |
+| XSLT 3.0 ([xslt30-test](https://github.com/w3c/xslt30-test)) | **99.9%** (8,643 of 8,647); with streaming, schema awareness and 1.0 compatibility switched on **99.9%** (12,302 of 12,317) |
 | XPath 3.1 and F&O 3.1 ([qt3tests](https://github.com/w3c/qt3tests)) | **99.7%** (22,419 of 22,478) |
-| XSD 1.0 ([xsdtests](https://github.com/w3c/xsdtests)) | **99.99%** (39,396 of 39,401) |
+| XSD 1.0 ([xsdtests](https://github.com/w3c/xsdtests)) | **99.99%** (39,399 of 39,401) |
 | XSD 1.1 (same) | **99.99%** (41,550 of 41,553) |
 
-Measured on 2026-12-26 for v0.6.0 against the pinned suite commits; a
+Measured on 2026-12-29 against the pinned suite commits; a
 [nightly job](https://github.com/tim-riep/go-xslt/actions/workflows/conformance.yml)
 reruns all four measurements and fails as soon as a number differs or a case
 fails that is not documented.
@@ -177,7 +177,7 @@ widen that, never the input.
 | | Default | Setting |
 |---|---|---|
 | Local files | only under `BaseDir`; none without it | `Security.AllowedDirs`, `AllowAllFiles` |
-| Network | off | `Security.AllowNetwork`, `AllowedHosts` |
+| Network | off | `Security.AllowNetwork`, `AllowedHosts`; local copies through `Catalogs` |
 | Writing files | never: `xsl:result-document` output is returned in `Result.SecondaryOutputs` | — |
 | `xsl:evaluate`, `fn:transform` | same rules and budget as the calling stylesheet | — |
 | Endless loops and recursion | stopped after 20 M instructions / 10,000 levels | `Limits.MaxSteps`, `MaxDepth` |
@@ -210,7 +210,7 @@ validation included. It uses about as much memory, with streaming available
 when memory matters. It implements XSLT 3.0, XPath 3.1 and XSD 1.1, which
 they do not.
 `go run scripts/bench/main.go` reproduces the table; `go run ./scripts/perfab`
-is the A/B harness every performance change has to pass (25 workloads, no
+is the A/B harness every performance change has to pass (29 workloads, no
 workload may get slower, bigger or different).
 [Performance details →](https://tim-riep.github.io/go-xslt/performance)
 
@@ -220,8 +220,6 @@ go-xslt is **before 1.0**: the API of `engine` and `xsd` may still change.
 Known limits:
 
 - no XQuery, and not XPath's optional static typing feature
-- packages (`xsl:use-package`) are compiled into one unit; visibility rules are
-  checked when names are resolved, not by separate execution
 - Unicode data is version 15 (Go's); the suites' Unicode 9 expectations are
   excluded case by case
 

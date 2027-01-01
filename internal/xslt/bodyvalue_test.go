@@ -30,13 +30,54 @@ func TestBodyValueMatchesTree(t *testing.T) {
 		`<xsl:variable name="v" select="map{'a': 1}, [1, 2]"/><xsl:sequence select="$v"/>`,
 		`<xsl:sequence select="$many"/><xsl:sequence select="1 div 0"/>`,
 		`<xsl:variable name="v" select="/"/><xsl:sequence select="$v"/>`,
+		`<xsl:if test="$n = 2">text</xsl:if>`,
+		`<xsl:variable name="v" select="$n"/><xsl:value-of select="$v, @id"/>`,
+		`<xsl:choose><xsl:when test="$n = 1"><xsl:text>5</xsl:text></xsl:when><xsl:when test="$n = 2"><xsl:value-of select="()"/></xsl:when><xsl:otherwise><xsl:value-of select="$n, $n" separator=""/></xsl:otherwise></xsl:choose>`,
+		`<xsl:value-of select="map{}"/>`,
+		`<xsl:for-each select="$many"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:for-each select="$many"><xsl:sort select="string-length(@id)" order="descending"/><xsl:sort select="@id"/><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:for-each select="$many/a"><xsl:sort select="number(substring(@id, 2)) mod 7" data-type="number"/><xsl:variable name="v" select=".."/><xsl:sequence select="$v/@id, $v"/></xsl:for-each>`,
+		`<xsl:for-each select="1 to $n"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:for-each select="3, 'b', 2.5"><xsl:if test="position() ne $n"><xsl:sequence select="., position(), last()"/></xsl:if></xsl:for-each>`,
+		`<xsl:for-each select="1 to $n"><xsl:sort select="-."/><xsl:value-of select="."/></xsl:for-each>`,
+		`<xsl:for-each select="$many[position() le $n]"><xsl:variable name="i" select="."/><xsl:for-each select="1 to 2"><xsl:choose><xsl:when test=". = 1"><xsl:sequence select="$i"/></xsl:when><xsl:otherwise>x</xsl:otherwise></xsl:choose></xsl:for-each></xsl:for-each>`,
+		`<xsl:for-each select="map{'a': 1}, [1, 2], 3"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:for-each select="$many/text(), $many/a/text()"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:for-each select="$many"><xsl:sequence select="1 div 0"/></xsl:for-each>`,
+		`<xsl:for-each select="()"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:variable name="v" select="2"/><xsl:for-each select="$many[@id = $v]/@id"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:sequence select="$n"/><xsl:sequence select="@id, 'b'"/>`,
+		`<xsl:sequence select="1"/>t<xsl:sequence select="2, 3"/><xsl:value-of select="$n"/><xsl:text>u</xsl:text>`,
+		`<xsl:sequence select="$many[1]"/><xsl:variable name="v" select="$many"/><xsl:sequence select="$v"/><xsl:if test="$n = 2"><xsl:sequence select="$v[1]"/></xsl:if>`,
+		`<xsl:sequence select="1 to 40"/><xsl:sequence select="$many"/><xsl:sequence select="7"/>`,
+		`<xsl:sequence select="$many"/><xsl:sequence select="1 to 40"/><xsl:for-each select="1 to 3"><xsl:sequence select="."/></xsl:for-each>`,
+		`<xsl:if test="$n = 2"><xsl:sequence select="'a'"/></xsl:if><xsl:choose><xsl:when test="$n = 1"><xsl:sequence select="5"/></xsl:when></xsl:choose><xsl:sequence select="6"/>`,
+		`<xsl:iterate select="1 to 4"><xsl:param name="s" select="0"/><xsl:on-completion><xsl:sequence select="$s, 'end'"/></xsl:on-completion><xsl:sequence select="$s"/><xsl:next-iteration><xsl:with-param name="s" select="$s + ."/></xsl:next-iteration></xsl:iterate>`,
+		`<xsl:iterate select="$many"><xsl:param name="k" select="()"/><xsl:param name="j" as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema" select="1"/><xsl:choose><xsl:when test="count($k) gt $n"><xsl:break select="$k, $j"/></xsl:when><xsl:otherwise><xsl:sequence select="."/><xsl:next-iteration><xsl:with-param name="k" select="$k, a"/><xsl:with-param name="j" select="$j * 2"/></xsl:next-iteration></xsl:otherwise></xsl:choose></xsl:iterate>`,
+		`<xsl:iterate select="$many"><xsl:if test="position() gt $n"><xsl:break><xsl:value-of select="@id"/><xsl:sequence select="a"/></xsl:break></xsl:if></xsl:iterate><xsl:sequence select="@id"/>`,
+		`<xsl:iterate select="1 to 5"><xsl:variable name="i" select="."/><xsl:sequence select="$many[$i]"/><xsl:if test="$i = $n"><xsl:break/></xsl:if></xsl:iterate>`,
+		`<xsl:iterate select="1 to 3"><xsl:variable name="i" select="."/><xsl:iterate select="1 to $i"><xsl:sequence select=". * $i"/><xsl:if test=". = $n"><xsl:break select="'stop'"/></xsl:if></xsl:iterate></xsl:iterate>`,
+		`<xsl:iterate select="1 to 3"><xsl:sequence select=". div 0"/></xsl:iterate>`,
+		`<xsl:iterate select="1 to 3"><xsl:on-completion select="position()"/><xsl:sequence select="."/></xsl:iterate>`,
+		`<xsl:sequence select="map{'a': 1}"/><xsl:sequence select="$n, [1, 2]"/><xsl:sequence select="$many[1]/@id"/>`,
+		`<xsl:sequence select="$many/a/text()"/><xsl:sequence select="$many[2]/a/text()"/>`,
+		`<xsl:for-each-group select="$many" group-by="@id mod 3"><xsl:sort select="current-grouping-key()" order="descending"/><xsl:variable name="k" select="current-grouping-key()"/><xsl:sequence select="$k, current-group()[last()], count(current-group())"/></xsl:for-each-group>`,
+		`<xsl:for-each-group select="1 to 9" group-adjacent=". idiv 4"><xsl:sequence select="current-group()[1]"/><xsl:if test="position() = $n">x<xsl:value-of select="."/></xsl:if></xsl:for-each-group>`,
+		`<xsl:for-each-group select="'a', 'a', 1, 1.0, 'b', [2, 3]" group-adjacent="string(.[not(. instance of array(*))])"><xsl:sequence select="current-group()"/></xsl:for-each-group>`,
+		`<xsl:for-each-group select="$many" group-starting-with="*[@id mod 9 = 0]"><xsl:sequence select="current-group()/a/text()[1]"/></xsl:for-each-group>`,
+		`<xsl:message>at <xsl:value-of select="$n"/></xsl:message><xsl:sequence select="$many[1], $n"/><xsl:message select="1 div 0"/>`,
+		`<xsl:choose><xsl:when test="$n = 2"><xsl:message terminate="yes">no <b/></xsl:message></xsl:when><xsl:otherwise><xsl:sequence select="$n"/></xsl:otherwise></xsl:choose>`,
+		`<xsl:for-each select="1 to 3"><xsl:assert test=". ne $n" select="'at', ."/><xsl:sequence select=". + 1"/></xsl:for-each>`,
 	}
-	types := []string{"item()*", "node()*", "element()*", "xs:string*", "xs:integer*", "xs:anyAtomicType*", "element()?", ""}
+	types := []string{"item()*", "xs:string", "xs:string?", "node()*", "element()*", "xs:string*", "xs:integer*", "xs:anyAtomicType*", "element()?", ""}
 	holders := map[string]string{
-		"variable": `<xsl:variable name="r"%s>BODY</xsl:variable>`,
-		"function": `<xsl:variable name="r" select="f:f(., $n, $many)"/>`,
-		"template": `<xsl:variable name="r" as="item()*"><xsl:call-template name="t"><xsl:with-param name="n" select="$n"/><xsl:with-param name="many" select="$many"/></xsl:call-template></xsl:variable>`,
-		"iterate":  `<xsl:variable name="r" as="item()*"><xsl:variable name="c" select="."/><xsl:iterate select="1 to 2"><xsl:param name="p"%s select="()"/><xsl:on-completion select="$p"/><xsl:next-iteration><xsl:with-param name="p"%[1]s><xsl:for-each select="$c">BODY</xsl:for-each></xsl:with-param></xsl:next-iteration></xsl:iterate></xsl:variable>`,
+		"map entry": `<xsl:variable name="m" as="map(*)"><xsl:map><xsl:map-entry key="1">BODY</xsl:map-entry></xsl:map></xsl:variable><xsl:variable name="r" select="$m(1)"/>`,
+		"content":   `<xsl:variable name="r"><x n="{$n}"><xsl:value-of separator="-">BODY</xsl:value-of></x></xsl:variable>`,
+		"attribute": `<xsl:variable name="r"><xsl:attribute name="q" separator="-">BODY</xsl:attribute></xsl:variable>`,
+		"variable":  `<xsl:variable name="r"%s>BODY</xsl:variable>`,
+		"function":  `<xsl:variable name="r" select="f:f(., $n, $many)"/>`,
+		"template":  `<xsl:variable name="r" as="item()*"><xsl:call-template name="t"><xsl:with-param name="n" select="$n"/><xsl:with-param name="many" select="$many"/></xsl:call-template></xsl:variable>`,
+		"iterate":   `<xsl:variable name="r" as="item()*"><xsl:variable name="c" select="."/><xsl:iterate select="1 to 2"><xsl:param name="p"%s select="()"/><xsl:on-completion select="$p"/><xsl:next-iteration><xsl:with-param name="p"%[1]s><xsl:for-each select="$c">BODY</xsl:for-each></xsl:with-param></xsl:next-iteration></xsl:iterate></xsl:variable>`,
 	}
 	var src strings.Builder
 	src.WriteString("<r>")
@@ -87,7 +128,8 @@ func TestBodyValueMatchesTree(t *testing.T) {
 				run := func() string {
 					out, _, err := ss.Transform(src.String(), nil)
 					if err != nil {
-						return "error " + err.Error()
+						msg, _, _ := strings.Cut(err.Error(), ": it is ") // (a text or its node)
+						return "error " + msg
 					}
 					return out
 				}

@@ -16,7 +16,9 @@ func TestLookupsMatchWalk(t *testing.T) {
 	keys := []string{"@t", "@id", "a", "text()", "string(@t)", "number(@t)", "@t + 1", "name()", "local-name()", ".", "b/@t", "xs:integer(@t)", "string-length(@id)", "count(*)", "(@t, @id)", "@zz", "xs:date('2020-01-01')", "(@t = '1')", "upper-case(@id)", "concat(@t, '-', @id)", "xs:date(concat('2020-01-0', 1 + count(a)))", "xs:dayTimeDuration(concat('PT', string-length(@id), 'S'))", "xs:dateTime(concat('2020-01-01T0', count(a), ':00:00Z'))"}
 	others := []string{"$x", "$x/@t", "string($x/@t)", "number($x/@t)", "$n", "$n + 1", "$many", "$nums", "$mixed", "()", "'1'", "1", "1.0", "1e0", "xs:float(1)", "xs:date('2020-01-02')", "xs:date(concat('2020-01-0', 1 + count($x/a)))", "xs:dayTimeDuration('PT1S')", "xs:dateTime('2020-01-01T02:00:00+01:00')", "xs:date('2020-01-01')", "$x/a", "name($x)", "true()", "$x/@t/number()", "xs:untypedAtomic('2')", "xs:decimal('0.1')", "$x/@*"}
 	forms := []string{"//*[%s = %s]", "//a[%s = %s]/@id", "$all[%s = %s]", "$all[%s eq %s]", "/*/*[%s = %s]", "//b[%s eq %s]", "//*[%s = %s][1]", "//*[%s = %s and @t]", "//*[%s = %s][@id][*]/..", "$all[%s = %s][last()]", "$all[%s = %s and position() < 9]", "/*/*[%s = %s and last() > 9 and position() > 4]", "$y/preceding-sibling::*[%s = %s and position() < 3]", "//*[%s = %s and position() = 1]", "$y/../*[%s = %s]", "$y/../a[%s = %s][2]", "count($y/../../*/*[%s = %s])", "$y/ancestor::r/a[%s = %s]/@id", "$y/ancestor::*[1]/*[%s = %s]", "$all[%s > %s]", "//*[%s <= %s and @id]", "//*[%s != %s][2]", "$all[@id > 3 and %s lt %s and %[1]s != '2']", "$y/following-sibling::*[%s ge %s]", "$y/preceding-sibling::*[%s < %s][1]", "$all[starts-with(%s, %s)]", "//a[contains(%s, %s) and @t != $x/@t]", "$all[ends-with(%s, string(%s))]", "$all[%s > %s and position() < 9]", "$y/../*[%s ne %s][last()]", "$y/ancestor-or-self::*//a[%s = %s][last()]", "//a[%s = %s][1][@t]", "//*[%s = %s][last()][1]/@id", "$y/preceding-sibling::*[%s = %s]", "$y/following-sibling::a[%s = %s]/@t", "$y/preceding-sibling::*[%s = %s][1]", "$y/preceding::*[%s = %s][2]", "$y/following::a[%s = %s]", "count($y/preceding-sibling::*[%s = %s])", "exists(//a[%s = %s])", "(//*[%s = %s])[1]", "not($y/following-sibling::*[%s = %s])", "$y/*[%s = %s]", "/descendant::*[%s = %s][2]", "//*[%s = %s][position() < 3]",
-		"//*[@id][%s = %s]", "//*[a][not(b)][%s = %s and @t][2]", "$all[a][%s = %s]", "/*/*[@t = '1' or a][%s = %s][last()]", "//*[2][%s = %s]", "$y/../*[a][%s = %s]/@id", "//*[@id][. = %s][@id = %s]"}
+		"//*[@id][%s = %s]", "//*[a][not(b)][%s = %s and @t][2]", "$all[a][%s = %s]", "/*/*[@t = '1' or a][%s = %s][last()]", "//*[2][%s = %s]", "$y/../*[a][%s = %s]/@id", "//*[@id][. = %s][@id = %s]",
+		"//*[%[1]s = %[2]s and @id > 5 or %[1]s = $x/@id]", "$all[@t = '3' and a = 1 or %s = %s and @t][2]", "/*/*[@id = $n or %s eq %s and position() < 40]", "$y/preceding-sibling::*[%s = %s and a or @t = $x/@t][1]", "count($all[%s = %s and a or @t = '2' and not(a)])",
+		"$all[position() < $n + 5 and %s = %s]", "/*/*[%s = %s and position() > $n]/@id", "//*/*[position() <= $n + 1 and %s = %s]", "count($all[position() = 3 to $n + 7][%s eq %s][@id])", "$y/../*[position() > 1 and %s = %s and @t and position() < 30][1]", "/*/*[position() < 40 and (%s = %s or @id = $n)][last()]", "$y/../a[position() < $n + 9][%s = %s]/@t"}
 	r := rand.New(rand.NewSource(9))
 	flat := "<r>"
 	for i := 0; i < 90; i++ {
@@ -75,19 +77,19 @@ func TestLookupsMatchWalk(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", src, err)
 					}
-					stack := NewArgStack()
+					stack, bc := NewArgStack(), r.Intn(3) == 0
 					for i := 0; i < 12; i++ {
 						vars := mapVars{"x": NodeSet{elems[r.Intn(len(elems))]}, "y": NodeSet{elems[r.Intn(len(elems))]}, "all": elems, "n": NewInteger(int64(r.Intn(4))),
 							"many": elems[:3:3], "nums": Sequence{NewInteger(1), NewDouble(2.5), 3.0}, "mixed": Sequence{NewInteger(1), "x", NewUntyped("01")}}
 						ev := func(s *ArgStack) string {
-							v, err := p.Eval(&Context{Node: elems[0], CtxItem: elems[0], Pos: 1, Size: 1, ArgStack: s, Vars: vars})
+							v, err := p.Eval(&Context{Node: elems[0], CtxItem: elems[0], BC10: bc, Pos: 1, Size: 1, ArgStack: s, Vars: vars})
 							return growErr(v, err)
 						}
 						got := ev(stack)
 						disableLazy, disableEqIndex = true, true
 						want := ev(NewArgStack())
 						disableLazy, disableEqIndex = false, false
-						if stops := regexp.MustCompile(`\)?\]\)?\[(1|2|position.*)\](\[@t\])?$|^(exists|not)`); got != want && strings.HasPrefix(want, "err:") && stops.MatchString(src) {
+						if got != want && strings.HasPrefix(want, "err:") && stopsEarly.MatchString(src) {
 							continue // the walk ended before the node with the error
 						}
 						if got != want {
@@ -171,10 +173,10 @@ func TestItemLookupsMatchWalk(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", src, err)
 				}
-				stack := NewArgStack()
+				stack, bc := NewArgStack(), r.Intn(3) == 0
 				for i := 0; i < 8; i++ {
 					ev := func(s *ArgStack) string {
-						v, err := p.Eval(&Context{Pos: 1, Size: 1, ArgStack: s, Vars: vars[i%4], NS: memoNS{}})
+						v, err := p.Eval(&Context{Pos: 1, BC10: bc, Size: 1, ArgStack: s, Vars: vars[i%4], NS: memoNS{}})
 						if err != nil {
 							return err.Error()
 						}
@@ -188,6 +190,9 @@ func TestItemLookupsMatchWalk(t *testing.T) {
 					disableLazy, disableLoopTest, disableEqIndex = true, true, true
 					want := ev(NewArgStack())
 					disableLazy, disableLoopTest, disableEqIndex = false, false, false
+					if strings.HasPrefix(want, "err:") && stopsEarly.MatchString(src) {
+						continue // the search ended before the item with the error, or began at the other end
+					}
 					if got != want {
 						t.Fatalf("%s, evaluation %d: looked up %.300s, walked %.300s", src, i, got, want)
 					}
@@ -200,3 +205,6 @@ func TestItemLookupsMatchWalk(t *testing.T) {
 	}
 	t.Log(compared, "compared")
 }
+
+// stopsEarly matches an expression that need not look at every candidate.
+var stopsEarly = regexp.MustCompile(`\]\)?\[(1|2|last\(\)|position.*)\]|^(exists|not)`)

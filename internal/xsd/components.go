@@ -6,6 +6,7 @@ import (
 
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tim-riep/go-xslt/internal/xpath"
 )
@@ -15,6 +16,7 @@ const (
 	xsNS    = "http://www.w3.org/2001/XMLSchema"
 	xsiNS   = "http://www.w3.org/2001/XMLSchema-instance"
 	xlinkNS = "http://www.w3.org/1999/xlink"
+	fnNS    = "http://www.w3.org/2005/xpath-functions"
 )
 
 // xname is an expanded (namespace-qualified) name — the identity key for schema
@@ -83,6 +85,7 @@ type SimpleType struct {
 
 	item    *SimpleType   // list
 	members []*SimpleType // union; never leads back to this type (closeUnion)
+	tries   []*SimpleType // see scan; nil: members
 
 	// declared marks a USER-DEFINED type (global or inline) as opposed to the
 	// sentinel a bare builtin reference materializes: an anonymous facet-less
@@ -111,7 +114,7 @@ type facetSet struct {
 	// ("" where the value is not a resolvable QName). Read only for an
 	// xs:QName/xs:NOTATION-based type, whose enumeration is a set of expanded
 	// names rather than of lexical strings (see checkPatternEnumIn).
-	enumQName []string
+	enumQName []xname
 	// enumScope has the namespaces of each enumeration entry of a list or union
 	// that can hold an xs:QName or xs:NOTATION; nil for any other type.
 	enumScope []*xmltree.Node
@@ -153,7 +156,9 @@ const (
 // computed on demand via effectiveParticle/effectiveAttrs, which walk the base
 // chain (so parse order and forward references do not matter).
 type ComplexType struct {
-	name xname // zero for anonymous types
+	inlineSimple bool  // a simpleContent restriction with an xs:simpleType of its own
+	saysMixed    bool  // complex content: the {effective mixed} of §3.4.2, not taken over from the base
+	name         xname // zero for anonymous types
 
 	kind         contentKind
 	docs         []Documentation // CompileWithDocs only
@@ -197,6 +202,7 @@ type assertion struct {
 type typeAlternative struct {
 	test      *xpath.Parsed
 	rawTest   string // the @test source text ("" for the default alternative)
+	apart     bool   // the test may ask what is around the element (looksAround)
 	typ       Type
 	ns        map[string]string
 	defaultNS string
@@ -302,6 +308,8 @@ type identityConstraint struct {
 	selector *xpath.Parsed     // restricted XPath, relative to the scope element
 	fields   []*xpath.Parsed   // one per <field>
 	attrs    []fieldAttrs      // the attributes each field can select (keydefaults.go)
+	path     []xname           // the selector, if it is child elements by name
+	steps    []fieldStep       // the fields that are one step (keydefaults.go)
 	ns       map[string]string // in-scope namespaces for the XPath
 	selNS    string            // resolved xpathDefaultNamespace for the selector (1.1)
 	fieldNS  []string          // resolved xpathDefaultNamespace per field (1.1)
@@ -348,6 +356,13 @@ type attrUse struct {
 
 // Schema is a compiled set of schema documents (the schema component model).
 type Schema struct {
+	// effMemo and effParts have the attributes and the content of the derived types while the
+	// checks of compile ask for them, each for the whole chain of base types; nil before and
+	// after.
+	effMemo  map[*ComplexType]effAttrSet
+	effParts map[*ComplexType]*particle
+
+	uris       *xmltree.URIs // the namespaces of the schema documents, for the instances
 	version    Version
 	baseDir    string
 	files      *fsaccess.Guard // checks every schema document read from disk; nil: no check
@@ -398,15 +413,10 @@ type Schema struct {
 	anon *anonReg
 
 	unparsed map[string]bool
-	// lenientEntities drops the XSD-1.1-only "an xs:ENTITY value must name an
-	// unparsed entity" rule. Set ONLY by ValidateNode (the XSLT bridge), never
-	// on the string Validate path, so the XSD conformance floors cannot move.
-	//
-	// The bridge compiles every schema as 1.1 regardless of the version the
-	// host asked for, which turns that 1.1-only rule on for schemas written
-	// against 1.0 — as-3301/3401 and match-208/209 supply a 1.0
-	// source-reference schema over an instance whose &ENTITY; is an ordinary
-	// internal PARSED entity, which 1.0 never constrained.
+	// lenientEntities drops the rule that an xs:ENTITY value must name an
+	// unparsed entity. Set ONLY by ValidateNode (the XSLT bridge), never on the
+	// string Validate path: as-3301/3401 and match-208/209 of the XSLT suite want
+	// a document valid whose entity is an internal parsed one.
 	lenientEntities bool
 	// unassessed marks instance subtree roots absorbed by a skip wildcard —
 	// identity-constraint selectors must not see into them (1.1 §3.11.4,
@@ -450,6 +460,10 @@ type Schema struct {
 	// interrupt, set for one ValidateOptsCtx call, is polled for every
 	// element validated; a non-nil error cancels the validation.
 	interrupt func() error
+	polls     uint // see pollSome
+	// xpathInterrupt is interrupt for the XPath expressions of the schema: it
+	// leaves by a panic(canceled), for an error of a test is an answer there.
+	xpathInterrupt func() error
 	// nodeTypes records the schema type each validated node was assessed
 	// against, for ValidateNode's in-place annotation (bridge.go). nil on the
 	// Validate path, which annotates nothing — see noteNodeType.
@@ -486,7 +500,19 @@ type Schema struct {
 	// outermost one with a keyref (keytables.go).
 	icTables []icTable
 	icHost   *xmltree.Node
-	perCall  bool
+	// icIndexes are the indexes of icTables, by constraint (newHandedUp).
+	icIndexes map[xname]*icIndex
+	perCall   bool
+
+	// icVisible are two elements that no skip wildcard hides, nor what is above
+	// them (icNodeVisible): the node asked for last and its parent. Per call.
+	icVisible [2]*xmltree.Node
+
+	// memory holds callMemory of earlier validations (callmemory.go).
+	memory *sync.Pool
+	// hinted holds the Schema made last for an instance whose hints name other
+	// documents (withHints).
+	hinted *atomic.Pointer[hintedSchema]
 }
 
 // loadedDoc is one read of a schema document: its text, or why there is none.
@@ -537,6 +563,8 @@ type validateScratch struct {
 	nsNames  []xmltree.Name
 	// field is the array a field's node set is built in (fieldNodes).
 	field xpath.NodeSet
+	// targets is the array a selector's node set is built in (selected).
+	targets xpath.NodeSet
 	// declStack holds, for every element whose children are being
 	// validated (they nest), the declaration the content-model matcher
 	// matched each child by, in the children's order (see childModel.
@@ -547,6 +575,9 @@ type validateScratch struct {
 	// the matcher (the explainer's, the A/B comparison's) records anything.
 	declStack  []*ElementDecl
 	matchDecls []*ElementDecl
+	// kids holds the child elements of the elements being validated, for those
+	// with text between them (childElementsAndText).
+	kids []*xmltree.Node
 	// nfas keeps explainContent's automata: a document with one mistake often
 	// has it many times.
 	nfas map[any]*nfa
@@ -601,6 +632,7 @@ type defaultAttr struct {
 	name  xname
 	value string
 	typ   Type
+	scope *xmltree.Node // the namespaces of the value, where it is a QName
 }
 
 // idTable records the ID/IDREF binding of one instance document: which element
@@ -615,9 +647,14 @@ type anonReg struct {
 	n      int
 }
 
+type idRef struct {
+	value string
+	at    *xmltree.Node // the attribute or element with the value
+}
+
 type idTable struct {
 	bound map[string]idBinding
-	refs  []string
+	refs  []idRef
 	// elementScope suppresses the cvc-id.2 uniqueness conflict. ID/IDREF are
 	// DOCUMENT-level constraints: XSLT 3.0 §24 gives them their own error
 	// (XTTE1555, "it is a type error if, when validating a DOCUMENT NODE,

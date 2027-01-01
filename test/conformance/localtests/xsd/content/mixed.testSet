@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" contributor="go-xslt" name="mixed">
+  <annotation><documentation>Where complexType and complexContent both have a mixed attribute, XSD 1.0 takes the one of complexContent (Part 1, 3.4.2, effective
+    mixed), and XSD 1.1 refuses two different ones (src-ct.5).</documentation></annotation>
+  <testGroup name="local-mixed-both-10" version="1.0">
+    <schemaTest name="local-mixed-both-10.s">
+      <schemaDocument xlink:href="mixed-both-10.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-mixed-both-10.v1">
+      <instanceDocument xlink:href="mixed-both-10.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-mixed-both-10.i1">
+      <instanceDocument xlink:href="mixed-both-10.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-mixed-both-11" version="1.1">
+    <schemaTest name="local-mixed-both-11.s">
+      <schemaDocument xlink:href="mixed-both-10.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
+</testSet>

@@ -41,22 +41,39 @@ func parseAVTFor(el *xmltree.Node, s string) (*avt, error) { return parseAVTWith
 // parseAVTWith is parseAVTFor, the names in its expressions checked by c if
 // there is one.
 func parseAVTWith(s string, el *xmltree.Node, cc *compiler) (*avt, error) {
-	a := &avt{}
-	var lit strings.Builder
+	// The room for one part comes with the template.
+	one := new(struct {
+		avt
+		first [1]avtPart
+	})
+	a := &one.avt
+	a.parts = one.first[:0]
+	if strings.IndexByte(s, '{') < 0 && strings.IndexByte(s, '}') < 0 {
+		if s != "" {
+			a.parts = append(a.parts, avtPart{literal: s})
+		}
+		return a, nil
+	}
+	var lit []byte // the literal text before s[from:i], where a doubled brace divides it
+	from, i := 0, 0
 	flush := func() {
-		if lit.Len() > 0 {
-			a.parts = append(a.parts, avtPart{literal: lit.String()})
-			lit.Reset()
+		text := s[from:i]
+		if len(lit) > 0 {
+			text = string(append(lit, text...))
+			lit = lit[:0]
+		}
+		if text != "" {
+			a.parts = append(a.parts, avtPart{literal: text})
 		}
 	}
-	i := 0
 	for i < len(s) {
 		c := s[i]
 		switch c {
 		case '{':
 			if i+1 < len(s) && s[i+1] == '{' {
-				lit.WriteByte('{')
+				lit = append(lit, s[from:i+1]...)
 				i += 2
+				from = i
 				continue
 			}
 			flush()
@@ -68,7 +85,7 @@ func parseAVTWith(s string, el *xmltree.Node, cc *compiler) (*avt, error) {
 			// and XPath comments) contributes nothing at all — it is not a
 			// syntax error (bug 29226 / avt-2102: a="x{}y{}z" is "xyz").
 			if isBlankXPath(expr) {
-				i = j
+				i, from = j, j
 				continue
 			}
 			var parsed *xpath.Parsed
@@ -82,18 +99,18 @@ func parseAVTWith(s string, el *xmltree.Node, cc *compiler) (*avt, error) {
 				return nil, perr
 			}
 			a.parts = append(a.parts, avtPart{expr: parsed})
-			i = j
+			i, from = j, j
 		case '}':
 			if i+1 < len(s) && s[i+1] == '}' {
-				lit.WriteByte('}')
+				lit = append(lit, s[from:i+1]...)
 				i += 2
+				from = i
 				continue
 			}
 			// An unescaped right curly bracket in a FIXED part of an
 			// attribute/text value template is a static error (error-0370a).
 			return nil, fmt.Errorf("err:XTSE0370: unescaped '}' in %q", s)
 		default:
-			lit.WriteByte(c)
 			i++
 		}
 	}

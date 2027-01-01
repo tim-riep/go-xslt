@@ -13,6 +13,9 @@ func growShow(v Object) string {
 	if a, ok := v.(*Array); ok {
 		return fmt.Sprintf("[%d]%v", a.Size(), growShow(FromItems(flatMembers(a))))
 	}
+	if s, ok := v.(string); ok {
+		v = NewString(s) // (two forms of one value)
+	}
 	out := fmt.Sprintf("%T:", v)
 	for _, it := range Items(v) {
 		if n, ok := it.(*xmltree.Node); ok {
@@ -40,10 +43,10 @@ func TestGrowingValuesMatchCopies(t *testing.T) {
 	r := rand.New(rand.NewSource(7))
 	ops := []string{
 		"($a, $x)", "($x, $a)", "($a, $x, $x)", "($x, $a, $x)", "($a, $b)", "($a, ())", "insert-before($a, 1, $x)", "insert-before($a, count($a) + 1, $x)", "insert-before($a, 3, $x)",
-		"tail($a)", "remove($a, 1)", "remove($a, count($a))", "remove($a, 2)", "subsequence($a, 2)", "subsequence($a, 1, count($a) - 1)", "head($a)", "reverse($a)", "$a[position() > 1]", "$a[. instance of node()] | $b[. instance of node()]", "($a[. instance of node()]) | $n",
+		"tail($a)", "remove($a, 1)", "remove($a, count($a))", "remove($a, 2)", "subsequence($a, 2)", "subsequence($a, 1, count($a) - 1)", "head($a)", "reverse($a)", "$a[position() > 1]", "map{1: $a}?1", "(tail($a), $x)", "$a[position() ne last()]", "map:merge((map{1: $a}, map{1: $x}), map{'duplicates': 'combine'})?1", "map{'k': ($a, $x)}('k')", "$a[. instance of node()] | $b[. instance of node()]", "($a[. instance of node()]) | $n",
 	}
 	strs := []string{"$s || $x", "concat($s, $x)", "$s || $s", "concat($s, '', $x)", "$x || $s", "$s || ''", "substring($s, 1, string-length($s) - 1)", "string-join(($s, $x))"}
-	arrs := []string{"array:append($r, $x)", "array:tail($r)", "array:insert-before($r, array:size($r) + 1, $a)", "array:insert-before($r, 1, $x)", "array:subarray($r, 2)", "array:subarray($r, 1, array:size($r) - 1)", "array:join(($r, [$x, 1]))", "array:join(($r, $r))", "array:remove($r, 1)"}
+	arrs := []string{"array:append($r, $x)", "array:tail($r)", "array:insert-before($r, array:size($r) + 1, $a)", "array:insert-before($r, 1, $x)", "array:subarray($r, 2)", "array:subarray($r, 1, array:size($r) - 1)", "array:join(($r, [$x, 1]))", "array:join(($r, $r))", "array:remove($r, 1)", "array:remove($r, array:size($r))", "array:subarray($r, 3, 4)", "array:subarray($r, 1, array:size($r) idiv 2)"}
 	parsed := map[string]*Parsed{}
 	eval := func(src string, vars lazyVars, s *ArgStack) (Object, error) {
 		p := parsed[src]

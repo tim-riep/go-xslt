@@ -67,6 +67,28 @@
       <expected validity="invalid"/>
     </schemaTest>
   </testGroup>
+  <testGroup name="local-default-attributes-circle" version="1.1">
+    <annotation><documentation>XSD 1.1 allows attribute groups to refer to each other in a circle; all have the same uses (3.6.2.1). A type that refers to one of them and gets another by defaultAttributes has each use once (3.4.2.4).</documentation></annotation>
+    <schemaTest name="local-default-attributes-circle.s">
+      <schemaDocument xlink:href="default-attributes-circle.xsd"/>
+      <expected validity="valid"/>
+    </schemaTest>
+    <instanceTest name="local-default-attributes-circle.v1">
+      <instanceDocument xlink:href="default-attributes-circle.v1.xml"/>
+      <expected validity="valid"/>
+    </instanceTest>
+    <instanceTest name="local-default-attributes-circle.i1">
+      <instanceDocument xlink:href="default-attributes-circle.i1.xml"/>
+      <expected validity="invalid"/>
+    </instanceTest>
+  </testGroup>
+  <testGroup name="local-default-attributes-two-uses" version="1.1">
+    <annotation><documentation>Control: the default group has a use of its own for the same name (ct-props-correct.4).</documentation></annotation>
+    <schemaTest name="local-default-attributes-two-uses.s">
+      <schemaDocument xlink:href="default-attributes-two-uses.xsd"/>
+      <expected validity="invalid"/>
+    </schemaTest>
+  </testGroup>
   <testGroup name="local-alternative-local" version="1.1">
     <annotation><documentation>The type of an alternative is derived from the declared one, for a local element too (e-props-correct.7).</documentation></annotation>
     <schemaTest name="local-alternative-local.s">

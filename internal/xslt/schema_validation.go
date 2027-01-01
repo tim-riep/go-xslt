@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -553,6 +554,9 @@ func stripAnnotations(n *xmltree.Node) {
 		n.SetListItemType(nil)
 		n.SetValueType(nil)
 	}
+	if n.Borrowed() {
+		return // there are no annotations (lendSource), and the nodes are not n's own
+	}
 	for _, a := range n.Attrs {
 		a.SetTypeAnno(0)
 		a.SetSchemaType(nil)
@@ -626,18 +630,10 @@ func (eng *engine) validateNodeAgainst(req *valRequest, n *xmltree.Node, docScop
 		return errAt(req.el, "err:XTTE1512: no matching top-level declaration for %s in the in-scope schema components",
 			clarkName(target.QName()))
 	}
-	if !strict && !declaredTopLevel(sch, target) {
-		// LAX with no matching top-level declaration: no validation episode
-		// happens at all, so the nodes keep the annotation they already had.
-		//
-		// §3.3's "if no validation is performed for a node ... the node is
-		// annotated as xs:anyType" is about a node left unassessed WITHIN an
-		// episode — "which can happen when the SCHEMA specifies lax or skip
-		// validation for that node or for a subtree", i.e. a processContents
-		// wildcard. It does not turn an episode that never found anything to
-		// assess into one that annotates everything: stream-013/non-stream-013
-		// declare validation="lax" with no schema imported at all and assert
-		// that the result is still element(*, xs:untyped)+.
+	if !strict && sch == builtinSchemaComponents() {
+		// The stylesheet has no schema: there is nothing to validate against, neither
+		// for the element nor below it, and it stays untyped (stream-013,
+		// si-result-document-024), as in a processor that is not schema-aware.
 		return nil
 	}
 	if err := sch.ValidateNode(target, xsd.NodeValidateOptions{Strict: strict, Document: docScope, LenientEntities: true}); err != nil {
@@ -986,6 +982,8 @@ func sourceSchema(paths []string) *xsd.Schema {
 
 var sourceSchemaCache sync.Map // joined paths -> stampedSchema
 
+const stampAge = 3 * time.Second
+
 type stampedSchema struct {
 	stamp  string      // fileStamps of the documents when they were read
 	schema *xsd.Schema // nil when it would not compile
@@ -995,16 +993,26 @@ type stampedSchema struct {
 // time of change: a cache kept for the life of a process must not answer with
 // a file that was replaced since.
 func fileStamps(paths []string) string {
+	s, _ := settledStamps(paths)
+	return s
+}
+
+// settledStamps is fileStamps; settled reports whether none of the files was changed
+// so recently that a further change might leave the stamp as it is, for the clock of
+// a file system does not tick often.
+func settledStamps(paths []string) (stamps string, settled bool) {
+	settled = true
 	var b []byte
 	for _, p := range paths {
 		if fi, err := os.Stat(p); err == nil {
 			b = strconv.AppendInt(b, fi.Size(), 36)
 			b = append(b, '@')
 			b = strconv.AppendInt(b, fi.ModTime().UnixNano(), 36)
+			settled = settled && time.Since(fi.ModTime()) > stampAge
 		}
 		b = append(b, ' ')
 	}
-	return string(b)
+	return string(b), settled
 }
 
 // markUnassessed gives xs:anyType to every element a successful validation

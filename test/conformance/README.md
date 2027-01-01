@@ -45,6 +45,8 @@ Test-sets run in parallel (per-worker doc cache).
 `file:line:` prefix) dumps every fail name for a by-name regression diff.
 `QT3_XMLDIFF=1` prints the expected and the serialized actual result of every
 failing `assert-xml`.
+`QT3_PLAIN=1` evaluates without the memory of a run, that is without the engine's
+indexes and remembered values, which must not change a single result.
 `QT3_NETWORK=1` lets a URI the environment does not map to a local file be
 fetched for real (off by default, so a run never depends on the network).
 Results are summarised in `tools/qt3_results.txt` and `tools/qt3_byset.csv`.

@@ -71,9 +71,12 @@ type loopNode struct {
 	num   bool // the key's fn:number
 	right bool // the operand that does not read the focus is the right one
 	value bool // a value comparison
+	one   bool // of loopIn: ". is X", for which X is one node at most
 	done  bool // val and what is made of it are there
+	bool1 bool // val is one xs:boolean under 1.0 behavior: evaluated as written
 	class byte // of val: 's' strings, 'n' numbers, 0 anything else
 	cast  bool // val is untyped, and nums its values as doubles too
+	order bool // an ordering under 1.0 behavior: of the numbers both sides are
 
 	op    string // a general comparison's symbol, or the function's name
 	name  Item   // of ?name
@@ -108,12 +111,12 @@ var disableLoopTest bool
 // newLoopTest prepares pred for a loop; nil when that would gain nothing.
 func newLoopTest(pred Expr, ctx *Context) *loopTest {
 	s := ctx.ArgStack
-	if s == nil || disableLoopTest || ctx.PatternTop != nil || ctx.BC10 || ctx.DefaultCollation != nil {
+	if s == nil || disableLoopTest || ctx.PatternTop != nil || ctx.DefaultCollation != nil {
 		return nil
 	}
 	switch v := pred.(type) {
 	case *CompareExpr:
-		if v.Kind == compNode || v.genID || v.form.Load() == loopNone {
+		if v.Kind == compNode && v.Op != "is" || v.genID || v.form.Load() == loopNone {
 			return nil
 		}
 	case *BinaryExpr:
@@ -193,6 +196,23 @@ func (t *loopTest) prepare(e Expr) (at int8, worth, ok bool) {
 	case *CompareExpr:
 		if v.Kind != compNode && !v.genID {
 			return at, t.compare(n, v), true
+		}
+		if v.Kind == compNode && v.Op == "is" {
+			form := v.form.Load()
+			if form == 0 {
+				if form = loopNone; isSelf(v.L) || isSelf(v.R) {
+					form = t.formOf(v.L, v.R)
+				}
+				v.form.Store(form)
+			}
+			if form == loopNone {
+				return at, false, true
+			}
+			n.kind, n.set, n.one = loopIn, v.R, true
+			if form == loopLeft {
+				n.set = v.L
+			}
+			return at, true, true
 		}
 	case *IntersectExceptExpr:
 		if v.Op == "intersect" && isSelf(v.L) && focusFree(v.R, t.ctx) {
@@ -299,6 +319,7 @@ func (t *loopTest) compare(n *loopNode, v *CompareExpr) bool {
 	if form == loopLeft {
 		n.op = swapOp(n.op)
 	}
+	n.order = t.ctx.BC10 && !n.value && n.op != "=" && n.op != "!="
 	return t.operands(n, form, v.L, v.R)
 }
 
@@ -418,8 +439,16 @@ func (t *loopTest) eval(at int8, sub *Context) (bool, error) {
 	switch n.kind {
 	case loopAnd, loopOr:
 		l, err := t.eval(n.l, sub)
-		if err != nil || l == (n.kind == loopOr) {
-			return l, err
+		if err != nil {
+			if !sub.BC10 && ValueError(err) { // as decidedByRight
+				if r, rerr := t.eval(n.r, sub); rerr == nil && r == (n.kind == loopOr) {
+					return r, nil
+				}
+			}
+			return false, err
+		}
+		if l == (n.kind == loopOr) {
+			return l, nil
 		}
 		return t.eval(n.r, sub)
 	case loopNot:
@@ -444,7 +473,7 @@ func (t *loopTest) eval(at int8, sub *Context) (bool, error) {
 			if err != nil {
 				return false, err
 			}
-			if ok {
+			if ok && !(n.one && n.setCount > 1) {
 				return n.members.holds(sub.Node), nil
 			}
 		}
@@ -455,16 +484,43 @@ func (t *loopTest) eval(at int8, sub *Context) (bool, error) {
 				return false, err
 			}
 			n.setValue(v)
+			n.keepLong(v)
+			if sub.BC10 && itemCount(v) == 1 {
+				_, n.bool1 = bc10Boolean(&operand{v: v})
+			}
+		}
+		if n.bool1 { // it makes the item's side a boolean, also where that is empty
+			break
 		}
 		if hit, ok, err := t.decide(n, sub); ok || err != nil {
 			return hit, err
 		}
 	}
-	v, err := t.value(n.e, sub)
-	if err != nil {
-		return false, err
+	t.dirty = true
+	return evalBool(n.e, sub)
+}
+
+// theOne gives the nodes of ns that are X, for a whole predicate ". is X" that one item has
+// been asked: the comparison is one of addresses. ok is false where it might not be.
+func (t *loopTest) theOne(ns NodeSet, ctx *Context) (found NodeSet, ok bool, err error) {
+	n := &t.nodes[0]
+	if n.kind != loopIn || n.setCount != 1 || n.members.ns[0].Kind == xmltree.KindNamespace {
+		return nil, false, nil // (a namespace node may be there twice, sameNode)
 	}
-	return EffectiveBoolErr(v)
+	x := n.members.ns[0]
+	for i, nd := range ns {
+		if i&1023 == 0 {
+			if err := ctx.poll(); err != nil {
+				return nil, false, err
+			}
+		}
+		if nd == x {
+			found = append(found, nd)
+		} else if nd.Kind == xmltree.KindText && isCarrier(nd) {
+			return nil, false, nil // (no node)
+		}
+	}
+	return found, true, nil
 }
 
 // members evaluates the set of n; ok is false when it is not one of nodes.
@@ -490,6 +546,21 @@ func (t *loopTest) members(n *loopNode, sub *Context) (ok bool, err error) {
 		}
 	}
 	return n.setCount >= 0, nil
+}
+
+// keepLong puts v, the long value of an operand that is more than a variable, into the
+// comparison: evaluated for every item, it would be another list each time, and the index of
+// the comparison belongs to one list (compare_index.go).
+func (n *loopNode) keepLong(v Object) {
+	c, isComp := n.e.(*CompareExpr)
+	if _, isVar := n.other.(*VarRef); isVar || !isComp || itemCount(v) < eqIndexMin {
+		return
+	}
+	kept := &CompareExpr{Kind: c.Kind, Op: c.Op, L: c.L, R: &LiteralExpr{Val: v}}
+	if !n.right {
+		kept.L, kept.R = kept.R, c.R
+	}
+	n.e = kept
 }
 
 // setValue takes the value of the operand that does not read the focus.
@@ -533,6 +604,12 @@ func (n *loopNode) setValue(v Object) {
 		}
 	}
 	switch {
+	case n.order && (str || num):
+		// XPath 3.1 §3.7.2, 1.0 compatibility mode: fn:number of both sides.
+		for _, s := range n.strs {
+			n.nums = append(n.nums, doubleOrNaN(s))
+		}
+		n.class = 'n'
 	case str:
 		n.class = 's'
 		if untyped && !n.value && n.kind == loopComp {
@@ -704,6 +781,9 @@ func (n *loopNode) str(s string, untyped bool) (hit, ok bool) {
 		}
 		return strings.HasSuffix(in, what), true
 	}
+	if n.order {
+		return n.number(doubleOrNaN(s))
+	}
 	switch n.class {
 	case 's':
 		if n.strSet != nil {
@@ -801,6 +881,13 @@ func (n *loopNode) general(key Object, sub *Context) (hit, ok bool, err error) {
 			return false, false, err
 		}
 		v, err := valueComparisonAtoms(c.Op, la, ln, ra, rn, sub)
+		if err != nil {
+			return false, false, err
+		}
+		return ToBool(v), true, nil
+	}
+	if sub.BC10 {
+		v, err := generalComparisonBC10Op(c.Op, &l, &r, sub)
 		if err != nil {
 			return false, false, err
 		}

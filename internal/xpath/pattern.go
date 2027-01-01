@@ -2,6 +2,7 @@ package xpath
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -102,6 +103,9 @@ func (p *Pattern) classify() {
 			onAxis, principal = 1<<xmltree.KindNamespace, 1<<xmltree.KindNamespace
 		case "self":
 			onAxis, principal = allKinds, 1<<xmltree.KindElement
+			if t.Kind == testNode && !pe.dotPattern {
+				return // whether the attribute has a parent matters
+			}
 		default:
 			return
 		}
@@ -281,10 +285,12 @@ func parsePatternWithSchema(src string, sn SchemaNameLookup) (*Pattern, error) {
 
 func parsePatternNames(src string, sn SchemaNameLookup, names *NameUses) (*Pattern, error) {
 	// The room for the one alternative most patterns have comes with the pattern.
-	one := &struct {
-		Pattern
-		first [1]*PathExpr
-	}{}
+	var one *onePattern
+	if m := names.memory(); m != nil {
+		one = m.patterns.New()
+	} else {
+		one = new(onePattern)
+	}
 	pat := &one.Pattern
 	pat.src, pat.alts = src, one.first[:0]
 	var buf [4]string
@@ -328,51 +334,55 @@ func parsePatternAlt(pat *Pattern, alt string, sn SchemaNameLookup, names *NameU
 	defer releaseTokens(tp)
 	pr := &parser{toks: *tp, schema: sn, names: names}
 	e, err := pr.parsePath()
-	if err != nil || pr.cur().kind != tEOF {
-		// Not a plain path pattern: try the XSLT 3.0 expression-pattern
-		// forms ((a|b)[p], doc(...)/..., id(...), key(...), $var, union/
-		// except/intersect) as a full expression.
-		if ex, exErr := parseExprPattern(alt, sn, names); exErr == nil {
-			pat.exprAlts = append(pat.exprAlts, ex)
-			return nil
+	if err == nil && pr.cur().kind == tEOF {
+		pe, ok := e.(*PathExpr)
+		if !ok {
+			// "." (optionally with predicates) is a valid pattern matching the
+			// context node, i.e. any node satisfying the predicates. Represent it
+			// as a self::node() step.
+			pe, ok = contextItemPattern(e)
 		}
-		if err != nil {
-			return err
+		if ok {
+			if err := checkPatternSteps(pe, alt); err != nil {
+				return err
+			}
+			if !plainSteps(pe) {
+				if err := checkPatternGrammar(*tp); err != nil {
+					return err
+				}
+			}
+			if !hasInnerPostfixStep(pe) && !spansLevels(pe) && !relativeStart(pe) {
+				pat.alts = append(pat.alts, pe)
+				return nil
+			}
+			// A parenthesized sub-pattern after "/" (e.g. "x/(a|b)" or
+			// "x[@id='1']/(descendant::a except child::a)") is not something
+			// the step-by-step path matcher can walk backwards; evaluate the
+			// whole alternative as an expression pattern instead.
 		}
-		return fmt.Errorf("unexpected token %q in pattern", pr.cur().text)
 	}
-	pe, ok := e.(*PathExpr)
-	if !ok {
-		// "." (optionally with predicates) is a valid pattern matching the
-		// context node, i.e. any node satisfying the predicates. Represent it
-		// as a self::node() step.
-		if cpe, okc := contextItemPattern(e); okc {
-			pe, ok = cpe, true
-		}
-	}
-	if !ok {
-		if ex, exErr := parseExprPattern(alt, sn, names); exErr == nil {
-			pat.exprAlts = append(pat.exprAlts, ex)
-			return nil
-		}
-		// A bare name parses to PathExpr already; anything else is unsupported.
-		return fmt.Errorf("unsupported pattern %q", alt)
-	}
-	if err := checkPatternSteps(pe, alt); err != nil {
+	// An XSLT 3.0 expression pattern ((a|b)[p], doc(...)/..., id(...), key(...),
+	// $var, union/except/intersect).
+	ex, err := parseExprPattern(alt, sn, names)
+	if err != nil {
 		return err
 	}
-	if hasInnerPostfixStep(pe) || hasExplicitDescendantStep(pe) {
-		// A parenthesized sub-pattern after "/" (e.g. "x/(a|b)" or
-		// "x[@id='1']/(descendant::a except child::a)") is not something
-		// the step-by-step path matcher can walk backwards; evaluate the
-		// whole alternative as an expression pattern instead.
-		if ex, exErr := parseExprPattern(alt, sn, names); exErr == nil {
-			pat.exprAlts = append(pat.exprAlts, ex)
-			return nil
+	pat.exprAlts = append(pat.exprAlts, ex)
+	return nil
+}
+
+// plainSteps says that every step of pe was written as an axis step, which is
+// all the grammar asks of a path.
+func plainSteps(pe *PathExpr) bool {
+	if pe.Start != nil || pe.predPattern || pe.dotPattern {
+		return false
+	}
+	for _, st := range pe.Steps {
+		if st.Postfix != nil || st.Axis == "self" && !st.AxisExplicit {
+			return false
 		}
 	}
-	pat.alts = append(pat.alts, pe)
-	return nil
+	return true
 }
 
 // patternStartsWithParen reports whether the alternative's first SIGNIFICANT
@@ -450,37 +460,10 @@ func parseExprPattern(alt string, sn SchemaNameLookup, names *NameUses) (Expr, e
 	if pr.cur().kind != tEOF {
 		return nil, fmt.Errorf("unexpected token %q in pattern", pr.cur().text)
 	}
-	if err := checkExprPatternShape(e, alt); err != nil {
+	if err := checkPatternGrammar(toks); err != nil {
 		return nil, err
 	}
 	return e, nil
-}
-
-// checkExprPatternShape rejects expressions that parse fine as XPath but are
-// not in the XSLT pattern grammar at all. The grammar admits unions,
-// intersect/except, predicated paths and the restricted set of "rooted"
-// primaries (a parenthesized pattern, a variable reference, doc()/id()/key()/
-// root(), the context item) — never arithmetic, comparison, sequence
-// construction or a bare literal (error-0340d: xsl:number count="2+2").
-func checkExprPatternShape(e Expr, src string) error {
-	switch v := e.(type) {
-	case *UnionExpr:
-		if err := checkExprPatternShape(v.L, src); err != nil {
-			return err
-		}
-		return checkExprPatternShape(v.R, src)
-	case *IntersectExceptExpr:
-		if err := checkExprPatternShape(v.L, src); err != nil {
-			return err
-		}
-		return checkExprPatternShape(v.R, src)
-	case *BinaryExpr, *UnaryExpr, *CompareExpr, *StringConcatExpr,
-		*RangeExpr, *SequenceExpr, *ForExpr, *LetExpr, *QuantExpr, *IfExpr,
-		*InstanceOfExpr, *TreatExpr, *CastExpr, *InlineFunc, *MapExpr,
-		*ArrayExpr, *SimpleMapExpr, *ArrowExpr, *LiteralExpr, *NamedFuncRef:
-		return fmt.Errorf("err:XTSE0340: %q is not a valid pattern", src)
-	}
-	return nil
 }
 
 // patternStepAxes are the only axes the Pattern grammar's PatternAxis
@@ -505,14 +488,6 @@ var patternStepAxes = map[string]bool{
 // or whose step uses an axis outside the Pattern grammar's allowed set.
 func checkPatternSteps(pe *PathExpr, src string) error {
 	for _, st := range pe.Steps {
-		// The pattern grammar admits only function calls, variables and
-		// parenthesized unions as non-axis steps: a literal or an array/map
-		// constructor after "/" is an expression, not a pattern
-		// (XSLT match-068: "/[doc]" is XTSE0340).
-		switch st.Postfix.(type) {
-		case *LiteralExpr, *ArrayExpr, *MapExpr, *InlineFunc:
-			return fmt.Errorf("err:XTSE0340: a %T is not a valid pattern step in %q", st.Postfix, src)
-		}
 		if st.Postfix == nil && st.Axis != "" && !patternStepAxes[st.Axis] {
 			return fmt.Errorf("err:XTSE0340: axis %q is not a valid pattern step axis in %q", st.Axis, src)
 		}
@@ -527,34 +502,59 @@ func checkPatternSteps(pe *PathExpr, src string) error {
 	return nil
 }
 
-// hasExplicitDescendantStep reports whether a MULTI-step path pattern spells a
-// descendant / descendant-or-self axis out explicitly (as opposed to the "//"
+// spansLevels reports whether a path pattern has a step that does not go
+// down exactly one level: a self axis after the first step, or a
+// descendant / descendant-or-self axis spelled out (as opposed to the "//"
 // connector the step-by-step matcher already understands). Such a pattern —
 // "doc/descendant::foo", "chapter/descendant::foo[1]" — cannot be walked
 // backwards one parent at a time, because the step spans an unbounded number
 // of levels and its predicates are positional over the whole axis; evaluating
 // the alternative as an expression pattern from each anchor gets it right
-// (match-075/235/237/238).
-func hasExplicitDescendantStep(pe *PathExpr) bool {
-	if len(pe.Steps) < 2 {
-		return false
-	}
-	for _, st := range pe.Steps {
+// (match-075/235/237/238). A single step needs that only for its predicates:
+// "descendant::foo[2]" is the second one below any of the node's ancestors.
+func spansLevels(pe *PathExpr) bool {
+	for i, st := range pe.Steps {
 		if isConnectorStep(st) || st.Postfix != nil {
 			continue
 		}
-		if st.Axis == "descendant" || st.Axis == "descendant-or-self" {
-			return true
+		switch st.Axis {
+		case "self":
+			if i > 0 || pe.Absolute || pe.Start != nil {
+				return true
+			}
+		case "descendant", "descendant-or-self":
+			if len(pe.Steps) > 1 || len(st.Preds) > 0 || pe.Absolute || pe.Start != nil {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// relativeStart reports whether what a path pattern starts from depends on the
+// node it is evaluated from: "(a|b)/c" does, "$v/c" and "key('k', 1)[2]/c" do
+// not.
+func relativeStart(pe *PathExpr) bool {
+	e := pe.Start
+	for {
+		f, ok := e.(*FilterExpr)
+		if !ok {
+			break
+		}
+		e = f.Primary
+	}
+	switch e.(type) {
+	case nil, *VarRef, *FuncCall:
+		return false
+	}
+	return true
 }
 
 // hasInnerPostfixStep reports whether a path pattern has a non-leading step
 // that is a postfix (parenthesized) expression rather than an axis step.
 func hasInnerPostfixStep(pe *PathExpr) bool {
 	for i, st := range pe.Steps {
-		if i > 0 && st.Postfix != nil {
+		if (i > 0 || pe.Absolute || pe.Start != nil) && st.Postfix != nil {
 			return true
 		}
 	}
@@ -599,7 +599,9 @@ func patternAlternatives(src string) []string { return appendAlternatives(nil, s
 
 func appendAlternatives(out []string, src string) []string {
 	var buf [4]string
-	for _, alt := range appendTopLevelUnion(buf[:0], src) {
+	alts := appendTopLevelUnion(buf[:0], src)
+	out = slices.Grow(out, len(alts))
+	for _, alt := range alts {
 		if inner, ok := stripOuterParens(alt); ok {
 			out = appendAlternatives(out, inner)
 			continue
@@ -609,60 +611,9 @@ func appendAlternatives(out []string, src string) []string {
 	return out
 }
 
-// stripOuterParens removes one layer of parentheses wrapping the WHOLE
-// expression. "(:" starts an XPath comment, never a parenthesized expression,
-// so it is left alone.
-func stripOuterParens(s string) (string, bool) {
-	t := xmltree.TrimSpace(s)
-	if len(t) < 3 || t[0] != '(' || t[len(t)-1] != ')' || t[1] == ':' {
-		return s, false
-	}
-	depth := 0
-	for i := 0; i < len(t); i++ {
-		switch t[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 && i != len(t)-1 {
-				return s, false // the opening paren closes early
-			}
-		}
-	}
-	if depth != 0 {
-		return s, false
-	}
-	return xmltree.TrimSpace(t[1 : len(t)-1]), true
-}
-
 // splitTopLevelUnion splits a pattern on '|' that are not inside brackets.
 func splitTopLevelUnion(s string) []string { return appendTopLevelUnion(nil, s) }
 
-func appendTopLevelUnion(parts []string, s string) []string {
-	if strings.IndexByte(s, '|') < 0 {
-		// No '|' at any depth: the walk below would append the one part.
-		return append(parts, xmltree.TrimSpace(s))
-	}
-	depth := 0
-	start := 0
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '[', '(':
-			depth++
-		case ']', ')':
-			depth--
-		case '|':
-			if depth == 0 {
-				parts = append(parts, xmltree.TrimSpace(s[start:i]))
-				start = i + 1
-			}
-		}
-	}
-	parts = append(parts, xmltree.TrimSpace(s[start:]))
-	return parts
-}
-
-// reverseNodes flips a node-set in place.
 func reverseNodes(ns NodeSet) {
 	for i, j := 0, len(ns)-1; i < j; i, j = i+1, j-1 {
 		ns[i], ns[j] = ns[j], ns[i]
@@ -754,6 +705,9 @@ func (p *Pattern) Match(n *xmltree.Node, ctx *Context) (bool, error) {
 // xsl:key definition (XTDE0640), which must always propagate as a genuine
 // non-recoverable dynamic error (error-0640a).
 func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
+	if !maySelect(ex, n, ctx) {
+		return false, nil
+	}
 	// The anchor node ranges over n's ancestor-or-self chain UP TO the top of
 	// the tree n really belongs to. effectiveRoot stops at a NoAtomicMerge
 	// sequence collector: in the XSLT data model an element produced by an
@@ -762,12 +716,27 @@ func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
 	// not match the outer <a> — it only does if the collector root, where
 	// child::a selects nothing, is allowed to be the anchor).
 	top := effectiveRoot(n)
+	if f, ok := ex.(*FuncCall); ok && len(f.Args) == 0 && f.Prefix == "" && f.Local == "root" && !disableLazy {
+		// The pattern root() is every node that has no parent, and no item that is
+		// no node.
+		return n == top && !n.SynthCtx() && n.RealItem() == nil, nil
+	}
 	memo := !disableLazy && ctx.ArgStack != nil && !top.Streamed() && focusOnly(ex)
-	for a := n; a != nil; a = a.Parent {
+	first := n
+	switch anchorsOf(ex) {
+	case anchorsAnywhere:
+		return matchFarPattern(ex, n, top, ctx, memo)
+	case anchorsAll:
+		first = top // one is enough
+	}
+	if first == n && n != top && (n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace) {
+		first = n.Parent // root(.)// gives no attributes and namespaces
+	}
+	for a := first; a != nil; a = a.Parent {
 		if memo && a != n {
 			// The nodes an ancestor's evaluation selects are the same for
 			// every node below it.
-			if set, known := ctx.ArgStack.anchorSet(ex, a); known {
+			if set, known := ctx.ArgStack.anchorSet(ex, a, false); known {
 				if set.holds(n) {
 					return true, nil
 				}
@@ -777,18 +746,22 @@ func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
 				continue
 			}
 		}
-		sub := &Context{SchemaTypes: ctx.SchemaTypes, Node: a, CtxItem: a.RealItem(), Pos: 1, Size: 1, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs,
-			Resolver: ctx.Resolver, BaseURI: ctx.BaseURI, BaseNode: ctx.BaseNode, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals,
-			PatternTop: top, ArgStack: ctx.ArgStack}
+		sub := anchorContext(a, top, ctx)
 		v, err := evalExpr(ex, sub)
+		ctx.ArgStack.giveCtx(sub)
 		if err != nil {
 			if strings.Contains(err.Error(), "XTDE0640") {
 				return false, err
 			}
+			if a == top {
+				break
+			}
 			continue
 		}
 		if memo && a != n {
-			ctx.ArgStack.keepAnchorSet(ex, a, v)
+			if ns, ok := v.(NodeSet); ok {
+				ctx.ArgStack.keepAnchorSet(ex, a, ns, false)
+			}
 		}
 		if ctx.startHolds(ex, v, n) {
 			return true, nil
@@ -798,6 +771,162 @@ func matchExprPattern(ex Expr, n *xmltree.Node, ctx *Context) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// maySelect says, from the node tests of its last steps alone, whether the
+// expression pattern ex may select n.
+func maySelect(ex Expr, n *xmltree.Node, ctx *Context) bool {
+	switch e := ex.(type) {
+	case *SequenceExpr:
+		if len(e.Items) == 1 {
+			return maySelect(e.Items[0], n, ctx)
+		}
+	case *FilterExpr:
+		return maySelect(e.Primary, n, ctx)
+	case *UnionExpr:
+		return maySelect(e.L, n, ctx) || maySelect(e.R, n, ctx)
+	case *IntersectExceptExpr:
+		return maySelect(e.L, n, ctx)
+	case *PathExpr:
+		if len(e.Steps) == 0 {
+			if e.Start != nil {
+				return maySelect(e.Start, n, ctx)
+			}
+			return n.Kind == xmltree.KindDocument
+		}
+		st := e.Steps[len(e.Steps)-1]
+		if st.Postfix != nil {
+			return maySelect(st.Postfix, n, ctx)
+		}
+		ok, err := matchTest(&st.Test, st.Axis, n, ctx)
+		return ok || err != nil
+	}
+	return true
+}
+
+// anchorContext is the context an expression pattern is evaluated in from a, a
+// node of the tree below top.
+func anchorContext(a, top *xmltree.Node, ctx *Context) *Context {
+	sub := scratchCtx(ctx)
+	sub.derive(ctx)
+	sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size, sub.PatternTop = true, a, a.RealItem(), 1, 1, top
+	return sub
+}
+
+// anchors says from which nodes an expression pattern can select a node n.
+type anchors uint8
+
+const (
+	anchorsAbove    anchors = iota // from n and its ancestors only
+	anchorsAll                     // from every node, or from none
+	anchorsMixed                   // some from its ancestors, others from every node
+	anchorsAnywhere                // from nodes that are no ancestors of n
+)
+
+// anchorsOf tells which nodes of the tree the definition of matching (XSLT 3.0
+// §5.5.3: root(.)//(EE), so every node is a context node) needs looking at:
+// "a//(b|c)" selects what is below the context node, "//b" the same from
+// everywhere, but "a//($v)" selects a node of $v from the parent of any <a>,
+// and "//b except b" from every node that is not the parent.
+func anchorsOf(e Expr) anchors {
+	switch e := e.(type) {
+	case *VarRef, *FuncCall:
+		return anchorsAll
+	case *SequenceExpr:
+		if len(e.Items) == 1 {
+			return anchorsOf(e.Items[0])
+		}
+	case *FilterExpr:
+		if a := anchorsOf(e.Primary); a != anchorsMixed {
+			return a
+		}
+		return anchorsAnywhere
+	case *UnionExpr:
+		l, r := anchorsOf(e.L), anchorsOf(e.R)
+		switch {
+		case l == r:
+			return l
+		case l == anchorsAnywhere || r == anchorsAnywhere:
+			return anchorsAnywhere
+		}
+		return anchorsMixed
+	case *IntersectExceptExpr:
+		l, r := anchorsOf(e.L), anchorsOf(e.R)
+		switch {
+		case l == anchorsAbove || r == anchorsAbove && e.Op == "intersect":
+			return anchorsAbove
+		case l == anchorsAll && r == anchorsAll:
+			return anchorsAll
+		case e.Op == "intersect" && l != anchorsAnywhere && r != anchorsAnywhere:
+			return anchorsMixed
+		}
+		return anchorsAnywhere
+	case *PathExpr:
+		a := anchorsAbove
+		if e.Start != nil {
+			a = anchorsOf(e.Start)
+		} else if e.Absolute {
+			a = anchorsAll
+		}
+		for i, st := range e.Steps {
+			if st.Postfix == nil {
+				continue
+			}
+			p := anchorsOf(st.Postfix)
+			if i == 0 && e.Start == nil && !e.Absolute {
+				a = p
+			} else if p != anchorsAbove && a != anchorsAll {
+				return anchorsAnywhere
+			}
+		}
+		return a
+	}
+	return anchorsAnywhere
+}
+
+// matchFarPattern is matchExprPattern for an expression that may select n from
+// any node of the tree.
+func matchFarPattern(ex Expr, n, top *xmltree.Node, ctx *Context, memo bool) (bool, error) {
+	if memo {
+		if set, known := ctx.ArgStack.anchorSet(ex, top, true); known {
+			return set.holds(n), nil
+		}
+	}
+	var all NodeSet
+	found := false
+	var walk func(a *xmltree.Node) error
+	walk = func(a *xmltree.Node) error {
+		sub := anchorContext(a, top, ctx)
+		v, err := evalExpr(ex, sub)
+		ctx.ArgStack.giveCtx(sub)
+		if err != nil {
+			if strings.Contains(err.Error(), "XTDE0640") {
+				return err
+			}
+		} else if ns, ok := v.(NodeSet); ok && memo {
+			all = append(all, ns...)
+		} else if holdsNode(v, n) {
+			found = true
+		}
+		for _, c := range a.Children {
+			if found {
+				break
+			}
+			if err := walk(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(top); err != nil {
+		return false, err
+	}
+	if !memo {
+		return found, nil
+	}
+	all = all.normalize()
+	ctx.ArgStack.keepAnchorSet(ex, top, all, true)
+	return holdsNode(all, n), nil
 }
 
 func matchPath(pe *PathExpr, n *xmltree.Node, ctx *Context) (bool, error) {
@@ -840,14 +969,14 @@ func (ctx *Context) startHolds(ex Expr, v Object, n *xmltree.Node) bool {
 func holdsNode(v Object, n *xmltree.Node) bool {
 	if ns, ok := v.(NodeSet); ok {
 		for _, m := range ns {
-			if m == n {
+			if sameNode(m, n) {
 				return true
 			}
 		}
 		return false
 	}
 	for _, it := range Items(v) {
-		if m, ok := it.(*xmltree.Node); ok && m == n {
+		if m, ok := it.(*xmltree.Node); ok && sameNode(m, n) {
 			return true
 		}
 	}
@@ -920,7 +1049,36 @@ func matchStepRec(pe *PathExpr, i int, n *xmltree.Node, ctx *Context) (bool, err
 }
 
 func isConnectorStep(s *Step) bool {
-	return s.Axis == "descendant-or-self" && s.Test.Kind == testNode && len(s.Preds) == 0
+	return s.Axis == "descendant-or-self" && !s.AxisExplicit && s.Test.Kind == testNode && len(s.Preds) == 0
+}
+
+// axisReaches says whether axis, any but child, can lead to n at all.
+func axisReaches(step *Step, axis string, n *xmltree.Node) bool {
+	switch axis {
+	case "attribute":
+		if n.Kind != xmltree.KindAttribute {
+			return false
+		}
+	case "namespace":
+		if n.Kind != xmltree.KindNamespace {
+			return false
+		}
+	case "self":
+		// "self::node()" is evaluated from the nodes root(.)// gives, among
+		// which an attribute or a namespace node is only without a parent.
+		if step.AxisExplicit && n.Parent != nil && (n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace) && effectiveRoot(n) != n {
+			return false
+		}
+	case "descendant", "descendant-or-self":
+		if n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace ||
+			n.Kind == xmltree.KindDocument && axis != "descendant-or-self" || n.SynthCtx() {
+			return false
+		}
+		if axis == "descendant" && effectiveRoot(n) == n {
+			return false // the top of a tree is below nothing
+		}
+	}
+	return true
 }
 
 func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
@@ -951,22 +1109,14 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	// via count="." (number-0110) — and matchTest itself stays fully
 	// unrestricted for general expression evaluation / sequence-type checking
 	// (conflict-resolution-0101/0106/0107/0112/0201).
-	switch axis {
-	case "attribute":
-		if n.Kind != xmltree.KindAttribute {
-			return false, nil
-		}
-	case "namespace":
-		if n.Kind != xmltree.KindNamespace {
-			return false, nil
-		}
-	case "child", "descendant", "descendant-or-self":
-		if n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace ||
-			n.Kind == xmltree.KindDocument || n.SynthCtx() {
+	if axis == "child" {
+		if n.Kind == xmltree.KindAttribute || n.Kind == xmltree.KindNamespace || n.Kind == xmltree.KindDocument || n.SynthCtx() {
 			// (SynthCtx: the text node that stands for an item that is no
 			// node, which "." alone can match, §5.5.3.)
 			return false, nil
 		}
+	} else if !axisReaches(step, axis, n) {
+		return false, nil
 	}
 	ok, err := matchTest(&step.Test, axis, n, ctx)
 	if err != nil || !ok {
@@ -980,6 +1130,23 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 			return match, err
 		}
 	}
+	if step.predPosUse(ctx)&(posReads|posLast|posNumber) == 0 {
+		// No predicate asks where the node stands: n is all there is to look at.
+		for _, pred := range step.Preds {
+			sub := scratchCtx(ctx)
+			sub.derive(ctx)
+			sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size = true, n, n.RealItem(), 1, 1
+			v, err := evalExpr(pred, sub)
+			ctx.ArgStack.giveCtx(sub)
+			if err != nil {
+				return false, err
+			}
+			if ok, err := EffectiveBoolErr(v); !ok {
+				return false, err
+			}
+		}
+		return true, nil
+	}
 	// Several predicates: which siblings they keep is remembered per parent
 	// when it depends on the siblings alone (keptMemo).
 	var memo *keptMemo
@@ -991,11 +1158,18 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	}
 	// Candidate list: the axis siblings passing the node test (n's proximity
 	// position is its index here).
-	var cands []*xmltree.Node
-	if n.Parent == nil {
-		cands = []*xmltree.Node{n}
+	var cands NodeSet
+	if ctx.ArgStack != nil {
+		cands = ctx.ArgStack.takeNodes()
+	}
+	if n.Parent == nil || step.Axis == "self" {
+		cands = append(cands, n)
 	} else {
-		for _, s := range axisNodes(step.Axis, n.Parent) {
+		on := axisNodes(step.Axis, n.Parent)
+		if step.Axis == "namespace" {
+			on = namespaceNodes(n.Parent) // n is among them
+		}
+		for _, s := range on {
 			ok, err := matchTest(&step.Test, step.Axis, s, ctx)
 			if err != nil {
 				return false, err
@@ -1005,9 +1179,19 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 			}
 		}
 	}
+	ok, err = predsKeep(step, n, cands, memo, ctx)
+	if err == nil && ctx.ArgStack != nil {
+		ctx.ArgStack.giveNodes(cands, nil)
+	}
+	return ok, err
+}
+
+// predsKeep reports whether step's predicates keep n, one of the candidates, which
+// are in a lent array. The answer for all of them goes into memo, if that is wanted.
+func predsKeep(step *Step, n *xmltree.Node, cands NodeSet, memo *keptMemo, ctx *Context) (bool, error) {
 	pos := 1
 	for i, s := range cands {
-		if s == n {
+		if sameNode(s, n) {
 			pos = i + 1
 			break
 		}
@@ -1025,8 +1209,11 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 	fastOK := len(step.Preds) <= 1 && memo == nil
 	for i := 0; fastOK && i < len(step.Preds); i++ {
 		pred := step.Preds[i]
-		sub := &Context{SchemaTypes: ctx.SchemaTypes, Node: n, CtxItem: n.RealItem(), Pos: pos, Size: len(cands), Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals, ArgStack: ctx.ArgStack}
+		sub := scratchCtx(ctx)
+		sub.derive(ctx)
+		sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size = true, n, n.RealItem(), pos, len(cands)
 		v, err := evalExpr(pred, sub)
+		ctx.ArgStack.giveCtx(sub)
 		if err != nil {
 			return false, err
 		}
@@ -1034,8 +1221,8 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 			fastOK = false
 			break
 		}
-		if !ToBool(v) {
-			return false, nil
+		if ok, err := EffectiveBoolErr(v); !ok {
+			return false, err
 		}
 	}
 	if fastOK {
@@ -1046,8 +1233,11 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 		kept := cands[:0:0]
 		size := len(cands)
 		for i, s := range cands {
-			sub := &Context{SchemaTypes: ctx.SchemaTypes, Node: s, CtxItem: s.RealItem(), Pos: i + 1, Size: size, Vars: ctx.Vars, NS: ctx.NS, Funcs: ctx.Funcs, DefaultElemNS: ctx.DefaultElemNS, DefaultCollation: ctx.DefaultCollation, locals: ctx.locals, ArgStack: ctx.ArgStack}
+			sub := scratchCtx(ctx)
+			sub.derive(ctx)
+			sub.RootlessTree, sub.Node, sub.CtxItem, sub.Pos, sub.Size = true, s, s.RealItem(), i+1, size
 			v, err := evalExpr(pred, sub)
+			ctx.ArgStack.giveCtx(sub)
 			if err != nil {
 				return false, err
 			}
@@ -1057,7 +1247,9 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 				}
 				continue
 			}
-			if ToBool(v) {
+			if ok, err := EffectiveBoolErr(v); err != nil {
+				return false, err
+			} else if ok {
 				kept = append(kept, s)
 			}
 		}
@@ -1068,7 +1260,7 @@ func stepMatches(step *Step, n *xmltree.Node, ctx *Context) (bool, error) {
 		*memo = keptMemo{used: memo.used, step: step, parent: n.Parent, last: ch[len(ch)-1], nch: len(ch), kept: newNodeLookup(cands)}
 	}
 	for _, s := range cands {
-		if s == n {
+		if sameNode(s, n) {
 			return true, nil
 		}
 	}

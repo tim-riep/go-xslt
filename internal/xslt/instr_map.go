@@ -87,6 +87,10 @@ type mpEntry struct {
 	// Exactly one of sel / body carries the entry value.
 	sel  *xpath.Parsed
 	body []instruction
+	// shape is that of a body whose value needs no tree to be collected in
+	// (bodyValue), valued says so of one that is evaluated as a whole.
+	shape  listShape
+	valued bool
 }
 
 func (*mpEntry) instr() {}
@@ -134,6 +138,7 @@ func mpCompileEntry(c *compiler, el *xmltree.Node) (instruction, error) {
 			return nil, berr
 		}
 		e.body = body
+		e.valued, e.shape = valueShaped(body, true), shapeOf(body)
 	}
 	return e, nil
 }
@@ -231,6 +236,9 @@ func (n *mpEntry) exec(eng *engine, r rt, out *xmltree.Node) error {
 func (n *mpEntry) value(eng *engine, r rt) (xpath.Object, error) {
 	if n.sel != nil {
 		return eng.eval(n.sel, n.el, r)
+	}
+	if (n.valued || n.shape != listNone) && !disableValueBody {
+		return eng.bodyValue(n.body, r, false, n.shape)
 	}
 	// The value of an xsl:map-entry is the SEQUENCE its sequence constructor
 	// produces, not a temporary tree wrapping that sequence: an xs:integer

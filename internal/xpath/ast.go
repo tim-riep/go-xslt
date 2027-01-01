@@ -47,13 +47,19 @@ type FuncCall struct {
 	// with nothing to check) — the same value on every evaluation, so the
 	// test need not be repeated (sigForm.argsPass).
 	pass atomic.Uint32
-	loop atomic.Uint32 // loopForm of contains, starts-with and ends-with
+	loop atomic.Uint32          // loopForm of contains, starts-with and ends-with
+	tail bool                   // see MarkTailCalls
+	made atomic.Pointer[Atomic] // the value of xs:T('literal') (planMade)
 }
 
 // newFuncCall builds a function call node over its arguments, counting the
 // placeholders among them (Holes).
 func newFuncCall(prefix, local string, args []Expr) *FuncCall {
-	n := &FuncCall{Prefix: prefix, Local: local, Args: args}
+	return initFuncCall(new(FuncCall), prefix, local, args)
+}
+
+func initFuncCall(n *FuncCall, prefix, local string, args []Expr) *FuncCall {
+	n.Prefix, n.Local, n.Args = prefix, local, args
 	for _, a := range args {
 		if _, ok := a.(*Placeholder); ok {
 			n.Holes++
@@ -76,8 +82,10 @@ var actionArgs = map[string]int{
 
 // BinaryExpr is an infix operation: and, or, =, !=, <, <=, >, >=, +, -, *, div, mod.
 type BinaryExpr struct {
-	Op   string
-	L, R Expr
+	Op    string
+	arith bool // arithOp(Op), set by the parser (numexpr.go)
+	lean  bool // spares(), too
+	L, R  Expr
 }
 
 // UnaryExpr is arithmetic negation, or (Plus) a unary plus — which does not
@@ -178,6 +186,7 @@ type Step struct {
 	// axis is evaluated on the self axis, while "child::document-node()"
 	// keeps the child axis and therefore matches nothing.
 	AxisExplicit bool
+	pnTests      plainNameTests // see pnDNS
 	Test         NodeTest
 	Preds        []Expr
 	// Postfix is a non-axis step: a PostfixExpr (e.g. a function call like
@@ -193,7 +202,7 @@ type Step struct {
 	// expression evaluation reads it; pattern matching, streamability and
 	// static analysis keep seeing the two literal steps.
 	Fuse *Step
-	// pnDNS and pnTest are the plain name test decided for this step under
+	// pnDNS and pnTests say what the plain name test decided for this step is under
 	// the default element namespace pnDNS (stepPlainName): for an unprefixed
 	// test the decision is a function of the test, the axis and that
 	// namespace alone, and was made again on every evaluation of the step.
@@ -201,7 +210,6 @@ type Step struct {
 	// evaluation that claimed it); a step evaluated under another default
 	// namespace decides afresh, without caching.
 	pnDNS   string
-	pnTest  plainNameTest
 	pnState atomic.Uint32
 	// predUse remembers what the predicates read of their position when the
 	// step is a pattern's (predPosUse); 0 until asked.
@@ -209,10 +217,49 @@ type Step struct {
 }
 
 // SequenceExpr is a comma-separated sequence constructor: (a, b, c).
-type SequenceExpr struct{ Items []Expr }
+type SequenceExpr struct {
+	Items []Expr
+	// literals says that it is a list of string and number literals, ('a', 'b', 'c'),
+	// whose value is made once (literalList).
+	literals bool
+	fixed    atomic.Pointer[Object]
+}
+
+func allLiterals(items []Expr) bool {
+	for _, e := range items {
+		l, ok := e.(*LiteralExpr)
+		if !ok {
+			return false
+		}
+		switch l.Val.(type) {
+		case string, *Atomic:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// literalList is the value of a list of literals, made when it is first asked for:
+// shared by all runs and, like every sequence, never written to. Its strings are atoms.
+func (n *SequenceExpr) literalList() Object {
+	if v := n.fixed.Load(); v != nil {
+		return *v
+	}
+	seq := make(Sequence, len(n.Items))
+	for i, e := range n.Items {
+		seq[i] = e.(*LiteralExpr).stringAtom()
+	}
+	var v Object = seq
+	n.fixed.Store(&v)
+	return v
+}
 
 // RangeExpr is the integer range operator: from to to.
-type RangeExpr struct{ From, To Expr }
+type RangeExpr struct {
+	From, To Expr
+	fixed    Object // the value of a short range between two literals (fixedRange)
+}
 
 // VarBind binds a variable to a sequence (for/let/quantified clauses).
 type VarBind struct {
@@ -224,6 +271,7 @@ type VarBind struct {
 // ForExpr is "for $v in seq[, ...] return body".
 type ForExpr struct {
 	loopSlot
+	quantForm
 	Binds []VarBind
 	Body  Expr
 }
@@ -260,6 +308,7 @@ type ArrayExpr struct {
 
 // InlineFunc is an inline function expression: function($x) { body }.
 type InlineFunc struct {
+	quantForm             // (filterForm)
 	Params     []VarBind  // only Prefix/Local used
 	ParamTypes []*SeqType // declared param types (nil element = untyped)
 	RetType    *SeqType   // declared "as" return type (nil = none)
@@ -267,6 +316,7 @@ type InlineFunc struct {
 	// action: the expression is written as the function argument of one of
 	// actionArgs, called as actionPrefix says (isAction).
 	action       bool
+	nesting      int32 // of the body (parser.nesting)
 	actionPrefix string
 }
 
@@ -327,6 +377,8 @@ type CompareExpr struct {
 	// genID: both operands are fn:generate-id calls and Op tests equality,
 	// decided by the parser (generateIDComparison).
 	genID bool
+	// numbers: ofNumbers, decided by the parser, too.
+	numbers bool
 }
 
 // StringConcatExpr is the || operator over two-or-more operands.
@@ -365,7 +417,7 @@ type ArrowStep struct {
 	Args []Expr
 }
 
-// ArrowExpr is "base => f(args) => g(args) ...".
+// ArrowExpr is "base => f(args) => g(args) ..." with more steps than maxArrowCalls.
 type ArrowExpr struct {
 	Base  Expr
 	Steps []ArrowStep
@@ -374,6 +426,7 @@ type ArrowExpr struct {
 // SimpleMapExpr is "e1 ! e2 ! ...".
 type SimpleMapExpr struct {
 	loopSlot
+	each  atomic.Pointer[Step] // the second of two steps, for runValues; noStep: not one of its kind
 	Steps []Expr
 }
 

@@ -86,9 +86,10 @@ func TestInsMergeKeys(t *testing.T) {
 		{name: "values of two kinds in one source", sheet: merge(`select="1, 'x'">`+dot, `select="1">`+dot, show), code: "XTTE2230"},
 		{name: "a function as a key", sheet: merge(`select="1"><xsl:merge-key select="abs#1"/>`, `select="1">`+dot, show), code: "FOTY0013"},
 		{name: "an array as a key", sheet: merge(`select="1"><xsl:merge-key select="[.]"/>`, `select="1">`+dot, show), want: "1 1 1 ;"},
-		{name: "an array of two values as a key", sheet: merge(`select="1"><xsl:merge-key select="[., .]"/>`, `select="1">`+dot, show), code: "XTTE2230"},
+		{name: "an array of two values as a key", sheet: merge(`select="1"><xsl:merge-key select="[., .]"/>`, `select="1">`+dot, show), code: "XTTE1020"},
 		{name: "an empty array as a key", sheet: merge(`select="1"><xsl:merge-key select="[]"/>`, `select="1">`+dot, show), want: "1 0 ;1 0 1 ;"},
-		{name: "two values as a key", sheet: merge(`select="1"><xsl:merge-key select="., ."/>`, `select="1">`+dot, show), code: "XTTE2230"},
+		{name: "an empty array beside a value", sheet: merge(`select="2, 3"><xsl:merge-key select="[], ."/>`, `select="1">`+dot, show), want: "1 0 1 ;2 1 0 ;3 1 0 ;"},
+		{name: "two values as a key", sheet: merge(`select="1"><xsl:merge-key select="., ."/>`, `select="1">`+dot, show), code: "XTTE1020"},
 		{name: "an error in a key", sheet: merge(`select="1"><xsl:merge-key select="1 idiv 0"/>`, `select="1">`+dot, show), code: "FOAR0001"},
 		{name: "an error in a key's body", sheet: merge(`select="1"><xsl:merge-key><xsl:sequence select="1 idiv 0"/></xsl:merge-key>`, `select="1">`+dot, show), code: "FOAR0001"},
 		{name: "a key of attributes and text", sheet: merge(`select="1"><xsl:merge-key select="."/>`, `for-each-item="1, 3" select="., . + 1">`+dot, show), want: "1 1 1 ;2 0 1 ;3 0 1 ;4 0 1 ;"},
@@ -97,6 +98,9 @@ func TestInsMergeKeys(t *testing.T) {
 		{name: "a node as for-each-source", src: `<r>none.xml</r>`, sheet: merge(`for-each-source="." select=".">`+dot, `select="1">`+dot, show), code: "FODC0002"},
 		{name: "a function as for-each-source", sheet: merge(`for-each-source="abs#1" select=".">`+dot, `select="1">`+dot, show), code: "FOTY0013"},
 		{name: "a merge-source alone", sheet: insOne(`<xsl:merge-source select="1"/>`), code: "XTSE0010"},
+	})
+	insEnv{feat: Features{BackwardsCompatible: true}}.check(t, []insCase{
+		{name: "two values as a key with 1.0 behavior", sheet: merge(`select="1, 2"><xsl:merge-key version="1.0" select="., 9"/>`, `select="1">`+dot, show), want: "1 1 1 ;2 1 0 ;"},
 	})
 }
 
