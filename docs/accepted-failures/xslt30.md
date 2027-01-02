@@ -2,7 +2,7 @@
 
 Default mode (basic processor): 8,643 of 8,647 pass, 4 fail. Combined mode
 (`XSLT30_FULL=1`, adding streaming, schema awareness and backwards
-compatibility): 12,302 of 12,317 pass, 15 fail: the 4 below plus 11
+compatibility): 12,304 of 12,317 pass, 13 fail: the 4 below plus 9
 combined-only cases. Measured offline.
 
 ## Default mode (also failing in combined mode)
@@ -14,10 +14,13 @@ so that a result never depends on the network. With `XSLT30_NETWORK=1` both
 pass.
 
 ### `base-uri-052`
-**Status:** Accepted (another specification).
-The environment asks for the source to be read with XInclude. That is a
-specification of its own; XSLT 3.0 does not mention it, and go-xslt does not
-implement it.
+**Status:** Accepted (suite contradicts the specification).
+The source is read with XInclude. An included element has an `xml:base` of its
+own, `dir5/data.xml`, in a document of the directory `dir`. XInclude 1.0 §4.5.5: the
+attribute is replaced by the base URI of the element, which is
+`…/dir/dir5/data.xml`. The fifth assertion expects `…/base-uri/dir5/data.xml`; the comment on it in the
+catalog says that it follows Xerces and not that sentence. go-xslt follows the
+sentence; the other four assertions hold.
 
 ### `date-018`
 **Status:** Accepted (suite defect, since 2026-12-23).
@@ -86,13 +89,6 @@ file has a line break before `</p>` right after the text "…United States.".
 existing whitespace, and neither applies there. go-xslt keeps the data
 model unchanged at that point, so the case cannot pass without copying
 the reference file's choice.
-
-### `docbook-001`, `docbook-002`
-**Status:** Accepted (decision).
-The DocBook XSL stylesheets call the EXSLT extension `exsl:node-set()`
-without checking that it exists. EXSLT is not a W3C specification, its
-definition is informal (what the function does with node-sets, numbers and
-booleans is not stated), and XSLT 3.0 does not require it. Not implemented.
 
 ## Excluded, not run (Unicode-version test sets)
 

@@ -684,22 +684,32 @@ Desktop GUI (**run from `desktop/`**):
 - **Third-party licenses have ONE source**: the dependency manifests
   (`go list -deps` per release target for both modules, the production tree of
   `desktop/frontend/package-lock.json`) plus the hand-kept
-  `desktop/licenses/extra.json` for what no manifest knows (the project, the Go
+  `licenses/extra.json` for what no manifest knows (the project, the Go
   standard library, embedded data such as the Unicode UCD behind
   `regex_blocks_ucd.go`, the Sun notice on functions of Go's `math`
   package, the Inter font). `go run ./scripts/licenses` regenerates
-  `desktop/licenses/{go,npm,project}`, `licenses_gen.go` (the Licenses view's
+  `licenses/{go,npm,project}`, `licenses_gen.go` (the Licenses view's
   list), `NOTICE`, `THIRD-PARTY-LICENSES.md` (a release attachment),
   `desktop/LICENSE` and the license beside the font; never edit those by hand.
   CI's `licenses` job (`-check`) fails on an undocumented dependency, an
   unrecognised or unlisted license, or stale outputs. After any dependency
   change run it and commit the result; a new data source or bundled asset
-  goes into `extra.json` (README in `desktop/licenses/`).
+  goes into `extra.json` (README in `licenses/`).
 
-- `exsl:node-set` is deliberately NOT implemented: EXSLT is not a W3C spec,
-  its definition is informal (behaviour for node-sets/numbers/booleans is
-  unstated), and XSLT 3.0 does not require it — `docbook-001/002` (combined
-  mode) fail on it and stay failing.
+- **EXSLT** (internal/xslt/exslt.go): `exsl:node-set` and `exsl:document` only, by the
+  definitions of exslt.org. `hostExtension` is THE list of extension functions: static
+  check, `function-available`, `f#1`, function-lookup and the call (after the functions of
+  the stylesheet) ask it. `exsl:document` is compiled by `rdCompile`, only where its
+  namespace is one of extension elements; what looks for xsl:result-document in the text of
+  a stylesheet (`chunkableNever`) must know it. `TestExslt…`.
+- **XInclude** (internal/xmltree/xinclude.go, `Security.AllowXInclude`, `Guard.WithXInclude`;
+  off by default): `Include` runs on a parsed tree, and a new place that parses a DOCUMENT
+  calls it right after parsing, before white space is stripped or anything validated; not for
+  stylesheets, schemas and texts of fn:parse-xml. Every inclusion is a parse of its own, for
+  its nodes become part of the tree; `place` keeps base URI, language and namespaces
+  (§4.5), `charge` bounds the size. What is fatal and what a resource error (fallback) is
+  says §4; an existing xml:base is replaced (§4.5.5), against base-uri-052. `fileResolver`
+  does not stream then, and `keptKey` has the switch. `TestXInclude…` (xmltree, engine).
 
 - **Nothing may overflow the Go stack** (a fatal error no recover() catches —
   one crafted input would kill a whole service). Recursion is bounded at
@@ -3218,7 +3228,7 @@ Desktop GUI (**run from `desktop/`**):
   claims streaming + schema-awareness + backwards-compatibility together —
   see below):
   - **Default (basic processor): 99.9% (8,643/8,647)**. **Combined
-    (`XSLT30_FULL=1`): 99.9% (12,302/12,317)**. (`date-018`
+    (`XSLT30_FULL=1`): 99.9% (12,304/12,317)**. (`date-018`
     expects 2026-12-23 to lie in the future: it fails since that day.)
   - `<test><package role="principal"></test>` catalog entries (347 cases)
     used to be hard-skipped unconditionally; the engine already accepted a
@@ -3288,13 +3298,13 @@ Desktop GUI (**run from `desktop/`**):
     skips:
     `spec:XSLT20`-only cases, features not claimed in a given mode,
     `feat-not:*` cases that want a processor WITHOUT a feature we implement.
-  - **Residual** (default 4 fails, combined 15; every one was checked against
+  - **Residual** (default 4 fails, combined 13; every one was checked against
     the REC in round 50, reasons in docs/accepted-failures/xslt30.md): network
     (`unparsed-text-2002/2003`, both pass with `XSLT30_NETWORK=1`), XInclude
-    (`base-uri-052`), a date gone by (`date-018`), and cases that contradict
+    (`base-uri-052`, which contradicts it), a date gone by (`date-018`), and cases that contradict
     the REC: `accumulator-073`, `su-ascent-903`,
     `si-fork-953`, `streamable-100..102`, `sf-reverse-001`, `strip-space-009`,
-    `validation-0201`; `docbook-001/002` call `exsl:node-set`. Streamability now
+    `validation-0201`. Streamability now
     also reports (definite, so XTSE3430): an instruction processed in 1.0
     compatibility mode (§3.9.1 — roaming/free-ranging), and an xsl:for-each
     whose select WRITES a descendant step (`//a/b`) over a consuming body;

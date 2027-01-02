@@ -88,6 +88,7 @@ command line: the stylesheet, the source, the schemas. To allow more:
 | `-allow-dir dir` | Also read files in this directory (repeatable). |
 | `-allow-all-files` | Read any file. |
 | `-allow-parse-xml-entities` | Let a text given to `fn:parse-xml` name a DTD and entities among these files. |
+| `-allow-xinclude` | Replace the `xi:include` elements of documents, by files among these. |
 | `-allow-network` | Retrieve `http` and `https` URIs. |
 | `-allow-host name` | Only from these hosts (repeatable). |
 | `-catalog file` | Find local copies of URIs with this XML catalog (repeatable). |

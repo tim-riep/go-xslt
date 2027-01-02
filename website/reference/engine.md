@@ -272,6 +272,7 @@ type Security struct {
 
 	FileSystem            fs.FS // read instead of the disk
 	AllowParseXMLEntities bool  // fn:parse-xml reads the DTD and entities a text names
+	AllowXInclude         bool  // xi:include elements of documents are replaced
 }
 ```
 

@@ -70,7 +70,14 @@ func (s *Schema) ValidateOptsCtx(ctx context.Context, instance, lang string, max
 		mem.Release()
 		return notWellFormed(err), nil
 	}
-	res, rerr = s.validateTree(ctx, doc, xmltree.UnparsedEntities(xmltree.DecodeBOM(instance)), lang, maxErrors)
+	if err := xmltree.Include(doc, instance, "", s.baseDir, s.files); err != nil {
+		return notWellFormed(err), nil
+	}
+	unparsed := xmltree.UnparsedEntities(xmltree.DecodeBOM(instance))
+	if s.files.Includes() {
+		unparsed = unparsedOf(doc)
+	}
+	res, rerr = s.validateTree(ctx, doc, unparsed, lang, maxErrors)
 	mem.Release() // the result holds texts and places, no node (not after a panic)
 	return res, rerr
 }
@@ -85,7 +92,7 @@ func (s *Schema) ValidateDocument(ctx context.Context, d *xmltree.Document, lang
 	if !d.WellFormed() {
 		return notWellFormed(errors.New("a document has exactly one document element and no text outside it")), nil
 	}
-	return s.validateTree(ctx, d.Root(), nil, lang, maxErrors)
+	return s.validateTree(ctx, d.Root(), unparsedOf(d.Root()), lang, maxErrors)
 }
 
 func notWellFormed(err error) *Result {

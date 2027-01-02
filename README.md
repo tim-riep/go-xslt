@@ -179,6 +179,7 @@ widen that, never the input.
 | Local files | only under `BaseDir`; none without it | `Security.AllowedDirs`, `AllowAllFiles` |
 | Memory, a zip archive, a database in place of the disk | — | `Security.FileSystem`, an `fs.FS` |
 | Files named in a text given to `fn:parse-xml` | not read | `Security.AllowParseXMLEntities` |
+| `xi:include` in documents | an element like any other | `Security.AllowXInclude` |
 | Network | off | `Security.AllowNetwork`, `AllowedHosts`; local copies through `Catalogs` |
 | Writing files | never: `xsl:result-document` output is returned in `Result.SecondaryOutputs` | — |
 | `xsl:evaluate`, `fn:transform` | same rules and budget as the calling stylesheet | — |

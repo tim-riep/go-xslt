@@ -15,6 +15,7 @@ the limits, never the input.
 |---|---|---|
 | **Local files** | Only files under `BaseDir` and its subdirectories. Without `BaseDir`, no file is read at all. | `AllowedDirs` adds directories; `AllowAllFiles: true` lifts the limit. |
 | **Files named in a text given to `fn:parse-xml`** | Not read. | `AllowParseXMLEntities: true`, within the same directories. |
+| **`xi:include` in documents** | Not replaced: an element like any other. | `AllowXInclude: true`, within the same directories. |
 | **Network** (`http`, `https`) | Off. Such a URI is treated as an unavailable resource. | `AllowNetwork: true`; `AllowedHosts` limits it to certain hosts. |
 
 The settings are in the `Security` field of `engine.Request`,
@@ -105,6 +106,24 @@ Security: engine.Security{AllowParseXMLEntities: true},
 They are then resolved against the static base URI, as F&O 3.1 §14.7.1 says, and may
 be read under the same rules as every other file: under `BaseDir` and `AllowedDirs`,
 or from the [file system](#a-file-system-of-your-own) you supply.
+
+### XInclude
+
+An `xi:include` element ([XInclude 1.0](https://www.w3.org/TR/xinclude/)) is replaced
+by the document, part of a document or text it names, if you ask for that:
+
+```go
+Security: engine.Security{AllowXInclude: true},
+```
+
+It holds for the source, for an instance to validate and for what `doc()`,
+`document()`, `collection()` and `xsl:source-document` read, not for stylesheets,
+schemas and the text given to `fn:parse-xml`. What may be included follows the rules of
+every other file. A file that is missing or refused is a resource error: the
+`xi:fallback` takes its place, and without one the document is refused. In `xpointer`,
+names (`xpointer="intro"`, an ID) and the schemes `element()` and `xmlns()` are
+supported. Nesting (1,000 levels) and the size of the result (8 times what was read, at
+least 16 MiB) are limited. A document with this setting is never streamed.
 
 ## A file system of your own
 
@@ -253,7 +272,7 @@ memory limit, run the transformation in a separate process (for example the
 
 - Give each run its own `BaseDir` holding only what it may read, and no
   `AllowedDirs` beyond that.
-- Leave `AllowParseXMLEntities` off.
+- Leave `AllowParseXMLEntities` and `AllowXInclude` off.
 - Leave `AllowNetwork` off, or restrict it with `AllowedHosts`.
 - Set `Limits` to what your workload needs, and give every run a context
   with a deadline.

@@ -42,6 +42,7 @@ type Guard struct {
 
 	virtual      *virtual // what is read from, when it is not the system's files
 	textEntities bool     // see WithTextEntities
+	include      bool     // see WithXInclude
 }
 
 // rootSet are the directories of a Guard. Most runs read no file, so their symlinks are
@@ -244,7 +245,7 @@ func (l *Log) other() {
 
 // Same reports whether g and h allow the same.
 func (g *Guard) Same(h *Guard) bool {
-	if !g.Network().Same(h.Network()) || g.system() != h.system() || g.TextEntities() != h.TextEntities() {
+	if !g.Network().Same(h.Network()) || g.system() != h.system() || g.TextEntities() != h.TextEntities() || g.Includes() != h.Includes() {
 		return false
 	}
 	if g == nil || h == nil {

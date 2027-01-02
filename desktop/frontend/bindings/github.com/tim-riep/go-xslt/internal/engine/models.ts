@@ -318,6 +318,16 @@ export interface Security {
      * DTD is passed over, and a reference to an external entity is the error FODC0006.)
      */
     "allowParseXMLEntities"?: boolean;
+
+    /**
+     * AllowXInclude has the xi:include elements of documents replaced by what they
+     * name (XInclude 1.0), limited by this Security like every other file: those of
+     * the source, of an instance to validate and of what doc(), document(),
+     * collection() and xsl:source-document read, not those of stylesheets and
+     * schemas. Such a document is never streamed. Off by default: then xi:include is an
+     * element like any other.
+     */
+    "allowXInclude"?: boolean;
 }
 
 /**

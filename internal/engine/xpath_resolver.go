@@ -160,6 +160,9 @@ func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 		}
 		// No base directory: a remote DOCTYPE never reads a local file.
 		doc, err := xmltree.ParseLenient11WithBase(string(resp.Body), "")
+		if err == nil {
+			err = xmltree.Include(doc, string(resp.Body), key, "", r.files)
+		}
 		if err != nil {
 			r.why = err
 			return nil, false
@@ -182,6 +185,9 @@ func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 		return nil, false
 	}
 	doc, err := xmltree.ParseLenient11WithBaseFS(text, filepath.Dir(p), r.files)
+	if err == nil {
+		err = xmltree.Include(doc, text, fileuri.EscapedFromPath(p), "", r.files)
+	}
 	if err != nil {
 		r.why = err
 		return nil, false

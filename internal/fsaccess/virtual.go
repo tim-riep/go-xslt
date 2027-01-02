@@ -108,3 +108,17 @@ func (g *Guard) WithTextEntities() *Guard {
 
 // TextEntities reports whether WithTextEntities made g.
 func (g *Guard) TextEntities() bool { return g != nil && g.textEntities }
+
+// WithXInclude returns a Guard under which the documents that are read have their
+// xi:include elements replaced (xmltree.Include).
+func (g *Guard) WithXInclude() *Guard {
+	c := Guard{all: true}
+	if g != nil {
+		c = *g
+	}
+	c.include = true
+	return &c
+}
+
+// Includes reports whether WithXInclude made g.
+func (g *Guard) Includes() bool { return g != nil && g.include }

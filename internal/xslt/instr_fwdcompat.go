@@ -51,8 +51,7 @@ func (c *compiler) compileForwardsCompat(el *xmltree.Node) (instruction, error) 
 
 // extInstr is a literal element whose namespace is an in-scope extension
 // namespace (isExtensionElement) that this processor does not implement as an
-// extension instruction — true of every extension instruction, since none are
-// built in. At runtime it instantiates its xsl:fallback children's content
+// extension instruction. At runtime it instantiates its xsl:fallback children's content
 // (all of them, concatenated), or raises a dynamic error if it has none
 // (XSLT §3.5 "Extension Instructions"; version-005/032).
 type extInstr struct {

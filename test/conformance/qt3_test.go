@@ -115,7 +115,9 @@ type fotsSource struct {
 	// host is asked to supply this document as a STREAMED input. Read only by
 	// the XSLT harness (see xsltSourceStreamed); the QT3 catalog never sets it.
 	Streaming string `xml:"streaming,attr"`
-	Content   string `xml:"content"` // inline source content (XSLT tests)
+	// XInclude asks for the document to be read with its inclusions done.
+	XInclude string `xml:"xinclude,attr"`
+	Content  string `xml:"content"` // inline source content (XSLT tests)
 	// DefinesStylesheet is the xslt30-test catalog's <source
 	// defines-stylesheet="true"/>: the source embeds the stylesheet itself,
 	// named by its xml-stylesheet processing instruction.

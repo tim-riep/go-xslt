@@ -157,7 +157,7 @@ func TestPackageMeta(t *testing.T) {
 	}
 }
 
-// Every license text committed under desktop/licenses must be recognised and
+// Every license text committed under licenses must be recognised and
 // agree with the identifier of the entry that names it: the same test the
 // -check run applies, without needing node_modules or a module cache.
 func TestCommittedTextsAreRecognised(t *testing.T) {

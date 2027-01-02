@@ -7,7 +7,7 @@ import { viewsMessages } from "../i18n/messages/views";
 
 /** Toolbar entry point + the modal it opens: this project's own license and
  * every bundled third-party dependency's, fetched from the Go side (see
- * desktop/licenses/licenses.go) so the list can never drift from what the
+ * licenses/licenses.go) so the list can never drift from what the
  * binary actually embeds. */
 export function LicensesButton() {
   const [open, setOpen] = useState(false);

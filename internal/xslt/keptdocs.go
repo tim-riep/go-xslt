@@ -21,6 +21,7 @@ type keptDocs struct {
 type keptKey struct {
 	path  string
 	space *spaceRules // what was stripped
+	incl  bool        // with its inclusions done
 }
 
 type keptDoc struct {
@@ -36,7 +37,7 @@ const (
 )
 
 func (k *keptDocs) resolve(r *fileResolver, p string) (*xmltree.Node, bool) {
-	key := keptKey{p, r.space}
+	key := keptKey{p, r.space, r.files.Includes()}
 	k.mu.Lock()
 	e := k.docs[key]
 	k.mu.Unlock()

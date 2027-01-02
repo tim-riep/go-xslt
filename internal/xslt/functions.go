@@ -113,6 +113,10 @@ func (eng *engine) callFunc(prefix, local string, args []xpath.Object, env *eval
 			// (document-0301: document($u) is fn:document($u)).
 			return eng.callFunc("", local, args, env, ctx)
 		}
+		if hostExtension(uri, local, len(args)) {
+			v, err := callExtension(args)
+			return v, true, err
+		}
 		return nil, false, nil
 	}
 	// The arguments of an XSLT-defined function meet the function
@@ -1426,6 +1430,9 @@ func funcAvailableName(el *xmltree.Node, name string) (uri, local string) {
 // el. xsl:import-schema is available exactly when the stylesheet claims
 // schema-awareness, as system-property('xsl:is-schema-aware') says (catalog-006).
 func xsltElementAvailable(el *xmltree.Node, uri, local string) bool {
+	if uri == exslNS {
+		return local == "document"
+	}
 	if uri != NS {
 		return false
 	}
@@ -1485,6 +1492,9 @@ func resolveAvailableName(el *xmltree.Node, name, defaultNS string) (uri, local 
 // catalog — no user-defined xsl:function lookup (callers with a compiled
 // stylesheet check eng.sheet.functions first).
 func stdFuncAvailable(uri, local string, arity int, hasArity bool) bool {
+	if uri == exslNS {
+		return hostExtension(uri, local, -1) && (!hasArity || arity == 1)
+	}
 	if uri == xpathFunctionsNS {
 		if r, ok := xsltExtraArity()[local]; ok {
 			return !hasArity || (arity >= r[0] && arity <= r[1])

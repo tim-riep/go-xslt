@@ -93,6 +93,7 @@ type accessFlags struct {
 	dirs         listFlag
 	allFiles     bool
 	textEntities bool
+	xinclude     bool
 	network      bool
 	hosts        listFlag
 	catalogs     listFlag
@@ -102,6 +103,7 @@ func (a *accessFlags) register(fs *flag.FlagSet) {
 	fs.Var(&a.dirs, "allow-dir", "also allow reading files in this `directory` (repeatable)")
 	fs.BoolVar(&a.allFiles, "allow-all-files", false, "allow reading any file the process can read")
 	fs.BoolVar(&a.textEntities, "allow-parse-xml-entities", false, "let the text given to fn:parse-xml name an external DTD and entities among the files that may be read")
+	fs.BoolVar(&a.xinclude, "allow-xinclude", false, "replace the xi:include elements of documents by the files they name, among those that may be read")
 	fs.BoolVar(&a.network, "allow-network", false, "allow retrieving http and https URIs")
 	fs.Var(&a.hosts, "allow-host", "limit network access to this `host` (repeatable; .example.com admits subdomains)")
 	fs.Var(&a.catalogs, "catalog", "find local copies of URIs, schemas and DTDs with this XML catalog `file` (repeatable)")
@@ -116,7 +118,7 @@ func (a *accessFlags) security(dirs ...string) engine.Security {
 			allowed = append(allowed, d)
 		}
 	}
-	return engine.Security{AllowedDirs: allowed, AllowAllFiles: a.allFiles, AllowParseXMLEntities: a.textEntities, AllowNetwork: a.network, AllowedHosts: a.hosts, Catalogs: a.catalogs}
+	return engine.Security{AllowedDirs: allowed, AllowAllFiles: a.allFiles, AllowParseXMLEntities: a.textEntities, AllowXInclude: a.xinclude, AllowNetwork: a.network, AllowedHosts: a.hosts, Catalogs: a.catalogs}
 }
 
 // stringFlag defines a string flag under a short and a long name.

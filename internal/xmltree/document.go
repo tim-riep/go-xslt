@@ -79,8 +79,9 @@ func (d *Document) WellFormed() bool {
 }
 
 // Source returns the text of a document whose DTD matters to the reader; ok is
-// false for one without a DOCTYPE, whose tree says everything.
-func (d *Document) Source() (text string, ok bool) { return d.text, d.dtd }
+// false for one without a DOCTYPE, whose tree says everything, and where the tree has
+// what other documents contribute (Include).
+func (d *Document) Source() (text string, ok bool) { return d.text, d.dtd && !d.files.Includes() }
 
 // Private returns a tree of the document that belongs to the caller. A white
 // space text node that strip refuses may be missing from it already.
@@ -106,6 +107,9 @@ func (d *Document) Private(strip StripSpaceHook) (*Node, error) {
 	}
 	if root == nil { // nothing but white space
 		root = &Node{Kind: KindDocument}
+	}
+	if err := Include(root, d.text, d.uri, d.baseDir, d.files); err != nil {
+		return nil, err
 	}
 	setPlace(root, d.uri)
 	return root, nil

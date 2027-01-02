@@ -90,15 +90,18 @@ func runTo(ctx context.Context, w io.Writer, req Request) Result {
 //   - xsl:result-document, whose empty-href form redirects the PRINCIPAL output
 //     and rewrites its serialization parameters in the middle of the run — far
 //     too late when the declaration has already gone out;
+//
 //   - xsl:import / xsl:include / xsl:use-package, which bring in modules whose
 //     text this probe never sees and which could contain one.
+//
+//   - exsl:document, which is xsl:result-document by another name.
 //
 // The names are matched WITHOUT the xsl: prefix, since a stylesheet may bind
 // the XSLT namespace to any prefix (or to the default namespace), and the probe
 // is lexical, so a mention in a comment or inside an unrelated word is enough to
 // opt out. Both kinds of over-eagerness are deliberate: being wrong in that
 // direction costs a little memory, being wrong in the other costs correctness.
-var chunkableNever = []string{"result-document", "import", "include", "use-package"}
+var chunkableNever = []string{"result-document", "import", "include", "use-package", "exslt.org/common"}
 
 func chunkableStylesheet(src string) bool {
 	for _, m := range chunkableNever {

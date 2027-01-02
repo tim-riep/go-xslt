@@ -3083,6 +3083,9 @@ func (c *compiler) bodyOf(el *xmltree.Node) ([]instruction, error) {
 func (c *compiler) compileElement(el *xmltree.Node) (instruction, error) {
 	if el.Space() != NS {
 		if c.isExtensionElement(el) {
+			if el.Space() == exslNS && el.Local() == "document" {
+				return c.compileExsltDocument(el)
+			}
 			return c.compileExtensionElement(el)
 		}
 		return c.compileLiteralElement(el)
@@ -3796,9 +3799,9 @@ func extensionURIsAt(cur *xmltree.Node) map[string]bool {
 }
 
 // isExtensionElement reports whether el's own namespace is an extension
-// namespace in scope for it (see extensionElementURIs). This processor
-// implements no extension instructions, so any such element is compiled as a
-// fallback-driven extInstr rather than a literal result element.
+// namespace in scope for it (see extensionElementURIs). Such an element
+// is compiled as an extension instruction: exsl:document, or the fallback-driven
+// extInstr of one this processor does not know.
 func isExtensionElement(el *xmltree.Node) bool {
 	if el.Space() == "" || el.Space() == NS {
 		return false

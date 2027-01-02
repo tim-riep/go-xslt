@@ -812,6 +812,9 @@ func (ss *Stylesheet) transformEntryInto(srcXML string, e Entry, baseDir string,
 		if err != nil {
 			return nil, nil, SourceError(err, e.SourceURI)
 		}
+		if err := xmltree.Include(d, srcXML, e.SourceURI, baseDir, e.filesOr(ss)); err != nil {
+			return nil, nil, SourceError(err, e.SourceURI)
+		}
 		if e.SourceURI != "" {
 			d.SetBase(e.SourceURI)
 		} else {
@@ -1333,6 +1336,9 @@ func autoMethod(root *xmltree.Node) string {
 func (ss *Stylesheet) transformInto(srcXML string, params map[string]string, baseDir string, tgt ...*outTarget) (*engine, *xmltree.Node, error) {
 	doc, err := xmltree.ParseLenient11WithBaseStripSpaceFS(srcXML, baseDir, ss.files, ss.space.hook(ss.feat.SchemaAware))
 	if err != nil {
+		return nil, nil, SourceError(err, "")
+	}
+	if err := xmltree.Include(doc, srcXML, "", baseDir, ss.files); err != nil {
 		return nil, nil, SourceError(err, "")
 	}
 	ss.space.apply(doc)
@@ -3069,6 +3075,9 @@ func (eng *engine) resolveFunctionAs(env *evalEnv, lookup bool) func(ns, local s
 		if p := eng.sheet.pkgAt(env.el); lookup && p != nil && p.id != "" && ns != NS {
 			fd = p.lookupFunc[funcRef{ns, local, arity}]
 			ok = fd != nil
+		}
+		if !ok && hostExtension(ns, local, arity) {
+			return &xpath.Function{Arity: arity, NS: ns, Name: local, Call: callExtension}, true
 		}
 		if !ok {
 			return nil, false
