@@ -242,6 +242,15 @@ func (r *fileResolver) resolveNetDoc(key string) (*xmltree.Node, bool) {
 	return doc, true
 }
 
+// ParseText implements xpath.TextParser.
+func (r *fileResolver) ParseText(src, base string) (*xmltree.Node, bool, error) {
+	if !r.files.TextEntities() || fileuri.IsRemote(base) {
+		return nil, false, nil
+	}
+	doc, err := xmltree.ParseWithBaseFS(src, fileuri.SourceDir(base, r.baseDir), r.files)
+	return doc, true, err
+}
+
 func (r *fileResolver) stripHook() xmltree.StripSpaceHook {
 	return r.space.hook(r.ss != nil && r.ss.feat.SchemaAware)
 }
@@ -278,7 +287,7 @@ func (r *fileResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 	if d, ok := r.docs[p]; ok {
 		return d, true
 	}
-	if r.ss != nil && !r.ss.feat.SchemaAware { // (which writes types into the tree)
+	if r.ss != nil && !r.ss.feat.SchemaAware && !r.files.Virtual() { // (which writes types into the tree)
 		return r.ss.kept.resolve(r, p)
 	}
 	return r.readDoc(p, r.files)

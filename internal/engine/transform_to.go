@@ -46,6 +46,7 @@ func TransformToContext(ctx context.Context, w io.Writer, req Request) (res Resu
 }
 
 func runTo(ctx context.Context, w io.Writer, req Request) Result {
+	req.place()
 	values, d := checkParamExprs(ctx, req.ParamExprs)
 	if len(d) > 0 {
 		return Result{Diagnostics: d}

@@ -32,6 +32,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/netfetch"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -1020,6 +1021,12 @@ func newFotsResolver(env fotsEnv) *fotsResolver {
 		r.collections[col.URI] = paths
 	}
 	return r
+}
+
+// ParseText implements xpath.TextParser: what Security.AllowParseXMLEntities allows.
+func (r *fotsResolver) ParseText(src, base string) (*xmltree.Node, bool, error) {
+	doc, err := xmltree.ParseWithBase(src, fileuri.SourceDir(base, r.base))
+	return doc, true, err
 }
 
 // ResolveCollection implements xpath.CollectionResolver over the

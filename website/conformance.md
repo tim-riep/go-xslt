@@ -11,7 +11,7 @@ Measured on 2026-12-29 against the suite commits `fddf1cf9` (xslt30-test), `201a
 |---|---|---|
 | XSLT 3.0, basic processor | [w3c/xslt30-test](https://github.com/w3c/xslt30-test) | **99.9%** (8,643 of 8,647) |
 | XSLT 3.0 with streaming, schema-awareness and backwards compatibility | same | **99.9%** (12,302 of 12,317) |
-| XPath 3.1 and F&O 3.1 (QT3) | [w3c/qt3tests](https://github.com/w3c/qt3tests) | **99.7%** (22,419 of 22,478) |
+| XPath 3.1 and F&O 3.1 (QT3) | [w3c/qt3tests](https://github.com/w3c/qt3tests) | **99.7%** (22,420 of 22,478) |
 | XSD 1.0 | [w3c/xsdtests](https://github.com/w3c/xsdtests) | **99.99%** (39,399 of 39,401) |
 | XSD 1.1 | same | **99.99%** (41,550 of 41,553) |
 

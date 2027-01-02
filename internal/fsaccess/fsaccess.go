@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,14 +39,18 @@ type Guard struct {
 	cat   Catalog  // says which file stands for a URI, when set
 
 	net *netfetch.Fetcher // retrieves http and https URIs, when they may be read
+
+	virtual      *virtual // what is read from, when it is not the system's files
+	textEntities bool     // see WithTextEntities
 }
 
 // rootSet are the directories of a Guard. Most runs read no file, so their symlinks are
 // resolved (a system call for every part of a path) when the first one asks.
 type rootSet struct {
-	dirs []string // absolute, cleaned
-	once sync.Once
-	real []string // the same, symlinks resolved
+	dirs  []string // absolute, cleaned
+	plain bool     // there are no symlinks: of a virtual file system
+	once  sync.Once
+	real  []string // the same, symlinks resolved
 }
 
 func (r *rootSet) resolved() []string {
@@ -57,7 +60,9 @@ func (r *rootSet) resolved() []string {
 	r.once.Do(func() {
 		r.real = make([]string, len(r.dirs))
 		for i, d := range r.dirs {
-			if real, err := filepath.EvalSymlinks(d); err == nil {
+			if r.plain {
+				// (what fsys makes of a link is its affair)
+			} else if real, err := filepath.EvalSymlinks(d); err == nil {
 				d = real
 			}
 			r.real[i] = filepath.Clean(d)
@@ -79,8 +84,14 @@ func (g *Guard) WithCatalog(c Catalog) *Guard {
 	if g == nil {
 		return &Guard{all: true, cat: c}
 	}
-	roots := append(slices.Clip(g.roots.resolved()), New(c.Files()...).roots.resolved()...)
-	return &Guard{roots: &rootSet{dirs: roots}, all: g.all, log: g.log, cat: c, net: g.net}
+	files := New(c.Files()...).roots
+	if files != nil {
+		files.plain = g.Virtual()
+	}
+	n := *g
+	n.roots = &rootSet{dirs: append(slices.Clip(g.roots.resolved()), files.resolved()...), plain: g.Virtual()}
+	n.cat = c
+	return &n
 }
 
 // WithNetwork returns a Guard that allows what g does and what f retrieves, if that is
@@ -201,7 +212,9 @@ func (g *Guard) Logged(l *Log) *Guard {
 	if g == nil {
 		return &Guard{all: true, log: l}
 	}
-	return &Guard{roots: g.roots, all: g.all, log: l, cat: g.cat, net: g.net}
+	c := *g
+	c.log = l
+	return &c
 }
 
 // Close ends the notes: what is read later is not in them.
@@ -211,14 +224,14 @@ func (l *Log) Close() {
 	l.mu.Unlock()
 }
 
-func (l *Log) readFile(path string) ([]byte, error) {
+func (l *Log) readFile(v *virtual, path string) ([]byte, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.done {
-		return os.ReadFile(path)
+		return v.readFile(path)
 	}
 	l.File(path)
-	b, err := os.ReadFile(path)
+	b, err := v.readFile(path)
 	l.Read(b)
 	return b, err
 }
@@ -231,7 +244,7 @@ func (l *Log) other() {
 
 // Same reports whether g and h allow the same.
 func (g *Guard) Same(h *Guard) bool {
-	if !g.Network().Same(h.Network()) {
+	if !g.Network().Same(h.Network()) || g.system() != h.system() || g.TextEntities() != h.TextEntities() {
 		return false
 	}
 	if g == nil || h == nil {
@@ -274,7 +287,10 @@ func (g *Guard) Check(path string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrOutsideRoots, path)
 	}
-	real := resolveExisting(filepath.Clean(abs))
+	real := filepath.Clean(abs)
+	if g.virtual == nil {
+		real = resolveExisting(real)
+	}
 	for _, r := range g.roots.resolved() {
 		if within(real, r) {
 			return nil
@@ -305,9 +321,9 @@ func (g *Guard) ReadFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	if g != nil && g.log != nil {
-		return g.log.readFile(path)
+		return g.log.readFile(g.virtual, path)
 	}
-	return os.ReadFile(path)
+	return g.system().readFile(path)
 }
 
 // fetch is the resource at an http or https URI, as it was sent.
@@ -340,7 +356,7 @@ func (g *Guard) Open(path string) (io.ReadCloser, error) {
 	if g != nil && g.log != nil {
 		g.log.other()
 	}
-	return os.Open(path)
+	return g.system().open(path)
 }
 
 // ReadDir is os.ReadDir behind Check.
@@ -352,7 +368,7 @@ func (g *Guard) ReadDir(path string) ([]fs.DirEntry, error) {
 	if g != nil && g.log != nil {
 		g.log.other()
 	}
-	return os.ReadDir(path)
+	return g.system().readDir(path)
 }
 
 // resolveExisting resolves the symlinks of the longest existing prefix of p and

@@ -78,7 +78,8 @@ at its own source.
 The `Security` of the request given to `Compile` limits what the compiler
 reads (imported modules, schemas, `use-when`). Each `TransformRequest` has its
 own `Security` for what the run reads. Files are always resolved against the
-`BaseDir` fixed at compile time. See [Security](/guide/security).
+`BaseDir` fixed at compile time. A run without a `FileSystem` reads the one given to
+`Compile`, if there was one. See [Security](/guide/security).
 
 ## One document, many runs
 

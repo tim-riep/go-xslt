@@ -175,6 +175,7 @@ func EvalXPathContext(ctx context.Context, req XPathRequest) (res XPathResult) {
 }
 
 func runXPath(cctx context.Context, req XPathRequest) XPathResult {
+	req.BaseDir, req.SourceURI = VirtualDir(req.Security, req.BaseDir), req.Security.virtualURI(req.SourceURI)
 	var names xpath.NameUses
 	parsed, err := xpath.ParseNames(req.Expression, nil, &names)
 	if err != nil {

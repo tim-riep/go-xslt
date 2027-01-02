@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/lazyre"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -266,7 +265,7 @@ func (c *compiler) gatherUsedPackage(el *xmltree.Node, seen map[string]bool) ([]
 // xsl:package root with static parameters bound and use-when subtrees pruned
 // (the same preparation loadFile does for an imported module).
 func (c *compiler) loadPackageRoot(abs string) (*xmltree.Node, error) {
-	data, err := os.ReadFile(abs) // a file the host named
+	data, err := c.files.ReadHost(abs) // a file the host named
 	if err != nil {
 		return nil, errAt(nil, "err:XTSE3000: package module %q cannot be read: %v", abs, err)
 	}

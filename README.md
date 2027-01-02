@@ -59,7 +59,7 @@ The engine is measured against the official W3C test suites — together about
 | Suite | Cases passed |
 |---|---|
 | XSLT 3.0 ([xslt30-test](https://github.com/w3c/xslt30-test)) | **99.9%** (8,643 of 8,647); with streaming, schema awareness and 1.0 compatibility switched on **99.9%** (12,302 of 12,317) |
-| XPath 3.1 and F&O 3.1 ([qt3tests](https://github.com/w3c/qt3tests)) | **99.7%** (22,419 of 22,478) |
+| XPath 3.1 and F&O 3.1 ([qt3tests](https://github.com/w3c/qt3tests)) | **99.7%** (22,420 of 22,478) |
 | XSD 1.0 ([xsdtests](https://github.com/w3c/xsdtests)) | **99.99%** (39,399 of 39,401) |
 | XSD 1.1 (same) | **99.99%** (41,550 of 41,553) |
 
@@ -177,6 +177,8 @@ widen that, never the input.
 | | Default | Setting |
 |---|---|---|
 | Local files | only under `BaseDir`; none without it | `Security.AllowedDirs`, `AllowAllFiles` |
+| Memory, a zip archive, a database in place of the disk | — | `Security.FileSystem`, an `fs.FS` |
+| Files named in a text given to `fn:parse-xml` | not read | `Security.AllowParseXMLEntities` |
 | Network | off | `Security.AllowNetwork`, `AllowedHosts`; local copies through `Catalogs` |
 | Writing files | never: `xsl:result-document` output is returned in `Result.SecondaryOutputs` | — |
 | `xsl:evaluate`, `fn:transform` | same rules and budget as the calling stylesheet | — |

@@ -44,6 +44,7 @@ func ParseDocument(req DocumentRequest) (doc *Document, diags []Diagnostic) {
 			diags = []Diagnostic{panicDiag(r, "parse", "internal parser error: ")}
 		}
 	}()
+	req.BaseDir, req.SourceURI = VirtualDir(req.Security, req.BaseDir), req.Security.virtualURI(req.SourceURI)
 	dir := fileuri.SourceDir(req.SourceURI, req.BaseDir)
 	d, err := xmltree.ParseDocument(req.Source, dir, sourceURIOf(req.SourceURI), FileGuard(req.Security, req.BaseDir))
 	if err != nil {

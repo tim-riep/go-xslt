@@ -133,6 +133,19 @@ func (r *standaloneResolver) decodeIn(b []byte, encoding string) (string, bool) 
 	return s, err == nil
 }
 
+// ParseText implements xpath.TextParser.
+func (r *standaloneResolver) ParseText(src, base string) (*xmltree.Node, bool, error) {
+	if !r.files.TextEntities() || fileuri.IsRemote(base) {
+		return nil, false, nil
+	}
+	dir := r.baseDir
+	if r.noDisk {
+		dir = ""
+	}
+	doc, err := xmltree.ParseWithBaseFS(src, fileuri.SourceDir(base, dir), r.files)
+	return doc, true, err
+}
+
 func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 	uri, net, known := r.located(uri)
 	if net {

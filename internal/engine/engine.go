@@ -10,12 +10,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/tim-riep/go-xslt/internal/catalog"
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/netfetch"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
@@ -60,6 +62,28 @@ type Security struct {
 	// network access. What their entries lead to may be read: the files they
 	// name, and everything in the directories of their rewrite entries.
 	Catalogs []string `json:"catalogs,omitempty"`
+	// FileSystem, when set, is read instead of the files of the operating system:
+	// an fstest.MapFS or an fs.FS of the program's own for documents kept in memory
+	// or a database, an embed.FS, a zip archive, or os.Root.FS. Everything a
+	// stylesheet, schema or document names is looked for there and nowhere else, and
+	// so are Catalogs and Request.Packages.
+	//
+	// Its root is the path "/" ("file:///" as a URI), and BaseDir, AllowedDirs,
+	// Catalogs and the file paths of a request (SourceURI, StylesheetURI) are
+	// slash-separated paths from there: "jobs/42" and "/jobs/42" are the same. What may
+	// be read is limited as ever, to BaseDir and AllowedDirs; without a BaseDir, or with
+	// AllowAllFiles, it is the whole file system.
+	//
+	// It has to be safe for concurrent use where the runs are concurrent, and its
+	// files are read anew by every run. What links in it lead to is its own affair:
+	// os.DirFS follows those that leave the directory, os.Root.FS does not.
+	FileSystem fs.FS `json:"-"`
+	// AllowParseXMLEntities lets the text given to fn:parse-xml name files: an
+	// external DTD and external entities, resolved against the static base URI
+	// (F&O 3.1 §14.7.1) and limited by this Security like every other file. Off by
+	// default, for such a text often comes from a message of somebody else. (Off, the
+	// DTD is passed over, and a reference to an external entity is the error FODC0006.)
+	AllowParseXMLEntities bool `json:"allowParseXMLEntities,omitempty"`
 }
 
 // FileGuard is the file guard for a run of s rooted at baseDir: reads are
@@ -71,12 +95,55 @@ type Security struct {
 func FileGuard(s Security, baseDir string) *fsaccess.Guard {
 	g := fsaccess.All()
 	if !s.AllowAllFiles {
-		g = fsaccess.New(append([]string{baseDir}, s.AllowedDirs...)...)
+		dirs := append([]string{baseDir}, s.AllowedDirs...)
+		if s.FileSystem != nil {
+			for i, d := range dirs {
+				if i == 0 || strings.TrimSpace(d) != "" {
+					dirs[i] = VirtualDir(s, d)
+				}
+			}
+		}
+		g = fsaccess.New(dirs...)
 	}
+	g = g.WithFileSystem(s.FileSystem)
 	if len(s.Catalogs) > 0 {
-		g = g.WithCatalog(catalog.Load(s.Catalogs))
+		names := s.Catalogs
+		if s.FileSystem != nil {
+			names = make([]string, len(s.Catalogs))
+			for i, n := range s.Catalogs {
+				names[i] = fsaccess.Place(fileuri.Local(strings.TrimSpace(n)))
+			}
+		}
+		g = g.WithCatalog(catalog.LoadFrom(names, g))
+	}
+	if s.AllowParseXMLEntities {
+		g = g.WithTextEntities()
 	}
 	return g.WithNetwork(s.fetcher())
+}
+
+// VirtualDir is the directory dir as the engine names it: of s.FileSystem, if there is
+// one ("" being its root), else dir as it is. A second call changes nothing.
+func VirtualDir(s Security, dir string) string {
+	if s.FileSystem == nil {
+		return dir
+	}
+	return fsaccess.Place(strings.TrimSpace(dir))
+}
+
+// virtualURI is VirtualDir for a SourceURI or StylesheetURI, which may be a URI or empty.
+func (s Security) virtualURI(uri string) string {
+	if u := strings.TrimSpace(uri); s.FileSystem != nil && u != "" && !fileuri.HasScheme(u) {
+		return fsaccess.Place(u)
+	}
+	return uri
+}
+
+// place puts the paths of req where s.FileSystem has them.
+func (req *Request) place() {
+	s := req.Security
+	req.BaseDir = VirtualDir(s, req.BaseDir)
+	req.SourceURI, req.StylesheetURI = s.virtualURI(req.SourceURI), s.virtualURI(req.StylesheetURI)
 }
 
 // guardUntil is FileGuard for a call that ends with ctx: so do its retrievals.
@@ -303,7 +370,11 @@ func compileOptions(ctx context.Context, req Request) xslt.CompileOptions {
 	feat := req.Features
 	var pkgs []xslt.PackageSource
 	for _, p := range req.Packages {
-		pkgs = append(pkgs, xslt.PackageSource{Name: p.Name, Version: p.Version, Path: p.Path})
+		path := p.Path
+		if req.Security.FileSystem != nil {
+			path = fsaccess.Place(path)
+		}
+		pkgs = append(pkgs, xslt.PackageSource{Name: p.Name, Version: p.Version, Path: path})
 	}
 	return xslt.CompileOptions{
 		Files:     guardUntil(ctx, req.Security, req.BaseDir),

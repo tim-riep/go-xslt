@@ -269,6 +269,9 @@ type Security struct {
 	AllowNetwork  bool     // allow http and https
 	AllowedHosts  []string // limit network access; ".example.com" admits subdomains
 	Catalogs      []string // XML catalogs: local files for URIs, schemas and DTDs
+
+	FileSystem            fs.FS // read instead of the disk
+	AllowParseXMLEntities bool  // fn:parse-xml reads the DTD and entities a text names
 }
 ```
 

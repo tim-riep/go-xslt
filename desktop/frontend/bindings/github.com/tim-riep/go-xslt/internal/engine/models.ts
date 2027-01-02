@@ -309,6 +309,15 @@ export interface Security {
      * name, and everything in the directories of their rewrite entries.
      */
     "catalogs"?: string[] | null;
+
+    /**
+     * AllowParseXMLEntities lets the text given to fn:parse-xml name files: an
+     * external DTD and external entities, resolved against the static base URI
+     * (F&O 3.1 §14.7.1) and limited by this Security like every other file. Off by
+     * default, for such a text often comes from a message of somebody else. (Off, the
+     * DTD is passed over, and a reference to an external entity is the error FODC0006.)
+     */
+    "allowParseXMLEntities"?: boolean;
 }
 
 /**

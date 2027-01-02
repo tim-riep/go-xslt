@@ -69,6 +69,11 @@ func ParseWithBase(src, baseDir string) (*Node, error) {
 	return parseRepairing(decodeBOM(src), baseDir, nil, nil, false, nil)
 }
 
+// ParseWithBaseFS is ParseWithBase with every read checked by files (nil: no check).
+func ParseWithBaseFS(src, baseDir string, files *fsaccess.Guard) (*Node, error) {
+	return parseRepairing(decodeBOM(src), baseDir, files, nil, false, nil)
+}
+
 // ParseLenient11 parses like Parse but bridges declared XML 1.1 documents to
 // Go's 1.0-4th-edition decoder with a pre-pass for C0 character references
 // (legal in 1.1 only), substituted with sentinels and restored in the parsed

@@ -51,7 +51,7 @@ indexes and remembered values, which must not change a single result.
 fetched for real (off by default, so a run never depends on the network).
 Results are summarised in `tools/qt3_results.txt` and `tools/qt3_byset.csv`.
 
-**Current: 99.7% pass** (22,419 of 22,478) of the applicable cases. Deliberately-unsupported
+**Current: 99.7% pass** (22,420 of 22,478) of the applicable cases. Deliberately-unsupported
 clusters (XQuery module loading, the optional Static Typing Feature, UCA
 `reorder`) are documented in
 `internal/xpath/UNSUPPORTED.md` and in the project root `CLAUDE.md`.

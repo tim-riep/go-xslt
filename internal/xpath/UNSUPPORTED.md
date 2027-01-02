@@ -13,9 +13,9 @@ reason in `docs/accepted-failures/qt3.md`.
 | Month and day names in languages other than English and German | English, marked `[Language: en]` | F&O 3.1 §9.8.4.8: allowed, languages are implementation-defined |
 | Numbers as words in languages other than English, German, French and Italian | English | F&O 3.1 §4.6.1: implementation-defined |
 | Calendars other than the Gregorian one | the Gregorian one, marked `[Calendar: AD]` | F&O 3.1 §9.8.4.8: implementation-defined |
-| External entities in the text given to `fn:parse-xml` | not read | F&O 3.1 §14.7.1: how the tree is built is implementation-defined |
+| External entities in the text given to `fn:parse-xml` | not read, unless the host allows it (`Security.AllowParseXMLEntities`) | F&O 3.1 §14.7.1: how the tree is built is implementation-defined |
 
-`fn:parse-xml` could read external entities in the directories that
-`engine.Security` opens, like a source document does. It does not, because the
-text it is given may come from anywhere: a message from outside could then name
-a file of the host.
+That `fn:parse-xml` reads no external DTD or entity by default is a matter of
+security: the text it is given may come from anywhere, and a message from
+outside could then name a file of the host. With the setting it reads those in
+the directories that `engine.Security` opens, as a source document does.

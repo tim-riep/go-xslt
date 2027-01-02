@@ -642,6 +642,19 @@ Desktop GUI (**run from `desktop/`**):
   host-supplied paths (`PackageSource`, `SchemaSource`, `Entry.SourceSchemas`)
   are trusted configuration and stay unguarded. Tests:
   `engine/filesecurity_test.go`, each with an allowed control.
+- **A file system of the host's** (`Security.FileSystem`, an `fs.FS`; internal/fsaccess/virtual.go):
+  the Guard reads from it instead of the disk, so a new read of a file goes through the Guard
+  (`ReadFile`, `ReadText`, `Open`, `ReadDir`; `ReadHost` for a file the host named itself), and
+  nothing else may ask the disk, not even os.Stat. Its root is "/"; paths are `fsaccess.Place`'s,
+  which every facade applies to BaseDir and the URIs of its request before anything else
+  (`VirtualDir`, `place`; a new field that holds a path does too), so that the rest of the engine
+  sees absolute paths like those of the disk. Whatever is kept between runs by the stamps of files
+  (nestedsheets.go, keptdocs.go, `pkgIdentity`, catalogs) is not kept when `Guard.Virtual()`. A
+  Guard is copied as a whole (`n := *g`), never field by field. `engine/filesystem_test.go`.
+- **fn:parse-xml reads no external DTD or entity** unless `Security.AllowParseXMLEntities`
+  (`Guard.WithTextEntities`; `xpath.TextParser`, an optional extension of the resolver, called
+  only for a text with a DOCTYPE): then relative to the static base URI, through the Guard.
+  The QT3 harness allows it (parse-xml-010). `TestParseXMLEntities`.
 - **XML catalogs** (`internal/catalog`, `Security.Catalogs`, `--catalog`): the Guard carries
   the catalogs (`WithCatalog`), so a place that turns a reference into a file or a network
   request asks `files.Locate(ref)` first (`LocateExternal` for a DTD or entity), before
@@ -3346,7 +3359,7 @@ Desktop GUI (**run from `desktop/`**):
     one — the typed value doesn't need to be *stored*, only computed when
     asked for); a handful of `XTTE1545`/`1555`/AVT-schema-awareness edge cases.
 - 🟢 **QT3/FOTS (XPath+XQuery) conformance** (`test/conformance/qt3_test.go`,
-  `TestQT3`): **99.7% (22,419/22,478 applicable), 59 fails**.
+  `TestQT3`): **99.7% (22,420/22,478 applicable), 58 fails**.
   - **Harness philosophy**: this engine is a real XP31 processor (also
     embedding a real XT30 one), not an XQuery processor — the **only**
     category-level exclusion is a spec dependency this declared identity

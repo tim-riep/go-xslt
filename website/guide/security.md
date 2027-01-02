@@ -14,6 +14,7 @@ the limits, never the input.
 | | Default | To widen |
 |---|---|---|
 | **Local files** | Only files under `BaseDir` and its subdirectories. Without `BaseDir`, no file is read at all. | `AllowedDirs` adds directories; `AllowAllFiles: true` lifts the limit. |
+| **Files named in a text given to `fn:parse-xml`** | Not read. | `AllowParseXMLEntities: true`, within the same directories. |
 | **Network** (`http`, `https`) | Off. Such a URI is treated as an unavailable resource. | `AllowNetwork: true`; `AllowedHosts` limits it to certain hosts. |
 
 The settings are in the `Security` field of `engine.Request`,
@@ -89,6 +90,55 @@ points outside it is refused.
 
 To the stylesheet, a refused file looks like a missing one:
 `doc-available()` returns false, and `fn:unparsed-text` raises `FOUT1170`.
+
+### Texts given to fn:parse-xml
+
+The text given to `fn:parse-xml` often comes from somebody else, in a field of a
+message for example. The external DTD and the external entities it names are
+therefore not read, not even those under `BaseDir`: the DTD is passed over, and a
+reference to an external entity is the error `FODC0006`. To have them read:
+
+```go
+Security: engine.Security{AllowParseXMLEntities: true},
+```
+
+They are then resolved against the static base URI, as F&O 3.1 §14.7.1 says, and may
+be read under the same rules as every other file: under `BaseDir` and `AllowedDirs`,
+or from the [file system](#a-file-system-of-your-own) you supply.
+
+## A file system of your own
+
+`Security.FileSystem` takes an [`fs.FS`](https://pkg.go.dev/io/fs#FS). Everything a
+stylesheet, a schema or a document names is then looked for in it, and nothing is read
+from the disk any more. So a job can keep its files in memory, in a database, in a zip
+archive or in the binary itself:
+
+```go
+files := fstest.MapFS{ // or an embed.FS, a *zip.Reader, a type of your own
+	"jobs/42/lib/common.xsl": {Data: common},
+	"jobs/42/prices.xml":     {Data: prices},
+	"shared/codes.xml":       {Data: codes},
+}
+res := engine.Transform(engine.Request{
+	Stylesheet: src, // may say <xsl:import href="lib/common.xsl"/>, doc('prices.xml')
+	Source:     xml,
+	BaseDir:    "jobs/42",
+	Security:   engine.Security{FileSystem: files, AllowedDirs: []string{"shared"}},
+})
+```
+
+- The root of the file system is the path `/`, or `file:///` as a URI. `BaseDir`,
+  `AllowedDirs`, `Catalogs`, the paths in `Packages`, `SourceURI` and `StylesheetURI`
+  are paths in it, written with slashes; `jobs/42` and `/jobs/42` are the same.
+- `BaseDir` and `AllowedDirs` limit what may be read, as on the disk. Without a
+  `BaseDir`, or with `AllowAllFiles`, it is the whole file system.
+- It works for transformations, XPath, validation and the schema model alike. A
+  compiled `Stylesheet` keeps it for its runs, unless a run brings its own; a compiled
+  `Schema` keeps it for the documents an instance names.
+- Every run reads its files anew. Concurrent runs read it concurrently.
+- Links are the affair of the file system. To read one directory of the disk and nothing
+  a link in it leads to, take `FS()` of an [`os.Root`](https://pkg.go.dev/os#Root);
+  `os.DirFS` follows links out of the directory.
 
 ## Network
 
@@ -203,6 +253,7 @@ memory limit, run the transformation in a separate process (for example the
 
 - Give each run its own `BaseDir` holding only what it may read, and no
   `AllowedDirs` beyond that.
+- Leave `AllowParseXMLEntities` off.
 - Leave `AllowNetwork` off, or restrict it with `AllowedHosts`.
 - Set `Limits` to what your workload needs, and give every run a context
   with a deadline.
