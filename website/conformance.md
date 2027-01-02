@@ -18,6 +18,9 @@ Measured on 2026-12-29 against the suite commits `fddf1cf9` (xslt30-test), `201a
 All basic cases written for XSLT 1.0 pass; the four that fail
 need the network, XInclude or a date that has gone by.
 
+The QT3 run switches on [`AllowParseXMLEntities`](/guide/security#texts-given-to-fn-parse-xml),
+which is off by default: one case (`parse-xml-010`) needs it.
+
 ## Every failure is documented
 
 Each case that fails is listed with its reason in
