@@ -47,7 +47,7 @@ func formatDTArgs(c *Context, a []Object) (Object, error) {
 	} else if c != nil {
 		lang = c.DefaultLanguage
 	}
-	if lang != "" && !cldr.IsEnglish(lang) {
+	if lang != "" && lang != "en" && !cldr.IsEnglish(lang) {
 		opts.setLanguage(lang)
 	}
 	if len(a) > 3 && !numIsEmpty(a[3]) {
@@ -518,8 +518,8 @@ func applyNameModifier(name, mod, lang string) string {
 	}
 	switch {
 	case strings.HasPrefix(mod, "Nn"):
-		if strings.Contains(name, " II") || strings.HasSuffix(name, " I") {
-			return name // a number in the name of a month of some calendars
+		if titleCaseAlready(name) || strings.Contains(name, " II") || strings.HasSuffix(name, " I") {
+			return name // (or a number in the name of a month of some calendars)
 		}
 		return titleCaseWords(name)
 	case strings.HasPrefix(mod, "N"):

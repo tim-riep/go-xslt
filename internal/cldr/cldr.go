@@ -110,6 +110,9 @@ func baseOf(tag string) string {
 
 // IsEnglish reports whether a tag is one of English, or none.
 func IsEnglish(tag string) bool {
+	if tag == "en" {
+		return true
+	}
 	b := baseOf(tag)
 	return b == "en" || b == ""
 }
