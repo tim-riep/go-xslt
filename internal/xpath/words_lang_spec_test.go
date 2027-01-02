@@ -47,8 +47,8 @@ func TestWordsLangFormatInteger(t *testing.T) {
 	})
 }
 
-// TestWordsLangSpellNumber checks SpellNumber's contract: native spellout for
-// de/fr/it below 10^12, ok == false otherwise.
+// TestWordsLangSpellNumber checks SpellNumber's contract: the words of a
+// language, ok == false for English and a language without any.
 func TestWordsLangSpellNumber(t *testing.T) {
 	for _, c := range []struct {
 		n       int64
@@ -62,10 +62,11 @@ func TestWordsLangSpellNumber(t *testing.T) {
 		{-21, "w", false, "de_CH", "-einundzwanzig", true},
 		{1, "w", true, "it", "primo", true},
 		{1, "Ww", false, "fr", "Un", true},
-		{21, "w", false, "sv", "", false},
+		{21, "w", false, "sv", "tjugoett", true},
+		{21, "w", false, "xib", "", false},
 		{21, "w", false, "", "", false},
-		{1_000_000_000_000, "w", false, "de", "", false},
-		{-1_000_000_000_000, "w", false, "fr", "", false},
+		{1_000_000_000_000, "w", false, "de", "eine Billion", true},
+		{-1_000_000_000_000, "w", false, "fr", "-un billion", true},
 	} {
 		got, ok := SpellNumber(c.n, c.token, c.ordinal, c.lang, "")
 		if got != c.want || ok != c.ok {

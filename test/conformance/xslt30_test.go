@@ -25,6 +25,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/netfetch"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -821,7 +822,7 @@ func runXSLTCase(tc xsltCase, set xsltSet, dir string, cache *ssCache) (string, 
 	ss, cerr := cache.get(filepath.Join(dir, ssFile), embedded, staticParams, pkgs, hostSchemas)
 
 	srcXML, srcSelect, srcURI, srcValidation := "", "", "", ""
-	srcStreaming := false
+	srcStreaming, srcIncludes := false, false
 	hasExplicitPrimary := false
 	for _, s := range env.Sources {
 		if s.Role == "." {
@@ -853,6 +854,7 @@ func runXSLTCase(tc xsltCase, set xsltSet, dir string, cache *ssCache) (string, 
 		// through. Gated on the streaming knob below so the default run is
 		// untouched by construction.
 		srcStreaming = strings.TrimSpace(s.Streaming) == "true" || strings.TrimSpace(s.Streaming) == "yes"
+		srcIncludes = strings.TrimSpace(s.XInclude) == "true"
 		if strings.TrimSpace(s.Content) != "" {
 			srcXML = s.Content
 			// @select on a source that also supplies the document itself picks
@@ -908,6 +910,9 @@ func runXSLTCase(tc xsltCase, set xsltSet, dir string, cache *ssCache) (string, 
 	// as well as regression-prone. "skip" is neither strict nor lax and so
 	// passes through as no validation, exactly as the enumeration intends.
 	e := xslt.Entry{Params: map[string]string{}, SourceURI: srcURI}
+	if srcIncludes {
+		e.Files = fsaccess.All().WithXInclude()
+	}
 	// XSLT30_NETWORK=1 lets the cases that read live web pages
 	// (unparsed-text-2002/2003) go online. Off by default: a run must not
 	// depend on the network, and those pages change (see CLAUDE.md).

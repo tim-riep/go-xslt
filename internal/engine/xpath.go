@@ -175,6 +175,7 @@ func EvalXPathContext(ctx context.Context, req XPathRequest) (res XPathResult) {
 }
 
 func runXPath(cctx context.Context, req XPathRequest) XPathResult {
+	req.BaseDir, req.SourceURI = VirtualDir(req.Security, req.BaseDir), req.Security.virtualURI(req.SourceURI)
 	var names xpath.NameUses
 	parsed, err := xpath.ParseNames(req.Expression, nil, &names)
 	if err != nil {
@@ -202,7 +203,11 @@ func runXPath(cctx context.Context, req XPathRequest) XPathResult {
 		// so a DOCTYPE's external SYSTEM subset is read, as for the source of a
 		// transformation.
 		mem = xmltree.NewParseMemory()
-		doc, perr := xmltree.ParseIn(mem, req.Source, fileuri.SourceDir(req.SourceURI, req.BaseDir), guardUntil(cctx, req.Security, req.BaseDir), nil)
+		files := guardUntil(cctx, req.Security, req.BaseDir)
+		doc, perr := xmltree.ParseIn(mem, req.Source, fileuri.SourceDir(req.SourceURI, req.BaseDir), files, nil)
+		if perr == nil {
+			perr = xmltree.Include(doc, req.Source, sourceURIOf(req.SourceURI), req.BaseDir, files)
+		}
 		if perr != nil {
 			d := xpathDiag("parse", perr)
 			if pe, ok := perr.(*xmltree.ParseError); ok {

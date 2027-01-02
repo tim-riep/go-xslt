@@ -101,11 +101,23 @@ the first item of a sequence, and comparisons, arithmetic and conversions
 follow XPath 1.0 (`'x' + 1` is `NaN`, not an error). Without the feature, a
 `version="1.0"` stylesheet runs under XSLT 3.0 rules.
 
+## EXSLT
+
+Of [EXSLT](https://exslt.org), which many stylesheets for XSLT 1.0 rely on, the two
+parts of the namespace `http://exslt.org/common` that XSLT 2.0 replaced are there:
+
+- `exsl:node-set($x)` returns nodes as they are and makes a text node of any other
+  value. In XSLT 3.0 a variable with a tree is a node without it.
+- `exsl:document` writes a further result document, like `xsl:result-document`. Its
+  namespace must be listed in `extension-element-prefixes`.
+
+`function-available()` and `element-available()` say so.
+
+XInclude in documents is there too, [if you allow it](/guide/security#xinclude).
+
 ## Not implemented
 
-- `exsl:node-set` and other EXSLT extensions. They are not part of a W3C
-  specification, and XSLT 3.0 does not need them.
-- XInclude.
+- EXSLT beyond the function `exsl:node-set` and the element `exsl:document`.
 - XPath's optional static typing feature.
 
 ## System properties

@@ -65,13 +65,51 @@ standalone XPath expression.
 
 ## Locale support
 
-`format-date`, `format-time` and `format-dateTime` know English and German
-month and day names. `format-integer` spells out numbers in English, German,
-French and Italian, as cardinal and ordinal words.
+The data for other languages than English come from the
+[Unicode CLDR](https://cldr.unicode.org) and are part of the engine.
+
+### Dates
+
+`format-date`, `format-time` and `format-dateTime` have the names of months, days
+and eras, and am and pm, in 107 languages. A month is in the case that the language
+wants beside a day (`5 stycznia`) or without one (`styczeń`).
+
+```xpath
+format-date(xs:date('2024-02-01'), '[Fn] [D1o] [Mn]', 'fr', (), ())        (: jeudi 1er février :)
+format-date(xs:date('2024-10-03'), '[D] [MNn] [Y]', 'en', 'AM', ())        (: 1 Tishri 5785 :)
+```
+
+The fourth argument selects a calendar:
+
+| Designator | Calendar |
+|---|---|
+| `AD`, `CE`, `ISO` | Gregorian |
+| `OS` | Julian (Old Style) |
+| `AM` | Hebrew |
+| `AH` | Islamic, by the arithmetical rule (not by observation) |
+| `AP`, `SH` | Persian solar |
+| `SE` | Indian national |
+| `EE` | Ethiopic |
+| `BE` | Buddhist (Thailand) |
+| `JE` | Japanese eras, from Meiji on |
+
+Any other calendar that the specification names gives the Gregorian date with
+`[Calendar: AD]` before it, and a language without names the English ones with
+`[Language: en]` before them.
+
+### Numbers as words
+
+`format-integer` and `xsl:number` write numbers in words in English and 87 other
+languages, and ordinal numbers in words or digits (`1er`, `2.`, `第2`). For a few
+languages the CLDR has no ordinal words; they get the cardinal ones. The modifier picks a
+form: `w;o(-ie)` the one that ends so, `w;o(%spellout-ordinal-feminine)` the rule of that
+name in the CLDR.
+
+### Collations
 
 Collations follow the Unicode Collation Algorithm through `golang.org/x/text`,
-including `caseFirst`, `caseLevel`, `backwards` and `numeric`. The `reorder`
-parameter is not supported.
+including `caseFirst`, `caseLevel`, `backwards`, `numeric` and `reorder`:
+`…/UCA?lang=en;reorder=Cyrl,Latn` sorts Cyrillic before Latin letters.
 
 ## Regular expressions
 

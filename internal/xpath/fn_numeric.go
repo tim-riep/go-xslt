@@ -1606,6 +1606,15 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 	// Sequences keyed by a single letter token (Roman / alphabetic / words) only
 	// make sense for values that fit an int64 and are non-zero; otherwise fall
 	// back to decimal.
+	// $lang, or the dynamic default language, for words and ordinal numbers.
+	lang := func() string {
+		if len(a) > 2 && !numIsEmpty(a[2]) {
+			return ToString(a[2])
+		} else if c != nil {
+			return c.DefaultLanguage
+		}
+		return ""
+	}
 	switch primary {
 	case "I", "i":
 		if fits && n64 > 0 && n64 < 5000 {
@@ -1617,16 +1626,7 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 		}
 	case "w", "W", "Ww":
 		if fits {
-			// $lang (or the dynamic default language) picks the spellout:
-			// German, French and Italian are native, any other language is
-			// English.
-			lang := ""
-			if len(a) > 2 && !numIsEmpty(a[2]) {
-				lang = ToString(a[2])
-			} else if c != nil {
-				lang = c.DefaultLanguage
-			}
-			return strResult(c, sign+numberWordsLang(n64, primary, ordinal, lang, variant)), nil
+			return strResult(c, sign+numberWordsLang(n64, primary, ordinal, lang(), variant)), nil
 		}
 	}
 
@@ -1647,7 +1647,7 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 		}
 		out := dp.render(digits)
 		if ordinal && fits {
-			out += ordinalSuffix(n64)
+			out = ordinalDigits(out, n64, lang(), variant)
 		}
 		return strResult(c, sign+out), nil
 	}
@@ -1660,7 +1660,7 @@ func numFormatInteger(c *Context, a []Object) (Object, error) {
 	// '#a' → 1500000, '()Ww;o' → 1234th; format-integer-026/038).
 	out := digitsOf()
 	if ordinal && fits {
-		out += ordinalSuffix(n64)
+		out = ordinalDigits(out, n64, lang(), variant)
 	}
 	return strResult(c, sign+out), nil
 }

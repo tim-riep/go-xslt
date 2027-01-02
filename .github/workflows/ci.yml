@@ -87,7 +87,7 @@ jobs:
     # One source of truth for third-party licenses (scripts/licenses): fails
     # when a dependency that ships is not documented, has no recognisable or
     # an unlisted license, or when NOTICE, THIRD-PARTY-LICENSES.md and
-    # desktop/licenses are stale. The Go side only needs `go list` (no cgo,
+    # licenses are stale. The Go side only needs `go list` (no cgo,
     # GTK or pkg-config); the npm side reads the license files in node_modules.
     name: Licenses (documented and up to date)
     runs-on: ubuntu-latest

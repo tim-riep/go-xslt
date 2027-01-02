@@ -116,7 +116,7 @@ func (c *compiler) checkNames(el *xmltree.Node) error {
 					if (u.Local != "original" || !overridesFunction(el)) && !inForwardsCompatScope(el) && !inBackwardsCompatScope(el) {
 						return errAt(el, "err:XPST0017: there is no function %s() with %d arguments (xsl:original is one within an xsl:function in an xsl:override)", u, u.Arity)
 					}
-				} else {
+				} else if !hostExtension(uri, u.Local, u.Arity) {
 					c.openNames = append(c.openNames, openName{el, uri, u})
 				}
 				continue

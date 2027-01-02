@@ -70,7 +70,7 @@ func TestStampedCachesSeeChangedFiles(t *testing.T) {
 	for _, name := range []string{"urn:a", "urn:bb", "urn:ccc"} {
 		write(name)
 		for range 2 {
-			if got, _, ok := pkgIdentity(p); !ok || got != name {
+			if got, _, ok := pkgIdentity(nil, p); !ok || got != name {
 				t.Fatalf("package identity %q, want %q", got, name)
 			}
 		}

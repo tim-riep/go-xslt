@@ -230,6 +230,9 @@ func (r *fileResolver) resolveNetDoc(key string) (*xmltree.Node, bool) {
 		return nil, false
 	}
 	doc, err := xmltree.ParseLenient11WithBaseStripSpace(string(resp.Body), "", r.stripHook())
+	if err == nil {
+		err = xmltree.Include(doc, string(resp.Body), key, "", r.files)
+	}
 	if r.why = err; err == nil && !hasDocumentElement(doc) {
 		r.why = errNoRoot
 	}
@@ -240,6 +243,15 @@ func (r *fileResolver) resolveNetDoc(key string) (*xmltree.Node, bool) {
 	doc.SetBase(key)
 	r.docs[key] = doc
 	return doc, true
+}
+
+// ParseText implements xpath.TextParser.
+func (r *fileResolver) ParseText(src, base string) (*xmltree.Node, bool, error) {
+	if !r.files.TextEntities() || fileuri.IsRemote(base) {
+		return nil, false, nil
+	}
+	doc, err := xmltree.ParseWithBaseFS(src, fileuri.SourceDir(base, r.baseDir), r.files)
+	return doc, true, err
 }
 
 func (r *fileResolver) stripHook() xmltree.StripSpaceHook {
@@ -278,7 +290,7 @@ func (r *fileResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 	if d, ok := r.docs[p]; ok {
 		return d, true
 	}
-	if r.ss != nil && !r.ss.feat.SchemaAware { // (which writes types into the tree)
+	if r.ss != nil && !r.ss.feat.SchemaAware && !r.files.Virtual() { // (which writes types into the tree)
 		return r.ss.kept.resolve(r, p)
 	}
 	return r.readDoc(p, r.files)
@@ -306,6 +318,9 @@ func (r *fileResolver) readDoc(p string, files *fsaccess.Guard) (*xmltree.Node, 
 	// input (document-1502), so this parse gets the same early skip
 	// transformEntryInto's own source-document parse does.
 	doc, err := xmltree.ParseLenient11WithBaseStripSpaceFS(text, filepath.Dir(p), files, r.stripHook())
+	if err == nil {
+		err = xmltree.Include(doc, text, fileuri.EscapedFromPath(p), "", files)
+	}
 	if r.why = err; err == nil && !hasDocumentElement(doc) {
 		r.why = errNoRoot
 	}
@@ -355,6 +370,9 @@ type streamResolver interface {
 // a hollow tree with the identity of a real one. A stylesheet that wants both
 // must read the document twice, which is exactly what it is asking for.
 func (r *fileResolver) ResolveStream(uri string) (io.ReadCloser, bool) {
+	if r.files.Includes() {
+		return nil, false // what is included is known only when the document has been read
+	}
 	if r.main != nil {
 		r = r.main
 	}

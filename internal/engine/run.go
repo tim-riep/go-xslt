@@ -29,6 +29,7 @@ func panicDiag(r any, phase, what string) Diagnostic {
 
 // run compiles the stylesheet and executes the transformation.
 func run(ctx context.Context, req Request) Result {
+	req.place()
 	values, d := checkParamExprs(ctx, req.ParamExprs)
 	if len(d) > 0 {
 		return Result{Diagnostics: d}

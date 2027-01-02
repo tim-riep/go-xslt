@@ -523,6 +523,14 @@ func WhyMissing(r ResourceResolver) string {
 	return ""
 }
 
+// TextParser is the optional extension of a ResourceResolver that reads the external
+// DTD and entities a text given to fn:parse-xml names, by references relative to base,
+// the static base URI (F&O 3.1 §14.7.1). done is false where the host does not allow it:
+// then nothing was read.
+type TextParser interface {
+	ParseText(src, base string) (doc *xmltree.Node, done bool, err error)
+}
+
 // SchemaTypeResolver answers schema-type derivation questions a schema-aware
 // caller supplies via Context.SchemaTypes — the injected hook that lets
 // element(name,type)/instance-of/etc. do DERIVATION-aware matching ("is this

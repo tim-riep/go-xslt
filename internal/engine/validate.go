@@ -73,6 +73,7 @@ func Validate(req ValidateRequest) ValidateResult {
 func ValidateContext(ctx context.Context, req ValidateRequest) (res ValidateResult) {
 	start := time.Now()
 	defer finishValidate(&res, start)
+	req.BaseDir = VirtualDir(req.Security, req.BaseDir)
 	s, err := compileSchema(ctx, req)
 	if ctx.Err() != nil { // (a document that is not retrieved may count for nothing)
 		return failedValidate(fmt.Errorf("validation stopped: %w", ctx.Err()))
@@ -164,6 +165,7 @@ func CompileSchemaContext(ctx context.Context, req ValidateRequest) (schema *Sch
 			diags = []Diagnostic{panicDiag(r, "compile", "internal schema compiler error: ")}
 		}
 	}()
+	req.BaseDir = VirtualDir(req.Security, req.BaseDir)
 	s, err := compileSchema(ctx, req)
 	if ctx.Err() != nil { // (a document that is not retrieved may count for nothing)
 		return nil, []Diagnostic{{Severity: SeverityError, Phase: "compile", Message: "compiling the schema stopped: " + ctx.Err().Error()}}

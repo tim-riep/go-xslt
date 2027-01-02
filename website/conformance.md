@@ -10,13 +10,16 @@ Measured on 2026-12-29 against the suite commits `fddf1cf9` (xslt30-test), `201a
 | Suite | Source | Pass rate |
 |---|---|---|
 | XSLT 3.0, basic processor | [w3c/xslt30-test](https://github.com/w3c/xslt30-test) | **99.9%** (8,643 of 8,647) |
-| XSLT 3.0 with streaming, schema-awareness and backwards compatibility | same | **99.9%** (12,302 of 12,317) |
-| XPath 3.1 and F&O 3.1 (QT3) | [w3c/qt3tests](https://github.com/w3c/qt3tests) | **99.7%** (22,419 of 22,478) |
+| XSLT 3.0 with streaming, schema-awareness and backwards compatibility | same | **99.9%** (12,304 of 12,317) |
+| XPath 3.1 and F&O 3.1 (QT3) | [w3c/qt3tests](https://github.com/w3c/qt3tests) | **99.7%** (22,420 of 22,478) |
 | XSD 1.0 | [w3c/xsdtests](https://github.com/w3c/xsdtests) | **99.99%** (39,399 of 39,401) |
 | XSD 1.1 | same | **99.99%** (41,550 of 41,553) |
 
 All basic cases written for XSLT 1.0 pass; the four that fail
-need the network, XInclude or a date that has gone by.
+need the network or a date that has gone by, or contradict XInclude (`base-uri-052`).
+
+The QT3 run switches on [`AllowParseXMLEntities`](/guide/security#texts-given-to-fn-parse-xml),
+which is off by default: one case (`parse-xml-010`) needs it.
 
 ## Every failure is documented
 
@@ -31,7 +34,7 @@ The remaining failures fall into a few groups:
 - cases that contradict the W3C text or another case of the same suite, each
   with the paragraph it contradicts
 - features outside the scope of the engine: XQuery modules, XPath's optional
-  static typing, UCA `reorder`, XInclude
+  static typing
 - a few edge cases whose fix would cost far more than it is worth, each with
   its reason
 

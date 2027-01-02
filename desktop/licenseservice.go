@@ -1,10 +1,10 @@
 package main
 
-import "github.com/tim-riep/go-xslt/desktop/licenses"
+import "github.com/tim-riep/go-xslt/licenses"
 
 // LicenseService exposes this project's own license and every bundled
 // third-party dependency's license text to the frontend, for a visible
-// "Licenses" view. See desktop/licenses/licenses.go for what's included and
+// "Licenses" view. See licenses/licenses.go for what's included and
 // how to update it after a dependency change.
 type LicenseService struct{}
 

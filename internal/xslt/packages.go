@@ -2,13 +2,13 @@ package xslt
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
@@ -300,7 +300,10 @@ const defaultPackageVersion = "1.0"
 // pkgIdentity reads a package module's own xsl:package/@name and
 // @package-version, for a host registration that gave only the file. Parsing
 // is cheap relative to the compile that follows and the result is cached.
-func pkgIdentity(path string) (name, version string, ok bool) {
+func pkgIdentity(files *fsaccess.Guard, path string) (name, version string, ok bool) {
+	if files.Virtual() {
+		return readPkgIdentity(files, path)
+	}
 	stamp := fileStamps([]string{path})
 	pkgIdentityMu.Lock()
 	if id, hit := pkgIdentityCache[path]; hit && id.stamp == stamp {
@@ -308,7 +311,7 @@ func pkgIdentity(path string) (name, version string, ok bool) {
 		return id.name, id.version, id.ok
 	}
 	pkgIdentityMu.Unlock()
-	name, version, ok = readPkgIdentity(path)
+	name, version, ok = readPkgIdentity(nil, path)
 	pkgIdentityMu.Lock()
 	pkgIdentityCache[path] = pkgIdent{name, version, ok, stamp}
 	pkgIdentityMu.Unlock()
@@ -326,12 +329,12 @@ var (
 	pkgIdentityCache = map[string]pkgIdent{}
 )
 
-func readPkgIdentity(path string) (string, string, bool) {
-	data, err := os.ReadFile(path)
+func readPkgIdentity(files *fsaccess.Guard, path string) (string, string, bool) {
+	data, err := files.ReadHost(path)
 	if err != nil {
 		return "", "", false
 	}
-	doc, err := xmltree.ParseLenient11WithBase(string(data), filepath.Dir(path))
+	doc, err := xmltree.ParseLenient11WithBaseFS(string(data), filepath.Dir(path), files)
 	if err != nil {
 		return "", "", false
 	}
@@ -349,12 +352,12 @@ func readPkgIdentity(path string) (string, string, bool) {
 // processor's declared package-version-resolution policy. Failing to locate
 // any package is XTSE3000.
 func (c *compiler) resolvePackage(name, verSpec string) (PackageSource, error) {
-	return resolvePackageIn(c.packages, name, verSpec)
+	return resolvePackageIn(c.files, c.packages, name, verSpec)
 }
 
 // resolvePackageIn is resolvePackage over an explicit registry, for callers
 // that have no compiler (fn:transform's package-based invocation).
-func resolvePackageIn(registry []PackageSource, name, verSpec string) (PackageSource, error) {
+func resolvePackageIn(files *fsaccess.Guard, registry []PackageSource, name, verSpec string) (PackageSource, error) {
 	ranges, err := parsePkgRanges(verSpec)
 	if err != nil {
 		return PackageSource{}, err
@@ -369,7 +372,7 @@ func resolvePackageIn(registry []PackageSource, name, verSpec string) (PackageSo
 			// The host named only the FILE (the catalog's <package file="..."/>
 			// form): the package's identity is whatever its own xsl:package
 			// element declares.
-			if n, v, ok := pkgIdentity(p.Path); ok {
+			if n, v, ok := pkgIdentity(files, p.Path); ok {
 				if p.Name == "" {
 					p.Name = n
 				}
@@ -398,7 +401,7 @@ func resolvePackageIn(registry []PackageSource, name, verSpec string) (PackageSo
 	if len(cands) == 0 {
 		// Perhaps it is one of those that say nothing of themselves.
 		for _, p := range registry {
-			if _, _, ok := pkgIdentity(p.Path); !ok && (p.Name == "" || p.Name == name) {
+			if _, _, ok := pkgIdentity(files, p.Path); !ok && (p.Name == "" || p.Name == name) {
 				return PackageSource{}, fmt.Errorf("err:XTSE3000: no package named %q with version matching %q is available; no xsl:package can be read from %s", name, verSpec, p.Path)
 			}
 		}

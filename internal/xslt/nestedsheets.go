@@ -70,7 +70,7 @@ func (host *xfHost) compile(src, selfPath string, statics map[string]string, cac
 	if host.budget != nil {
 		o.Context = host.budget.ctx
 	}
-	if !cache || host.nested == nil || readsClock([]byte(src)) {
+	if !cache || host.files.Virtual() || host.nested == nil || readsClock([]byte(src)) {
 		return compileModule(src, fileuri.Dir(selfPath), selfPath, statics, host.packages, nil, o)
 	}
 	key := ""

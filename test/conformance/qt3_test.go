@@ -32,6 +32,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/netfetch"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 	"github.com/tim-riep/go-xslt/internal/xpath"
@@ -114,7 +115,9 @@ type fotsSource struct {
 	// host is asked to supply this document as a STREAMED input. Read only by
 	// the XSLT harness (see xsltSourceStreamed); the QT3 catalog never sets it.
 	Streaming string `xml:"streaming,attr"`
-	Content   string `xml:"content"` // inline source content (XSLT tests)
+	// XInclude asks for the document to be read with its inclusions done.
+	XInclude string `xml:"xinclude,attr"`
+	Content  string `xml:"content"` // inline source content (XSLT tests)
 	// DefinesStylesheet is the xslt30-test catalog's <source
 	// defines-stylesheet="true"/>: the source embeds the stylesheet itself,
 	// named by its xml-stylesheet processing instruction.
@@ -1020,6 +1023,12 @@ func newFotsResolver(env fotsEnv) *fotsResolver {
 		r.collections[col.URI] = paths
 	}
 	return r
+}
+
+// ParseText implements xpath.TextParser: what Security.AllowParseXMLEntities allows.
+func (r *fotsResolver) ParseText(src, base string) (*xmltree.Node, bool, error) {
+	doc, err := xmltree.ParseWithBase(src, fileuri.SourceDir(base, r.base))
+	return doc, true, err
 }
 
 // ResolveCollection implements xpath.CollectionResolver over the

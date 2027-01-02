@@ -285,7 +285,16 @@ func fnParseXML(c *Context, a []Object) (Object, error) {
 	if len(Items(in)) == 0 {
 		return emptySeq, nil
 	}
-	doc, err := xmltree.Parse(xmltree.Decoded(ToString(in)))
+	src := xmltree.Decoded(ToString(in))
+	var doc *xmltree.Node
+	var err error
+	done := false
+	if tp, ok := c.Resolver.(TextParser); ok && strings.Contains(src, "<!DOCTYPE") {
+		doc, done, err = tp.ParseText(src, c.StaticBase())
+	}
+	if !done {
+		doc, err = xmltree.Parse(src)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("err:FODC0006: not a well-formed document: %v", xmltree.Placed(err))
 	}

@@ -52,5 +52,6 @@ var entries = []Entry{
 	{Name: "style-mod", Version: "4.1.3", License: "MIT", Kind: "npm", URL: "https://github.com/marijnh/style-mod", path: "npm/style-mod/LICENSE"},
 	{Name: "w3c-keyname", Version: "2.2.8", License: "MIT", Kind: "npm", URL: "https://github.com/marijnh/w3c-keyname#readme", path: "npm/w3c-keyname/LICENSE"},
 	{Name: "Inter", Version: "", License: "OFL-1.1", Kind: "font", URL: "https://rsms.me/inter/", path: "fonts/Inter/LICENSE.txt"},
+	{Name: "Unicode CLDR (names of months, days, eras and calendars, numbers in words)", Version: "49.1.0", License: "Unicode-3.0", Kind: "data", URL: "https://github.com/unicode-org/cldr-json", path: "data/cldr/LICENSE"},
 	{Name: "Unicode Character Database (Blocks-15.0.0.txt)", Version: "15.0.0", License: "Unicode-3.0", Kind: "data", URL: "https://www.unicode.org/Public/15.0.0/ucd/Blocks.txt", path: "data/unicode/LICENSE"},
 }

@@ -3,6 +3,7 @@ package xpath
 import (
 	"strings"
 
+	"github.com/tim-riep/go-xslt/internal/cldr"
 	"github.com/tim-riep/go-xslt/internal/xmltree"
 )
 
@@ -31,7 +32,7 @@ type wordLang struct {
 }
 
 // wordLangFor returns the spellout for a language tag ("de", "fr-CA", ...), or
-// nil when that language is not implemented.
+// nil when that language is not written here.
 func wordLangFor(tag string) *wordLang {
 	base, _, _ := strings.Cut(strings.ToLower(xmltree.TrimSpace(tag)), "-")
 	base, _, _ = strings.Cut(base, "_")
@@ -46,23 +47,39 @@ func wordLangFor(tag string) *wordLang {
 	return nil
 }
 
-// numberWordsLang is numberWords for a requested language: the three languages
-// above are spelled natively, anything else (and numbers beyond their range)
-// takes the English path.
+// numberWordsLang is numberWords for a requested language: the three languages above are
+// spelled here, others by the rules of the CLDR (package cldr), and anything else, and
+// numbers beyond their range, in English.
 func numberWordsLang(n int64, token string, ordinal bool, lang, variant string) string {
-	wl := wordLangFor(lang)
+	if w, ok := SpellNumber(n, token, ordinal, lang, variant); ok {
+		return w
+	}
+	return numberWords(n, token, ordinal)
+}
+
+// SpellNumber spells n out in words in a language other than English, for xsl:number's word
+// tokens too. token is "w", "W" or "Ww"; variant is the ordinal variant ("-er",
+// "%spellout-ordinal-feminine", or "" for the default). ok is false for English, for a
+// language without words here and for numbers beyond the spellout's range.
+func SpellNumber(n int64, token string, ordinal bool, lang, variant string) (w string, ok bool) {
 	abs := n
 	if abs < 0 {
 		abs = -abs
 	}
-	if wl == nil || abs >= wordsLangMax {
-		return numberWords(n, token, ordinal)
+	if abs < 0 { // (the smallest integer)
+		return "", false
 	}
-	var w string
-	if ordinal {
-		w = wl.ordinal(abs, variant)
-	} else {
-		w = wl.cardinal(abs)
+	if wl := wordLangFor(lang); wl != nil && abs < wordsLangMax {
+		if ordinal {
+			w = wl.ordinal(abs, variant)
+		} else {
+			w = wl.cardinal(abs)
+		}
+	} else if w, ok = cldr.Spell(lang, abs, ordinal, variant); !ok {
+		return "", false
+	}
+	if token != "w" && dottedI(lang) {
+		w = dotI(w, token == "W")
 	}
 	switch token {
 	case "W":
@@ -71,25 +88,28 @@ func numberWordsLang(n int64, token string, ordinal bool, lang, variant string) 
 		w = titleCaseWords(w)
 	}
 	if n < 0 {
-		return "-" + w
+		return "-" + w, true
 	}
-	return w
+	return w, true
 }
 
-// SpellNumber spells n out in words in a natively implemented language other
-// than English (German, French, Italian), for xsl:number's word tokens. token
-// is "w", "W" or "Ww"; variant is the ordinal variant ("-er",
-// "%spellout-ordinal-feminine", or "" for the default). ok is false for any
-// other language and for numbers beyond the spellout's range.
-func SpellNumber(n int64, token string, ordinal bool, lang, variant string) (string, bool) {
-	abs := n
-	if abs < 0 {
-		abs = -abs
+// ordinalDigits writes the digits of n, which stand in s, as an ordinal number: 1st, and as
+// other languages do it.
+func ordinalDigits(s string, n int64, lang, variant string) string {
+	if m := MarkOrdinal(s, n, lang, variant); m != s {
+		return m
 	}
-	if wordLangFor(lang) == nil || abs >= wordsLangMax {
-		return "", false
+	return s + ordinalSuffix(n)
+}
+
+// MarkOrdinal is s, the digits of n, with what makes them an ordinal number in a language
+// other than English; s itself where nothing is known.
+func MarkOrdinal(s string, n int64, lang, variant string) string {
+	if n < 0 {
+		n = -n
 	}
-	return numberWordsLang(n, token, ordinal, lang, variant), true
+	before, after, _ := cldr.OrdinalMarks(lang, n, variant)
+	return before + s + after
 }
 
 // ordinalEnding extracts the ending a variant asks for: "-er" -> "er". A CLDR

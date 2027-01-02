@@ -9,7 +9,7 @@ func TestCollationTable(t *testing.T) {
 		{"default-collation()", "xs:string http://www.w3.org/2005/xpath-functions/collation/codepoint|"},
 		{"compare('a','B','http://www.w3.org/2010/09/qt-fots-catalog/collation/caseblind')", "xs:integer -1|"},
 		{"compare('a','B','http://www.w3.org/2013/collation/UCA?fallback=maybe')", "!FOCH0002"},
-		{"compare('a','B','http://www.w3.org/2013/collation/UCA?lang=de;reorder=digit;fallback=no')", "!FOCH0002"},
+		{"compare('a','B','http://www.w3.org/2013/collation/UCA?lang=de;reorder=digits;fallback=no')", "!FOCH0002"},
 		{"compare('a','B','http://www.w3.org/2013/collation/UCA?version=6.0')", "xs:integer -1|"},
 		{"compare('a','B','http://www.w3.org/2013/collation/UCA?version=abc;fallback=no')", "!FOCH0002"},
 		{"compare('a','B','http://www.w3.org/2013/collation/UCA?version=123;fallback=no')", "!FOCH0002"},

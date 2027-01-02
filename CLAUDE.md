@@ -642,6 +642,19 @@ Desktop GUI (**run from `desktop/`**):
   host-supplied paths (`PackageSource`, `SchemaSource`, `Entry.SourceSchemas`)
   are trusted configuration and stay unguarded. Tests:
   `engine/filesecurity_test.go`, each with an allowed control.
+- **A file system of the host's** (`Security.FileSystem`, an `fs.FS`; internal/fsaccess/virtual.go):
+  the Guard reads from it instead of the disk, so a new read of a file goes through the Guard
+  (`ReadFile`, `ReadText`, `Open`, `ReadDir`; `ReadHost` for a file the host named itself), and
+  nothing else may ask the disk, not even os.Stat. Its root is "/"; paths are `fsaccess.Place`'s,
+  which every facade applies to BaseDir and the URIs of its request before anything else
+  (`VirtualDir`, `place`; a new field that holds a path does too), so that the rest of the engine
+  sees absolute paths like those of the disk. Whatever is kept between runs by the stamps of files
+  (nestedsheets.go, keptdocs.go, `pkgIdentity`, catalogs) is not kept when `Guard.Virtual()`. A
+  Guard is copied as a whole (`n := *g`), never field by field. `engine/filesystem_test.go`.
+- **fn:parse-xml reads no external DTD or entity** unless `Security.AllowParseXMLEntities`
+  (`Guard.WithTextEntities`; `xpath.TextParser`, an optional extension of the resolver, called
+  only for a text with a DOCTYPE): then relative to the static base URI, through the Guard.
+  The QT3 harness allows it (parse-xml-010). `TestParseXMLEntities`.
 - **XML catalogs** (`internal/catalog`, `Security.Catalogs`, `--catalog`): the Guard carries
   the catalogs (`WithCatalog`), so a place that turns a reference into a file or a network
   request asks `files.Locate(ref)` first (`LocateExternal` for a DTD or entity), before
@@ -671,22 +684,43 @@ Desktop GUI (**run from `desktop/`**):
 - **Third-party licenses have ONE source**: the dependency manifests
   (`go list -deps` per release target for both modules, the production tree of
   `desktop/frontend/package-lock.json`) plus the hand-kept
-  `desktop/licenses/extra.json` for what no manifest knows (the project, the Go
+  `licenses/extra.json` for what no manifest knows (the project, the Go
   standard library, embedded data such as the Unicode UCD behind
   `regex_blocks_ucd.go`, the Sun notice on functions of Go's `math`
   package, the Inter font). `go run ./scripts/licenses` regenerates
-  `desktop/licenses/{go,npm,project}`, `licenses_gen.go` (the Licenses view's
+  `licenses/{go,npm,project}`, `licenses_gen.go` (the Licenses view's
   list), `NOTICE`, `THIRD-PARTY-LICENSES.md` (a release attachment),
   `desktop/LICENSE` and the license beside the font; never edit those by hand.
   CI's `licenses` job (`-check`) fails on an undocumented dependency, an
   unrecognised or unlisted license, or stale outputs. After any dependency
   change run it and commit the result; a new data source or bundled asset
-  goes into `extra.json` (README in `desktop/licenses/`).
+  goes into `extra.json` (README in `licenses/`).
 
-- `exsl:node-set` is deliberately NOT implemented: EXSLT is not a W3C spec,
-  its definition is informal (behaviour for node-sets/numbers/booleans is
-  unstated), and XSLT 3.0 does not require it — `docbook-001/002` (combined
-  mode) fail on it and stay failing.
+- **EXSLT** (internal/xslt/exslt.go): `exsl:node-set` and `exsl:document` only, by the
+  definitions of exslt.org. `hostExtension` is THE list of extension functions: static
+  check, `function-available`, `f#1`, function-lookup and the call (after the functions of
+  the stylesheet) ask it. `exsl:document` is compiled by `rdCompile`, only where its
+  namespace is one of extension elements; what looks for xsl:result-document in the text of
+  a stylesheet (`chunkableNever`) must know it. `TestExslt…`.
+- **Other languages and calendars** (internal/cldr, internal/calendar; F&O 3.1 §9.8.4.8). The
+  data are the CLDR's: `go run ./scripts/cldrdata DIR` makes `internal/cldr/data.txt.gz` from
+  its npm packages (version in `licenses/extra.json`: change both), read at the first use
+  only. `cldr.For(lang)` has names, `Spell` and `OrdinalMarks` the numbers, by an interpreter of
+  the CLDR's rules for whole numbers (rbnf.go). Everything reaches it through `dtLocal`
+  (fn_format_local.go), which is nil for English and AD, `SpellNumber` and `MarkOrdinal`.
+  German, French and Italian words, and German names, are our own (`TestWordsMatchCLDR`). `usedLang` is set
+  where English is WRITTEN for want of the language. A calendar is a `system` in calendar.go: the
+  day on which a month begins; `TestDaysFollow` walks all of them. The collation parameter
+  `reorder` (collreorder.go) compares the primary weights of x/text by the group they belong to,
+  found out once per language.
+- **XInclude** (internal/xmltree/xinclude.go, `Security.AllowXInclude`, `Guard.WithXInclude`;
+  off by default): `Include` runs on a parsed tree, and a new place that parses a DOCUMENT
+  calls it right after parsing, before white space is stripped or anything validated; not for
+  stylesheets, schemas and texts of fn:parse-xml. Every inclusion is a parse of its own, for
+  its nodes become part of the tree; `place` keeps base URI, language and namespaces
+  (§4.5), `charge` bounds the size. What is fatal and what a resource error (fallback) is
+  says §4; an existing xml:base is replaced (§4.5.5), against base-uri-052. `fileResolver`
+  does not stream then, and `keptKey` has the switch. `TestXInclude…` (xmltree, engine).
 
 - **Nothing may overflow the Go stack** (a fatal error no recover() catches —
   one crafted input would kill a whole service). Recursion is bounded at
@@ -3205,7 +3239,7 @@ Desktop GUI (**run from `desktop/`**):
   claims streaming + schema-awareness + backwards-compatibility together —
   see below):
   - **Default (basic processor): 99.9% (8,643/8,647)**. **Combined
-    (`XSLT30_FULL=1`): 99.9% (12,302/12,317)**. (`date-018`
+    (`XSLT30_FULL=1`): 99.9% (12,304/12,317)**. (`date-018`
     expects 2026-12-23 to lie in the future: it fails since that day.)
   - `<test><package role="principal"></test>` catalog entries (347 cases)
     used to be hard-skipped unconditionally; the engine already accepted a
@@ -3275,13 +3309,13 @@ Desktop GUI (**run from `desktop/`**):
     skips:
     `spec:XSLT20`-only cases, features not claimed in a given mode,
     `feat-not:*` cases that want a processor WITHOUT a feature we implement.
-  - **Residual** (default 4 fails, combined 15; every one was checked against
+  - **Residual** (default 4 fails, combined 13; every one was checked against
     the REC in round 50, reasons in docs/accepted-failures/xslt30.md): network
     (`unparsed-text-2002/2003`, both pass with `XSLT30_NETWORK=1`), XInclude
-    (`base-uri-052`), a date gone by (`date-018`), and cases that contradict
+    (`base-uri-052`, which contradicts it), a date gone by (`date-018`), and cases that contradict
     the REC: `accumulator-073`, `su-ascent-903`,
     `si-fork-953`, `streamable-100..102`, `sf-reverse-001`, `strip-space-009`,
-    `validation-0201`; `docbook-001/002` call `exsl:node-set`. Streamability now
+    `validation-0201`. Streamability now
     also reports (definite, so XTSE3430): an instruction processed in 1.0
     compatibility mode (§3.9.1 — roaming/free-ranging), and an xsl:for-each
     whose select WRITES a descendant step (`//a/b`) over a consuming body;
@@ -3346,7 +3380,7 @@ Desktop GUI (**run from `desktop/`**):
     one — the typed value doesn't need to be *stored*, only computed when
     asked for); a handful of `XTTE1545`/`1555`/AVT-schema-awareness edge cases.
 - 🟢 **QT3/FOTS (XPath+XQuery) conformance** (`test/conformance/qt3_test.go`,
-  `TestQT3`): **99.7% (22,419/22,478 applicable), 59 fails**.
+  `TestQT3`): **99.7% (22,420/22,478 applicable), 58 fails**.
   - **Harness philosophy**: this engine is a real XP31 processor (also
     embedding a real XT30 one), not an XQuery processor — the **only**
     category-level exclusion is a spec dependency this declared identity
@@ -3398,19 +3432,17 @@ Desktop GUI (**run from `desktop/`**):
     (Round 44).
   - Collation: `caseFirst=upper`, `caseLevel=yes`, `backwards=yes` (and
     fr-CA's default backwards) are real, layered over x/text's collators in
-    `collLayered` (x/text cannot express them); `reorder=` is not applied and
-    is FOCH0002 under `fallback=no`; a `numeric=yes` substring match may not
+    `collLayered` (x/text cannot express them); `reorder=` is collreorder.go's; a `numeric=yes` substring match may not
     cut a digit run (`splitsNumber`). `format-*` `$place` honors Olson
     `Region/City` names via the embedded `time/tzdata` (DST and `[ZN]`
     abbreviations). `fn:analyze-string`'s result elements/`@nr` carry their
     schema type annotations. The QT3 harness honors an environment's
     `<collation default="true">`. German, French and Italian integer spellout
     (cardinal + ordinal, `format-integer` `Ww`/`o(...)` and the same tokens in
-    `format-date*` for `de`) is native, in `internal/xpath/words_lang.go`
-    (CLDR spellings, < 10^12; any other language stays English).
+    `format-date*`) is native, in `internal/xpath/words_lang.go` (< 10^12);
+    other languages come from `internal/cldr`.
   - **Permanent residual, do not re-attempt**: XQuery module loading
-    (`fn-load-xquery-module-*`, no XQuery grammar exists at all); UCA
-    `reorder=` codes (documented in `internal/xpath/UNSUPPORTED.md`);
+    (`fn-load-xquery-module-*`, no XQuery grammar exists at all);
     a live network fetch
     (`fn-unparsed-text-054a`: timeanddate.com now answers every client with
     403, so it fails even under `QT3_NETWORK=1`); `fn-transform-901/902/err-14` (each wants

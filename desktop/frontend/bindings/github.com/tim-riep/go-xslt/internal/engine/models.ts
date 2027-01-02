@@ -309,6 +309,25 @@ export interface Security {
      * name, and everything in the directories of their rewrite entries.
      */
     "catalogs"?: string[] | null;
+
+    /**
+     * AllowParseXMLEntities lets the text given to fn:parse-xml name files: an
+     * external DTD and external entities, resolved against the static base URI
+     * (F&O 3.1 §14.7.1) and limited by this Security like every other file. Off by
+     * default, for such a text often comes from a message of somebody else. (Off, the
+     * DTD is passed over, and a reference to an external entity is the error FODC0006.)
+     */
+    "allowParseXMLEntities"?: boolean;
+
+    /**
+     * AllowXInclude has the xi:include elements of documents replaced by what they
+     * name (XInclude 1.0), limited by this Security like every other file: those of
+     * the source, of an instance to validate and of what doc(), document(),
+     * collection() and xsl:source-document read, not those of stylesheets and
+     * schemas. Such a document is never streamed. Off by default: then xi:include is an
+     * element like any other.
+     */
+    "allowXInclude"?: boolean;
 }
 
 /**

@@ -82,7 +82,10 @@ const maxKept = 8
 
 // Load reads the catalogs with the given names (paths or file URIs), and those they
 // refer to. A catalog that cannot be read has no entries; Err tells of those named here.
-func Load(names []string) *Set {
+func Load(names []string) *Set { return LoadFrom(names, nil) }
+
+// LoadFrom is Load reading the catalogs as files the host named to g.
+func LoadFrom(names []string, g *fsaccess.Guard) *Set {
 	mu.Lock()
 	defer mu.Unlock()
 	paths := make([]string, 0, len(names))
@@ -94,6 +97,9 @@ func Load(names []string) *Set {
 		paths = append(paths, p)
 	}
 	for i, s := range kept {
+		if g.Virtual() {
+			break // (what its files held before says nothing)
+		}
 		if len(s.first) == len(paths) && slices.EqualFunc(s.first, paths, func(f *file, p string) bool { return f.path == p }) {
 			kept = slices.Delete(kept, i, i+1)
 			if !s.fresh() {
@@ -116,8 +122,10 @@ func Load(names []string) *Set {
 		}
 		known[p] = f
 		s.files = append(s.files, f)
-		s.stamps = append(s.stamps, stampOf(p))
-		if err := f.read(); err != nil && named {
+		if !g.Virtual() {
+			s.stamps = append(s.stamps, stampOf(p))
+		}
+		if err := f.read(g); err != nil && named {
 			s.errs = append(s.errs, fmt.Errorf("catalog %s: %w", p, err))
 		}
 		return f
@@ -135,6 +143,9 @@ func Load(names []string) *Set {
 				es[j].at = open(es[j].to, false)
 			}
 		}
+	}
+	if g.Virtual() {
+		return s
 	}
 	if len(kept) == maxKept {
 		kept = slices.Delete(kept, 0, 1)
@@ -155,8 +166,8 @@ func (s *Set) fresh() bool {
 // Err is what was wrong with the catalogs Load was given, nil if they were read.
 func (s *Set) Err() error { return errors.Join(s.errs...) }
 
-func (f *file) read() error {
-	b, err := os.ReadFile(f.path)
+func (f *file) read(g *fsaccess.Guard) error {
+	b, err := g.ReadHost(f.path)
 	if err != nil {
 		return fsaccess.Reason(err)
 	}

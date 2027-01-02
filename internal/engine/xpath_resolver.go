@@ -133,6 +133,19 @@ func (r *standaloneResolver) decodeIn(b []byte, encoding string) (string, bool) 
 	return s, err == nil
 }
 
+// ParseText implements xpath.TextParser.
+func (r *standaloneResolver) ParseText(src, base string) (*xmltree.Node, bool, error) {
+	if !r.files.TextEntities() || fileuri.IsRemote(base) {
+		return nil, false, nil
+	}
+	dir := r.baseDir
+	if r.noDisk {
+		dir = ""
+	}
+	doc, err := xmltree.ParseWithBaseFS(src, fileuri.SourceDir(base, dir), r.files)
+	return doc, true, err
+}
+
 func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 	uri, net, known := r.located(uri)
 	if net {
@@ -147,6 +160,9 @@ func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 		}
 		// No base directory: a remote DOCTYPE never reads a local file.
 		doc, err := xmltree.ParseLenient11WithBase(string(resp.Body), "")
+		if err == nil {
+			err = xmltree.Include(doc, string(resp.Body), key, "", r.files)
+		}
 		if err != nil {
 			r.why = err
 			return nil, false
@@ -169,6 +185,9 @@ func (r *standaloneResolver) ResolveDoc(uri string) (*xmltree.Node, bool) {
 		return nil, false
 	}
 	doc, err := xmltree.ParseLenient11WithBaseFS(text, filepath.Dir(p), r.files)
+	if err == nil {
+		err = xmltree.Include(doc, text, fileuri.EscapedFromPath(p), "", r.files)
+	}
 	if err != nil {
 		r.why = err
 		return nil, false

@@ -154,6 +154,7 @@ func Compile(req Request) (schema *Schema, diags []Diagnostic) {
 	if req.Version == V11 {
 		v = xsd.Version11
 	}
+	req.BaseDir = engine.VirtualDir(req.Security, req.BaseDir)
 	s, err := xsd.CompileWithDocsFS(req.Schemas, req.BaseDir, v, engine.FileGuard(req.Security, req.BaseDir))
 	if err != nil {
 		return nil, engine.SchemaDiagnostics(context.Background(), err, req.Schemas, req.BaseDir, req.Version == V11, req.Security)

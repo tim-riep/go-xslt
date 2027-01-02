@@ -1,6 +1,8 @@
 // Package licenses embeds this project's own license plus the license text
-// of every third-party dependency that ends up compiled/bundled into the
-// shipped desktop app — Go modules (root + this module, direct and
+// of everything of others that the engine, the command line program and the
+// desktop app contain. Only the desktop app imports it, for its Licenses view;
+// it is no API for users of the library, and it may change at any time. What the
+// app is made of — Go modules (root + this module, direct and
 // indirect, since Go static-links all of them into the final binary) and
 // the frontend's runtime npm dependencies, direct AND indirect, since the
 // bundler copies all of them into the shipped JavaScript (devDependencies

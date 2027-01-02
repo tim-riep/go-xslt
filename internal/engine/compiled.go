@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"io"
+	"io/fs"
 	"math"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ type Stylesheet struct {
 	ss      *xslt.Stylesheet
 	src     string
 	baseDir string
+	fsys    fs.FS // what it was compiled from, if not the system's files
 }
 
 // TransformRequest is one run of a compiled Stylesheet. The stylesheet and its
@@ -70,7 +72,8 @@ type TransformRequest struct {
 	// Security limits which files (under the Stylesheet's BaseDir) and
 	// network resources this run may read; the zero value allows files under
 	// BaseDir only, and no network. The compile itself was limited by the
-	// Security of the Request given to Compile.
+	// Security of the Request given to Compile. Without a FileSystem, a run reads
+	// the one the stylesheet was compiled with, if there was one.
 	Security Security `json:"security"`
 	// Limits bounds what this run may execute; the zero value takes the
 	// defaults.
@@ -99,11 +102,24 @@ func CompileContext(ctx context.Context, req Request) (sheet *Stylesheet, diags 
 	if req.Stylesheet == "" {
 		return nil, []Diagnostic{{Severity: SeverityError, Code: "XTSE0010", Phase: "parse", Message: "empty stylesheet"}}
 	}
+	req.place()
 	ss, err := xslt.CompileWith(req.Stylesheet, req.BaseDir, compileOptions(ctx, req))
 	if err != nil {
 		return nil, compileDiags(err)
 	}
-	return &Stylesheet{ss: ss, src: req.Stylesheet, baseDir: req.BaseDir}, nil
+	return &Stylesheet{ss: ss, src: req.Stylesheet, baseDir: req.BaseDir, fsys: req.Security.FileSystem}, nil
+}
+
+// place puts the paths of tr where the file system of the run has them, and gives the
+// stylesheet's base directory there. A run that names no file system reads the one the
+// stylesheet was compiled from: its base directory means nothing anywhere else, where
+// "/" would be all there is.
+func (s *Stylesheet) place(tr *TransformRequest) (baseDir string) {
+	if tr.Security.FileSystem == nil {
+		tr.Security.FileSystem = s.fsys
+	}
+	tr.SourceURI = tr.Security.virtualURI(tr.SourceURI)
+	return VirtualDir(tr.Security, s.baseDir)
 }
 
 // Transform runs the compiled stylesheet. It never panics: errors, including
@@ -122,7 +138,8 @@ func (s *Stylesheet) TransformContext(ctx context.Context, tr TransformRequest) 
 	if len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	files := guardUntil(ctx, tr.Security, s.baseDir)
+	baseDir := s.place(&tr)
+	files := guardUntil(ctx, tr.Security, baseDir)
 	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, ParamResults: values, Fetcher: files.Network(), Files: files, Limits: tr.Limits.internal(), Context: ctx, ResultDocument: tr.ResultDocument, OutputAndDocument: tr.OutputAndDocument}
 	tr.documents(&entry)
 	var msgs []string
@@ -130,7 +147,7 @@ func (s *Stylesheet) TransformContext(ctx context.Context, tr TransformRequest) 
 	if !tr.ResultDocument && !tr.OutputAndDocument { // a document shares names with the source
 		entry.SourceMemory = xmltree.NewParseMemory()
 	}
-	rr, err := s.ss.TransformEntry(tr.Source, entry, s.baseDir)
+	rr, err := s.ss.TransformEntry(tr.Source, entry, baseDir)
 	if err != nil {
 		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}
@@ -164,7 +181,8 @@ func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr Tra
 	if len(d) > 0 {
 		return Result{Diagnostics: d}
 	}
-	files := guardUntil(ctx, tr.Security, s.baseDir)
+	baseDir := s.place(&tr)
+	files := guardUntil(ctx, tr.Security, baseDir)
 	entry := xslt.Entry{SourceURI: sourceURIOf(tr.SourceURI), Template: tr.InitialTemplate, Params: tr.Params, ParamSelects: tr.ParamExprs, ParamResults: values, Fetcher: files.Network(), Files: files, Limits: tr.Limits.internal(), Context: ctx, EncodeOutput: tr.EncodeOutput}
 	tr.documents(&entry)
 	var msgs []string
@@ -174,7 +192,7 @@ func (s *Stylesheet) TransformToContext(ctx context.Context, w io.Writer, tr Tra
 		lw.max = tr.Limits.MaxOutputBytes
 	}
 	entry.SourceMemory = xmltree.NewParseMemory()
-	rr, err := s.ss.TransformEntryTo(lw, tr.Source, entry, s.baseDir, chunkableStylesheet(s.src))
+	rr, err := s.ss.TransformEntryTo(lw, tr.Source, entry, baseDir, chunkableStylesheet(s.src))
 	if err != nil {
 		return Result{Messages: msgs, Diagnostics: []Diagnostic{diagFromErr(err, "run")}}
 	}

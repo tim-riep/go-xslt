@@ -5,7 +5,6 @@ import (
 	"github.com/tim-riep/go-xslt/internal/fileuri"
 	"github.com/tim-riep/go-xslt/internal/fsaccess"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -183,11 +182,11 @@ func xfRun(opts *xpath.Map, host xfHost) (xpath.Object, error) {
 		if xfHas(opts, "package-version") {
 			ver = xfString(opts, "package-version")
 		}
-		srcPkg, err := resolvePackageIn(host.packages, name, ver)
+		srcPkg, err := resolvePackageIn(host.files, host.packages, name, ver)
 		if err != nil {
 			return nil, fmt.Errorf("err:FOXT0002: transform(): cannot locate package %q: %v", name, err)
 		}
-		b, rerr := os.ReadFile(srcPkg.Path)
+		b, rerr := host.files.ReadHost(srcPkg.Path)
 		if rerr != nil {
 			return nil, fmt.Errorf("err:FOXT0002: transform(): cannot retrieve package %q", name)
 		}
