@@ -65,6 +65,16 @@
       "notice": true
     },
     {
+      "name": "Unicode CLDR (names of months, days, eras and calendars, numbers in words)",
+      "version": "49.1.0",
+      "license": "Unicode-3.0",
+      "kind": "data",
+      "source": "https://github.com/unicode-org/cldr-json",
+      "why": "internal/cldr/data.txt.gz is generated from it (scripts/cldrdata), for dates and numbers in other languages than English.",
+      "text": "data/cldr/LICENSE",
+      "notice": true
+    },
+    {
       "name": "Inter",
       "version": "",
       "license": "OFL-1.1",

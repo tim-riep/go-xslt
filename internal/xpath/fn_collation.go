@@ -91,6 +91,7 @@ func resolveCollation(uri string) (func(a, b string) int, *collate.Collator, err
 	ext := map[string]string{}
 	alternate, level4, identical := "", false, false
 	level := 3 // strength as 1..5
+	var reorder map[int]int
 	caseUpper, caseLevel, backwards, backwardsSet := false, false, false, false
 	for k, v := range params {
 		if k == "fallback" {
@@ -115,10 +116,10 @@ func resolveCollation(uri string) (func(a, b string) int, *collate.Collator, err
 			continue
 		}
 		if k == "reorder" {
-			// Script/group reordering is not applied. fallback=yes may ignore
-			// a parameter the implementation lacks; fallback=no must not
-			// (F&O 3.1 §5.3.4): that is FOCH0002.
-			if !fallback {
+			// fallback=yes may ignore what is not known; fallback=no must not
+			// (F&O 3.1 §5.3.3): that is FOCH0002.
+			places, ok := parseReorder(v)
+			if reorder = places; !ok && !fallback {
 				return nil, nil, fmt.Errorf("err:FOCH0002: unsupported collation keyword reorder=%s", v)
 			}
 			continue
@@ -187,6 +188,10 @@ func resolveCollation(uri string) (func(a, b string) int, *collate.Collator, err
 	if caseUpper || caseLevel || backwards {
 		plain = false
 		cmp1 = collLayered(tag, numericOpts(params["numeric"]), col, level, caseUpper, caseLevel, backwards)
+	}
+	if reorder != nil {
+		plain = false
+		cmp1 = reordered(tag, numericOpts(params["numeric"]), reorder, cmp1)
 	}
 	if alternate == "" {
 		if !plain {

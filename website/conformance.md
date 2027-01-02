@@ -34,7 +34,7 @@ The remaining failures fall into a few groups:
 - cases that contradict the W3C text or another case of the same suite, each
   with the paragraph it contradicts
 - features outside the scope of the engine: XQuery modules, XPath's optional
-  static typing, UCA `reorder`
+  static typing
 - a few edge cases whose fix would cost far more than it is worth, each with
   its reason
 

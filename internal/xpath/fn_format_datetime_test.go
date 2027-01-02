@@ -306,7 +306,7 @@ func TestFormatDTCalendarLanguage(t *testing.T) {
 		{expr: `format-date(xs:date('2002-12-31'), '[Y]', 'en', (), ())`, want: "2002"},
 	})
 	for _, expr := range []string{
-		`format-date(xs:date('2002-12-31'), '[D] [MNn] [Y]', 'en', 'OS', ())`,
+		`format-date(xs:date('2002-12-31'), '[D] [MNn] [Y]', 'en', 'CB', ())`,
 		`format-date(xs:date('2002-12-31'), '[D] [MNn] [Y]', 'en', 'Q{http://example.com/cal}mine', ())`,
 	} {
 		got, err := dtfEval(expr, time.Time{})
@@ -319,9 +319,9 @@ func TestFormatDTCalendarLanguage(t *testing.T) {
 			t.Errorf("%s = %q, want a [Calendar: ...] prefix", expr, got)
 		}
 	}
-	// Swedish is not supported: the result must identify the language
+	// There are no Iberian names: the result must identify the language
 	// actually used, and the names come from that language.
-	expr := `format-date(xs:date('2002-12-31'), '[FNn] [D] [MNn] [Y]', 'sv', (), ())`
+	expr := `format-date(xs:date('2002-12-31'), '[FNn] [D] [MNn] [Y]', 'xib', (), ())`
 	got, err := dtfEval(expr, time.Time{})
 	if err != nil {
 		t.Fatalf("%s: %v", expr, err)
@@ -331,7 +331,7 @@ func TestFormatDTCalendarLanguage(t *testing.T) {
 	}
 	// A purely numeric picture needs no language-dependent data, so the
 	// same unsupported language changes nothing.
-	expr = `format-date(xs:date('2002-12-31'), '[D]/[M]/[Y]', 'sv', (), ())`
+	expr = `format-date(xs:date('2002-12-31'), '[D]/[M]/[Y]', 'xib', (), ())`
 	if got, err := dtfEval(expr, time.Time{}); err != nil || got != "31/12/2002" {
 		t.Errorf("%s = (%q, %v), want 31/12/2002", expr, got, err)
 	}

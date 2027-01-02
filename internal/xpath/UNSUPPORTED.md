@@ -8,11 +8,11 @@ reason in `docs/accepted-failures/qt3.md`.
 |---|---|---|
 | XQuery (`fn:load-xquery-module`) | FOQM0006 (no XQuery processor) | F&O 3.1 §16.3.1: the error for where none is available |
 | Static Typing Feature | types are checked when an expression is evaluated; only provably empty axis steps are reported, under `ParseStaticTyping` | XPath 3.1 §5.2: optional |
-| `reorder` in a UCA collation URI | ignored; FOCH0002 under `fallback=no` | F&O 3.1 §5.3.3: allowed |
 | `version` in a UCA collation URI | ignored; FOCH0002 under `fallback=no` for a version that cannot be | same |
-| Month and day names in languages other than English and German | English, marked `[Language: en]` | F&O 3.1 §9.8.4.8: allowed, languages are implementation-defined |
-| Numbers as words in languages other than English, German, French and Italian | English | F&O 3.1 §4.6.1: implementation-defined |
-| Calendars other than the Gregorian one | the Gregorian one, marked `[Calendar: AD]` | F&O 3.1 §9.8.4.8: implementation-defined |
+| Names of months, days and eras in a language without data in the CLDR | English, marked `[Language: en]` | F&O 3.1 §9.8.4.8: allowed, languages are implementation-defined |
+| Numbers as words in a language without rules in the CLDR, or beyond them | English; digits for `xsl:number` | F&O 3.1 §4.6.1: implementation-defined |
+| The calendars AME, AS, CB, CL, CS, FE, KE, KY, ME, MS, NS, RS, SS, TE, VE and VS | the Gregorian one, marked `[Calendar: AD]` | F&O 3.1 §9.8.4.8: implementation-defined |
+| Months by observation (Islamic), astronomical new years (Persian) | the arithmetical calendars | same |
 | External entities in the text given to `fn:parse-xml` | not read, unless the host allows it (`Security.AllowParseXMLEntities`) | F&O 3.1 §14.7.1: how the tree is built is implementation-defined |
 
 That `fn:parse-xml` reads no external DTD or entity by default is a matter of

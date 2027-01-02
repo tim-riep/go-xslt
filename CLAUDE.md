@@ -702,6 +702,17 @@ Desktop GUI (**run from `desktop/`**):
   the stylesheet) ask it. `exsl:document` is compiled by `rdCompile`, only where its
   namespace is one of extension elements; what looks for xsl:result-document in the text of
   a stylesheet (`chunkableNever`) must know it. `TestExslt…`.
+- **Other languages and calendars** (internal/cldr, internal/calendar; F&O 3.1 §9.8.4.8). The
+  data are the CLDR's: `go run ./scripts/cldrdata DIR` makes `internal/cldr/data.txt.gz` from
+  its npm packages (version in `licenses/extra.json`: change both), read at the first use
+  only. `cldr.For(lang)` has names, `Spell` and `OrdinalMarks` the numbers, by an interpreter of
+  the CLDR's rules for whole numbers (rbnf.go). Everything reaches it through `dtLocal`
+  (fn_format_local.go), which is nil for English and AD, `SpellNumber` and `MarkOrdinal`.
+  German, French and Italian words, and German names, are our own (`TestWordsMatchCLDR`). `usedLang` is set
+  where English is WRITTEN for want of the language. A calendar is a `system` in calendar.go: the
+  day on which a month begins; `TestDaysFollow` walks all of them. The collation parameter
+  `reorder` (collreorder.go) compares the primary weights of x/text by the group they belong to,
+  found out once per language.
 - **XInclude** (internal/xmltree/xinclude.go, `Security.AllowXInclude`, `Guard.WithXInclude`;
   off by default): `Include` runs on a parsed tree, and a new place that parses a DOCUMENT
   calls it right after parsing, before white space is stripped or anything validated; not for
@@ -3421,19 +3432,17 @@ Desktop GUI (**run from `desktop/`**):
     (Round 44).
   - Collation: `caseFirst=upper`, `caseLevel=yes`, `backwards=yes` (and
     fr-CA's default backwards) are real, layered over x/text's collators in
-    `collLayered` (x/text cannot express them); `reorder=` is not applied and
-    is FOCH0002 under `fallback=no`; a `numeric=yes` substring match may not
+    `collLayered` (x/text cannot express them); `reorder=` is collreorder.go's; a `numeric=yes` substring match may not
     cut a digit run (`splitsNumber`). `format-*` `$place` honors Olson
     `Region/City` names via the embedded `time/tzdata` (DST and `[ZN]`
     abbreviations). `fn:analyze-string`'s result elements/`@nr` carry their
     schema type annotations. The QT3 harness honors an environment's
     `<collation default="true">`. German, French and Italian integer spellout
     (cardinal + ordinal, `format-integer` `Ww`/`o(...)` and the same tokens in
-    `format-date*` for `de`) is native, in `internal/xpath/words_lang.go`
-    (CLDR spellings, < 10^12; any other language stays English).
+    `format-date*`) is native, in `internal/xpath/words_lang.go` (< 10^12);
+    other languages come from `internal/cldr`.
   - **Permanent residual, do not re-attempt**: XQuery module loading
-    (`fn-load-xquery-module-*`, no XQuery grammar exists at all); UCA
-    `reorder=` codes (documented in `internal/xpath/UNSUPPORTED.md`);
+    (`fn-load-xquery-module-*`, no XQuery grammar exists at all);
     a live network fetch
     (`fn-unparsed-text-054a`: timeanddate.com now answers every client with
     403, so it fails even under `QT3_NETWORK=1`); `fn-transform-901/902/err-14` (each wants

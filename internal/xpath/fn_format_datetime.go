@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/tim-riep/go-xslt/internal/xmltree"
+	"github.com/tim-riep/go-xslt/internal/cldr"
 )
 
 func init() {
@@ -41,29 +41,19 @@ func formatDTArgs(c *Context, a []Object) (Object, error) {
 		}
 	}
 	var opts dtOptions
+	lang := ""
 	if len(a) > 2 && !numIsEmpty(a[2]) {
-		// Only English is supported: another language falls back to it and
-		// says so with a "[Language: en]" prefix when the output actually
-		// needed language-dependent data (format-date-en151).
-		lang := strings.ToLower(ToString(a[2]))
-		if lang == "de" || strings.HasPrefix(lang, "de-") {
-			// German month/weekday names are a genuinely bounded, learnable
-			// data table (unlike UCA tailoring or a full timezone-abbreviation
-			// database) — format-date-de101..116. Everything else
-			// language-dependent (ordinal-word spellout, era/calendar names)
-			// stays English-only and still falls back with the usual
-			// "[Language: en]" prefix if actually used.
-			opts.lang = "de"
-		} else {
-			opts.langFallback = lang != "" && lang != "en" && !strings.HasPrefix(lang, "en-")
-		}
+		lang = ToString(a[2])
+	} else if c != nil {
+		lang = c.DefaultLanguage
+	}
+	if lang != "" && !cldr.IsEnglish(lang) {
+		opts.setLanguage(lang)
 	}
 	if len(a) > 3 && !numIsEmpty(a[3]) {
-		p, err := calendarPrefix(ToString(a[3]), c)
-		if err != nil {
+		if err := opts.setCalendar(ToString(a[3]), c); err != nil {
 			return nil, err
 		}
-		opts.calPrefix = p
 	}
 	// $place (§9.8.4.3): an Olson name the implementation knows moves a value
 	// that carries a timezone into that zone, DST included — 2015-08-15T12:00Z
@@ -86,73 +76,19 @@ func formatDTArgs(c *Context, a []Object) (Object, error) {
 	return strResult(c, s), nil
 }
 
-// dtOptions carries the $language/$calendar decisions across a picture.
-type dtOptions struct {
-	langFallback bool   // requested language unsupported → "[Language: en]"
-	calPrefix    string // "[Calendar: AD]" for a known but unsupported calendar
-	usedLang     bool   // a name, word, ordinal or era was emitted
-	lang         string // "" (English, the default) or "de" (German month/weekday names)
-	zoned        bool   // an Olson $place moved the value: [ZN] shows the zone's abbreviation
-}
-
-// knownCalendars are the calendar designators of F&O §9.8.4.5; AD and ISO
-// are the ones implemented, the rest fall back to AD with a prefix.
-var knownCalendars = map[string]bool{
-	"AD": true, "AH": true, "AME": true, "AM": true, "AP": true, "AS": true,
-	"BE": true, "CB": true, "CE": true, "CL": true, "CS": true, "EE": true,
-	"FE": true, "ISO": true, "JE": true, "KE": true, "KY": true, "ME": true,
-	"MS": true, "NS": true, "OS": true, "RS": true, "SE": true, "SH": true,
-	"SS": true, "TE": true, "VE": true, "VS": true,
-}
-
-// calendarPrefix validates the $calendar argument (a lexical QName or
-// Q{uri}local) and returns the "[Calendar: AD]" prefix for a calendar we do
-// not implement. A no-namespace name outside the spec's list, or a name that
-// is not a QName, is FOFD1340 (format-date-en152/155/156/157/158).
-func calendarPrefix(cal string, c *Context) (string, error) {
-	uri, local, ok := expandName(xmltree.TrimSpace(cal), c)
-	if !ok {
-		return "", fmt.Errorf("err:FOFD1340: invalid calendar name %q", cal)
-	}
-	switch {
-	case uri != "":
-		return "[Calendar: AD]", nil
-	case local == "AD" || local == "ISO":
-		return "", nil
-	case knownCalendars[local]:
-		return "[Calendar: AD]", nil
-	}
-	return "", fmt.Errorf("err:FOFD1340: unknown calendar %q", cal)
-}
-
 var monthNames = []string{"January", "February", "March", "April", "May", "June",
 	"July", "August", "September", "October", "November", "December"}
 var weekdayNames = []string{"Monday", "Tuesday", "Wednesday", "Thursday",
 	"Friday", "Saturday", "Sunday"} // ISO order: 1=Monday
-
-// German month/weekday name tables (format-date-de101..116). Truncation to a
-// given width — e.g. [MN,3-3]'s "MÄR" for März, [FN,2-2]'s "MO" for Montag —
-// is handled generically by presentNumberOrName's existing rune-based cut,
-// same as English; no special abbreviation forms are needed here.
-var monthNamesDE = []string{"Januar", "Februar", "März", "April", "Mai", "Juni",
-	"Juli", "August", "September", "Oktober", "November", "Dezember"}
-var weekdayNamesDE = []string{"Montag", "Dienstag", "Mittwoch", "Donnerstag",
-	"Freitag", "Samstag", "Sonntag"} // ISO order: 1=Montag
-
-// monthWeekdayNames returns the month/weekday name tables for opts.lang
-// ("de" or, by default, English).
-func monthWeekdayNames(opts *dtOptions) ([]string, []string) {
-	if opts != nil && opts.lang == "de" {
-		return monthNamesDE, weekdayNamesDE
-	}
-	return monthNames, weekdayNames
-}
 
 // formatDateTimePicture renders a date/time per the XPath [component] picture.
 func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (string, error) {
 	tm := at.tmv()
 	var room [64]byte
 	b := append(room[:0], opts.calPrefix...)
+	if opts.local != nil {
+		opts.local.begin(at, tm, picture)
+	}
 	// The brackets are ASCII, so the picture is scanned by byte; the text
 	// between markers is copied as it is.
 	for i := 0; i < len(picture); i++ {
@@ -192,7 +128,7 @@ func formatDateTimePicture(at *Atomic, picture string, opts *dtOptions) (string,
 			b = append(b, picture[i])
 		}
 	}
-	if opts.langFallback && opts.usedLang {
+	if opts.usedLang {
 		return "[Language: en]" + string(b), nil
 	}
 	return string(b), nil
@@ -230,7 +166,8 @@ func formatComponent(at *Atomic, tm time.Time, marker string, opts *dtOptions) (
 	// Resolve a numeric value and an optional name for the component.
 	var num int
 	var name string
-	months, weekdays := monthWeekdayNames(opts)
+	var full, short string // the wide and the abbreviated name, where they are not English
+	l := opts.local
 	switch comp {
 	case 'Y':
 		num = tm.Year()
@@ -239,7 +176,7 @@ func formatComponent(at *Atomic, tm time.Time, marker string, opts *dtOptions) (
 		}
 	case 'M':
 		num = int(tm.Month())
-		name = months[tm.Month()-1]
+		name = monthNames[tm.Month()-1]
 	case 'D':
 		num = tm.Day()
 	case 'd':
@@ -247,7 +184,7 @@ func formatComponent(at *Atomic, tm time.Time, marker string, opts *dtOptions) (
 	case 'F':
 		wd := (int(tm.Weekday()) + 6) % 7 // Go Sunday=0 → ISO Monday=1
 		num = wd + 1
-		name = weekdays[wd]
+		name = weekdayNames[wd]
 		if mod == "" {
 			mod = "n" // F&O 3.1 §9.8.4.1: the default presentation of F is n (a lower-case name)
 		}
@@ -292,13 +229,17 @@ func formatComponent(at *Atomic, tm time.Time, marker string, opts *dtOptions) (
 		}
 		return formatTimezone(at, tm, comp, mod, wmax), nil
 	case 'E':
-		opts.usedLang = true
+		if l != nil {
+			break
+		}
 		if tm.Year() < 0 {
 			return "BC", nil
 		}
 		return "AD", nil
 	case 'C':
-		opts.usedLang = true
+		if l != nil {
+			break
+		}
 		return "Gregorian", nil
 	case 'W':
 		_, wk := tm.ISOWeek()
@@ -306,8 +247,25 @@ func formatComponent(at *Atomic, tm time.Time, marker string, opts *dtOptions) (
 	case 'w':
 		num = weekInMonth(tm)
 	}
+	if l != nil {
+		if l.dated {
+			num = l.number(comp, num)
+		}
+		if name != "" && (comp == 'P' || strings.HasPrefix(mod, "N") || strings.HasPrefix(mod, "n")) || comp == 'E' || comp == 'C' {
+			full, short = l.names(comp, tm, opts)
+		}
+		if full != "" {
+			name = full
+		}
+		if comp == 'E' || comp == 'C' { // as it is written in the language, unless the picture says more
+			if m := strings.TrimRight(mod, "atco"); m == "N" || m == "n" || m == "Nn" {
+				return applyNameModifier(full, m, opts.lang()), nil
+			}
+			return full, nil
+		}
+	}
 
-	return presentNumberOrName(comp, num, name, mod, wmin, wmax, opts)
+	return presentNumberOrName(comp, num, name, short, mod, wmin, wmax, opts)
 }
 
 // weekInMonth numbers the weeks of a month the ISO way: weeks run Monday to
@@ -370,7 +328,7 @@ func splitWidthModifier(rest string) (mod string, wmin, wmax int, err error) {
 }
 
 // presentNumberOrName applies the presentation/width modifiers to a component.
-func presentNumberOrName(comp rune, num int, name, mod string, wmin, wmax int, opts *dtOptions) (string, error) {
+func presentNumberOrName(comp rune, num int, name, short, mod string, wmin, wmax int, opts *dtOptions) (string, error) {
 	// The last of several characters is the second presentation modifier if it is
 	// one (F&O 3.1 §9.8.4.1): 'o' (ordinal), 'c' (cardinal), 'a' (alphabetic)
 	// or 't' (traditional).
@@ -395,9 +353,10 @@ func presentNumberOrName(comp rune, num int, name, mod string, wmin, wmax int, o
 	}
 	switch {
 	case strings.ContainsAny(mod, "Nn") && name != "":
-		opts.usedLang = true
-		s := applyNameModifier(name, mod)
-		if wmax > 0 && len([]rune(s)) > wmax {
+		s := applyNameModifier(name, mod, opts.lang())
+		if short != "" && wmax > 0 && utf8.RuneCountInString(s) > wmax && utf8.RuneCountInString(short) <= wmax && utf8.RuneCountInString(short) >= wmin {
+			s = applyNameModifier(short, mod, opts.lang()) // (the conventional abbreviation)
+		} else if wmax > 0 && len([]rune(s)) > wmax {
 			// A name that must be shortened takes its conventional
 			// three-letter abbreviation when that fits the width, else it is
 			// truncated ([FNn,3-4] → Wed, not Wedn; format-date-en117/118).
@@ -425,14 +384,14 @@ func presentNumberOrName(comp rune, num int, name, mod string, wmin, wmax int, o
 			return padRightSpaces(alphaSequence(int64(num), mod == "A"), wmin), nil
 		}
 	case mod == "w" || mod == "W" || mod == "Ww":
-		opts.usedLang = true
-		return numberWordsLang(int64(num), mod, ordinal, opts.lang, ""), nil
+		if w, ok := SpellNumber(int64(num), mod, ordinal, opts.lang(), ""); ok {
+			return w, nil
+		}
+		opts.english()
+		return numberWords(int64(num), mod, ordinal), nil
 	}
 	if v, ok := NumberInSequence(int64(num), mod); ok { // (§9.8.4.1: a token of format-integer)
 		return padRightSpaces(v, wmin), nil
-	}
-	if ordinal {
-		opts.usedLang = true
 	}
 	// Decimal digit pattern (default "1"): optional '#' signs before the
 	// mandatory digits of one family, grouping separators between them
@@ -468,7 +427,12 @@ func presentNumberOrName(comp rune, num int, name, mod string, wmin, wmax int, o
 	}
 	s = dp.render(s) // grouping separators + the picture's digit family
 	if ordinal {
-		s += ordinalSuffix(int64(num))
+		before, after, ok := cldr.OrdinalMarks(opts.lang(), int64(a), "")
+		if !ok {
+			opts.english()
+			before, after = "", ordinalSuffix(int64(num))
+		}
+		s = before + s + after
 	}
 	if neg {
 		s = "-" + s
@@ -548,9 +512,15 @@ func countDigits(s string) int {
 	return n
 }
 
-func applyNameModifier(name, mod string) string {
+func applyNameModifier(name, mod, lang string) string {
+	if lang != "" && dottedI(lang) && !strings.HasPrefix(mod, "n") {
+		name = dotI(name, strings.HasPrefix(mod, "N") && !strings.HasPrefix(mod, "Nn"))
+	}
 	switch {
 	case strings.HasPrefix(mod, "Nn"):
+		if strings.Contains(name, " II") || strings.HasSuffix(name, " I") {
+			return name // a number in the name of a month of some calendars
+		}
 		return titleCaseWords(name)
 	case strings.HasPrefix(mod, "N"):
 		return strings.ToUpper(name)

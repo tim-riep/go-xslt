@@ -1213,10 +1213,10 @@ func num2FormatOne(v num2Val, token, groupSep string, groupSize int, lang, ordin
 	}
 	english := num2langIsEnglish(lang)
 	// "w"/"W"/"Ww" (and similar all-w-letter tokens): spell the number out in
-	// words — in English, or natively in German, French or Italian (the
+	// words — in English, or in the language asked for (the
 	// @ordinal value is then the variant: "-er", "%spellout-ordinal-feminine";
-	// "yes" asks for the default form). Any other language falls through to
-	// the decimal fallback below, same as an unrecognised token.
+	// "yes" asks for the default form). A language without words falls through
+	// to the decimal fallback below, same as an unrecognised token.
 	if num2isWordToken(token) {
 		if english {
 			words := num2SpellEnglish(num)
@@ -1250,7 +1250,11 @@ func num2FormatOne(v num2Val, token, groupSep string, groupSize int, lang, ordin
 		if ordinal != "" && english {
 			s += num2OrdinalSuffix(num)
 		}
-		return num2ToDigitFamily(s, zero)
+		s = num2ToDigitFamily(s, zero)
+		if ordinal != "" && !english {
+			s = xpath.MarkOrdinal(s, num, lang, strings.TrimPrefix(ordinal, "yes"))
+		}
+		return s
 	}
 	// A single non-Latin alphanumeric character selects a Unicode "numbering
 	// sequence" family (circled digits, dingbats, other-script digit-one
