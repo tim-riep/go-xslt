@@ -1,6 +1,10 @@
 package xpath
 
-import "testing"
+import (
+	"sync"
+	"testing"
+	"time"
+)
 
 // Names and calendars other than English ones of the calendar AD (F&O 3.1 §9.8.4.8).
 func TestFormatDateLanguages(t *testing.T) {
@@ -84,4 +88,25 @@ func TestFormatIntegerLanguages(t *testing.T) {
 		{expr: "format-integer(2, '1;o', 'en')", want: "2nd"},
 		{expr: "format-integer(21, 'w', 'xib')", want: "twenty-one"},
 	})
+}
+
+// The data are read at the first use, which may be that of several runs at once (-race).
+func TestLanguagesConcurrently(t *testing.T) {
+	var w sync.WaitGroup
+	for range 8 {
+		w.Go(func() {
+			for _, lang := range []string{"ru", "ja", "he", "de", "fr"} {
+				for _, expr := range []string{
+					"format-date(xs:date('2024-01-05'), '[D1o] [MNn] [Dwo] [E] [C]', '" + lang + "', 'AM', ())",
+					"format-integer(21, 'w;o', '" + lang + "')",
+					"compare('a', 'б', 'http://www.w3.org/2013/collation/UCA?reorder=Cyrl;lang=" + lang + "')",
+				} {
+					if _, err := dtfEval(expr, time.Time{}); err != nil {
+						t.Errorf("%s: %v", expr, err)
+					}
+				}
+			}
+		})
+	}
+	w.Wait()
 }
